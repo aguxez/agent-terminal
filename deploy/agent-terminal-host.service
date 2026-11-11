@@ -1,0 +1,16 @@
+[Unit]
+Description=agent-terminal host: gateway and pairing for herdr session pi
+After=osewa.service
+Wants=osewa.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/agent-terminal-host serve --session pi
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=2
+# The host listens on 127.0.0.1 only: the phone reaches the gateway through
+# osewa's forward and pairing through the devbox-expose on tailnet port 8455.
+
+[Install]
+WantedBy=default.target

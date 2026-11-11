@@ -1,0 +1,13 @@
+//! `agent-terminal-host`: the devbox side of the phone client.
+//!
+//! `serve` reads a herdr session over its socket API and serves the `at-proto`
+//! gateway plus the pairing endpoint; `pair` mints a pairing code; `mirror`
+//! repaints one pane into an osewa session's PTY.
+
+pub mod fleet;
+pub mod herdr;
+pub mod mirror;
+pub mod pair;
+pub mod pairing;
+pub mod serve;
+pub mod waiting;

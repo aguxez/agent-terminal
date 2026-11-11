@@ -1,0 +1,110 @@
+//! `pair`: mint a one-time token from the running `serve` and print the pairing
+//! QR code and link.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use at_proto::{PairCode, PAIR_SCHEME};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use qrcode::render::unicode;
+use qrcode::QrCode;
+
+use crate::pairing::{self, MintReply};
+
+#[derive(Debug, Clone)]
+pub struct PairOptions {
+    /// `ip:port` the phone dials; osewa listens on the tailnet address.
+    pub addr: Option<String>,
+    pub pair_url: Option<String>,
+    pub host: Option<String>,
+    pub mint_socket: Option<PathBuf>,
+}
+
+/// The link a phone opens: `agentterminal://pair?d=<base64url(JSON PairCode)>`.
+pub fn link_for(code: &PairCode) -> Result<String> {
+    let json = serde_json::to_vec(code)?;
+    Ok(format!("{}://pair?d={}", PAIR_SCHEME, URL_SAFE_NO_PAD.encode(json)))
+}
+
+pub fn qr_text(link: &str) -> Result<String> {
+    let code = QrCode::new(link.as_bytes())?;
+    Ok(code.render::<unicode::Dense1x2>().quiet_zone(false).build())
+}
+
+pub async fn run(options: PairOptions) -> Result<()> {
+    let socket = match options.mint_socket {
+        Some(path) => path,
+        None => pairing::mint_socket_path()?,
+    };
+    let reply: MintReply = pairing::mint_from(&socket).await?;
+    let mut code = reply.into_pair_code(at_proto::PROTO_VERSION);
+    if let Some(addr) = options.addr {
+        code.addr = addr;
+    }
+    if let Some(pair_url) = options.pair_url {
+        code.pair_url = pair_url;
+    }
+    if let Some(host) = options.host {
+        code.host = host;
+    }
+    let link = link_for(&code)?;
+    println!("{}", qr_text(&link)?);
+    println!("{link}");
+    println!(
+        "host {} · session {} · osewa {} · gateway {} · pair {} · expires in {}s",
+        code.host,
+        code.session,
+        code.addr,
+        code.gateway_port,
+        code.pair_url,
+        code.expires - now_secs()
+    );
+    Ok(())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code() -> PairCode {
+        PairCode {
+            v: 1,
+            host: "devbox".into(),
+            addr: "100.89.161.105:7322".into(),
+            server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(),
+            session: "at-test".into(),
+            token: "0123456789abcdef0123456789abcdef".into(),
+            expires: 1_700_000_000,
+            pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(),
+            gateway_port: 7461,
+        }
+    }
+
+    #[test]
+    fn the_link_is_the_scheme_plus_base64url_json() {
+        let link = link_for(&code()).expect("link");
+        let payload = link
+            .strip_prefix("agentterminal://pair?d=")
+            .expect("the documented prefix");
+        assert!(!payload.contains('='), "base64url without padding");
+        let raw = URL_SAFE_NO_PAD.decode(payload).expect("base64url");
+        let decoded: PairCode = serde_json::from_slice(&raw).expect("JSON");
+        assert_eq!(decoded, code());
+    }
+
+    #[test]
+    fn renders_a_qr_code_as_half_blocks() {
+        let text = qr_text(&link_for(&code()).expect("link")).expect("qr");
+        assert!(text.contains('█') || text.contains('▀') || text.contains('▄'));
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(rows.len() > 8, "a pairing link needs a real grid");
+    }
+}

@@ -1,0 +1,783 @@
+//! `serve`: herdr client, gateway server and pairing server.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use at_hermes::{KeyAction, PaneView};
+use at_proto::{
+    encode_line, AgentStatus, Answer, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
+    Revision, ServerMsg, WorkspaceId, PROTO_VERSION,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, RwLock};
+
+use crate::fleet::{self, Seen};
+use crate::herdr::{Client as Herdr, Snapshot};
+use crate::pairing::{HostIdentity, Pairing};
+use crate::waiting::{self, Waiting};
+
+/// how long a burst of herdr events is folded into one snapshot refresh
+const REFRESH_DEBOUNCE: Duration = Duration::from_millis(80);
+/// zen turns are re-read at most this often per client
+const TURNS_INTERVAL: Duration = Duration::from_millis(300);
+/// pause before resubscribing when herdr's event stream drops
+const RECONNECT_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub session: String,
+    pub host_name: String,
+    pub gateway_port: u16,
+    pub pair_port: u16,
+    /// osewa server address carried in the pairing code.
+    pub addr: String,
+    pub pair_url: String,
+    pub socket: Option<PathBuf>,
+    pub mint_socket: Option<PathBuf>,
+    pub osewa_bin: Option<PathBuf>,
+    pub server_key: Option<String>,
+}
+
+/// What the host read off a pane's screen, owned so it can cross awaits.
+struct Screen {
+    pane_id: String,
+    cwd: String,
+    agent_name: Option<String>,
+    title: String,
+    text: String,
+}
+
+impl Screen {
+    fn view(&self) -> PaneView<'_> {
+        PaneView {
+            pane_id: &self.pane_id,
+            cwd: &self.cwd,
+            agent_name: self.agent_name.as_deref(),
+            title: &self.title,
+            screen: &self.text,
+        }
+    }
+}
+
+struct State {
+    snapshot: Snapshot,
+    fleet: Fleet,
+    /// panes a question was already published for, with its episode
+    asked: HashMap<PaneId, u64>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            snapshot: Snapshot::default(),
+            fleet: Fleet { revision: Revision(0), workspaces: Vec::new() },
+            asked: HashMap::new(),
+        }
+    }
+}
+
+pub struct Host {
+    herdr: Herdr,
+    session: String,
+    host_name: String,
+    mirror_argv: Vec<String>,
+    revision: AtomicU64,
+    seen: Mutex<Seen>,
+    state: RwLock<State>,
+    /// the Hermes waiting fallback: panes shown blocked while herdr says working
+    waiting: Mutex<Waiting>,
+    /// one refresh at a time, so two pumps cannot read or publish the same change twice
+    refreshing: tokio::sync::Mutex<()>,
+    events: broadcast::Sender<ServerMsg>,
+}
+
+impl Host {
+    fn new(herdr: Herdr, session: String, host_name: String) -> Self {
+        let (events, _) = broadcast::channel(256);
+        Self {
+            herdr,
+            mirror_argv: mirror_argv(&session),
+            session,
+            host_name,
+            revision: AtomicU64::new(0),
+            seen: Mutex::new(Seen::default()),
+            state: RwLock::new(State::default()),
+            waiting: Mutex::new(Waiting::default()),
+            refreshing: tokio::sync::Mutex::new(()),
+            events,
+        }
+    }
+
+    fn next_revision(&self) -> Revision {
+        Revision(self.revision.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    fn publish(&self, message: ServerMsg) {
+        let _ = self.events.send(message);
+    }
+
+    fn seen_snapshot(&self) -> Seen {
+        self.seen.lock().map(|seen| seen.clone()).unwrap_or_default()
+    }
+
+    fn mark_opened(&self, pane: &PaneId, completion_seq: u64) {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.opened(pane.clone(), completion_seq);
+        }
+    }
+
+    /// Read a pane into something the Hermes adapter can look at.
+    async fn screen(&self, pane_id: &str) -> Result<Screen> {
+        let pane = self.herdr.pane(pane_id).await?;
+        let text = self.herdr.pane_text(pane_id).await?;
+        let agent_name = {
+            let state = self.state.read().await;
+            state
+                .snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == pane_id)
+                .and_then(|agent| agent.name.clone())
+        };
+        let cwd = pane.foreground_cwd.or(pane.cwd).unwrap_or_default();
+        let title = pane
+            .terminal_title_stripped
+            .or(pane.terminal_title)
+            .or(pane.label)
+            .unwrap_or_default();
+        Ok(Screen { pane_id: pane.pane_id, cwd, agent_name, title, text })
+    }
+
+    async fn fleet(&self) -> Fleet {
+        self.state.read().await.fleet.clone()
+    }
+
+    /// The pane as the fleet currently shows it, with its workspace.
+    async fn pane(&self, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
+        let state = self.state.read().await;
+        find_pane(&state.fleet, pane_id)
+    }
+
+    /// Fetch a snapshot, rebuild the fleet, publish deltas, questions and resolutions.
+    pub async fn refresh(&self) -> Result<()> {
+        let _guard = self.refreshing.lock().await;
+        let snapshot = self.herdr.snapshot().await?;
+        let revision = self.next_revision();
+        let mut built = fleet::build(&snapshot, &self.seen_snapshot(), revision);
+
+        // herdr keeps the detection manifest it started with (DECISIONS 9), so a
+        // Hermes pane waiting on a panel still reads `working`: ask the adapter.
+        let fallback = self.probe_waiting(&built).await;
+        {
+            let waiting = self.lock_waiting();
+            waiting::apply(&mut built, waiting.overrides());
+        }
+
+        let (deltas, renamed, resolved, blocked, asked_by_fallback) = {
+            let mut state = self.state.write().await;
+            let previous = state.fleet.clone();
+            let deltas = fleet::diff(&previous, &built, revision);
+            let renamed = fleet::changed_workspaces(&previous, &built);
+            let resolved = resolved_questions(&state.asked, &built);
+            let blocked = blocked_hermes_panes(&built)
+                .into_iter()
+                .filter(|(pane, episode)| state.asked.get(pane).is_none_or(|asked| asked != episode))
+                .collect::<Vec<_>>();
+            let asked_by_fallback = fallback
+                .into_iter()
+                .filter(|(pane, episode, _)| state.asked.get(pane) != Some(episode))
+                .collect::<Vec<_>>();
+            for (pane, _) in &resolved {
+                state.asked.remove(pane);
+            }
+            for (pane, episode, _) in &asked_by_fallback {
+                state.asked.insert(pane.clone(), *episode);
+            }
+            state.snapshot = snapshot;
+            state.fleet = built.clone();
+            (deltas, renamed, resolved, blocked, asked_by_fallback)
+        };
+
+        for delta in deltas {
+            match delta {
+                fleet::Delta::Changed { workspace, pane } => {
+                    self.publish(ServerMsg::Changed { revision, workspace, pane });
+                }
+                fleet::Delta::Gone { pane } => self.publish(ServerMsg::Gone { revision, pane }),
+            }
+        }
+        for workspace_id in renamed {
+            let panes = built
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .map(|workspace| workspace.panes.clone())
+                .unwrap_or_default();
+            for pane in panes {
+                self.publish(ServerMsg::Changed {
+                    revision,
+                    workspace: workspace_id.clone(),
+                    pane,
+                });
+            }
+        }
+        for (pane, episode) in resolved {
+            self.publish(ServerMsg::Resolved { pane, episode });
+        }
+        for (_, _, question) in asked_by_fallback {
+            self.publish(ServerMsg::Asked(question));
+        }
+        for (pane, episode) in blocked {
+            let Ok(screen) = self.screen(&pane.0).await else { continue };
+            let Some(question) = at_hermes::read_question(&screen.view(), episode) else { continue };
+            self.publish(ServerMsg::Asked(question));
+            self.state.write().await.asked.insert(pane, episode);
+        }
+        Ok(())
+    }
+
+    fn lock_waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Read every working Hermes pane the fallback is due to look at, so a pane
+    /// hidden behind a panel shows as blocked. Returns the questions it found.
+    async fn probe_waiting(&self, fleet: &Fleet) -> Vec<(PaneId, u64, Question)> {
+        let due = {
+            let mut waiting = self.lock_waiting();
+            waiting.retain(fleet);
+            waiting.due(fleet, Instant::now())
+        };
+        let mut asked = Vec::new();
+        for (pane, episode) in due {
+            let question = match self.screen(&pane.0).await {
+                Ok(screen) => at_hermes::read_question(&screen.view(), episode),
+                Err(error) => {
+                    eprintln!("hermes waiting: could not read {}: {error:#}", pane.0);
+                    continue;
+                }
+            };
+            match self.lock_waiting().record(&pane, episode, question) {
+                waiting::Decision::Asked { pane, episode, question } => {
+                    eprintln!(
+                        "hermes waiting: {} is waiting on a panel but herdr says working; showing it blocked in episode {episode}",
+                        pane.0
+                    );
+                    asked.push((pane, episode, question));
+                }
+                waiting::Decision::Silent { .. } => {}
+            }
+        }
+        asked
+    }
+
+    /// Whether a working Hermes pane still needs the fallback's periodic read.
+    async fn waiting_in_use(&self) -> bool {
+        let fleet = self.fleet().await;
+        let waiting = self.lock_waiting();
+        !waiting.overrides().is_empty() || waiting.any_due(&fleet, Instant::now())
+    }
+
+    /// Questions a freshly connected client should see straight away.
+    async fn current_questions(&self) -> Vec<Question> {
+        let blocked = {
+            let state = self.state.read().await;
+            blocked_hermes_panes(&state.fleet)
+        };
+        let mut questions = Vec::new();
+        for (pane, episode) in blocked {
+            let Ok(screen) = self.screen(&pane.0).await else { continue };
+            if let Some(question) = at_hermes::read_question(&screen.view(), episode) {
+                questions.push(question);
+            }
+        }
+        questions
+    }
+
+    async fn run_actions(&self, pane: &PaneId, actions: Vec<KeyAction>) -> Result<()> {
+        for action in actions {
+            match action {
+                KeyAction::Text(text) => self.herdr.send_text(&pane.0, &text).await?,
+                KeyAction::Keys(keys) => self.herdr.send_keys(&pane.0, &keys).await?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Answer a blocked agent, but only if it is still blocked in that episode.
+    async fn answer(&self, pane: &PaneId, episode: u64, answer: &Answer) -> Result<(), String> {
+        let Some((current, _)) = self.pane(pane).await else {
+            return Err(format!("{} is not in this session", pane.0));
+        };
+        if !is_blocked_episode(&current.kind, episode) {
+            return Err(format!("{} is not blocked in episode {episode} any more", pane.0));
+        }
+        let screen = self
+            .screen(&pane.0)
+            .await
+            .map_err(|error| format!("could not read {}: {error}", pane.0))?;
+        let Some(question) = at_hermes::read_question(&screen.view(), episode) else {
+            return Err(format!("no question readable on {} in episode {episode}", pane.0));
+        };
+        let actions = at_hermes::answer_actions(&question, answer).map_err(|error| format!("{error:?}"))?;
+        self.run_actions(pane, actions)
+            .await
+            .map_err(|error| format!("sending the answer failed: {error}"))?;
+        self.publish(ServerMsg::Resolved { pane: pane.clone(), episode });
+        self.state.write().await.asked.remove(pane);
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after an answer failed: {error:#}");
+        }
+        Ok(())
+    }
+
+    async fn send(&self, pane: &PaneId, text: &str) -> Result<()> {
+        let kind = self.pane(pane).await.map(|(pane, _)| pane.kind);
+        match kind {
+            Some(PaneKind::Agent { harness: Harness::Hermes, .. }) => {
+                self.run_actions(pane, at_hermes::prompt_actions(text)).await
+            }
+            Some(PaneKind::Agent { .. }) => self.herdr.prompt_agent(&pane.0, text).await,
+            Some(PaneKind::Shell) | None => {
+                self.herdr.send_text(&pane.0, text).await?;
+                self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await
+            }
+        }
+    }
+
+    async fn turns(&self, pane: &PaneId) -> Vec<at_proto::Turn> {
+        match self.screen(&pane.0).await {
+            Ok(screen) => at_hermes::turns(&screen.view()),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn welcome(&self) -> ServerMsg {
+        ServerMsg::Welcome {
+            proto: PROTO_VERSION,
+            host: self.host_name.clone(),
+            session: self.session.clone(),
+            mirror_argv: self.mirror_argv.clone(),
+        }
+    }
+}
+
+fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
+    state.workspaces.iter().find_map(|workspace| {
+        workspace
+            .panes
+            .iter()
+            .find(|pane| &pane.id == pane_id)
+            .map(|pane| (pane.clone(), workspace.id.clone()))
+    })
+}
+
+fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
+    matches!(
+        kind,
+        PaneKind::Agent {
+            harness: Harness::Hermes,
+            status: AgentStatus::Blocked,
+            state_change_seq,
+            ..
+        } if *state_change_seq == episode
+    )
+}
+
+fn blocked_hermes_panes(state: &Fleet) -> Vec<(PaneId, u64)> {
+    state
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.panes.iter())
+        .filter_map(|pane| match &pane.kind {
+            PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Blocked, state_change_seq, .. } => {
+                Some((pane.id.clone(), *state_change_seq))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Published questions whose pane left that blocked episode, or left the session.
+fn resolved_questions(asked: &HashMap<PaneId, u64>, state: &Fleet) -> Vec<(PaneId, u64)> {
+    asked
+        .iter()
+        .filter(|(pane, episode)| match find_pane(state, pane) {
+            Some((pane, _)) => !is_blocked_episode(&pane.kind, **episode),
+            None => true,
+        })
+        .map(|(pane, episode)| (pane.clone(), *episode))
+        .collect()
+}
+
+/// osewa runs sessions with a minimal PATH, so the mirror argv is absolute.
+fn mirror_argv(session: &str) -> Vec<String> {
+    let exe = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "agent-terminal-host".to_owned());
+    vec![exe, "mirror".to_owned(), "{pane}".to_owned(), "--session".to_owned(), session.to_owned()]
+}
+
+/// One subscription set: workspace and pane topology for the session, plus a
+/// status stream per pane (herdr wants an explicit pane on that event).
+pub fn subscription_set(pane_ids: &[String]) -> Vec<Value> {
+    let mut subscriptions: Vec<Value> = [
+        "workspace.created",
+        "workspace.updated",
+        "workspace.closed",
+        "workspace.renamed",
+        "workspace.moved",
+        "workspace.reordered",
+        "tab.created",
+        "tab.closed",
+        "tab.renamed",
+        "tab.moved",
+        "pane.created",
+        "pane.closed",
+        "pane.updated",
+        "pane.moved",
+        "pane.exited",
+        "pane.agent_detected",
+    ]
+    .iter()
+    .map(|event| json!({ "type": event }))
+    .collect();
+    for pane_id in pane_ids {
+        subscriptions.push(json!({ "type": "pane.agent_status_changed", "pane_id": pane_id }));
+    }
+    subscriptions
+}
+
+/// Keep one event subscription alive and resync when the pane set changes.
+async fn pump_events(host: Arc<Host>) {
+    loop {
+        let subscribed: HashSet<String> = {
+            let state = host.state.read().await;
+            state.snapshot.panes.iter().map(|pane| pane.pane_id.clone()).collect()
+        };
+        let subscriptions = subscription_set(&subscribed.iter().cloned().collect::<Vec<_>>());
+        let stream = match host.herdr.subscribe(subscriptions).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("herdr subscribe failed: {error:#}");
+                tokio::time::sleep(RECONNECT_DELAY).await;
+                continue;
+            }
+        };
+        if let Err(error) = host.refresh().await {
+            eprintln!("herdr resync failed: {error:#}");
+        }
+        let mut stream = stream;
+        loop {
+            match stream.next().await {
+                Ok(_event) => {
+                    // Fold a burst of events into one refresh.
+                    tokio::time::sleep(REFRESH_DEBOUNCE).await;
+                    if let Err(error) = host.refresh().await {
+                        eprintln!("herdr refresh failed: {error:#}");
+                        break;
+                    }
+                    let current: HashSet<String> = {
+                        let state = host.state.read().await;
+                        state.snapshot.panes.iter().map(|pane| pane.pane_id.clone()).collect()
+                    };
+                    if current != subscribed {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("herdr event stream ended: {error:#}");
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+/// The fallback only learns from what it reads, so a silent waiting pane needs a
+/// nudge: refresh at the fallback's own pace while any Hermes pane is working.
+async fn pump_waiting(host: Arc<Host>) {
+    let mut ticker = tokio::time::interval(waiting::POLL_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        if !host.waiting_in_use().await {
+            continue;
+        }
+        if let Err(error) = host.refresh().await {
+            eprintln!("hermes waiting refresh failed: {error:#}");
+        }
+    }
+}
+
+/// Run the gateway and pairing servers against one herdr session.
+pub async fn run(options: ServeOptions) -> Result<()> {
+    let herdr = match &options.socket {
+        Some(socket) => Herdr::new(socket.clone()),
+        None => Herdr::for_session(&options.session)?,
+    };
+    let server_key = match options.server_key.clone() {
+        Some(key) => key,
+        None => crate::pairing::server_key(&crate::pairing::osewa_key_path()?)?,
+    };
+    let osewa_bin = options
+        .osewa_bin
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin/osewa")))
+        .ok_or_else(|| anyhow!("HOME is not set; pass --osewa-bin"))?;
+    let identity = HostIdentity {
+        host: options.host_name.clone(),
+        session: options.session.clone(),
+        addr: options.addr.clone(),
+        pair_url: options.pair_url.clone(),
+        gateway_port: options.gateway_port,
+        server_key,
+        osewa_bin,
+    };
+    let pairing = Arc::new(Pairing::new(identity));
+
+    let host = Arc::new(Host::new(herdr, options.session.clone(), options.host_name.clone()));
+    host.refresh()
+        .await
+        .with_context(|| format!("reading herdr session {}", options.session))?;
+
+    let listener = TcpListener::bind(("127.0.0.1", options.gateway_port))
+        .await
+        .with_context(|| format!("binding 127.0.0.1:{} for the gateway", options.gateway_port))?;
+    let mint_socket = match options.mint_socket.clone() {
+        Some(path) => path,
+        None => crate::pairing::mint_socket_path()?,
+    };
+    crate::pairing::serve(pairing, options.pair_port, mint_socket.clone()).await?;
+
+    eprintln!(
+        "agent-terminal-host: session {} | gateway 127.0.0.1:{} | pair 127.0.0.1:{} | mint {}",
+        options.session,
+        options.gateway_port,
+        options.pair_port,
+        mint_socket.display()
+    );
+
+    tokio::spawn(pump_events(host.clone()));
+    tokio::spawn(pump_waiting(host.clone()));
+
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = handle_client(stream, host).await {
+                        eprintln!("gateway client ended: {error:#}");
+                    }
+                });
+            }
+            Err(error) => eprintln!("gateway accept failed: {error}"),
+        }
+    }
+}
+
+async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
+    stream.set_nodelay(true).ok();
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+
+    let hello = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+        .await
+        .map_err(|_| anyhow!("no Hello within 15s"))?
+        .context("reading Hello")?;
+    let Some(hello) = hello else { return Ok(()) };
+    let message: ClientMsg = match at_proto::decode_line(&hello) {
+        Ok(message) => message,
+        // A port scan or a health check is not a gateway client; close quietly.
+        Err(_) if !hello.trim_start().starts_with('{') => return Ok(()),
+        Err(error) => bail!("decoding Hello: {error}"),
+    };
+    match message {
+        ClientMsg::Hello { proto, .. } if proto != PROTO_VERSION => {
+            bail!("client speaks proto {proto}, this host speaks {PROTO_VERSION}");
+        }
+        ClientMsg::Hello { .. } => {}
+        other => bail!("expected Hello, got {other:?}"),
+    }
+
+    write_message(&mut write, &host.welcome()).await?;
+    write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+    for question in host.current_questions().await {
+        write_message(&mut write, &ServerMsg::Asked(question)).await?;
+    }
+
+    let mut events = host.events.subscribe();
+    let mut watched: Vec<PaneId> = Vec::new();
+    let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
+    let mut ticker = tokio::time::interval(TURNS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            broadcast = events.recv() => {
+                match broadcast {
+                    Ok(message) => write_message(&mut write, &message).await?,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("gateway client lagged {skipped} messages; resending the fleet");
+                        write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                }
+            }
+            line = lines.next_line() => {
+                let Some(line) = line.context("reading a client message")? else { return Ok(()) };
+                let message: ClientMsg = match at_proto::decode_line(&line) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        write_message(&mut write, &ServerMsg::Refused {
+                            reason: format!("unreadable message: {error}"),
+                        }).await?;
+                        continue;
+                    }
+                };
+                match message {
+                    ClientMsg::Hello { .. } => {}
+                    ClientMsg::Watch { pane } => {
+                        if !watched.contains(&pane) {
+                            watched.push(pane);
+                        }
+                    }
+                    ClientMsg::Unwatch { pane } => {
+                        watched.retain(|candidate| candidate != &pane);
+                        last_turns.remove(&pane);
+                    }
+                    ClientMsg::Opened { pane, completion_seq } => {
+                        host.mark_opened(&pane, completion_seq);
+                        if let Err(error) = host.refresh().await {
+                            eprintln!("refresh after Opened failed: {error:#}");
+                        }
+                    }
+                    ClientMsg::Send { pane, text } => {
+                        if let Err(error) = host.send(&pane, &text).await {
+                            write_message(&mut write, &ServerMsg::Refused {
+                                reason: format!("sending to {} failed: {error}", pane.0),
+                            }).await?;
+                        }
+                    }
+                    ClientMsg::Answer { pane, episode, answer } => {
+                        if let Err(reason) = host.answer(&pane, episode, &answer).await {
+                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
+                        }
+                    }
+                }
+            }
+            _ = ticker.tick(), if !watched.is_empty() => {
+                for pane in watched.clone() {
+                    let turns = host.turns(&pane).await;
+                    let changed = last_turns.get(&pane) != Some(&turns);
+                    if changed && !turns.is_empty() {
+                        write_message(&mut write, &ServerMsg::Turns {
+                            pane: pane.clone(),
+                            from: 0,
+                            turns: turns.clone(),
+                        }).await?;
+                    }
+                    last_turns.insert(pane, turns);
+                }
+            }
+        }
+    }
+}
+
+async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &ServerMsg) -> Result<()> {
+    let line = encode_line(message)?;
+    write.write_all(line.as_bytes()).await?;
+    write.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_argv_is_absolute_and_names_the_pane_slot() {
+        let argv = mirror_argv("at-test");
+        assert!(argv[0].starts_with('/'), "{}", argv[0]);
+        assert_eq!(argv[1], "mirror");
+        assert_eq!(argv[2], "{pane}");
+        assert_eq!(argv[3], "--session");
+        assert_eq!(argv[4], "at-test");
+    }
+
+    #[test]
+    fn subscriptions_include_every_pane_status_stream() {
+        let subscriptions = subscription_set(&["w1:p1".into(), "w1:p2".into()]);
+        let status: Vec<&Value> = subscriptions
+            .iter()
+            .filter(|value| value["type"] == json!("pane.agent_status_changed"))
+            .collect();
+        assert_eq!(status.len(), 2);
+        assert_eq!(status[0]["pane_id"], json!("w1:p1"));
+    }
+
+    #[test]
+    fn a_blocked_agent_only_matches_its_own_episode() {
+        let kind = PaneKind::Agent {
+            harness: Harness::Hermes,
+            status: AgentStatus::Blocked,
+            completion_seq: 3,
+            state_change_seq: 7,
+        };
+        assert!(is_blocked_episode(&kind, 7));
+        assert!(!is_blocked_episode(&kind, 8));
+        let idle = PaneKind::Agent {
+            harness: Harness::Hermes,
+            status: AgentStatus::Idle,
+            completion_seq: 3,
+            state_change_seq: 7,
+        };
+        assert!(!is_blocked_episode(&idle, 7));
+        assert!(!is_blocked_episode(&PaneKind::Shell, 7));
+    }
+
+    #[test]
+    fn a_published_question_resolves_when_the_pane_leaves_the_episode() {
+        let blocked = Fleet {
+            revision: Revision(1),
+            workspaces: vec![at_proto::Workspace {
+                id: WorkspaceId("w1".into()),
+                label: "at".into(),
+                repo: None,
+                linked_worktree: false,
+                panes: vec![Pane {
+                    id: PaneId("w1:p1".into()),
+                    tab: 1,
+                    kind: PaneKind::Agent {
+                        harness: Harness::Hermes,
+                        status: AgentStatus::Blocked,
+                        completion_seq: 4,
+                        state_change_seq: 9,
+                    },
+                    title: "task".into(),
+                    size: None,
+                    seen: true,
+                }],
+            }],
+        };
+        let mut asked = HashMap::new();
+        asked.insert(PaneId("w1:p1".into()), 9_u64);
+        assert!(resolved_questions(&asked, &blocked).is_empty(), "still blocked in 9");
+
+        let mut idle = blocked.clone();
+        if let PaneKind::Agent { status, .. } = &mut idle.workspaces[0].panes[0].kind {
+            *status = AgentStatus::Idle;
+        }
+        assert_eq!(resolved_questions(&asked, &idle), vec![(PaneId("w1:p1".into()), 9)]);
+
+        let gone = Fleet { revision: Revision(2), workspaces: Vec::new() };
+        assert_eq!(resolved_questions(&asked, &gone).len(), 1, "a closed pane resolves its question");
+    }
+}

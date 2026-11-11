@@ -1,0 +1,210 @@
+//! `mirror <pane>`: repaint a herdr pane into this process's terminal and relay
+//! its stdin back to the pane. Runs inside an osewa session, so stdin/stdout is
+//! a PTY.
+//!
+//! herdr 0.9.5 has no output-change subscription (`pane.output_changed` is not a
+//! subscribable event), so the loop reads the visible screen and repaints only
+//! when it differs. `POLL` is the debounce.
+
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+
+use crate::herdr::Client as Herdr;
+
+const POLL: Duration = Duration::from_millis(40);
+const CLEAR: &[u8] = b"\x1b[H\x1b[2J";
+const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
+const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
+
+/// Terminal raw mode, restored on drop.
+struct RawMode {
+    saved: libc::termios,
+}
+
+impl RawMode {
+    fn enable() -> Result<Self> {
+        let mut saved = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fills the termios we hand it when fd 0 is a terminal.
+        let status = unsafe { libc::tcgetattr(libc::STDIN_FILENO, saved.as_mut_ptr()) };
+        if status != 0 {
+            anyhow::bail!("stdin is not a terminal");
+        }
+        // SAFETY: the call above succeeded, so the termios is initialised.
+        let saved = unsafe { saved.assume_init() };
+        let mut raw = saved;
+        // SAFETY: cfmakeraw only rewrites the flags of a valid termios.
+        unsafe { libc::cfmakeraw(&mut raw) };
+        // SAFETY: raw was derived from a live terminal's termios.
+        let status = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) };
+        if status != 0 {
+            anyhow::bail!("could not put the terminal in raw mode");
+        }
+        Ok(Self { saved })
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        // SAFETY: restoring the termios captured from this terminal.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.saved) };
+        let mut out = std::io::stdout();
+        let _ = out.write_all(SHOW_CURSOR);
+        let _ = out.flush();
+    }
+}
+
+/// Relay raw stdin bytes, keeping incomplete UTF-8 sequences for the next read:
+/// herdr takes text, so a split code point must not be mangled into replacement chars.
+fn split_utf8(pending: &mut Vec<u8>) -> Option<String> {
+    let mut ready = Vec::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                ready.extend_from_slice(valid.as_bytes());
+                pending.clear();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                ready.extend_from_slice(&pending[..valid]);
+                match error.error_len() {
+                    Some(bad) => {
+                        // An invalid byte: drop it and carry on from there.
+                        pending.drain(..valid + bad);
+                        if pending.is_empty() {
+                            break;
+                        }
+                    }
+                    None => {
+                        // An incomplete sequence: keep the tail for the next read.
+                        pending.drain(..valid);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if ready.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&ready).into_owned())
+    }
+}
+
+fn spawn_stdin_relay(sender: mpsc::Sender<Vec<u8>>) {
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            match stdin.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if sender.blocking_send(buffer[..read].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = sender.blocking_send(Vec::new());
+    });
+}
+
+async fn repaint(text: &str) -> Result<()> {
+    let mut out = std::io::stdout();
+    out.write_all(CLEAR).context("clearing the terminal")?;
+    out.write_all(text.as_bytes()).context("painting the pane")?;
+    out.flush().context("flushing the pane")?;
+    Ok(())
+}
+
+/// Mirror one pane until it closes or stdin ends.
+pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf>) -> Result<()> {
+    let herdr = match socket {
+        Some(path) => Herdr::new(path),
+        None => Herdr::for_session(session)?,
+    };
+    // Fail early and loudly if the pane is gone, before seizing the terminal.
+    herdr.pane(pane_id).await.with_context(|| format!("pane {pane_id} is not readable"))?;
+
+    let _raw = RawMode::enable()?;
+    let (sender, mut input) = mpsc::channel::<Vec<u8>>(64);
+    spawn_stdin_relay(sender);
+
+    let mut out = std::io::stdout();
+    out.write_all(HIDE_CURSOR)?;
+    out.flush()?;
+
+    let mut last = String::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut ticker = tokio::time::interval(POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            bytes = input.recv() => {
+                let Some(bytes) = bytes else { return Ok(()) };
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                pending.extend_from_slice(&bytes);
+                if let Some(text) = split_utf8(&mut pending) {
+                    if let Err(error) = herdr.send_input(pane_id, &text).await {
+                        eprintln!("mirror: writing to {pane_id} failed: {error:#}");
+                        return Ok(());
+                    }
+                }
+            }
+            _ = ticker.tick() => {
+                match herdr.pane_ansi(pane_id).await {
+                    Ok(screen) => {
+                        if screen != last {
+                            repaint(&screen).await?;
+                            last = screen;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("mirror: {pane_id} is gone ({error:#})");
+                        let mut out = std::io::stdout();
+                        let _ = out.write_all(CLEAR);
+                        let _ = out.flush();
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_an_incomplete_code_point_for_the_next_read() {
+        let mut pending = b"ab".to_vec();
+        pending.extend_from_slice(&[0xe2, 0x82]);
+        assert_eq!(split_utf8(&mut pending).as_deref(), Some("ab"));
+        assert_eq!(pending, vec![0xe2, 0x82]);
+        pending.push(0xac);
+        assert_eq!(split_utf8(&mut pending).as_deref(), Some("€"));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn drops_invalid_bytes_and_keeps_the_rest() {
+        let mut pending = vec![b'a', 0xff, b'b'];
+        assert_eq!(split_utf8(&mut pending).as_deref(), Some("ab"));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn escape_sequences_are_passed_through() {
+        let mut pending = b"\x1b[A".to_vec();
+        assert_eq!(split_utf8(&mut pending).as_deref(), Some("\u{1b}[A"));
+    }
+}

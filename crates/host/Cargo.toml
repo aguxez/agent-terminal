@@ -1,0 +1,25 @@
+[package]
+name = "agent-terminal-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "agent-terminal-host"
+path = "src/main.rs"
+
+[lib]
+name = "at_host"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+at-hermes.workspace = true
+at-proto.workspace = true
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+qrcode = { version = "0.14", default-features = false }
+serde = { workspace = true }
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "process", "signal"] }

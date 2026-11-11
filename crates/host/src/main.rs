@@ -1,0 +1,126 @@
+//! CLI entry point: `serve`, `pair`, `mirror`.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use at_host::{mirror, pair, serve};
+use at_proto::{GATEWAY_PORT, PAIR_PORT};
+use clap::{Args, Parser, Subcommand};
+
+/// osewa listens on the tailnet address; the phone dials this.
+const DEFAULT_ADDR: &str = "100.89.161.105:7322";
+const DEFAULT_PAIR_URL: &str = "https://devbox.tail5b0feb.ts.net:8455/pair";
+
+#[derive(Debug, Parser)]
+#[command(name = "agent-terminal-host", about = "phone gateway and pane mirror for a herdr session")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Serve the gateway and the pairing endpoint for one herdr session.
+    Serve(ServeArgs),
+    /// Mint a pairing token and print its QR code and link.
+    Pair(PairArgs),
+    /// Repaint one pane into this terminal and relay stdin to it.
+    Mirror(MirrorArgs),
+}
+
+#[derive(Debug, Args)]
+struct ServeArgs {
+    /// herdr session to read.
+    #[arg(long, default_value = "pi")]
+    session: String,
+    /// Name shown on the phone.
+    #[arg(long, default_value = "devbox")]
+    host_name: String,
+    #[arg(long, default_value_t = GATEWAY_PORT)]
+    gateway_port: u16,
+    #[arg(long, default_value_t = PAIR_PORT)]
+    pair_port: u16,
+    /// osewa server address carried in the pairing code.
+    #[arg(long, default_value = DEFAULT_ADDR)]
+    addr: String,
+    /// URL the phone posts its PairRequest to.
+    #[arg(long, default_value = DEFAULT_PAIR_URL)]
+    pair_url: String,
+    /// herdr socket, instead of deriving it from the session name.
+    #[arg(long)]
+    socket: Option<PathBuf>,
+    /// Local-only token socket, instead of $XDG_RUNTIME_DIR/agent-terminal-host/pair.sock.
+    #[arg(long)]
+    mint_socket: Option<PathBuf>,
+    /// osewa binary used to enrol phones.
+    #[arg(long)]
+    osewa_bin: Option<PathBuf>,
+    /// osewa server public key (base64), instead of deriving it from server.key.
+    #[arg(long)]
+    server_key: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct PairArgs {
+    /// osewa server address to put in the code.
+    #[arg(long)]
+    addr: Option<String>,
+    /// Pairing URL to put in the code.
+    #[arg(long)]
+    pair_url: Option<String>,
+    /// Host name to put in the code.
+    #[arg(long)]
+    host: Option<String>,
+    /// Local-only token socket of the running serve.
+    #[arg(long)]
+    mint_socket: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct MirrorArgs {
+    /// herdr pane to mirror, e.g. w1:p1.
+    pane: String,
+    #[arg(long, default_value = "pi")]
+    session: String,
+    /// herdr socket, instead of deriving it from the session name.
+    #[arg(long)]
+    socket: Option<PathBuf>,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Serve(args) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(serve::run(serve::ServeOptions {
+                session: args.session,
+                host_name: args.host_name,
+                gateway_port: args.gateway_port,
+                pair_port: args.pair_port,
+                addr: args.addr,
+                pair_url: args.pair_url,
+                socket: args.socket,
+                mint_socket: args.mint_socket,
+                osewa_bin: args.osewa_bin,
+                server_key: args.server_key,
+            }))
+        }
+        Command::Pair(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(pair::run(pair::PairOptions {
+                addr: args.addr,
+                pair_url: args.pair_url,
+                host: args.host,
+                mint_socket: args.mint_socket,
+            }))
+        }
+        Command::Mirror(args) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(mirror::run(&args.session, &args.pane, args.socket))
+        }
+    }
+}
