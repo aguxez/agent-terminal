@@ -153,7 +153,7 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                 }
                 pending.extend_from_slice(&bytes);
                 if let Some(text) = split_utf8(&mut pending) {
-                    if let Err(error) = herdr.send_input(pane_id, &text).await {
+                    if let Err(error) = relay(&herdr, pane_id, &text).await {
                         eprintln!("mirror: writing to {pane_id} failed: {error:#}");
                         return Ok(());
                     }
@@ -206,5 +206,53 @@ mod tests {
     fn escape_sequences_are_passed_through() {
         let mut pending = b"\x1b[A".to_vec();
         assert_eq!(split_utf8(&mut pending).as_deref(), Some("\u{1b}[A"));
+    }
+}
+
+/// Programs that negotiate a keyboard protocol (Hermes does) read a literal CR
+/// as text, so each Enter goes through herdr's key encoder instead.
+async fn relay(herdr: &Herdr, pane_id: &str, text: &str) -> anyhow::Result<()> {
+    for piece in enter_split(text) {
+        match piece {
+            Piece::Text(t) => herdr.send_input(pane_id, t).await?,
+            Piece::Enter => herdr.send_keys(pane_id, &["enter".to_owned()]).await?,
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+enum Piece<'a> {
+    Text(&'a str),
+    Enter,
+}
+
+fn enter_split(text: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['\r', '\n']) {
+        if at > 0 {
+            out.push(Piece::Text(&rest[..at]));
+        }
+        out.push(Piece::Enter);
+        let skip = if rest[at..].starts_with("\r\n") { 2 } else { 1 };
+        rest = &rest[at + skip..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Text(rest));
+    }
+    out
+}
+
+#[cfg(test)]
+mod enter_tests {
+    use super::{enter_split, Piece};
+
+    #[test]
+    fn splits_each_enter_out_of_the_text() {
+        assert_eq!(enter_split("ls\r"), vec![Piece::Text("ls"), Piece::Enter]);
+        assert_eq!(enter_split("\r"), vec![Piece::Enter]);
+        assert_eq!(enter_split("a\r\nb"), vec![Piece::Text("a"), Piece::Enter, Piece::Text("b")]);
+        assert_eq!(enter_split("\x1b[A"), vec![Piece::Text("\x1b[A")]);
     }
 }

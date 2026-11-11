@@ -211,20 +211,21 @@ final class RawTerminalImpl extends ChangeNotifier
     return Uint8List.fromList(_outBuf.asTypedList(_written.value));
   }
 
+  // GhosttyKey values from ghostty/vt/key/event.h at the pinned commit.
   static int _keyCode(RawKey key) => switch (key) {
-        RawKey.enter => 57,
-        RawKey.backspace => 52,
-        RawKey.tab => 63,
-        RawKey.escape => 119,
-        RawKey.up => 77,
-        RawKey.down => 74,
-        RawKey.left => 75,
-        RawKey.right => 76,
-        RawKey.home => 70,
-        RawKey.end => 68,
-        RawKey.pageUp => 73,
-        RawKey.pageDown => 72,
-        RawKey.delete => 67,
+        RawKey.enter => 58,
+        RawKey.backspace => 53,
+        RawKey.tab => 64,
+        RawKey.escape => 120,
+        RawKey.up => 78,
+        RawKey.down => 75,
+        RawKey.left => 76,
+        RawKey.right => 77,
+        RawKey.home => 71,
+        RawKey.end => 69,
+        RawKey.pageUp => 74,
+        RawKey.pageDown => 73,
+        RawKey.delete => 68,
       };
 
   /// The visible grid, rebuilt after each write and reused between paints.

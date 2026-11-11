@@ -148,9 +148,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final session = _session;
     if (session == null) return;
     final text = _rawInput.text;
-    if (text.isEmpty) return;
-    _history.add(text);
-    session.send(Uint8List.fromList(utf8.encode(text)));
+    // An empty line still sends Enter: confirming a menu or a prompt needs it.
+    if (text.isNotEmpty) {
+      _history.add(text);
+      session.send(Uint8List.fromList(utf8.encode(text)));
+    }
     _pressRaw(RawKey.enter);
     _rawInput.clear();
   }
