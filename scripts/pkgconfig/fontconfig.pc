@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/../..
+libdir=${pcfiledir}/lib
+includedir=/usr/include
+
+Name: fontconfig
+Description: Font configuration and customization library (runtime-only stub for devbox)
+Version: 2.15.0
+Libs: -L${libdir} -lfontconfig
+Cflags: -I${includedir}
