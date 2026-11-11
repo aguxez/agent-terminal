@@ -8,4 +8,6 @@ Newest last. Each one says what, why, and what would change it.
 4. **Gateway on `127.0.0.1:7461`, JSON lines** (`at-proto`). Reached from the phone through `osewa_link_forward`.
 5. **Hermes is the only adapter for the MVP.** Other agents show status and open raw.
 6. **No phone notifications in the MVP.**
-7. **Desktop build of the app is the dev loop.** The same Rust app runs on Linux against devbox's osewa; Android is packaging of the same crate.
+7. ~~Desktop build of the app is the dev loop.~~ Superseded by 8.
+8. **Flutter replaces Slint for the app (11 Nov 2026, Miguel).** One UI for Android now and iOS later; the design is bespoke, not platform-native, so one implementation is enough. osewa and libghostty-vt are C APIs that Dart calls through `dart:ffi` with no Rust wrapper. The host, `at-proto` and `at-hermes` stay Rust. The dev loop is the Android emulator.
+9. **Hermes waiting detection.** herdr reported `working` for a Hermes waiting on a panel (the spinner rule outranked the blocked rules). Fixed at the source in `pi-remote-infra` PR 30 (`modern_prompt_waiting`, matched on the prompt state icon). A running herdr server keeps the manifest it started with, so session `pi` picks it up only on its next restart; until then the host also asks the Hermes adapter to read every working Hermes pane and treats a readable question as blocked.

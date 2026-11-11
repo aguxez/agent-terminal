@@ -9,16 +9,21 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 | `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
 | `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter. Its public API (`PaneView`, `KeyAction`, `read_question`, `answer_actions`, `prompt_actions`, `turns`) is fixed; fill in the bodies. |
 | `crates/host` | host work | `agent-terminal-host`: `serve`, `pair`, `mirror`. |
-| `crates/app` | app work | Slint app (desktop + Android). |
-| `android/`, `scripts/build-apk.sh` | android work | APK packaging and the Java shim. |
+| `app/` | flutter app work | The Flutter app (Android first). |
+| `packages/at_native/` | native work | `dart:ffi` bindings to `libosewa.so` and `libghostty-vt.so`, the terminal painter, and the scripts that build `libghostty-vt.so` for Android. |
 | `scripts/build-osewa.sh` | orchestrator | Builds `target/osewa/{android/<abi>,linux-x86_64}/libosewa.so` and `target/osewa/osewa.h` from `vendor/osewa` at v0.1.2. |
+
+## Build environment
+
+`. scripts/env.sh` sets JDK 17, the Android SDK/NDK, zig 0.15.2 (for libghostty-vt) and Flutter (`~/.local/share/agent-terminal-toolchains/flutter`). Emulators: create your own AVD named `at-<wp>`, run it headless, always `adb -s <serial>`, never touch other emulators (e.g. `savry-sample`), delete your AVD when done.
 
 ## Code style
 
-- Strict types. No `unwrap()`/`expect()` outside tests and `main` startup; no `unsafe` outside the FFI module that owns it.
+- Strict types. Rust: no `unwrap()`/`expect()` outside tests and `main` startup; no `unsafe` outside the FFI module that owns it. Dart: sound null safety, no `dynamic` in app code (decode JSON into typed classes at the boundary), `flutter analyze` clean.
 - Comments only for a non-obvious why. No phase-narrating comments, no TODOs, no commented-out code.
 - Name the data shape first; keep business logic pure and I/O at the edges.
-- `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch.
+- `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart.
+- Commit early: at least after every verified step, so a cut-off run loses nothing. Keep `PROGRESS.md` in your worktree root (not committed) with what is done, what is next and the evidence.
 
 ## Safety on devbox
 

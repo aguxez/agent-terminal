@@ -11,3 +11,4 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
 # cargo-ndk overwrites ANDROID_PLATFORM with a bare API level, which Slint's
 # android backend can't resolve; it checks ANDROID_JAR first.
 export ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar
+export PATH=$HOME/.local/share/agent-terminal-toolchains/flutter/bin:$PATH

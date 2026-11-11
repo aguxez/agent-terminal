@@ -3,15 +3,16 @@
 A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, panes and agent state; the app only views and drives it.
 
 ```
- phone (Slint + Rust)                                   devbox
+ phone (Flutter + dart:ffi)                             devbox
  ┌───────────────────────────────┐                     ┌──────────────────────────────────────┐
- │ ui     .slint screens, tokens │                     │ osewa.service   tailnet :7322        │
- │ core   state + reducer        │                     │   ├ holder per raw session           │
- │ term   libghostty-vt + grid   │   one osewa Link    │   └ forward → 127.0.0.1:7461         │
+ │ ui     Flutter screens, tokens│                     │ osewa.service   tailnet :7322        │
+ │ core   Dart state + reducer   │                     │   ├ holder per raw session           │
+ │ term   libghostty-vt.so +     │
+ │        CustomPainter grid     │   one osewa Link    │   └ forward → 127.0.0.1:7461         │
  │ link   libosewa.so (C API)    ├─────────────────────┤                                      │
  │        ├ forward → gateway    │  QUIC, else TLS WS  │ agent-terminal-host serve            │
  │        └ sessions → raw view  │  Ed25519 both ends  │   ├ gateway 127.0.0.1:7461 (JSON)    │
- │ shim   Java: pairing link,    │                     │   ├ pair    127.0.0.1:7462 (HTTP)    │
+ │ plugins deep link, secure     │                     │   ├ pair    127.0.0.1:7462 (HTTP)    │
  │        key storage            │                     │   ├ herdr client (socket API)        │
  └───────────────────────────────┘                     │   └ adapters: hermes                 │
                                                        │ agent-terminal-host mirror <pane>    │
@@ -38,10 +39,8 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - `mirror <pane>`: runs inside an osewa session; repaints the herdr pane into its own PTY on `pane_output_changed` and relays stdin to the pane.
 - Runs as a systemd user unit, deployed from `pi-remote-infra`.
 
-## App
+## App (Flutter)
 
-- `core`: state and reducer, gateway client, pairing store. No UI types.
-- `term`: libghostty-vt fed with osewa bytes, painted into a `slint::Image`.
-- `link`: safe wrapper over `osewa.h` (dlopen or link to `libosewa.so`).
-- `ui`: Slint screens Home (rows + agent sheet), Terminal (zen + raw), Connect, Settings, following the Open Design project's design system.
-- Android: the same crate as a `cdylib` with `android_main`, plus a small Java shim for the pairing link intent and key storage.
+- `app/`: the Flutter app. Dart state and reducer over `at-proto` messages (the JSON shapes are mirrored in Dart, tested against fixtures produced by the Rust crate), gateway client, pairing, screens following the Open Design project's design system.
+- `packages/at_native/`: a Dart package with the `dart:ffi` bindings. `libosewa.so` (osewa's C API, `osewa.h`) and `libghostty-vt.so` (Ghostty's stable C API) are loaded with `DynamicLibrary.open`. osewa callbacks arrive on osewa's threads and cross into Dart with `NativeCallable.listener`. The raw view is a `CustomPainter` over libghostty-vt's render state.
+- Android first. iOS later from the same code: osewa ships an iOS framework, libghostty-vt builds for iOS.
