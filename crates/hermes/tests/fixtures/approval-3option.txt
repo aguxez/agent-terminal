@@ -1,0 +1,25 @@
+
+
+────────────────────────────────────────
+❯ Use the terminal tool to run exactly this and then reply DONE in one line: echo hi
+────────────────────────────────────────
+
+💻 $ echo hi  0.2s
+
+╭─────────────────────────────────────────────────────────────╮
+│ ⚠️  Dangerous Command                                       │
+│                                                             │
+│ git push origin main                                        │
+│                                                             │
+│ ❯ 1. Allow once                                             │
+│   2. Allow for this session                                 │
+│   3. Deny                                                   │
+│                                                             │
+│ pushing to a protected branch                               │
+╰─────────────────────────────────────────────────────────────╯
+
+  ↑/↓ to select, Enter to confirm  (117s)
+── ⠦ 💻 echo hi · 4m · ↓ 12 tok ─────────────────────────────
+⚠ ❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☤ claude-opus-5-5 · 12.1K/1M · [░░░░░░░░░░] 3% · ◎ 66.5% · ◷ 2.2s · ↑ 40 t/s · 7m

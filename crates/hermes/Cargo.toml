@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 at-proto.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json.workspace = true

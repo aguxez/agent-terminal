@@ -2,7 +2,16 @@
 //! turns, and turns an answer back into herdr input. Pure: the host does all
 //! I/O (herdr calls) and hands this crate what it read.
 
-use at_proto::{Answer, Question, Turn};
+use at_proto::{Answer, PaneId, Question, Turn};
+
+mod answer;
+mod panel;
+mod screen;
+mod store;
+mod turns;
+
+pub use store::Store;
+pub use turns::StoredMessage;
 
 /// What the host read about one Hermes pane.
 pub struct PaneView<'a> {
@@ -30,25 +39,35 @@ pub enum AnswerError {
 
 /// The question a blocked Hermes pane is asking, if this adapter can read it.
 pub fn read_question(view: &PaneView, episode: u64) -> Option<Question> {
-    let _ = (view, episode);
-    None
+    let lines = screen::lines(view.screen);
+    let found = panel::find(&lines)?;
+    let asked = panel::question(&found)?;
+    Some(Question {
+        pane: PaneId(view.pane_id.to_owned()),
+        episode,
+        text: asked.text,
+        kind: asked.kind,
+    })
 }
 
 pub fn answer_actions(question: &Question, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-    let _ = question;
-    match answer {
-        Answer::Reply(text) => Ok(prompt_actions(text)),
-        _ => Err(AnswerError::Mismatch),
-    }
+    answer::actions(&question.kind, answer)
 }
 
 /// Composer text sent as a prompt.
 pub fn prompt_actions(text: &str) -> Vec<KeyAction> {
-    vec![KeyAction::Text(text.to_owned()), KeyAction::Keys(vec!["Enter".to_owned()])]
+    answer::prompt(text)
 }
 
 /// The zen view of the pane: your messages, agent replies, tool titles.
 pub fn turns(view: &PaneView) -> Vec<Turn> {
-    let _ = view;
-    Vec::new()
+    match Store::open_default() {
+        Some(store) => store.turns_for(view),
+        None => Vec::new(),
+    }
+}
+
+/// The zen view of a stored transcript, without I/O.
+pub fn turns_from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
+    turns::from_messages(messages)
 }
