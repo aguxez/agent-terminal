@@ -14,7 +14,9 @@ pub struct StoredMessage {
     /// `stop` or `tool_calls` once the turn finished; absent while it is still arriving.
     pub finish_reason: Option<String>,
     pub display_kind: Option<String>,
-    /// A folded compaction summary rather than a message the user saw.
+    /// JSON; `display_text` is the line Hermes itself shows for a notice.
+    pub display_metadata: Option<String>,
+    /// The summary row a compaction wrote: it marks where the compaction happened.
     pub compressed: bool,
 }
 
@@ -22,18 +24,11 @@ pub(crate) fn from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
     let mut turns = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         if message.compressed {
+            turns.push(Turn::Compacted { at: Some(message.timestamp as i64) });
             continue;
         }
         match message.role.as_str() {
-            "user" => {
-                if let Some(text) = body(message) {
-                    turns.push(Turn::You {
-                        text,
-                        at: Some(message.timestamp as i64),
-                        answered: false,
-                    });
-                }
-            }
+            "user" => turns.extend(user_turn(message)),
             "assistant" => {
                 if message.display_kind.as_deref() == Some("hidden") {
                     continue;
@@ -61,8 +56,51 @@ fn mark_answered(turns: &mut [Turn]) {
         match turn {
             Turn::You { answered: mark, .. } => *mark = answered,
             Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
+            Turn::Note { .. } | Turn::Compacted { .. } => {}
         }
     }
+}
+
+/// A user row is your message, a steer you sent mid-turn, or a notice Hermes
+/// injected (`display_kind` names which).
+fn user_turn(message: &StoredMessage) -> Option<Turn> {
+    let you = |text: String| Turn::You {
+        text,
+        at: Some(message.timestamp as i64),
+        answered: false,
+        queued: false,
+    };
+    match message.display_kind.as_deref() {
+        None | Some("") => body(message).map(you),
+        Some("hidden") => None,
+        Some("steer") => body(message).map(|text| you(unwrap_steer(&text))),
+        Some(_) => notice(message).map(|text| Turn::Note { text }),
+    }
+}
+
+const STEER_OPEN: &str = "[OUT-OF-BAND USER MESSAGE";
+const STEER_CLOSE: &str = "[/OUT-OF-BAND USER MESSAGE]";
+
+fn unwrap_steer(text: &str) -> String {
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.first().is_some_and(|line| line.starts_with(STEER_OPEN)) {
+        lines.remove(0);
+    }
+    if lines.last().is_some_and(|line| line.trim() == STEER_CLOSE) {
+        lines.pop();
+    }
+    lines.join("\n").trim().to_owned()
+}
+
+fn notice(message: &StoredMessage) -> Option<String> {
+    let shown = message
+        .display_metadata
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|meta| meta.get("display_text")?.as_str().map(str::to_owned));
+    let text = shown.or_else(|| body(message))?;
+    let first = text.lines().find(|line| !line.trim().is_empty())?;
+    Some(first.trim().trim_start_matches('[').trim_end_matches(']').trim().to_owned())
 }
 
 fn body(message: &StoredMessage) -> Option<String> {

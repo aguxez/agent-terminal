@@ -199,6 +199,37 @@ void main() {
     );
   });
 
+  testWidgets('terminal zen, compacted and queued', (tester) async {
+    final state = _state().copyWith(turns: {
+      'w1:p1': const [
+        YouTurn(text: 'build it', at: 1762880000, answered: true),
+        AgentTurn(text: 'Built. The tests pass.', complete: true),
+        CompactedTurn(at: 1762883600),
+        NoteTurn(text: 'Background Process Finished: cargo test --workspace'),
+        YouTurn(text: 'now ship the release', at: 1762883700, answered: true),
+        ToolTurn(verb: 'ran', title: 'cargo build --release'),
+        AgentTurn(text: 'Building the release binary.', complete: false),
+        YouTurn(text: 'then send me the APK', at: null, answered: false, queued: true),
+      ],
+    });
+    await _screenshot(
+      tester,
+      TerminalScreen(
+        state: state,
+        paneId: 'w1:p1',
+        native: FakeAtNative(),
+        initialView: TerminalView.zen,
+        openRaw: (_) async =>
+            throw StateError('the zen view never opens a session'),
+        onSend: (_) {},
+        onAnswer: (_) {},
+        onBack: () {},
+        onRetry: () {},
+      ),
+      '../docs/screens/terminal-zen-queue.png',
+    );
+  });
+
   testWidgets('terminal raw', (tester) async {
     final state = _state();
     final native = FakeAtNative();

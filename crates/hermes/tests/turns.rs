@@ -11,6 +11,7 @@ fn row(role: &str, content: Option<&str>) -> StoredMessage {
         timestamp: 1_794_423_000.0,
         finish_reason: None,
         display_kind: None,
+        display_metadata: None,
         compressed: false,
     }
 }
@@ -41,7 +42,7 @@ fn user_and_assistant_become_you_and_agent() {
     assert_eq!(
         turns,
         vec![
-            Turn::You { text: "run the tests".to_owned(), at: Some(1_794_423_000), answered: true },
+            Turn::You { text: "run the tests".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
             Turn::Agent { text: "They pass.".to_owned(), complete: true },
         ]
     );
@@ -58,7 +59,7 @@ fn a_tool_call_becomes_one_short_line() {
     assert_eq!(
         turns,
         vec![
-            Turn::You { text: "clean the build".to_owned(), at: Some(1_794_423_000), answered: true },
+            Turn::You { text: "clean the build".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
             Turn::Tool { verb: "ran".to_owned(), title: "rm -rf build".to_owned() },
             Turn::Agent { text: "Done.".to_owned(), complete: true },
         ]
@@ -111,7 +112,7 @@ fn a_long_command_title_is_elided_to_one_line() {
 }
 
 #[test]
-fn tool_output_system_rows_and_summaries_are_skipped() {
+fn tool_output_and_system_rows_are_skipped_and_a_summary_marks_the_compaction() {
     let mut summary = row("user", Some("[compacted summary]"));
     summary.compressed = true;
     let mut hidden = row("assistant", Some("internal note"));
@@ -125,7 +126,10 @@ fn tool_output_system_rows_and_summaries_are_skipped() {
     ]);
     assert_eq!(
         turns,
-        vec![Turn::You { text: "hello".to_owned(), at: Some(1_794_423_000), answered: false }]
+        vec![
+            Turn::Compacted { at: Some(1_794_423_000) },
+            Turn::You { text: "hello".to_owned(), at: Some(1_794_423_000), answered: false, queued: false },
+        ]
     );
 }
 
@@ -149,7 +153,7 @@ fn a_streaming_reply_is_incomplete() {
     assert_eq!(
         turns_from_messages(&[user("hi"), streaming]),
         vec![
-            Turn::You { text: "hi".to_owned(), at: Some(1_794_423_000), answered: true },
+            Turn::You { text: "hi".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
             Turn::Agent { text: "half a sen".to_owned(), complete: false },
         ]
     );

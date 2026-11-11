@@ -6,6 +6,7 @@ use at_proto::{Answer, PaneId, Question, Turn};
 
 mod answer;
 mod panel;
+mod queue;
 mod screen;
 mod store;
 mod turns;
@@ -59,12 +60,15 @@ pub fn prompt_actions(text: &str) -> Vec<KeyAction> {
     answer::prompt(text)
 }
 
-/// The zen view of the pane: your messages, agent replies, tool titles.
+/// The zen view of the pane: your messages, agent replies, tool titles, then
+/// whatever Hermes has queued for its next turns.
 pub fn turns(view: &PaneView) -> Vec<Turn> {
-    match Store::open_default() {
+    let mut turns = match Store::open_default() {
         Some(store) => store.turns_for(view),
         None => Vec::new(),
-    }
+    };
+    turns.extend(queue::turns(view.screen));
+    turns
 }
 
 /// The zen view of a stored transcript, without I/O.

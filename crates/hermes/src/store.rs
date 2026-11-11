@@ -210,12 +210,22 @@ fn process_start(pid: u32) -> Option<f64> {
     Some(boot + ticks / TICKS_PER_SECOND)
 }
 
+/// Hermes's display projection (`get_messages(include_compacted=True)`): one row
+/// per `display_order`, the live copy over its compacted original, rows a
+/// compaction archived included and model-only rows left out.
 fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
-    let sql = "SELECT role, content, tool_calls, timestamp, finish_reason, display_kind, _compressed_summary
-         FROM messages
-        WHERE session_id = ?1 AND COALESCE(active, 1) = 1
-          AND role IN ('user', 'assistant') AND COALESCE(_compressed_summary, 0) = 0
-        ORDER BY id DESC LIMIT ?2";
+    let sql = "SELECT role, content, tool_calls, timestamp, finish_reason, display_kind,
+                      display_metadata, _compressed_summary
+         FROM (SELECT m.*, COALESCE(display_order, id) AS slot,
+                      ROW_NUMBER() OVER (PARTITION BY COALESCE(display_order, id)
+                                         ORDER BY active DESC, id DESC) AS pick
+                 FROM messages AS m
+                WHERE session_id = ?1 AND (active = 1 OR compacted = 1)
+                  AND role IN ('user', 'assistant'))
+        WHERE pick = 1
+          AND COALESCE(CASE WHEN json_valid(display_metadata)
+                            THEN json_extract(display_metadata, '$.model_only') END, 0) = 0
+        ORDER BY slot DESC LIMIT ?2";
     let mut statement = match conn.prepare(sql) {
         Ok(statement) => statement,
         Err(_) => return Vec::new(),
@@ -228,7 +238,8 @@ fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
             timestamp: row.get(3)?,
             finish_reason: row.get(4)?,
             display_kind: row.get(5)?,
-            compressed: row.get::<_, i64>(6)? != 0,
+            display_metadata: row.get(6)?,
+            compressed: row.get::<_, i64>(7)? != 0,
         })
     });
     let mut messages: Vec<turns::StoredMessage> = match rows {

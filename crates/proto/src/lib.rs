@@ -130,10 +130,21 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Turn {
-    You { text: String, at: Option<i64>, answered: bool },
+    /// `queued` means the harness holds it for a later turn; `at` is then unknown.
+    You {
+        text: String,
+        at: Option<i64>,
+        answered: bool,
+        #[serde(default)]
+        queued: bool,
+    },
     /// Markdown as the harness wrote it. `complete` is false while it is still arriving.
     Agent { text: String, complete: bool },
     Tool { verb: String, title: String },
+    /// Something the harness told the agent on its own: a background job ended, a subagent reported.
+    Note { text: String },
+    /// The harness summarised the turns above to free context; they stay readable.
+    Compacted { at: Option<i64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

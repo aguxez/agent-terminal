@@ -75,12 +75,18 @@ void main() {
     final json = lines.firstWhere((l) => l['type'] == 'turns');
     final msg = ServerMsg.fromJson(json) as TurnsMsg;
     expect(msg.from, 0);
-    expect(msg.turns, hasLength(3));
+    expect(msg.turns, hasLength(6));
     expect(msg.turns[0], isA<YouTurn>());
     expect((msg.turns[0] as YouTurn).at, 1762880000);
     expect(msg.turns[1], isA<ToolTurn>());
     expect((msg.turns[1] as ToolTurn).verb, 'ran');
     expect((msg.turns[2] as AgentTurn).text, contains('```sh'));
+    expect((msg.turns[3] as NoteTurn).text, 'Background Process Finished: cargo test');
+    expect((msg.turns[4] as CompactedTurn).at, 1762880100);
+    final queued = msg.turns[5] as YouTurn;
+    expect(queued.queued, isTrue);
+    expect(queued.at, isNull);
+    expect((msg.turns[0] as YouTurn).queued, isFalse);
   });
 
   test('a pane keeps herdr\'s harness name and null size', () {

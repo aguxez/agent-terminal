@@ -373,9 +373,12 @@ sealed class Turn {
             text: jsonStr(m, 'text'),
             at: jsonOptInt(m, 'at'),
             answered: jsonBool(m, 'answered'),
+            queued: m['queued'] == true,
           ),
         'agent' => AgentTurn(text: jsonStr(m, 'text'), complete: jsonBool(m, 'complete')),
         'tool' => ToolTurn(verb: jsonStr(m, 'verb'), title: jsonStr(m, 'title')),
+        'note' => NoteTurn(text: jsonStr(m, 'text')),
+        'compacted' => CompactedTurn(at: jsonOptInt(m, 'at')),
         final other => throw FormatException('unknown turn kind: $other'),
       };
 
@@ -383,7 +386,7 @@ sealed class Turn {
 }
 
 final class YouTurn extends Turn {
-  const YouTurn({required this.text, required this.at, required this.answered});
+  const YouTurn({required this.text, required this.at, required this.answered, this.queued = false});
 
   final String text;
 
@@ -393,9 +396,12 @@ final class YouTurn extends Turn {
   /// True when this message answered a question.
   final bool answered;
 
+  /// The harness holds it for a later turn.
+  final bool queued;
+
   @override
   Map<String, Object?> toJson() =>
-      {'kind': 'you', 'text': text, 'at': at, 'answered': answered};
+      {'kind': 'you', 'text': text, 'at': at, 'answered': answered, 'queued': queued};
 }
 
 final class AgentTurn extends Turn {
@@ -417,6 +423,27 @@ final class ToolTurn extends Turn {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'tool', 'verb': verb, 'title': title};
+}
+
+/// A notice the harness gave the agent on its own (a job ended, a subagent reported).
+final class NoteTurn extends Turn {
+  const NoteTurn({required this.text});
+
+  final String text;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'note', 'text': text};
+}
+
+/// The turns above were summarised to free context; they stay readable.
+final class CompactedTurn extends Turn {
+  const CompactedTurn({required this.at});
+
+  /// Unix seconds.
+  final int? at;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'compacted', 'at': at};
 }
 
 sealed class ClientMsg {

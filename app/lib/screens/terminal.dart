@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +53,10 @@ class TerminalScreen extends StatefulWidget {
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
 
+/// Where each pane's conversation was left, for this run of the app: null is
+/// "at the latest turn", a number is the scroll offset from the top.
+final Map<String, double?> _scrollMemory = {};
+
 class _TerminalScreenState extends State<TerminalScreen> {
   final _log = ScrollController();
   final _composer = TextEditingController();
@@ -77,35 +82,74 @@ class _TerminalScreenState extends State<TerminalScreen> {
     super.initState();
     _view = widget.initialView;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
+    _log.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
   }
 
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
-    final before = _turns(old.state).length;
-    final grew = before != _turns(widget.state).length;
-    if (!grew) return;
-    if (before == 0) {
-      // The first batch opens at the latest turn; item heights are only known
-      // after layout, so settle over two frames.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _toBottom();
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _toBottom();
-        });
-      });
+    final before = _turns(old.state);
+    final now = _turns(widget.state);
+    if (identical(before, now)) return;
+    if (before.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
       return;
     }
-    // New output follows only when you are already at the bottom (decision J).
+    // Measured before the new turns are laid out: afterwards the list is longer
+    // and nobody looks at the bottom any more (decision J).
+    final follow = _atBottom;
+    final grew = now.length > before.length;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_atBottom) {
+      if (follow) {
         _toBottom();
-      } else if (!_newBelow) {
+      } else if (grew && !_newBelow) {
         setState(() => _newBelow = true);
       }
     });
+  }
+
+  // Saved on every move: by dispose the list has already let go of its position.
+  void _onScroll() {
+    _remember();
+    if (_newBelow && _atBottom) setState(() => _newBelow = false);
+  }
+
+  void _remember() {
+    if (_view != TerminalView.zen || !_log.hasClients) return;
+    _scrollMemory[widget.paneId] = _atBottom ? null : _log.position.pixels;
+  }
+
+  void _restore() {
+    final saved = _scrollMemory[widget.paneId];
+    if (saved == null) {
+      _toBottom();
+    } else {
+      _settle((_) => saved);
+    }
+  }
+
+  /// The list builds lazily, so its length is an estimate until the rows near
+  /// the target are laid out; jump again each frame until the target holds.
+  void _settle(
+    double Function(ScrollPosition position) target, [
+    int round = 0,
+  ]) {
+    if (!mounted || !_log.hasClients) return;
+    final position = _log.position;
+    final want = math.min(target(position), position.maxScrollExtent);
+    if ((position.pixels - want).abs() > 0.5) position.jumpTo(want);
+    if (round >= 20) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_log.hasClients) return;
+      final next = _log.position;
+      final settled =
+          (next.pixels - math.min(target(next), next.maxScrollExtent)).abs() <=
+          0.5;
+      if (!settled) _settle(target, round + 1);
+    });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   List<Turn> _turns(AppState state) => state.turns[widget.paneId] ?? const [];
@@ -132,8 +176,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   void _toBottom() {
-    if (_log.hasClients) _log.jumpTo(_log.position.maxScrollExtent);
     if (_newBelow) setState(() => _newBelow = false);
+    _settle((position) => position.maxScrollExtent);
   }
 
   void _sendComposer() {
@@ -325,7 +369,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     : TerminalView.zen;
                 setState(() => _view = next);
                 if (next == TerminalView.raw) unawaited(_ensureSession());
-                if (next == TerminalView.zen) _toBottom();
+                if (next == TerminalView.zen) {
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _restore(),
+                  );
+                }
               },
               child: Container(
                 constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
@@ -409,6 +457,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             return _YouBlock(turn: turn);
           case ToolTurn():
             return _ToolLine(turn: turn);
+          case NoteTurn():
+            return _NoteLine(turn: turn);
+          case CompactedTurn():
+            return _CompactedMark(turn: turn);
           case AgentTurn():
             return _ReplyBlock(
               turn: turn,
@@ -683,22 +735,98 @@ class _YouBlock extends StatelessWidget {
     final time = at == null
         ? ''
         : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
+    // A queued message has not reached the agent yet: outlined, not filled.
+    final queued = turn.queued;
     return Padding(
       padding: const EdgeInsets.only(top: 20, left: 56),
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        color: AtColors.ink,
+        decoration: queued
+            ? BoxDecoration(border: Border.all(color: AtColors.ink))
+            : const BoxDecoration(color: AtColors.ink),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'you${turn.answered ? ' · answered' : ''}$time',
-              style: AtText.label.copyWith(color: AtColors.muInv),
+              queued
+                  ? 'you · queued'
+                  : 'you${turn.answered ? ' · answered' : ''}$time',
+              style: AtText.label.copyWith(
+                color: queued ? AtColors.mu : AtColors.muInv,
+              ),
             ),
             const SizedBox(height: 6),
-            Text(turn.text, style: AtText.body.copyWith(color: AtColors.paper)),
+            Text(
+              turn.text,
+              style: AtText.body.copyWith(
+                color: queued ? AtColors.ink : AtColors.paper,
+              ),
+            ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _NoteLine extends StatelessWidget {
+  const _NoteLine({required this.turn});
+
+  final NoteTurn turn;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 14),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 52,
+          child: Text(
+            'note',
+            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            turn.text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _CompactedMark extends StatelessWidget {
+  const _CompactedMark({required this.turn});
+
+  final CompactedTurn turn;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = turn.at;
+    final time = at == null
+        ? ''
+        : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 24, bottom: 4),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Divider(height: 1, thickness: 1, color: AtColors.line),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Lbl('// context compacted$time'),
+          ),
+          const Expanded(
+            child: Divider(height: 1, thickness: 1, color: AtColors.line),
+          ),
+        ],
       ),
     );
   }

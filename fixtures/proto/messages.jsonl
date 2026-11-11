@@ -7,7 +7,7 @@
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"text"}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}
 {"type":"resolved","pane":"w1:p1","episode":40}
-{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true}]}
+{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true}]}
 {"type":"refused","reason":"question already answered"}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"watch","pane":"w1:p1"}

@@ -37,7 +37,9 @@ impl Scratch {
                     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
                     role TEXT NOT NULL, content TEXT, tool_calls TEXT, timestamp REAL NOT NULL,
                     finish_reason TEXT, active INTEGER NOT NULL DEFAULT 1,
-                    _compressed_summary INTEGER NOT NULL DEFAULT 0, display_kind TEXT
+                    _compressed_summary INTEGER NOT NULL DEFAULT 0, display_kind TEXT,
+                    compacted INTEGER NOT NULL DEFAULT 0, display_order INTEGER,
+                    display_metadata TEXT
                  );",
             )
             .expect("schema");
@@ -124,8 +126,8 @@ fn the_last_two_hundred_rows_load_oldest_first() {
     let store = Store::open(scratch.path());
     let turns = store.turns_for(&view(&banner(), None, "/tmp"));
     assert_eq!(turns.len(), 200);
-    assert_eq!(turns.first(), Some(&Turn::You { text: "m51".to_owned(), at: Some(1_794_423_051), answered: false }));
-    assert_eq!(turns.last(), Some(&Turn::You { text: "m250".to_owned(), at: Some(1_794_423_250), answered: false }));
+    assert_eq!(turns.first(), Some(&Turn::You { text: "m51".to_owned(), at: Some(1_794_423_051), answered: false, queued: false }));
+    assert_eq!(turns.last(), Some(&Turn::You { text: "m250".to_owned(), at: Some(1_794_423_250), answered: false, queued: false }));
 }
 
 #[test]
@@ -151,7 +153,7 @@ fn tool_output_and_rewound_rows_stay_out() {
         turns_from_messages(&store.messages_for(SESSION))
     );
     assert_eq!(turns.len(), 2);
-    assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true });
+    assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true, queued: false });
     assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });
 }
 
@@ -172,3 +174,47 @@ fn the_agent_pid_fallback_uses_the_process_cwd() {
         Some(SESSION.to_owned())
     );
 }
+
+/// id, role, content, timestamp, active, compacted, summary, display_order, display_kind, display_metadata
+type StoredRow<'a> = (i64, &'a str, &'a str, f64, i64, i64, i64, Option<i64>, Option<&'a str>, Option<&'a str>);
+
+/// The shape an in-place compaction leaves: the old rows archived (inactive,
+/// compacted), the first message re-inserted live under its old display slot,
+/// then the summary row, then new turns.
+#[test]
+fn compacted_history_stays_readable_with_a_marker() {
+    let scratch = Scratch::new("compacted");
+    scratch.add_session("local-c", "/tmp/c", 1.0);
+    let sql = "INSERT INTO messages (id, session_id, role, content, timestamp, active, compacted,
+                                     _compressed_summary, display_order, display_kind, display_metadata)
+               VALUES (?1, 'local-c', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    let conn = scratch.connect();
+    let rows: [StoredRow; 7] = [
+        (1, "user", "first ask", 10.0, 0, 1, 0, Some(1), None, None),
+        (2, "assistant", "first answer", 11.0, 0, 1, 0, Some(2), None, None),
+        (3, "user", "[IMPORTANT: Background process p1 completed]\nCommand: ls", 12.0, 0, 1, 0, Some(3),
+         Some("process_complete"), Some(r#"{"display_text": "Background Process Finished: ls"}"#)),
+        (4, "user", "first ask", 13.0, 1, 0, 0, Some(1), None, None),
+        (5, "assistant", "[CONTEXT COMPACTION] summary", 14.0, 1, 0, 1, Some(5), None, None),
+        (6, "user", "[OUT-OF-BAND USER MESSAGE — direct]\nkeep going\n[/OUT-OF-BAND USER MESSAGE]", 15.0, 1, 0, 0,
+         Some(6), Some("steer"), None),
+        (7, "assistant", "internal", 16.0, 1, 0, 0, Some(7), None, Some(r#"{"model_only": true}"#)),
+    ];
+    for (id, role, content, ts, active, compacted, summary, order, kind, meta) in rows {
+        conn.execute(sql, rusqlite::params![id, role, content, ts, active, compacted, summary, order, kind, meta])
+            .expect("row");
+    }
+    let store = Store::open(scratch.path());
+    let turns = store.turns_for(&view("Session: c", None, "/tmp/c"));
+    assert_eq!(
+        turns,
+        vec![
+            Turn::You { text: "first ask".to_owned(), at: Some(13), answered: true, queued: false },
+            Turn::Agent { text: "first answer".to_owned(), complete: true },
+            Turn::Note { text: "Background Process Finished: ls".to_owned() },
+            Turn::Compacted { at: Some(14) },
+            Turn::You { text: "keep going".to_owned(), at: Some(15), answered: false, queued: false },
+        ]
+    );
+}
+
