@@ -1,0 +1,66 @@
+//! Prints one JSON line per message shape, so other languages (the Dart app)
+//! test their decoders against what serde actually produces.
+//! `cargo run -q -p at-proto --example fixtures > fixtures/proto/messages.jsonl`
+
+use at_proto::*;
+
+fn pane(id: &str, kind: PaneKind) -> Pane {
+    Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false }
+}
+
+fn main() -> serde_json::Result<()> {
+    let agent = |status| PaneKind::Agent { harness: Harness::Hermes, status, completion_seq: 12, state_change_seq: 40 };
+    let fleet = Fleet {
+        revision: Revision(3),
+        workspaces: vec![Workspace {
+            id: WorkspaceId("w1".into()),
+            label: "datfit".into(),
+            repo: Some("datfit".into()),
+            linked_worktree: false,
+            panes: vec![
+                pane("w1:p1", agent(AgentStatus::Blocked)),
+                pane("w1:p2", PaneKind::Agent { harness: Harness::Other("claude".into()), status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
+                Pane { size: None, ..pane("w1:p3", PaneKind::Shell) },
+            ],
+        }],
+    };
+    let q = |kind| Question { pane: PaneId("w1:p1".into()), episode: 40, text: "Run this command?".into(), kind };
+    let server = vec![
+        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/agent-terminal-host".into(), "mirror".into(), "{pane}".into()] },
+        ServerMsg::Fleet(fleet),
+        ServerMsg::Changed { revision: Revision(4), workspace: WorkspaceId("w1".into()), pane: pane("w1:p1", agent(AgentStatus::Done)) },
+        ServerMsg::Gone { revision: Revision(5), pane: PaneId("w1:p3".into()) },
+        ServerMsg::Asked(q(QuestionKind::Approve { command: Some("git push".into()) })),
+        ServerMsg::Asked(q(QuestionKind::Choose { options: vec!["Allow once".into(), "Allow for this session".into(), "Deny".into()] })),
+        ServerMsg::Asked(q(QuestionKind::Text)),
+        ServerMsg::Asked(q(QuestionKind::Unreadable { tail: vec!["last line".into()] })),
+        ServerMsg::Resolved { pane: PaneId("w1:p1".into()), episode: 40 },
+        ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![
+            Turn::You { text: "build it".into(), at: Some(1_762_880_000), answered: false },
+            Turn::Tool { verb: "ran".into(), title: "cargo build".into() },
+            Turn::Agent { text: "## Done\n- built\n\n```sh\ncargo test\n```".into(), complete: true },
+        ] },
+        ServerMsg::Refused { reason: "question already answered".into() },
+    ];
+    for m in &server { print!("{}", encode_line(m)?); }
+    let p = || PaneId("w1:p1".into());
+    let client = vec![
+        ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into() },
+        ClientMsg::Watch { pane: p() },
+        ClientMsg::Unwatch { pane: p() },
+        ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Allow },
+        ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Deny },
+        ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Pick(1) },
+        ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Reply("yes".into()) },
+        ClientMsg::Send { pane: p(), text: "hello".into() },
+        ClientMsg::Opened { pane: p(), completion_seq: 12 },
+    ];
+    for m in &client { print!("{}", encode_line(m)?); }
+    let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };
+    print!("{}", encode_line(&code)?);
+    print!("{}", encode_line(&PairRequest { token: "t0k3n".into(), device_name: "Pixel".into(), key: "AAAA".into() })?);
+    for r in [PairResponse::Paired { server_key: "k4q...".into(), port: 7322 }, PairResponse::Expired, PairResponse::Refused { reason: "used".into() }] {
+        print!("{}", encode_line(&r)?);
+    }
+    Ok(())
+}

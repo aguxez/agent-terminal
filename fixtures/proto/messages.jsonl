@@ -1,0 +1,25 @@
+{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["/home/u/.local/bin/agent-terminal-host","mirror","{pane}"]}
+{"type":"fleet","revision":3,"workspaces":[{"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p3","tab":1,"kind":{"kind":"shell"},"title":"Fix the build","size":null,"seen":false}]}]}
+{"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}
+{"type":"gone","revision":5,"pane":"w1:p3"}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push"}}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"choose","options":["Allow once","Allow for this session","Deny"]}}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"text"}}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}
+{"type":"resolved","pane":"w1:p1","episode":40}
+{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true}]}
+{"type":"refused","reason":"question already answered"}
+{"type":"hello","proto":1,"client":"phone"}
+{"type":"watch","pane":"w1:p1"}
+{"type":"unwatch","pane":"w1:p1"}
+{"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"allow"}}
+{"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"deny"}}
+{"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"pick","value":1}}
+{"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"reply","value":"yes"}}
+{"type":"send","pane":"w1:p1","text":"hello"}
+{"type":"opened","pane":"w1:p1","completion_seq":12}
+{"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
+{"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
+{"result":"paired","server_key":"k4q...","port":7322}
+{"result":"expired"}
+{"result":"refused","reason":"used"}
