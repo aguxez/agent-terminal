@@ -1,0 +1,39 @@
+# agent-terminal: rules for agents
+
+A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISIONS.md`.
+
+## Layout
+
+| Path | Owner | What |
+| --- | --- | --- |
+| `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
+| `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter. Its public API (`PaneView`, `KeyAction`, `read_question`, `answer_actions`, `prompt_actions`, `turns`) is fixed; fill in the bodies. |
+| `crates/host` | host work | `agent-terminal-host`: `serve`, `pair`, `mirror`. |
+| `crates/app` | app work | Slint app (desktop + Android). |
+| `android/`, `scripts/build-apk.sh` | android work | APK packaging and the Java shim. |
+| `scripts/build-osewa.sh` | orchestrator | Builds `target/osewa/{android/<abi>,linux-x86_64}/libosewa.so` and `target/osewa/osewa.h` from `vendor/osewa` at v0.1.2. |
+
+## Code style
+
+- Strict types. No `unwrap()`/`expect()` outside tests and `main` startup; no `unsafe` outside the FFI module that owns it.
+- Comments only for a non-obvious why. No phase-narrating comments, no TODOs, no commented-out code.
+- Name the data shape first; keep business logic pure and I/O at the edges.
+- `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch.
+
+## Safety on devbox
+
+- herdr session `pi` is Miguel's live work. **Never send input, keys, prompts, create, close or focus anything in session `pi`.** Read-only calls (`snapshot`, `pane.read`, `agent.list`, `events.subscribe`) are fine. Every write test runs in a herdr session you start yourself, e.g. `herdr --session at-test server` (stop it when done).
+- Never bind `0.0.0.0` or the tailnet IP. The host binds `127.0.0.1` only. Publishing uses `devbox-expose` (slot 8455 is reserved for pairing).
+- Don't restart `osewa.service`, `herdr.service` or `open-design.service`.
+- Enrolling a test device in osewa appends to `~/.config/osewa/devices`; name it `at-dev-*` and remove your line when done.
+- No secrets in the repo, logs or commits.
+
+## Git
+
+- Work on your own branch in your own worktree (`git worktree add ../agent-terminal-<wp> -b <wp>`). Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
+- Commit messages: imperative subject, body says why.
+
+## Design
+
+Visual and copy requirements come from the Open Design project (read-only, never write there):
+`/home/aguxez/src/open-design/.od/projects/agent-terminal/` — `design-system/DESIGN.md`, `design-system/tokens.css`, `specs/flow.md`, `specs/concept.md`, screens `app/sheet.html`, `app/terminal.html`, `app/connect.html`, `app/settings.html`.

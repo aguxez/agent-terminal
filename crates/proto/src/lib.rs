@@ -1,0 +1,242 @@
+//! The gateway contract between the phone app and `agent-terminal-host`.
+//!
+//! Transport: one TCP connection that the app opens to its local end of an
+//! osewa port forward, which reaches `127.0.0.1:GATEWAY_PORT` on the host.
+//! Each message is one JSON object on one line (`\n`-terminated). The client
+//! speaks first with `ClientMsg::Hello`; the server answers `ServerMsg::Welcome`
+//! then `ServerMsg::Fleet`, and streams changes after that.
+//!
+//! Forwards do not survive an osewa reconnect, so a client that reconnects
+//! starts over with `Hello` and gets a full `Fleet`. Nothing is replayed.
+
+use serde::{Deserialize, Serialize};
+
+pub const PROTO_VERSION: u16 = 1;
+pub const GATEWAY_PORT: u16 = 7461;
+pub const PAIR_PORT: u16 = 7462;
+/// Scheme of the pairing link inside the QR code: `agentterminal://pair?d=<base64url(JSON PairCode)>`.
+pub const PAIR_SCHEME: &str = "agentterminal";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PaneId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorkspaceId(pub String);
+
+/// Monotonic per host process; lets the client drop stale updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Revision(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Idle,
+    Working,
+    Blocked,
+    Done,
+}
+
+/// The harnesses an adapter exists for. Anything else is `Other` with herdr's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "name", content = "raw")]
+pub enum Harness {
+    Hermes,
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum PaneKind {
+    Shell,
+    Agent {
+        harness: Harness,
+        status: AgentStatus,
+        /// herdr's completion_seq: the done check clears once the app reports it opened.
+        completion_seq: u64,
+        /// herdr's state_change_seq; while blocked it names the question's episode.
+        state_change_seq: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pane {
+    pub id: PaneId,
+    /// 1-based tab position inside its workspace, as herdr shows it.
+    pub tab: u16,
+    pub kind: PaneKind,
+    /// Task title with herdr's status glyphs stripped; may be empty.
+    pub title: String,
+    /// The pane's grid size in herdr, when known. The raw view opens at this size.
+    pub size: Option<GridSize>,
+    /// Set once the app has opened this agent after its latest completion (the done check is cleared).
+    pub seen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub label: String,
+    /// herdr's worktree.repo_key; workspaces sharing it are one project.
+    pub repo: Option<String>,
+    pub linked_worktree: bool,
+    pub panes: Vec<Pane>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fleet {
+    pub revision: Revision,
+    pub workspaces: Vec<Workspace>,
+}
+
+/// One blocked episode of one agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub pane: PaneId,
+    pub episode: u64,
+    pub text: String,
+    pub kind: QuestionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum QuestionKind {
+    Approve { command: Option<String> },
+    Choose { options: Vec<String> },
+    Text,
+    /// No adapter could read the prompt: the last lines of the pane.
+    Unreadable { tail: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum Answer {
+    Allow,
+    Deny,
+    /// 0-based index into `QuestionKind::Choose::options`.
+    Pick(u16),
+    Reply(String),
+}
+
+/// One entry of the zen view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Turn {
+    You { text: String, at: Option<i64>, answered: bool },
+    /// Markdown as the harness wrote it. `complete` is false while it is still arriving.
+    Agent { text: String, complete: bool },
+    Tool { verb: String, title: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum ClientMsg {
+    Hello { proto: u16, client: String },
+    /// Start streaming zen turns (and the question, if any) for one pane.
+    Watch { pane: PaneId },
+    Unwatch { pane: PaneId },
+    Answer { pane: PaneId, episode: u64, answer: Answer },
+    /// Composer text: sent to the agent as a prompt (Enter included).
+    Send { pane: PaneId, text: String },
+    /// The user opened this agent; clears its done check.
+    Opened { pane: PaneId, completion_seq: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum ServerMsg {
+    Welcome { proto: u16, host: String, session: String },
+    Fleet(Fleet),
+    Changed { revision: Revision, workspace: WorkspaceId, pane: Pane },
+    Gone { revision: Revision, pane: PaneId },
+    Asked(Question),
+    Resolved { pane: PaneId, episode: u64 },
+    /// Zen turns for a watched pane. `from` is the index of the first turn in
+    /// this batch; a batch starting at 0 replaces everything the client had.
+    Turns { pane: PaneId, from: u32, turns: Vec<Turn> },
+    Refused { reason: String },
+}
+
+/// What the QR code carries, JSON inside base64url in `agentterminal://pair?d=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode {
+    pub v: u16,
+    /// Display name of the host ("devbox").
+    pub host: String,
+    /// osewa server address, `ip:port`.
+    pub addr: String,
+    /// osewa server key (base64), pinned from the QR code.
+    pub server_key: String,
+    /// herdr session name.
+    pub session: String,
+    pub token: String,
+    /// Unix seconds after which the token is refused.
+    pub expires: i64,
+    /// HTTPS URL the phone posts `PairRequest` to.
+    pub pair_url: String,
+    pub gateway_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub token: String,
+    pub device_name: String,
+    /// The phone's Ed25519 public key, base64 of the raw 32 bytes (osewa_public_key).
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum PairResponse {
+    Paired { server_key: String, port: u16 },
+    Expired,
+    Refused { reason: String },
+}
+
+pub fn encode_line<T: Serialize>(msg: &T) -> serde_json::Result<String> {
+    let mut s = serde_json::to_string(msg)?;
+    s.push('\n');
+    Ok(s)
+}
+
+pub fn decode_line<T: for<'de> Deserialize<'de>>(line: &str) -> serde_json::Result<T> {
+    serde_json::from_str(line.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_every_message_shape() {
+        let msgs = vec![
+            ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into() },
+            ServerMsg::Asked(Question {
+                pane: PaneId("w1:p1".into()),
+                episode: 7,
+                text: "Run git push?".into(),
+                kind: QuestionKind::Choose { options: vec!["once".into(), "deny".into()] },
+            }),
+            ServerMsg::Turns {
+                pane: PaneId("w1:p1".into()),
+                from: 0,
+                turns: vec![Turn::Agent { text: "**hi**".into(), complete: true }],
+            },
+        ];
+        for m in msgs {
+            let line = encode_line(&m).expect("encode");
+            assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+            assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), m);
+        }
+        let a = ClientMsg::Answer { pane: PaneId("w1:p1".into()), episode: 7, answer: Answer::Pick(1) };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&a).expect("encode")).expect("decode"), a);
+    }
+}
