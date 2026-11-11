@@ -2,6 +2,9 @@
 /// controller. Every screen is a plain widget so it can be screenshot-tested.
 library;
 
+import 'dart:async';
+
+import 'package:app_links/app_links.dart';
 import 'package:at_native/at_native.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -44,12 +47,38 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   );
   final _navigator = GlobalKey<NavigatorState>();
   bool _settingsOpen = false;
+  final _appLinks = AppLinks();
+  StreamSubscription<Uri>? _links;
+  String? _incomingLink;
 
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onChange);
     _controller.boot();
+    // uriLinkStream also replays the link that launched the app.
+    _links = _appLinks.uriLinkStream.listen(_onLink);
+  }
+
+  void _onLink(Uri uri) {
+    if (uri.scheme != 'agentterminal' || uri.host != 'pair') return;
+    final link = uri.toString();
+    if (!_controller.isPaired) {
+      setState(() => _incomingLink = link);
+      return;
+    }
+    setState(() => _settingsOpen = false);
+    _push(
+      ConnectScreen(
+        key: ValueKey(link),
+        pair: _controller.pairFromLink,
+        initial: ConnectState.lost,
+        lastHost: _controller.pairing?.host,
+        lastSession: _controller.pairing?.session,
+        autoLink: link,
+        onBack: () => _navigator.currentState?.maybePop(),
+      ),
+    );
   }
 
   void _onChange() {
@@ -58,6 +87,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
 
   @override
   void dispose() {
+    _links?.cancel();
     _controller.removeListener(_onChange);
     _controller.dispose();
     super.dispose();
@@ -77,60 +107,69 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         highlightColor: const Color(0x00000000),
       ),
       navigatorKey: _navigator,
-      home: Material(
-        color: AtColors.bg,
-        child: !_controller.ready
-            ? const ColoredBox(color: AtColors.bg)
-            : !_controller.isPaired
+      home: Builder(
+        builder: (context) => Material(
+          color: AtColors.bg,
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: !_controller.ready
+                ? const ColoredBox(color: AtColors.bg)
+                : !_controller.isPaired
                 ? ConnectScreen(
+                    key: ValueKey(_incomingLink),
                     pair: _controller.pairFromLink,
                     initial: ConnectState.scan,
+                    autoLink: _incomingLink,
                   )
                 : _settingsOpen
-                    ? SettingsScreen(
-                        pairing: _controller.pairing,
-                        connection: state.connection,
-                        settings: _controller.settings,
-                        buildInfo: widget.native.buildInfo(),
-                        onBack: () => setState(() => _settingsOpen = false),
-                        onPairAgain: () {
-                          setState(() => _settingsOpen = false);
-                          _push(
-                            ConnectScreen(
-                              pair: _controller.pairFromLink,
-                              initial: ConnectState.lost,
-                              fromSettings: true,
-                              lastHost: _controller.pairing?.host,
-                              lastSession: _controller.pairing?.session,
-                              onBack: () => _navigator.currentState?.maybePop(),
-                            ),
-                          );
-                        },
-                        onForget: () async {
-                          setState(() => _settingsOpen = false);
-                          await _controller.forget();
-                        },
-                        onLabels: (on) => _controller.setLabels(on: on),
-                        onTerminalView: _controller.setTerminalView,
-                      )
-                    : HomeScreen(
-                        state: state,
-                        settings: _controller.settings,
-                        onOpenAgent: _openAgent,
-                        onSettings: () => setState(() => _settingsOpen = true),
-                        onRetry: _controller.retry,
-                        onPairAgain: () {
-                          _push(
-                            ConnectScreen(
-                              pair: _controller.pairFromLink,
-                              initial: ConnectState.lost,
-                              lastHost: _controller.pairing?.host,
-                              lastSession: _controller.pairing?.session,
-                              onBack: () => _navigator.currentState?.maybePop(),
-                            ),
-                          );
-                        },
-                      ),
+                ? SettingsScreen(
+                    pairing: _controller.pairing,
+                    connection: state.connection,
+                    settings: _controller.settings,
+                    buildInfo: widget.native.buildInfo(),
+                    onBack: () => setState(() => _settingsOpen = false),
+                    onPairAgain: () {
+                      setState(() => _settingsOpen = false);
+                      _push(
+                        ConnectScreen(
+                          pair: _controller.pairFromLink,
+                          initial: ConnectState.lost,
+                          fromSettings: true,
+                          lastHost: _controller.pairing?.host,
+                          lastSession: _controller.pairing?.session,
+                          onBack: () => _navigator.currentState?.maybePop(),
+                        ),
+                      );
+                    },
+                    onForget: () async {
+                      setState(() => _settingsOpen = false);
+                      await _controller.forget();
+                    },
+                    onLabels: (on) => _controller.setLabels(on: on),
+                    onTerminalView: _controller.setTerminalView,
+                  )
+                : HomeScreen(
+                    state: state,
+                    settings: _controller.settings,
+                    onOpenAgent: _openAgent,
+                    onSettings: () => setState(() => _settingsOpen = true),
+                    onRetry: _controller.retry,
+                    onPairAgain: () {
+                      _push(
+                        ConnectScreen(
+                          pair: _controller.pairFromLink,
+                          initial: ConnectState.lost,
+                          lastHost: _controller.pairing?.host,
+                          lastSession: _controller.pairing?.session,
+                          onBack: () => _navigator.currentState?.maybePop(),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
       ),
     );
   }
@@ -138,7 +177,16 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   void _push(Widget screen) {
     _navigator.currentState?.push(
       PageRouteBuilder<void>(
-        pageBuilder: (_, _, _) => Material(color: AtColors.bg, child: screen),
+        // No Scaffold here, so lift the screen above the keyboard ourselves.
+        pageBuilder: (context, _, _) => Material(
+          color: AtColors.bg,
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: screen,
+          ),
+        ),
         transitionDuration: AtMotion.tExit,
         reverseTransitionDuration: AtMotion.tExit,
         transitionsBuilder: (_, animation, _, child) =>
@@ -177,23 +225,28 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
 
   void _openTerminal(Pane pane) {
     final agent = pane.agent;
-    final view = agent == null ? TerminalView.raw : _controller.settings.terminalView;
+    final view = agent == null
+        ? TerminalView.raw
+        : _controller.settings.terminalView;
     _controller.watch(pane.id);
     _push(
-      TerminalScreen(
-        state: _controller.state,
-        paneId: pane.id,
-        native: widget.native,
-        initialView: view,
-        hasRawPath: _controller.hasRawPath,
-        openRaw: _controller.openRaw,
-        onSend: (text) => _controller.sendPrompt(pane.id, text),
-        onAnswer: (answer) => _controller.answer(pane.id, answer),
-        onBack: () {
-          _controller.unwatch(pane.id);
-          _navigator.currentState?.maybePop();
-        },
-        onRetry: _controller.retry,
+      ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => TerminalScreen(
+          state: _controller.state,
+          paneId: pane.id,
+          native: widget.native,
+          initialView: view,
+          hasRawPath: _controller.hasRawPath,
+          openRaw: _controller.openRaw,
+          onSend: (text) => _controller.sendPrompt(pane.id, text),
+          onAnswer: (answer) => _controller.answer(pane.id, answer),
+          onBack: () {
+            _controller.unwatch(pane.id);
+            _navigator.currentState?.maybePop();
+          },
+          onRetry: _controller.retry,
+        ),
       ),
     );
   }

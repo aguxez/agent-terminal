@@ -92,7 +92,50 @@ fn session_for(conn: &Connection, view: &PaneView) -> Option<String> {
             return Some(session);
         }
     }
-    by_process(conn, view)
+    by_process(conn, view).or_else(|| by_cwd_title(conn, view))
+}
+
+/// herdr often names the agent just `hermes`, and the banner scrolls away, so
+/// the last resort is the pane's folder plus the session title Hermes puts in
+/// the terminal title (`✓ <title…> · <model> · <cwd>`).
+fn by_cwd_title(conn: &Connection, view: &PaneView) -> Option<String> {
+    if view.cwd.is_empty() {
+        return None;
+    }
+    let prefix = title_prefix(view.title);
+    if !prefix.is_empty() {
+        let hit = conn
+            .query_row(
+                "SELECT id FROM sessions
+                  WHERE cwd = ?1 AND source IN ('cli', 'local', 'tui') AND title LIKE ?2 || '%'
+                  ORDER BY started_at DESC LIMIT 1",
+                rusqlite::params![view.cwd, prefix],
+                |row| row.get(0),
+            )
+            .ok();
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    conn.query_row(
+        "SELECT id FROM sessions
+          WHERE cwd = ?1 AND source IN ('cli', 'local', 'tui')
+          ORDER BY started_at DESC LIMIT 1",
+        [view.cwd],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+fn title_prefix(title: &str) -> String {
+    let first = title.split(" · ").next().unwrap_or("");
+    let text = first.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let text = text.trim_end_matches('…').trim_end();
+    // A shell prompt title (`user@host: ~/dir`) is not a Hermes session title.
+    if text.contains('@') && text.contains(':') {
+        return String::new();
+    }
+    text.to_owned()
 }
 
 /// `Session: cfe62b46` from the pane's banner.
@@ -194,4 +237,16 @@ fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
     };
     messages.reverse();
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_prefix;
+
+    #[test]
+    fn title_prefix_keeps_the_session_title_only() {
+        assert_eq!(title_prefix("✓ Two-way content creation ap… · claude-opus-5-5 · …space/nails"), "Two-way content creation ap");
+        assert_eq!(title_prefix("⏳ Agent-terminal tech archite… · claude · ~/workspace"), "Agent-terminal tech archite");
+        assert_eq!(title_prefix("aguxez@devbox: ~/workspace/nails"), "");
+    }
 }

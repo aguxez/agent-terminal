@@ -36,6 +36,8 @@ android {
     namespace = "dev.agentterminal.at_native"
 
     compileSdk = 36
+    // The highest NDK any plugin in the app asks for (jni wants 28.2); the .so files here are prebuilt.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         minSdk = 24
@@ -66,12 +68,13 @@ def stageNativeLibs = tasks.register("stageNativeLibs") {
             def dest = new File(stagedJniLibs, abi)
             dest.mkdirs()
             ["osewa/android/${abi}/libosewa.so",
-             "ghostty/android/${abi}/libghostty-vt.so"].each { relative ->
+             "ghostty/android/${abi}/libghostty-vt.so",
+             "bridge/android/${abi}/libat_bridge.so"].each { relative ->
                 def source = new File(nativeTarget, relative)
                 if (!source.isFile()) {
                     throw new GradleException(
                         "at_native: ${source} is missing. Build it with " +
-                        "scripts/build-osewa.sh (repo root) and " +
+                        "scripts/build-osewa.sh (repo root), packages/at_native/scripts/build-bridge.sh and " +
                         "packages/at_native/scripts/build-ghostty.sh.")
                 }
                 copy {

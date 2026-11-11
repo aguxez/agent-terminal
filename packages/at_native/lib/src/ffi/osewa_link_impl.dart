@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../at_native.dart';
+import 'bridge.dart';
 import 'ghostty_bindings.dart';
 import 'native_registry.dart';
 import 'osewa_bindings.dart';
@@ -87,10 +88,12 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
         ..state = stateCallable.nativeFunction
         ..stats = statsCallable.nativeFunction
         ..event = eventCallable.nativeFunction;
+      wireBridge(callbacks);
 
       final handle = osewa.linkOpen(opts, callbacks.ref, errOut);
       if (handle == nullptr) {
         final reason = _takeError(osewa, errOut.value);
+        releaseBridge(ctx.cast());
         outputCallable.close();
         stateCallable.close();
         statsCallable.close();
@@ -175,15 +178,18 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
   }
 
   static void _outputCallback(Pointer<Void> ctx, Pointer<Uint8> bytes, int len) {
-    final target = targetFor(ctx);
-    if (target == null || len <= 0) return;
-    target.onOutput(Uint8List.fromList(bytes.asTypedList(len)));
+    try {
+      final target = targetFor(ctx);
+      if (target == null || len <= 0) return;
+      target.onOutput(Uint8List.fromList(bytes.asTypedList(len)));
+    } finally {
+      if (bytes != nullptr) malloc.free(bytes);
+    }
   }
 
   static void _stateCallback(Pointer<Void> ctx, int state, Pointer<Utf8> detail) {
-    final target = targetFor(ctx);
-    if (target == null) return;
-    target.onState(state, detail == nullptr ? null : detail.toDartString());
+    final text = takeString(detail);
+    targetFor(ctx)?.onState(state, text);
   }
 
   static void _statsCallback(
@@ -191,16 +197,14 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
     int srttUs,
     Pointer<Utf8> carrier,
   ) {
+    final text = takeString(carrier);
     final target = targetFor(ctx);
-    if (target is OsewaLinkImpl) {
-      target.onStats(srttUs, carrier == nullptr ? null : carrier.toDartString());
-    }
+    if (target is OsewaLinkImpl) target.onStats(srttUs, text);
   }
 
   static void _eventCallback(Pointer<Void> ctx, Pointer<Utf8> json) {
-    final target = targetFor(ctx);
-    if (target == null || json == nullptr) return;
-    target.onEvent(json.toDartString());
+    final text = takeString(json);
+    if (text != null) targetFor(ctx)?.onEvent(text);
   }
 
   @override
@@ -278,10 +282,12 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
         ..predict = 1
         ..appearanceJson = appearance
         ..tag = tagPtr;
+      wireBridge(callbacks);
 
       final handle = _osewa.openOn(_handle, opts, callbacks.ref, errOut);
       if (handle == nullptr) {
         final reason = _takeError(_osewa, errOut.value);
+        releaseBridge(ctx.cast());
         outputCallable.close();
         stateCallable.close();
         eventCallable.close();
@@ -325,6 +331,7 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
     _closed = true;
     unregisterTarget(_ctx);
     _osewa.linkClose(_handle);
+    releaseBridge(_ctx);
     malloc.free(_ctx);
     _outputCallable.close();
     _stateCallable.close();

@@ -82,8 +82,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
-    final grew = _turns(old.state).length != _turns(widget.state).length;
+    final before = _turns(old.state).length;
+    final grew = before != _turns(widget.state).length;
     if (!grew) return;
+    if (before == 0) {
+      // The first batch opens at the latest turn; item heights are only known
+      // after layout, so settle over two frames.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _toBottom();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _toBottom();
+        });
+      });
+      return;
+    }
     // New output follows only when you are already at the bottom (decision J).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -166,7 +179,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 const SizedBox(height: 12),
                 Text('This pane is gone.', style: AtText.display),
                 const SizedBox(height: 16),
-                AtButton(label: 'Back', look: ButtonLook.ghost, onPressed: widget.onBack),
+                AtButton(
+                  label: 'Back',
+                  look: ButtonLook.ghost,
+                  onPressed: widget.onBack,
+                ),
               ],
             ),
           ),
@@ -174,7 +191,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
     final agent = pane.agent;
-    final trouble = widget.state.connection == Connection.offline ||
+    final trouble =
+        widget.state.connection == Connection.offline ||
         widget.state.connection == Connection.reconnecting;
 
     return ColoredBox(
@@ -189,7 +207,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
             Expanded(
               child: Stack(
                 children: [
-                  Positioned.fill(child: _view == TerminalView.raw ? _raw(pane) : _zen(pane)),
+                  Positioned.fill(
+                    child: _view == TerminalView.raw ? _raw(pane) : _zen(pane),
+                  ),
                   if (_newBelow)
                     Align(
                       alignment: Alignment.bottomCenter,
@@ -198,11 +218,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         child: Pressable(
                           onTap: _toBottom,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
                             color: AtColors.ink,
                             child: Text(
                               'new below ↓',
-                              style: AtText.label.copyWith(color: AtColors.paper),
+                              style: AtText.label.copyWith(
+                                color: AtColors.paper,
+                              ),
                             ),
                           ),
                         ),
@@ -228,13 +253,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
     };
     final dot = switch (connection) {
       Connection.live => StatusDot(
-          blocked: pane.agent?.status == AgentStatus.blocked,
-          color: switch (pane.agent?.status) {
-            AgentStatus.working => AtColors.stWorking,
-            AgentStatus.done => AtColors.stDone,
-            _ => AtColors.stIdle,
-          },
-        ),
+        blocked: pane.agent?.status == AgentStatus.blocked,
+        color: switch (pane.agent?.status) {
+          AgentStatus.working => AtColors.stWorking,
+          AgentStatus.done => AtColors.stDone,
+          _ => AtColors.stIdle,
+        },
+      ),
       _ => const StatusDot(hollow: true),
     };
     return Padding(
@@ -261,7 +286,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AtText.label.copyWith(
-                      color: connection == Connection.live ? AtColors.accText : AtColors.ink,
+                      color: connection == Connection.live
+                          ? AtColors.accText
+                          : AtColors.ink,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -277,7 +304,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           style: AtText.mono.copyWith(fontSize: 12.5),
                         ),
                       ),
-                      const Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
+                      const Glyph(
+                        GlyphShape.chevronDown,
+                        size: 14,
+                        color: AtColors.mu,
+                      ),
                     ],
                   ),
                 ],
@@ -287,7 +318,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
           if (isAgent)
             Pressable(
               onTap: () {
-                final next = _view == TerminalView.zen ? TerminalView.raw : TerminalView.zen;
+                final next = _view == TerminalView.zen
+                    ? TerminalView.raw
+                    : TerminalView.zen;
                 setState(() => _view = next);
                 if (next == TerminalView.raw) unawaited(_ensureSession());
                 if (next == TerminalView.zen) _toBottom();
@@ -296,8 +329,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-                child: Lbl(_view == TerminalView.zen ? 'raw' : 'zen', color: AtColors.ink),
+                decoration: BoxDecoration(
+                  border: Border.all(color: AtColors.line),
+                ),
+                child: Lbl(
+                  _view == TerminalView.zen ? 'raw' : 'zen',
+                  color: AtColors.ink,
+                ),
               ),
             ),
         ],
@@ -306,21 +344,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Widget _head(Pane pane) => Container(
-        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 14),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AtColors.line)),
-        ),
-        child: Text(
-          pane.displayTitle,
-          style: AtText.title,
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(
+      AtSpace.edgeSheet,
+      10,
+      AtSpace.edgeSheet,
+      14,
+    ),
+    decoration: const BoxDecoration(
+      border: Border(bottom: BorderSide(color: AtColors.line)),
+    ),
+    child: Text(pane.displayTitle, style: AtText.title),
+  );
 
   Widget _zen(Pane pane) {
     final turns = _turns(widget.state);
     if (turns.isEmpty) {
       return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 24, AtSpace.edgeSheet, 20),
+        padding: const EdgeInsets.fromLTRB(
+          AtSpace.edgeSheet,
+          24,
+          AtSpace.edgeSheet,
+          20,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -348,7 +393,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
     return ListView.builder(
       controller: _log,
-      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, AtSpace.edgeSheet, 20),
+      padding: const EdgeInsets.fromLTRB(
+        AtSpace.edgeSheet,
+        4,
+        AtSpace.edgeSheet,
+        20,
+      ),
       itemCount: turns.length,
       itemBuilder: (context, i) {
         final turn = turns[i];
@@ -358,7 +408,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           case ToolTurn():
             return _ToolLine(turn: turn);
           case AgentTurn():
-            return _ReplyBlock(turn: turn, foldable: i < lastAgent && turn.complete);
+            return _ReplyBlock(
+              turn: turn,
+              foldable: i < lastAgent && turn.complete,
+            );
         }
       },
     );
@@ -383,7 +436,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
         child: Row(
           children: [
             Expanded(
-              child: AtButton(label: 'Retry now', look: ButtonLook.ghost, onPressed: widget.onRetry),
+              child: AtButton(
+                label: 'Retry now',
+                look: ButtonLook.ghost,
+                onPressed: widget.onRetry,
+              ),
             ),
             const SizedBox(width: 12),
             Lbl('next try ${next?.inSeconds ?? 0}s'),
@@ -391,7 +448,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         ),
       );
     }
-    if (_view == TerminalView.raw || !widget.hasRawPath) return _rawFoot(pane, trouble);
+    if (_view == TerminalView.raw || !widget.hasRawPath) {
+      return _rawFoot(pane, trouble);
+    }
 
     final question = widget.state.questionFor(pane.id);
     if (question != null && agent?.status == AgentStatus.blocked) {
@@ -400,7 +459,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 0, AtSpace.edgeSheet, 16),
+          padding: const EdgeInsets.fromLTRB(
+            AtSpace.edgeSheet,
+            0,
+            AtSpace.edgeSheet,
+            16,
+          ),
           child: QuestionControls(
             question: question,
             onAnswer: widget.onAnswer,
@@ -477,7 +541,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
               padding: const EdgeInsets.only(bottom: 6, left: 2, right: 2),
               child: Align(
                 alignment: Alignment.centerRight,
-                child: Lbl(_tray ? 'swipe down to hide keys' : 'swipe up for keys', color: AtColors.ink),
+                child: Lbl(
+                  _tray ? 'swipe down to hide keys' : 'swipe up for keys',
+                  color: AtColors.ink,
+                ),
               ),
             ),
           if (_tray)
@@ -504,14 +571,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         child: Container(
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: (key == null && _ctrl) ? AtColors.ink : AtColors.paper,
+                            color: (key == null && _ctrl)
+                                ? AtColors.ink
+                                : AtColors.paper,
                             border: Border.all(color: AtColors.line),
                           ),
                           child: Text(
                             label,
                             style: AtText.mono.copyWith(
                               fontSize: 12,
-                              color: (key == null && _ctrl) ? AtColors.paper : AtColors.ink,
+                              color: (key == null && _ctrl)
+                                  ? AtColors.paper
+                                  : AtColors.ink,
                             ),
                           ),
                         ),
@@ -559,7 +630,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       enableSuggestions: false,
                       decoration: InputDecoration.collapsed(
                         hintText: trouble ? 'reconnecting …' : '',
-                        hintStyle: AtText.mono.copyWith(fontSize: 16, color: AtColors.mu),
+                        hintStyle: AtText.mono.copyWith(
+                          fontSize: 16,
+                          color: AtColors.mu,
+                        ),
                       ),
                     ),
                   ),
@@ -588,12 +662,12 @@ class _FootShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: AtColors.line)),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        child: child,
-      );
+    decoration: const BoxDecoration(
+      border: Border(top: BorderSide(color: AtColors.line)),
+    ),
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+    child: child,
+  );
 }
 
 class _YouBlock extends StatelessWidget {
@@ -635,27 +709,27 @@ class _ToolLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 52,
-              child: Text(
-                turn.verb,
-                style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                turn.title,
-                style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
-              ),
-            ),
-          ],
+    padding: const EdgeInsets.only(top: 14),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 52,
+          child: Text(
+            turn.verb,
+            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
+          ),
         ),
-      );
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            turn.title,
+            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ReplyBlock extends StatefulWidget {
@@ -681,7 +755,10 @@ class _ReplyBlockState extends State<_ReplyBlock> {
       padding: const EdgeInsets.only(top: 20),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final lines = estimateMarkdownLines(widget.turn.text, constraints.maxWidth);
+          final lines = estimateMarkdownLines(
+            widget.turn.text,
+            constraints.maxWidth,
+          );
           final fold = widget.foldable && lines > _capLines + 3 && !_open;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -705,7 +782,9 @@ class _ReplyBlockState extends State<_ReplyBlock> {
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          _open ? 'show less' : '+ ${lines - _capLines} more lines',
+                          _open
+                              ? 'show less'
+                              : '+ ${lines - _capLines} more lines',
                           style: AtText.label.copyWith(
                             color: AtColors.ink,
                             decoration: TextDecoration.underline,

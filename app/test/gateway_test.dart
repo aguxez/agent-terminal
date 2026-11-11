@@ -41,13 +41,23 @@ final class FakeGateway {
 
   void _serve() {
     _server.listen((socket) {
-      connections += 1;
-      _sockets.add(socket);
+      var counted = false;
       socket
           .cast<List<int>>()
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen((line) {
+        // devbox has a port prober that sends `GET /` to new listeners; only
+        // connections that speak JSON are the client under test.
+        if (!line.startsWith('{')) {
+          socket.destroy();
+          return;
+        }
+        if (!counted) {
+          counted = true;
+          connections += 1;
+          _sockets.add(socket);
+        }
         final msg = ClientMsg.fromJson(jsonObject(line));
         if (msg is Hello) {
           hellos.add(msg);

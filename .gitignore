@@ -2,3 +2,4 @@ target/
 .cache/
 *.apk
 vendor/osewa/
+app/android/build/

@@ -40,9 +40,9 @@ final class RawTerminalImpl extends ChangeNotifier
   late final KeyEncoderHandle _keyEncoder;
   late final KeyEventHandle _keyEvent;
   late final Pointer<GhosttyStyle> _style;
-  late final Pointer<Uint8> _utf8;
+  late Pointer<Uint8> _utf8;
   late final Pointer<GhosttyBuffer> _buffer;
-  late final Pointer<Uint8> _writeBuf;
+  late Pointer<Uint8> _writeBuf;
   late final Pointer<Size> _written;
   late final Pointer<Uint8> _outBuf;
   int _utf8Capacity = 64;
@@ -249,6 +249,9 @@ final class RawTerminalImpl extends ChangeNotifier
       final cellsPtr = calloc<Pointer<Void>>();
       final rowsData = <List<CellRun>>[];
       try {
+        // ghostty populates the handles it is given; an empty slot is a null handle.
+        iteratorPtr.value = _rowIterator;
+        cellsPtr.value = _cells;
         _lib.renderStateGet(_renderState, dataRowIterator, iteratorPtr.cast());
         final iter = iteratorPtr.value;
         var rowIndex = 0;

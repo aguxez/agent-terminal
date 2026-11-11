@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 
 import '../../at_native.dart';
 import '../terminal/palette.dart' as palette;
+import 'bridge.dart';
 import 'native_registry.dart';
 import 'osewa_bindings.dart';
 import 'raw_terminal_impl.dart';
@@ -131,6 +132,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
     _closed = true;
     unregisterTarget(_ctx);
     _lib.close(_handle);
+    releaseBridge(_ctx);
     malloc.free(_ctx);
     _outputCallable.close();
     _stateCallable.close();
@@ -144,6 +146,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
     _closed = true;
     unregisterTarget(_ctx);
     _lib.kill(_handle);
+    releaseBridge(_ctx);
     malloc.free(_ctx);
     _outputCallable.close();
     _stateCallable.close();
