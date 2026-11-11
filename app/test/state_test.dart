@@ -1,0 +1,302 @@
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Pane _pane(String id, {AgentStatus status = AgentStatus.working, int seq = 1, int completion = 1, bool seen = false}) =>
+    Pane(
+      id: id,
+      tab: 1,
+      kind: AgentKind(
+        harness: const OtherHarness('claude'),
+        status: status,
+        completionSeq: completion,
+        stateChangeSeq: seq,
+      ),
+      title: 'Fix the build',
+      size: const GridSize(cols: 120, rows: 40),
+      seen: seen,
+    );
+
+Workspace _ws(String id, List<Pane> panes, {String? repo, bool linked = false}) =>
+    Workspace(id: id, label: id, repo: repo, linkedWorktree: linked, panes: panes);
+
+FleetMsg _fleet(int revision, List<Workspace> workspaces) =>
+    FleetMsg(Fleet(revision: revision, workspaces: workspaces));
+
+void main() {
+  group('fleet', () {
+    test('arriving fleet replaces everything and quietens the connection', () {
+      final state = reduce(
+        const AppState(connection: Connection.connecting),
+        ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1')])])),
+      );
+      expect(state.revision, 3);
+      expect(state.workspaces, hasLength(1));
+      expect(state.connection, Connection.connecting);
+      expect(state.hasFleet, isTrue);
+    });
+
+    test('an older fleet is dropped', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(7, [_ws('w1', [_pane('w1:p1')])])));
+      state = reduce(state, ServerEvent(_fleet(6, [_ws('w9', [])])));
+      expect(state.revision, 7);
+      expect(state.workspaces.single.id, 'w1');
+    });
+
+    test('welcome names the host, session and mirror argv', () {
+      final state = reduce(
+        const AppState(),
+        const ServerEvent(Welcome(
+          proto: 1,
+          host: 'devbox',
+          session: 'pi',
+          mirrorArgv: ['agent-terminal-host', 'mirror', '{pane}'],
+        )),
+      );
+      expect(state.host, 'devbox');
+      expect(state.session, 'pi');
+      expect(state.mirrorArgv, contains('{pane}'));
+      expect(state.connection, Connection.live);
+      expect(state.nextTry, isNull);
+    });
+  });
+
+  group('changed and gone', () {
+    test('a change upserts the pane in its workspace', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1')])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(
+          revision: 4,
+          workspace: 'w1',
+          pane: _pane('w1:p1', status: AgentStatus.done, completion: 12),
+        )),
+      );
+      expect(state.revision, 4);
+      expect(state.paneById('w1:p1')!.status, AgentStatus.done);
+      expect(state.paneById('w1:p1')!.agent!.completionSeq, 12);
+    });
+
+    test('a change adds a pane it has not seen', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(revision: 4, workspace: 'w1', pane: _pane('w1:p9'))),
+      );
+      expect(state.workspaces.single.panes, hasLength(1));
+    });
+
+    test('a stale change is dropped by revision', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(5, [_ws('w1', [_pane('w1:p1')])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(
+          revision: 5,
+          workspace: 'w1',
+          pane: _pane('w1:p1', status: AgentStatus.blocked),
+        )),
+      );
+      expect(state.paneById('w1:p1')!.status, AgentStatus.working);
+    });
+
+    test('a change for an unknown workspace is ignored', () {
+      final state = reduce(
+        const AppState(revision: 1),
+        ServerEvent(ChangedMsg(revision: 2, workspace: 'nope', pane: _pane('w9:p1'))),
+      );
+      expect(state.revision, 1);
+      expect(state.workspaces, isEmpty);
+    });
+
+    test('gone drops the pane, its question and its turns', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1')])])));
+      state = reduce(
+        state,
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 1,
+          text: 'Run it?',
+          kind: ApproveQuestion('git push'),
+        ))),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(TurnsMsg(pane: 'w1:p1', from: 0, turns: [ToolTurn(verb: 'ran', title: 'x')])),
+      );
+      state = reduce(state, const ServerEvent(GoneMsg(revision: 5, pane: 'w1:p1')));
+      expect(state.panes, isEmpty);
+      expect(state.questions, isEmpty);
+      expect(state.turns, isEmpty);
+    });
+  });
+
+  group('questions', () {
+    test('an asked question is stored per pane with its episode', () {
+      final state = reduce(
+        const AppState(),
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 40,
+          text: 'Run this command?',
+          kind: ApproveQuestion('git push'),
+        ))),
+      );
+      expect(state.questionFor('w1:p1')!.episode, 40);
+      expect(state.questionFor('w1:p1')!.kind, isA<ApproveQuestion>());
+    });
+
+    test('resolved clears only its own episode', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 40,
+          text: 'q',
+          kind: TextQuestion(),
+        ))),
+      );
+      state = reduce(state, const ServerEvent(ResolvedMsg(pane: 'w1:p1', episode: 39)));
+      expect(state.questionFor('w1:p1'), isNotNull);
+      state = reduce(state, const ServerEvent(ResolvedMsg(pane: 'w1:p1', episode: 40)));
+      expect(state.questionFor('w1:p1'), isNull);
+    });
+
+    test('an older episode cannot replace a newer question', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 41,
+          text: 'newer',
+          kind: TextQuestion(),
+        ))),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 40,
+          text: 'older',
+          kind: TextQuestion(),
+        ))),
+      );
+      expect(state.questionFor('w1:p1')!.text, 'newer');
+    });
+
+    test('the answer carries the question episode, and none when it is gone', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(AskedMsg(Question(
+          pane: 'w1:p1',
+          episode: 40,
+          text: 'q',
+          kind: ChooseQuestion(['a', 'b']),
+        ))),
+      );
+      final msg = answerMessage(state, 'w1:p1', const PickAnswer(1))!;
+      expect(msg.episode, 40);
+      expect(msg.answer.toJson(), {'kind': 'pick', 'value': 1});
+
+      state = reduce(state, const ServerEvent(ResolvedMsg(pane: 'w1:p1', episode: 40)));
+      expect(answerMessage(state, 'w1:p1', const AllowAnswer()), isNull);
+    });
+  });
+
+  group('turns', () {
+    test('from 0 replaces, a later batch appends', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(TurnsMsg(pane: 'p', from: 0, turns: [
+          YouTurn(text: 'build it', at: 1, answered: false),
+          ToolTurn(verb: 'ran', title: 'cargo build'),
+        ])),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(TurnsMsg(pane: 'p', from: 2, turns: [
+          AgentTurn(text: 'done', complete: true),
+        ])),
+      );
+      expect(state.turns['p']!.map((t) => t.runtimeType), [YouTurn, ToolTurn, AgentTurn]);
+    });
+
+    test('a batch that rewrites the tail replaces from its index', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(TurnsMsg(pane: 'p', from: 0, turns: [
+          YouTurn(text: 'a', at: 1, answered: false),
+          AgentTurn(text: 'partial', complete: false),
+        ])),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(TurnsMsg(pane: 'p', from: 1, turns: [
+          AgentTurn(text: 'final', complete: true),
+        ])),
+      );
+      expect((state.turns['p']![1] as AgentTurn).text, 'final');
+      expect(state.turns['p'], hasLength(2));
+    });
+
+    test('a batch from beyond the end keeps what arrived', () {
+      final state = reduce(
+        const AppState(),
+        const ServerEvent(TurnsMsg(pane: 'p', from: 9, turns: [AgentTurn(text: 'x', complete: true)])),
+      );
+      expect(state.turns['p'], hasLength(1));
+    });
+
+    test('turns are per pane', () {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(TurnsMsg(pane: 'a', from: 0, turns: [AgentTurn(text: 'one', complete: true)])),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(TurnsMsg(pane: 'b', from: 0, turns: [AgentTurn(text: 'two', complete: true)])),
+      );
+      expect((state.turns['a']!.single as AgentTurn).text, 'one');
+      expect((state.turns['b']!.single as AgentTurn).text, 'two');
+    });
+  });
+
+  group('connection and refusals', () {
+    test('backoff state carries the next try and clears it when live', () {
+      var state = reduce(
+        const AppState(),
+        const ConnectionEvent(Connection.offline, nextTry: Duration(seconds: 10)),
+      );
+      expect(state.nextTry, const Duration(seconds: 10));
+      state = reduce(state, const ConnectionEvent(Connection.reconnecting));
+      expect(state.nextTry, isNull);
+    });
+
+    test('a refusal is kept until cleared', () {
+      var state = reduce(const AppState(), const ServerEvent(RefusedMsg('question already answered')));
+      expect(state.refused, 'question already answered');
+      state = state.copyWith(clearRefused: true);
+      expect(state.refused, isNull);
+    });
+  });
+
+  group('opening an agent', () {
+    test('marking opened clears the done check once', () {
+      var state = reduce(
+        const AppState(),
+        ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', status: AgentStatus.done, seen: false)])])),
+      );
+      state = markOpened(state, 'w1:p1');
+      expect(state.paneById('w1:p1')!.seen, isTrue);
+      final again = markOpened(state, 'w1:p1');
+      expect(identical(again.workspaces, state.workspaces), isTrue);
+    });
+
+    test('reducing is stable: same input, same state', () {
+      final base = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1')])])));
+      final a = reduce(base, const ServerEvent(RefusedMsg('x')));
+      final b = reduce(base, const ServerEvent(RefusedMsg('x')));
+      expect(a.refused, b.refused);
+      expect(base.workspaces, hasLength(1));
+    });
+  });
+}

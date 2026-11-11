@@ -1,0 +1,724 @@
+/// Terminal: the breadcrumb, the zen view of the conversation, the composer and
+/// the raw view (libghostty-vt's grid via at_native).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:at_native/at_native.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import '../state/derive.dart';
+import '../state/settings.dart';
+import 'markdown_view.dart';
+import 'question_controls.dart';
+
+class TerminalScreen extends StatefulWidget {
+  const TerminalScreen({
+    required this.state,
+    required this.paneId,
+    required this.native,
+    required this.initialView,
+    required this.openRaw,
+    required this.onSend,
+    required this.onAnswer,
+    required this.onBack,
+    required this.onRetry,
+    this.hasRawPath = true,
+    super.key,
+  });
+
+  final AppState state;
+  final String paneId;
+  final AtNative native;
+  final TerminalView initialView;
+
+  /// Opens (or reuses) the osewa session that mirrors this pane.
+  final Future<RawSession> Function(Pane) openRaw;
+  final void Function(String text) onSend;
+  final void Function(Answer) onAnswer;
+  final VoidCallback onBack;
+  final VoidCallback onRetry;
+
+  /// False until the host has said how to start a mirror session.
+  final bool hasRawPath;
+
+  @override
+  State<TerminalScreen> createState() => _TerminalScreenState();
+}
+
+class _TerminalScreenState extends State<TerminalScreen> {
+  final _log = ScrollController();
+  final _composer = TextEditingController();
+  final _rawInput = TextEditingController();
+  final _history = <String>[];
+  late TerminalView _view;
+  RawSession? _session;
+  bool _newBelow = false;
+  bool _ctrl = false;
+  bool _tray = false;
+  bool _hinted = false;
+
+  bool get _atBottom {
+    if (!_log.hasClients) return true;
+    final position = _log.position;
+    return position.maxScrollExtent - position.pixels <= 8;
+  }
+
+  Pane? get _pane => widget.state.paneById(widget.paneId);
+
+  @override
+  void initState() {
+    super.initState();
+    _view = widget.initialView;
+    if (_view == TerminalView.raw) unawaited(_ensureSession());
+  }
+
+  @override
+  void didUpdateWidget(TerminalScreen old) {
+    super.didUpdateWidget(old);
+    final grew = _turns(old.state).length != _turns(widget.state).length;
+    if (!grew) return;
+    // New output follows only when you are already at the bottom (decision J).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_atBottom) {
+        _toBottom();
+      } else if (!_newBelow) {
+        setState(() => _newBelow = true);
+      }
+    });
+  }
+
+  List<Turn> _turns(AppState state) => state.turns[widget.paneId] ?? const [];
+
+  @override
+  void dispose() {
+    _log.dispose();
+    _composer.dispose();
+    _rawInput.dispose();
+    _session?.close();
+    super.dispose();
+  }
+
+  Future<void> _ensureSession() async {
+    if (_session != null) return;
+    final pane = _pane;
+    if (pane == null) return;
+    final session = await widget.openRaw(pane);
+    if (!mounted) {
+      session.close();
+      return;
+    }
+    setState(() => _session = session);
+  }
+
+  void _toBottom() {
+    if (_log.hasClients) _log.jumpTo(_log.position.maxScrollExtent);
+    if (_newBelow) setState(() => _newBelow = false);
+  }
+
+  void _sendComposer() {
+    final text = _composer.text.trim();
+    if (text.isEmpty) return;
+    widget.onSend(text);
+    _composer.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+  }
+
+  void _sendRaw() {
+    final session = _session;
+    if (session == null) return;
+    final text = _rawInput.text;
+    if (text.isEmpty) return;
+    _history.add(text);
+    session.send(Uint8List.fromList(utf8.encode(text)));
+    _pressRaw(RawKey.enter);
+    _rawInput.clear();
+  }
+
+  void _pressRaw(RawKey key) {
+    final session = _session;
+    if (session == null) return;
+    session.send(session.terminal.encodeKey(key, ctrl: _ctrl));
+    if (_ctrl && key != RawKey.enter) setState(() => _ctrl = false);
+    if (!_hinted) setState(() => _hinted = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pane = _pane;
+    if (pane == null) {
+      return ColoredBox(
+        color: AtColors.bg,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AtSpace.edgeSheet),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Lbl('// pane'),
+                const SizedBox(height: 12),
+                Text('This pane is gone.', style: AtText.display),
+                const SizedBox(height: 16),
+                AtButton(label: 'Back', look: ButtonLook.ghost, onPressed: widget.onBack),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final agent = pane.agent;
+    final trouble = widget.state.connection == Connection.offline ||
+        widget.state.connection == Connection.reconnecting;
+
+    return ColoredBox(
+      color: AtColors.bg,
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _top(pane, trouble, agent != null),
+            _head(pane),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _view == TerminalView.raw ? _raw(pane) : _zen(pane)),
+                  if (_newBelow)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Pressable(
+                          onTap: _toBottom,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            color: AtColors.ink,
+                            child: Text(
+                              'new below ↓',
+                              style: AtText.label.copyWith(color: AtColors.paper),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            _foot(pane, agent, trouble),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _top(Pane pane, bool trouble, bool isAgent) {
+    final connection = widget.state.connection;
+    final first = switch (connection) {
+      Connection.live => '// ${widget.state.host} [ ${widget.state.session} ]',
+      Connection.connecting => '// connecting …',
+      Connection.reconnecting => '// reconnecting …',
+      Connection.offline => '// offline',
+    };
+    final dot = switch (connection) {
+      Connection.live => StatusDot(
+          blocked: pane.agent?.status == AgentStatus.blocked,
+          color: switch (pane.agent?.status) {
+            AgentStatus.working => AtColors.stWorking,
+            AgentStatus.done => AtColors.stDone,
+            _ => AtColors.stIdle,
+          },
+        ),
+      _ => const StatusDot(hollow: true),
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: Pressable(
+              onTap: widget.onBack,
+              child: const Center(child: Glyph(GlyphShape.back, size: 20)),
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    first,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.label.copyWith(
+                      color: connection == Connection.live ? AtColors.accText : AtColors.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      dot,
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          panePath(widget.state, pane),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AtText.mono.copyWith(fontSize: 12.5),
+                        ),
+                      ),
+                      const Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (isAgent)
+            Pressable(
+              onTap: () {
+                final next = _view == TerminalView.zen ? TerminalView.raw : TerminalView.zen;
+                setState(() => _view = next);
+                if (next == TerminalView.raw) unawaited(_ensureSession());
+                if (next == TerminalView.zen) _toBottom();
+              },
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+                child: Lbl(_view == TerminalView.zen ? 'raw' : 'zen', color: AtColors.ink),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _head(Pane pane) => Container(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 14),
+        decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: AtColors.line)),
+        ),
+        child: Text(
+          pane.displayTitle,
+          style: AtText.title,
+        ),
+      );
+
+  Widget _zen(Pane pane) {
+    final turns = _turns(widget.state);
+    if (turns.isEmpty) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 24, AtSpace.edgeSheet, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Lbl('// no turns in this snapshot'),
+            const SizedBox(height: 12),
+            Text(
+              '${pane.agent?.harness.name ?? 'This pane'} was not captured as a conversation. '
+              'The raw view shows what is on its screen.',
+              style: AtText.bodySoft,
+            ),
+            const SizedBox(height: 16),
+            AtButton(
+              label: 'Show raw',
+              look: ButtonLook.ghost,
+              expand: false,
+              onPressed: () {
+                setState(() => _view = TerminalView.raw);
+                unawaited(_ensureSession());
+              },
+            ),
+          ],
+        ),
+      );
+    }
+    final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
+    return ListView.builder(
+      controller: _log,
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, AtSpace.edgeSheet, 20),
+      itemCount: turns.length,
+      itemBuilder: (context, i) {
+        final turn = turns[i];
+        switch (turn) {
+          case YouTurn():
+            return _YouBlock(turn: turn);
+          case ToolTurn():
+            return _ToolLine(turn: turn);
+          case AgentTurn():
+            return _ReplyBlock(turn: turn, foldable: i < lastAgent && turn.complete);
+        }
+      },
+    );
+  }
+
+  Widget _raw(Pane pane) {
+    final session = _session;
+    if (session == null) {
+      return const Center(child: Lbl('// opening the pane'));
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: widget.native.terminalView(session.terminal),
+    );
+  }
+
+  Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
+    final connection = widget.state.connection;
+    if (connection == Connection.offline) {
+      final next = widget.state.nextTry;
+      return _FootShell(
+        child: Row(
+          children: [
+            Expanded(
+              child: AtButton(label: 'Retry now', look: ButtonLook.ghost, onPressed: widget.onRetry),
+            ),
+            const SizedBox(width: 12),
+            Lbl('next try ${next?.inSeconds ?? 0}s'),
+          ],
+        ),
+      );
+    }
+    if (_view == TerminalView.raw || !widget.hasRawPath) return _rawFoot(pane, trouble);
+
+    final question = widget.state.questionFor(pane.id);
+    if (question != null && agent?.status == AgentStatus.blocked) {
+      return Container(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: AtColors.line)),
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 0, AtSpace.edgeSheet, 16),
+          child: QuestionControls(
+            question: question,
+            onAnswer: widget.onAnswer,
+            padding: const EdgeInsets.only(top: 14),
+          ),
+        ),
+      );
+    }
+
+    return _FootShell(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
+              decoration: BoxDecoration(
+                color: AtColors.tile,
+                border: Border.all(color: AtColors.line),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              child: TextField(
+                controller: _composer,
+                minLines: 1,
+                maxLines: 4,
+                enabled: !trouble,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _sendComposer(),
+                style: AtText.body,
+                cursorColor: AtColors.ink,
+                cursorWidth: 1.5,
+                cursorRadius: Radius.zero,
+                decoration: InputDecoration.collapsed(
+                  hintText: trouble ? 'reconnecting …' : '',
+                  hintStyle: AtText.body.copyWith(color: AtColors.mu),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: AtSpace.space2),
+          AtButton(
+            label: '↵',
+            small: true,
+            expand: false,
+            look: ButtonLook.ghost,
+            onPressed: trouble ? null : _sendComposer,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rawFoot(Pane pane, bool trouble) {
+    const keys = [
+      ('Esc', RawKey.escape),
+      ('Tab', RawKey.tab),
+      ('Ctrl', null),
+      ('↑', RawKey.up),
+      ('↓', RawKey.down),
+      ('←', RawKey.left),
+      ('→', RawKey.right),
+      ('↵', RawKey.enter),
+    ];
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!_hinted)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6, left: 2, right: 2),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Lbl(_tray ? 'swipe down to hide keys' : 'swipe up for keys', color: AtColors.ink),
+              ),
+            ),
+          if (_tray)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final (label, key) in keys)
+                    SizedBox(
+                      width: (412 - 24 - 12) / 4,
+                      height: AtSizes.keyH,
+                      child: Pressable(
+                        onTap: trouble
+                            ? null
+                            : () {
+                                if (key == null) {
+                                  setState(() => _ctrl = !_ctrl);
+                                } else {
+                                  _pressRaw(key);
+                                }
+                              },
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: (key == null && _ctrl) ? AtColors.ink : AtColors.paper,
+                            border: Border.all(color: AtColors.line),
+                          ),
+                          child: Text(
+                            label,
+                            style: AtText.mono.copyWith(
+                              fontSize: 12,
+                              color: (key == null && _ctrl) ? AtColors.paper : AtColors.ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  onVerticalDragEnd: (details) {
+                    final velocity = details.primaryVelocity ?? 0;
+                    if (velocity < -300) {
+                      setState(() {
+                        _tray = true;
+                        _hinted = true;
+                      });
+                    } else if (velocity > 300 && _tray) {
+                      setState(() {
+                        _tray = false;
+                        _hinted = true;
+                      });
+                    }
+                  },
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    decoration: BoxDecoration(
+                      color: AtColors.tile,
+                      border: Border.all(color: AtColors.line),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.centerLeft,
+                    child: TextField(
+                      controller: _rawInput,
+                      enabled: !trouble,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendRaw(),
+                      style: AtText.mono.copyWith(fontSize: 16),
+                      cursorColor: AtColors.ink,
+                      cursorWidth: 1.5,
+                      cursorRadius: Radius.zero,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration.collapsed(
+                        hintText: trouble ? 'reconnecting …' : '',
+                        hintStyle: AtText.mono.copyWith(fontSize: 16, color: AtColors.mu),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: AtSpace.space2),
+              AtButton(
+                label: '↵',
+                small: true,
+                expand: false,
+                look: ButtonLook.ghost,
+                onPressed: trouble ? null : _sendRaw,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FootShell extends StatelessWidget {
+  const _FootShell({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: AtColors.line)),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: child,
+      );
+}
+
+class _YouBlock extends StatelessWidget {
+  const _YouBlock({required this.turn});
+
+  final YouTurn turn;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = turn.at;
+    final time = at == null
+        ? ''
+        : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 20, left: 56),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        color: AtColors.ink,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'you${turn.answered ? ' · answered' : ''}$time',
+              style: AtText.label.copyWith(color: AtColors.muInv),
+            ),
+            const SizedBox(height: 6),
+            Text(turn.text, style: AtText.body.copyWith(color: AtColors.paper)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolLine extends StatelessWidget {
+  const _ToolLine({required this.turn});
+
+  final ToolTurn turn;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 52,
+              child: Text(
+                turn.verb,
+                style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                turn.title,
+                style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _ReplyBlock extends StatefulWidget {
+  const _ReplyBlock({required this.turn, required this.foldable});
+
+  final AgentTurn turn;
+
+  /// Only a finished reply that a newer reply follows is folded (decision O).
+  final bool foldable;
+
+  @override
+  State<_ReplyBlock> createState() => _ReplyBlockState();
+}
+
+class _ReplyBlockState extends State<_ReplyBlock> {
+  bool _open = false;
+
+  static const _capLines = 12;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 20),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final lines = estimateMarkdownLines(widget.turn.text, constraints.maxWidth);
+          final fold = widget.foldable && lines > _capLines + 3 && !_open;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (fold)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: AtType.textBody * AtType.leadingBody * _capLines,
+                  ),
+                  child: ClipRect(child: MarkdownView(widget.turn.text)),
+                )
+              else
+                MarkdownView(widget.turn.text),
+              if (widget.foldable && lines > _capLines + 3)
+                Pressable(
+                  onTap: () => setState(() => _open = !_open),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: SizedBox(
+                      height: 44,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _open ? 'show less' : '+ ${lines - _capLines} more lines',
+                          style: AtText.label.copyWith(
+                            color: AtColors.ink,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

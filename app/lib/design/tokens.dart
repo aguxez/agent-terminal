@@ -1,0 +1,94 @@
+// GENERATED from the Open Design project tokens.css by tool/gen_tokens.dart.
+// Do not edit by hand: change tokens.css and regenerate.
+//
+// ignore_for_file: constant_identifier_names
+
+import "dart:ui" show Color;
+import "package:flutter/animation.dart" show Cubic;
+
+abstract final class AtColors {
+  static const bg = Color(0xFFECEBE8);
+  static const tile = Color(0xFFF7F6F3);
+  static const paper = Color(0xFFFBFAF8);
+  static const line = Color(0xFFDAD9D4);
+  static const ink = Color(0xFF141414);
+  static const ink2 = Color(0xFF2A2A28);
+  static const inkSoft = Color(0xFF3A3A37);
+  static const inkHover = Color(0xFF000000);
+  static const mu = Color(0xFF64635E);
+  static const muInv = Color(0xFFA9A8A3);
+  static const dim = Color(0xFFB4B3AE);
+  static const acc = Color(0xFFFF4A1C);
+  static const accHover = Color(0xFFFF6236);
+  static const accInk = Color(0xFF141414);
+  static const accText = Color(0xFFB93000);
+  static const need = Color(0xFFFFD400);
+  static const needInk = Color(0xFF141414);
+  static const stWorking = Color(0xFF2F5FB8);
+  static const stDone = Color(0xFF1F7543);
+  static const stIdle = Color(0xFF64635E);
+  static const scrim = Color(0x2E141414);
+}
+
+abstract final class AtType {
+  static const textMicro = 9.5;
+  static const textLabel = 10.5;
+  static const textMonoSm = 11.5;
+  static const textMono = 12.5;
+  static const textSm = 14.0;
+  static const textUi = 15.0;
+  static const textBody = 16.0;
+  static const textLg = 18.0;
+  static const textXl = 22.0;
+  static const text2xl = 26.0;
+  static const weightLight = 300;
+  static const weightRegular = 400;
+  static const weightMedium = 500;
+  static const leadingTight = 1.15;
+  static const leadingUi = 1.3;
+  static const leadingBody = 1.55;
+  static const leadingMono = 1.5;
+  static const trackingDisplay = -0.025;
+  static const trackingTitle = -0.02;
+  static const trackingUi = -0.01;
+  static const trackingLabel = 0.02;
+  static const trackingCaps = 0.04;
+}
+
+abstract final class AtSpace {
+  static const space1 = 4.0;
+  static const space2 = 8.0;
+  static const space3 = 12.0;
+  static const space4 = 16.0;
+  static const space5 = 20.0;
+  static const space6 = 24.0;
+  static const spaceHalf = 2.0;
+  static const edgeHome = 18.0;
+  static const edgeSheet = 20.0;
+}
+
+abstract final class AtSizes {
+  static const hit = 44.0;
+  static const tileSize = 50.0;
+  static const glyphSize = 24.0;
+  static const rowMin = 64.0;
+  static const btnH = 48.0;
+  static const optH = 52.0;
+  static const paneRowH = 56.0;
+  static const keyH = 44.0;
+  static const mark = 6.0;
+  static const dot = 8.0;
+}
+
+abstract final class AtMotion {
+  static const tPress = Duration(milliseconds: 120);
+  static const tEnter = Duration(milliseconds: 260);
+  static const tExit = Duration(milliseconds: 180);
+  static const easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
+  static const easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
+}
+
+abstract final class AtFonts {
+  static const sans = "Geist";
+  static const mono = "GeistMono";
+}

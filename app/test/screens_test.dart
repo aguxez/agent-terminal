@@ -1,0 +1,269 @@
+import 'dart:typed_data';
+
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/pairing/saved_pairing.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/agent_sheet.dart';
+import 'package:agent_terminal/pairing/pairing_service.dart';
+import 'package:agent_terminal/screens/connect.dart';
+import 'package:agent_terminal/screens/home.dart';
+import 'package:agent_terminal/screens/settings.dart';
+import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:at_native/at_native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["agent-terminal-host","mirror","{pane}"]}';
+
+const _turns =
+    r'{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true}]}';
+
+/// A fleet with a project, its worktree and a workspace outside a repo.
+const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
+ {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
+   {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},
+   {"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Store screenshots","size":{"cols":120,"rows":40},"seen":false},
+   {"id":"w1:p3","tab":2,"kind":{"kind":"shell"},"title":"","size":null,"seen":false}]},
+ {"id":"w2","label":"screens","repo":"datfit","linked_worktree":true,"panes":[
+   {"id":"w2:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"codex"},"status":"idle","completion_seq":4,"state_change_seq":9},"title":"Devices","size":{"cols":100,"rows":32},"seen":false}]},
+ {"id":"w3","label":"workspace","repo":null,"linked_worktree":false,"panes":[
+   {"id":"w3:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"opencode"},"status":"done","completion_seq":7,"state_change_seq":11},"title":"Nails","size":{"cols":100,"rows":32},"seen":false}]}]}''';
+
+const _askedApprove = r'''{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push origin main"}}''';
+
+const _askedChoose = r'''{"type":"asked","pane":"w1:p2","episode":2,"text":"The workout screen has no log-set button. How should I continue?","kind":{"kind":"choose","options":["Rebuild the debug APK and rerun the suite","Skip the workout session test for now","Stop here and wait for me"]}}''';
+
+AppState _state({List<String> extra = const [], Connection connection = Connection.live}) {
+  var state = reduce(
+    const AppState(),
+    ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))),
+  );
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_fleet))));
+  for (final line in extra) {
+    state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(line))));
+  }
+  return reduce(state, ConnectionEvent(connection));
+}
+
+Widget _frame(Widget child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(color: AtColors.bg, child: child),
+    );
+
+Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
+  tester.view.physicalSize = const Size(412, 915);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(_frame(child));
+  await tester.pumpAndSettle();
+  await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
+}
+
+SavedPairing _pairing() => SavedPairing(
+      host: 'devbox',
+      addr: '100.89.161.105:7322',
+      serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
+      session: 'pi',
+      gatewayPort: 7461,
+      deviceKeyPkcs8: Uint8List.fromList(List<int>.filled(32, 7)),
+      devicePublicKey: 'ZmFrZQ==',
+      clientId: 'client',
+      deviceName: 'Pixel',
+      pairedAt: DateTime.now().subtract(const Duration(days: 2)),
+    );
+
+void main() {
+  testWidgets('home', (tester) async {
+    final state = _state(extra: const [_askedApprove]);
+    await _screenshot(
+      tester,
+      HomeScreen(
+        state: state,
+        settings: const Settings(),
+        onOpenAgent: (_) {},
+        onSettings: () {},
+        onRetry: () {},
+        onPairAgain: () {},
+      ),
+      '../docs/screens/home.png',
+    );
+  });
+
+  testWidgets('home with labels on', (tester) async {
+    final state = _state();
+    await _screenshot(
+      tester,
+      HomeScreen(
+        state: state,
+        settings: const Settings(labelsOn: true),
+        onOpenAgent: (_) {},
+        onSettings: () {},
+        onRetry: () {},
+        onPairAgain: () {},
+      ),
+      '../docs/screens/home-labels.png',
+    );
+  });
+
+  testWidgets('home offline', (tester) async {
+    final state = _state(connection: Connection.offline).copyWith(
+      nextTry: const Duration(seconds: 8),
+    );
+    await _screenshot(
+      tester,
+      HomeScreen(
+        state: state,
+        settings: const Settings(),
+        onOpenAgent: (_) {},
+        onSettings: () {},
+        onRetry: () {},
+        onPairAgain: () {},
+      ),
+      '../docs/screens/home-offline.png',
+    );
+  });
+
+  testWidgets('agent sheet, approve', (tester) async {
+    final state = _state(extra: const [_askedApprove]);
+    final pane = state.paneById('w1:p1')!;
+    await _screenshot(
+      tester,
+      AgentSheetScaffold(
+        background: HomeScreen(
+          state: state,
+          settings: const Settings(),
+          onOpenAgent: (_) {},
+          onSettings: () {},
+          onRetry: () {},
+          onPairAgain: () {},
+        ),
+        sheet: AgentSheet(
+          state: state,
+          pane: pane,
+          onAnswer: (_) {},
+          onOpenTerminal: () {},
+        ),
+      ),
+      '../docs/screens/sheet-approve.png',
+    );
+  });
+
+  testWidgets('agent sheet, choose', (tester) async {
+    final state = _state(extra: const [_askedChoose]);
+    final pane = state.paneById('w1:p2')!;
+    await _screenshot(
+      tester,
+      AgentSheetScaffold(
+        background: HomeScreen(
+          state: state,
+          settings: const Settings(),
+          onOpenAgent: (_) {},
+          onSettings: () {},
+          onRetry: () {},
+          onPairAgain: () {},
+        ),
+        sheet: AgentSheet(
+          state: state,
+          pane: pane,
+          onAnswer: (_) {},
+          onOpenTerminal: () {},
+        ),
+      ),
+      '../docs/screens/sheet-choose.png',
+    );
+  });
+
+  testWidgets('terminal zen', (tester) async {
+    var state = _state();
+    state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
+    await _screenshot(
+      tester,
+      TerminalScreen(
+        state: state,
+        paneId: 'w1:p1',
+        native: FakeAtNative(),
+        initialView: TerminalView.zen,
+        openRaw: (_) async => throw StateError('the zen view never opens a session'),
+        onSend: (_) {},
+        onAnswer: (_) {},
+        onBack: () {},
+        onRetry: () {},
+      ),
+      '../docs/screens/terminal-zen.png',
+    );
+  });
+
+  testWidgets('terminal raw', (tester) async {
+    final state = _state();
+    final native = FakeAtNative();
+    final link = native.openLink(LinkOptions(
+      addr: '127.0.0.1:7322',
+      serverKey: 'k',
+      deviceKey: DeviceKey(pkcs8: Uint8List(32), publicKey: 'p'),
+      clientId: 'c',
+      deviceName: 'Pixel',
+    ));
+    await _screenshot(
+      tester,
+      TerminalScreen(
+        state: state,
+        paneId: 'w1:p2',
+        native: native,
+        initialView: TerminalView.raw,
+        openRaw: (_) async =>
+            link.openSession(argv: const ['mirror'], tag: 'pane:w1:p2', cols: 100, rows: 40),
+        onSend: (_) {},
+        onAnswer: (_) {},
+        onBack: () {},
+        onRetry: () {},
+      ),
+      '../docs/screens/terminal-raw.png',
+    );
+  });
+
+  testWidgets('connect, scan', (tester) async {
+    await _screenshot(
+      tester,
+      ConnectScreen(
+        pair: (_) async => const PairFailed(PairProblemKind.notACode),
+        initial: ConnectState.scan,
+      ),
+      '../docs/screens/connect-scan.png',
+    );
+  });
+
+  testWidgets('connect, expired', (tester) async {
+    await _screenshot(
+      tester,
+      ConnectScreen(
+        pair: (_) async => const PairFailed(PairProblemKind.notACode),
+        initial: ConnectState.expired,
+      ),
+      '../docs/screens/connect-expired.png',
+    );
+  });
+
+  testWidgets('settings', (tester) async {
+    await _screenshot(
+      tester,
+      SettingsScreen(
+        pairing: _pairing(),
+        connection: Connection.live,
+        settings: const Settings(),
+        buildInfo: 'osewa 0.1.2 · libghostty-vt 1.2.3',
+        onBack: () {},
+        onPairAgain: () {},
+        onForget: () {},
+        onLabels: (_) {},
+        onTerminalView: (_) {},
+      ),
+      '../docs/screens/settings.png',
+    );
+  });
+}

@@ -1,0 +1,667 @@
+/// Dart mirror of `crates/proto` (at-proto). Every shape the Rust side emits
+/// decodes here and encodes back to the same JSON; the fixtures in
+/// `fixtures/proto/messages.jsonl` are the test of that.
+library;
+
+import 'json.dart';
+
+enum AgentStatus {
+  idle,
+  working,
+  blocked,
+  done;
+
+  static AgentStatus fromJson(String raw) => switch (raw) {
+        'idle' => AgentStatus.idle,
+        'working' => AgentStatus.working,
+        'blocked' => AgentStatus.blocked,
+        'done' => AgentStatus.done,
+        _ => throw FormatException('unknown agent status: $raw'),
+      };
+
+  String get json => name;
+
+  /// UI word per the design system: needs you, working, finished, resting.
+  String get word => switch (this) {
+        AgentStatus.blocked => 'needs you',
+        AgentStatus.working => 'working',
+        AgentStatus.done => 'finished',
+        AgentStatus.idle => 'resting',
+      };
+}
+
+/// The harnesses an adapter exists for; anything else keeps herdr's name.
+sealed class Harness {
+  const Harness();
+
+  factory Harness.fromJson(Map<String, Object?> m) {
+    final name = jsonStr(m, 'name');
+    if (name == 'hermes') return const HermesHarness();
+    if (name == 'other') return OtherHarness(jsonStr(m, 'raw'));
+    throw FormatException('unknown harness: $name');
+  }
+
+  /// The name used for the icon and the breadcrumb (`claude`, `codex`, …).
+  String get name;
+
+  Map<String, Object?> toJson();
+}
+
+final class HermesHarness extends Harness {
+  const HermesHarness();
+
+  @override
+  String get name => 'hermes';
+
+  @override
+  Map<String, Object?> toJson() => {'name': 'hermes'};
+}
+
+final class OtherHarness extends Harness {
+  const OtherHarness(this.raw);
+
+  final String raw;
+
+  @override
+  String get name => raw;
+
+  @override
+  Map<String, Object?> toJson() => {'name': 'other', 'raw': raw};
+}
+
+sealed class PaneKind {
+  const PaneKind();
+
+  factory PaneKind.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'shell' => const ShellKind(),
+        'agent' => AgentKind(
+            harness: Harness.fromJson(jsonMap(m, 'harness')),
+            status: AgentStatus.fromJson(jsonStr(m, 'status')),
+            completionSeq: jsonInt(m, 'completion_seq'),
+            stateChangeSeq: jsonInt(m, 'state_change_seq'),
+          ),
+        final other => throw FormatException('unknown pane kind: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class ShellKind extends PaneKind {
+  const ShellKind();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'shell'};
+}
+
+final class AgentKind extends PaneKind {
+  const AgentKind({
+    required this.harness,
+    required this.status,
+    required this.completionSeq,
+    required this.stateChangeSeq,
+  });
+
+  final Harness harness;
+  final AgentStatus status;
+
+  /// herdr's completion_seq: the done check clears once the app reports it opened.
+  final int completionSeq;
+
+  /// herdr's state_change_seq; while blocked it names the question's episode.
+  final int stateChangeSeq;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'kind': 'agent',
+        'harness': harness.toJson(),
+        'status': status.json,
+        'completion_seq': completionSeq,
+        'state_change_seq': stateChangeSeq,
+      };
+}
+
+final class GridSize {
+  const GridSize({required this.cols, required this.rows});
+
+  factory GridSize.fromJson(Map<String, Object?> m) =>
+      GridSize(cols: jsonInt(m, 'cols'), rows: jsonInt(m, 'rows'));
+
+  final int cols;
+  final int rows;
+
+  Map<String, Object?> toJson() => {'cols': cols, 'rows': rows};
+}
+
+final class Pane {
+  const Pane({
+    required this.id,
+    required this.tab,
+    required this.kind,
+    required this.title,
+    required this.size,
+    required this.seen,
+  });
+
+  factory Pane.fromJson(Map<String, Object?> m) => Pane(
+        id: jsonStr(m, 'id'),
+        tab: jsonInt(m, 'tab'),
+        kind: PaneKind.fromJson(jsonMap(m, 'kind')),
+        title: jsonStr(m, 'title'),
+        size: jsonOptMap(m, 'size') == null ? null : GridSize.fromJson(jsonMap(m, 'size')),
+        seen: jsonBool(m, 'seen'),
+      );
+
+  final String id;
+
+  /// 1-based tab position inside its workspace.
+  final int tab;
+  final PaneKind kind;
+
+  /// Task title with herdr's status glyphs stripped; may be empty.
+  final String title;
+  final GridSize? size;
+  final bool seen;
+
+  AgentKind? get agent => kind is AgentKind ? kind as AgentKind : null;
+
+  AgentStatus? get status => agent?.status;
+
+  /// The task title as the app shows it; herdr leaves it empty until a task exists.
+  String get displayTitle => title.trim().isEmpty ? 'No task title yet' : title.trim();
+
+  Pane copyWith({PaneKind? kind, bool? seen}) => Pane(
+        id: id,
+        tab: tab,
+        kind: kind ?? this.kind,
+        title: title,
+        size: size,
+        seen: seen ?? this.seen,
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'tab': tab,
+        'kind': kind.toJson(),
+        'title': title,
+        'size': size?.toJson(),
+        'seen': seen,
+      };
+}
+
+final class Workspace {
+  const Workspace({
+    required this.id,
+    required this.label,
+    required this.repo,
+    required this.linkedWorktree,
+    required this.panes,
+  });
+
+  factory Workspace.fromJson(Map<String, Object?> m) => Workspace(
+        id: jsonStr(m, 'id'),
+        label: jsonStr(m, 'label'),
+        repo: jsonOptStr(m, 'repo'),
+        linkedWorktree: jsonBool(m, 'linked_worktree'),
+        panes: jsonObjectList(m, 'panes').map(Pane.fromJson).toList(growable: false),
+      );
+
+  final String id;
+  final String label;
+
+  /// herdr's worktree.repo_key; workspaces sharing it are one project.
+  final String? repo;
+  final bool linkedWorktree;
+  final List<Pane> panes;
+
+  Workspace copyWith({List<Pane>? panes}) => Workspace(
+        id: id,
+        label: label,
+        repo: repo,
+        linkedWorktree: linkedWorktree,
+        panes: panes ?? this.panes,
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'label': label,
+        'repo': repo,
+        'linked_worktree': linkedWorktree,
+        'panes': panes.map((p) => p.toJson()).toList(growable: false),
+      };
+}
+
+final class Fleet {
+  const Fleet({required this.revision, required this.workspaces});
+
+  factory Fleet.fromJson(Map<String, Object?> m) => Fleet(
+        revision: jsonInt(m, 'revision'),
+        workspaces:
+            jsonObjectList(m, 'workspaces').map(Workspace.fromJson).toList(growable: false),
+      );
+
+  final int revision;
+  final List<Workspace> workspaces;
+
+  Map<String, Object?> toJson() => {
+        'revision': revision,
+        'workspaces': workspaces.map((w) => w.toJson()).toList(growable: false),
+      };
+}
+
+sealed class QuestionKind {
+  const QuestionKind();
+
+  factory QuestionKind.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'approve' => ApproveQuestion(jsonOptStr(m, 'command')),
+        'choose' => ChooseQuestion(jsonStrList(m, 'options')),
+        'text' => const TextQuestion(),
+        'unreadable' => UnreadableQuestion(jsonStrList(m, 'tail')),
+        final other => throw FormatException('unknown question kind: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class ApproveQuestion extends QuestionKind {
+  const ApproveQuestion(this.command);
+
+  final String? command;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'approve', 'command': command};
+}
+
+final class ChooseQuestion extends QuestionKind {
+  const ChooseQuestion(this.options);
+
+  final List<String> options;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'choose', 'options': options};
+}
+
+final class TextQuestion extends QuestionKind {
+  const TextQuestion();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'text'};
+}
+
+final class UnreadableQuestion extends QuestionKind {
+  const UnreadableQuestion(this.tail);
+
+  final List<String> tail;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'unreadable', 'tail': tail};
+}
+
+final class Question {
+  const Question({
+    required this.pane,
+    required this.episode,
+    required this.text,
+    required this.kind,
+  });
+
+  factory Question.fromJson(Map<String, Object?> m) => Question(
+        pane: jsonStr(m, 'pane'),
+        episode: jsonInt(m, 'episode'),
+        text: jsonStr(m, 'text'),
+        kind: QuestionKind.fromJson(jsonMap(m, 'kind')),
+      );
+
+  final String pane;
+
+  /// herdr's state_change_seq when the agent turned blocked.
+  final int episode;
+  final String text;
+  final QuestionKind kind;
+
+  Map<String, Object?> toJson() => {
+        'pane': pane,
+        'episode': episode,
+        'text': text,
+        'kind': kind.toJson(),
+      };
+}
+
+sealed class Answer {
+  const Answer();
+
+  Map<String, Object?> toJson();
+}
+
+final class AllowAnswer extends Answer {
+  const AllowAnswer();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'allow'};
+}
+
+final class DenyAnswer extends Answer {
+  const DenyAnswer();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'deny'};
+}
+
+final class PickAnswer extends Answer {
+  const PickAnswer(this.index);
+
+  /// 0-based index into [ChooseQuestion.options].
+  final int index;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'pick', 'value': index};
+}
+
+final class ReplyAnswer extends Answer {
+  const ReplyAnswer(this.text);
+
+  final String text;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'reply', 'value': text};
+}
+
+sealed class Turn {
+  const Turn();
+
+  factory Turn.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'you' => YouTurn(
+            text: jsonStr(m, 'text'),
+            at: jsonOptInt(m, 'at'),
+            answered: jsonBool(m, 'answered'),
+          ),
+        'agent' => AgentTurn(text: jsonStr(m, 'text'), complete: jsonBool(m, 'complete')),
+        'tool' => ToolTurn(verb: jsonStr(m, 'verb'), title: jsonStr(m, 'title')),
+        final other => throw FormatException('unknown turn kind: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class YouTurn extends Turn {
+  const YouTurn({required this.text, required this.at, required this.answered});
+
+  final String text;
+
+  /// Unix seconds, when herdr reported one.
+  final int? at;
+
+  /// True when this message answered a question.
+  final bool answered;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'kind': 'you', 'text': text, 'at': at, 'answered': answered};
+}
+
+final class AgentTurn extends Turn {
+  const AgentTurn({required this.text, required this.complete});
+
+  /// Markdown as the harness wrote it; still arriving while [complete] is false.
+  final String text;
+  final bool complete;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'agent', 'text': text, 'complete': complete};
+}
+
+final class ToolTurn extends Turn {
+  const ToolTurn({required this.verb, required this.title});
+
+  final String verb;
+  final String title;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'tool', 'verb': verb, 'title': title};
+}
+
+sealed class ClientMsg {
+  const ClientMsg();
+
+  factory ClientMsg.fromJson(Map<String, Object?> m) {
+    final type = jsonStr(m, 'type');
+    switch (type) {
+      case 'hello':
+        return Hello(proto: jsonInt(m, 'proto'), client: jsonStr(m, 'client'));
+      case 'watch':
+        return Watch(jsonStr(m, 'pane'));
+      case 'unwatch':
+        return Unwatch(jsonStr(m, 'pane'));
+      case 'answer':
+        return AnswerMsg(
+          pane: jsonStr(m, 'pane'),
+          episode: jsonInt(m, 'episode'),
+          answer: _answer(jsonMap(m, 'answer')),
+        );
+      case 'send':
+        return SendMsg(pane: jsonStr(m, 'pane'), text: jsonStr(m, 'text'));
+      case 'opened':
+        return OpenedMsg(
+          pane: jsonStr(m, 'pane'),
+          completionSeq: jsonInt(m, 'completion_seq'),
+        );
+      default:
+        throw FormatException('unknown client message: $type');
+    }
+  }
+
+  static Answer _answer(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'allow' => const AllowAnswer(),
+        'deny' => const DenyAnswer(),
+        'pick' => PickAnswer(jsonInt(m, 'value')),
+        'reply' => ReplyAnswer(jsonStr(m, 'value')),
+        final other => throw FormatException('unknown answer: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class Hello extends ClientMsg {
+  const Hello({required this.proto, required this.client});
+
+  final int proto;
+  final String client;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'hello', 'proto': proto, 'client': client};
+}
+
+final class Watch extends ClientMsg {
+  const Watch(this.pane);
+
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'watch', 'pane': pane};
+}
+
+final class Unwatch extends ClientMsg {
+  const Unwatch(this.pane);
+
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'unwatch', 'pane': pane};
+}
+
+final class AnswerMsg extends ClientMsg {
+  const AnswerMsg({required this.pane, required this.episode, required this.answer});
+
+  final String pane;
+  final int episode;
+  final Answer answer;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'answer', 'pane': pane, 'episode': episode, 'answer': answer.toJson()};
+}
+
+final class SendMsg extends ClientMsg {
+  const SendMsg({required this.pane, required this.text});
+
+  final String pane;
+  final String text;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'send', 'pane': pane, 'text': text};
+}
+
+final class OpenedMsg extends ClientMsg {
+  const OpenedMsg({required this.pane, required this.completionSeq});
+
+  final String pane;
+  final int completionSeq;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'opened', 'pane': pane, 'completion_seq': completionSeq};
+}
+
+sealed class ServerMsg {
+  const ServerMsg();
+
+  factory ServerMsg.fromJson(Map<String, Object?> m) {
+    final type = jsonStr(m, 'type');
+    switch (type) {
+      case 'welcome':
+        return Welcome(
+          proto: jsonInt(m, 'proto'),
+          host: jsonStr(m, 'host'),
+          session: jsonStr(m, 'session'),
+          mirrorArgv: jsonStrList(m, 'mirror_argv'),
+        );
+      case 'fleet':
+        return FleetMsg(Fleet.fromJson(m));
+      case 'changed':
+        return ChangedMsg(
+          revision: jsonInt(m, 'revision'),
+          workspace: jsonStr(m, 'workspace'),
+          pane: Pane.fromJson(jsonMap(m, 'pane')),
+        );
+      case 'gone':
+        return GoneMsg(revision: jsonInt(m, 'revision'), pane: jsonStr(m, 'pane'));
+      case 'asked':
+        return AskedMsg(Question.fromJson(m));
+      case 'resolved':
+        return ResolvedMsg(pane: jsonStr(m, 'pane'), episode: jsonInt(m, 'episode'));
+      case 'turns':
+        return TurnsMsg(
+          pane: jsonStr(m, 'pane'),
+          from: jsonInt(m, 'from'),
+          turns: jsonObjectList(m, 'turns').map(Turn.fromJson).toList(growable: false),
+        );
+      case 'refused':
+        return RefusedMsg(jsonStr(m, 'reason'));
+      default:
+        throw FormatException('unknown server message: $type');
+    }
+  }
+
+  Map<String, Object?> toJson();
+}
+
+final class Welcome extends ServerMsg {
+  const Welcome({
+    required this.proto,
+    required this.host,
+    required this.session,
+    required this.mirrorArgv,
+  });
+
+  final int proto;
+  final String host;
+  final String session;
+
+  /// osewa session argv for a pane's raw view, with the literal `{pane}`.
+  final List<String> mirrorArgv;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'welcome',
+        'proto': proto,
+        'host': host,
+        'session': session,
+        'mirror_argv': mirrorArgv,
+      };
+}
+
+final class FleetMsg extends ServerMsg {
+  const FleetMsg(this.fleet);
+
+  final Fleet fleet;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'fleet', ...fleet.toJson()};
+}
+
+final class ChangedMsg extends ServerMsg {
+  const ChangedMsg({required this.revision, required this.workspace, required this.pane});
+
+  final int revision;
+  final String workspace;
+  final Pane pane;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'changed', 'revision': revision, 'workspace': workspace, 'pane': pane.toJson()};
+}
+
+final class GoneMsg extends ServerMsg {
+  const GoneMsg({required this.revision, required this.pane});
+
+  final int revision;
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'gone', 'revision': revision, 'pane': pane};
+}
+
+final class AskedMsg extends ServerMsg {
+  const AskedMsg(this.question);
+
+  final Question question;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'asked', ...question.toJson()};
+}
+
+final class ResolvedMsg extends ServerMsg {
+  const ResolvedMsg({required this.pane, required this.episode});
+
+  final String pane;
+  final int episode;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'resolved', 'pane': pane, 'episode': episode};
+}
+
+final class TurnsMsg extends ServerMsg {
+  const TurnsMsg({required this.pane, required this.from, required this.turns});
+
+  final String pane;
+
+  /// Index of the first turn in this batch; 0 replaces everything the client had.
+  final int from;
+  final List<Turn> turns;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'turns',
+        'pane': pane,
+        'from': from,
+        'turns': turns.map((t) => t.toJson()).toList(growable: false),
+      };
+}
+
+final class RefusedMsg extends ServerMsg {
+  const RefusedMsg(this.reason);
+
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'refused', 'reason': reason};
+}

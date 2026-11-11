@@ -1,0 +1,251 @@
+/// A stand-in for the native layer, for tests and for `--dart-define=AT_FAKE=1`
+/// on a desk: a forward becomes a small TCP proxy, a session is a fake grid.
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:at_native/at_native.dart';
+import 'package:flutter/widgets.dart';
+
+final class FakeAtNative implements AtNative {
+  FakeAtNative({
+    this.info = 'at_native · fake',
+    this.connectDelay = const Duration(milliseconds: 40),
+    this.forwardTarget,
+    List<String>? rawText,
+  }) : _rawText = rawText ??
+            const [
+              r'$ cargo build',
+              '   Compiling agent-terminal v0.1.0',
+              '    Finished `dev` profile in 1.42s',
+              r'$ ',
+            ];
+
+  final String info;
+  final Duration connectDelay;
+
+  /// Where forwards go instead of the address they were given, for a desk.
+  final (String, int)? forwardTarget;
+  final List<String> _rawText;
+  final Map<String, ServerSocket> _proxies = {};
+
+  @override
+  String buildInfo() => info;
+
+  @override
+  DeviceKey generateKey() {
+    final random = Random.secure();
+    return DeviceKey(
+      pkcs8: Uint8List.fromList(List<int>.generate(48, (_) => random.nextInt(256))),
+      publicKey: 'ZmFrZS1kZXZpY2Uta2V5LTMyLWJ5dGVzISE=',
+    );
+  }
+
+  @override
+  OsewaLink openLink(LinkOptions options) =>
+      FakeOsewaLink._(this, connectDelay, _rawText);
+
+  @override
+  Widget terminalView(RawTerminal terminal, {Key? key}) =>
+      FakeTerminalView(terminal: terminal, key: key);
+
+  void dispose() {
+    for (final proxy in _proxies.values) {
+      proxy.close();
+    }
+    _proxies.clear();
+  }
+
+  /// What a forward does without osewa: listen on loopback and pipe to the
+  /// target, which is what `osewa_link_forward` hands the app on a real phone.
+  Future<int> _proxy(String host, int port) async {
+    final (targetHost, targetPort) = forwardTarget ?? (host, port);
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    _proxies[host] = server;
+    server.listen((client) async {
+      Socket? target;
+      try {
+        target = await Socket.connect(
+          targetHost == 'localhost' ? '127.0.0.1' : targetHost,
+          targetPort,
+        );
+      } on Object {
+        client.destroy();
+        return;
+      }
+      final peer = target;
+      client.listen(
+        peer.add,
+        onError: (Object _) => peer.destroy(),
+        onDone: peer.destroy,
+        cancelOnError: true,
+      );
+      peer.listen(
+        client.add,
+        onError: (Object _) => client.destroy(),
+        onDone: client.destroy,
+        cancelOnError: true,
+      );
+    });
+    return server.port;
+  }
+}
+
+final class FakeOsewaLink implements OsewaLink {
+  FakeOsewaLink._(
+    this._native,
+    this._connectDelay,
+    this._rawText,
+  ) {
+    _state = LinkState.connecting;
+    Timer(_connectDelay, () {
+      if (_closed) return;
+      _state = LinkState.connected;
+      _states.add(_state);
+    });
+  }
+
+  final FakeAtNative _native;
+  final Duration _connectDelay;
+  final List<String> _rawText;
+  final _states = StreamController<LinkState>.broadcast();
+  LinkState _state = LinkState.connecting;
+  bool _closed = false;
+  final _sessions = <String, FakeRawSession>{};
+
+  @override
+  Stream<LinkState> get states => _states.stream;
+
+  @override
+  LinkState get state => _state;
+
+  @override
+  Future<int> forward(String host, int port) => _native._proxy(host, port);
+
+  @override
+  Future<RawSession> openSession({
+    required List<String> argv,
+    required String tag,
+    required int cols,
+    required int rows,
+  }) async {
+    final existing = _sessions[tag];
+    if (existing != null) return existing;
+    final session = FakeRawSession(cols: cols, rows: rows, text: _rawText, tag: tag);
+    _sessions[tag] = session;
+    return session;
+  }
+
+  @override
+  void networkChanged() {}
+
+  @override
+  void close() {
+    _closed = true;
+    _state = LinkState.closed;
+    _states.add(_state);
+    _states.close();
+  }
+}
+
+final class FakeRawSession implements RawSession {
+  FakeRawSession({
+    required int cols,
+    required int rows,
+    required List<String> text,
+    required this.tag,
+  }) : terminal = FakeRawTerminal(cols: cols, rows: rows, text: text);
+
+  final String tag;
+  final sent = <int>[];
+
+  @override
+  final FakeRawTerminal terminal;
+
+  final _states = StreamController<LinkState>.broadcast();
+
+  @override
+  Stream<LinkState> get states => _states.stream;
+
+  @override
+  void send(Uint8List bytes) => sent.addAll(bytes);
+
+  @override
+  void paste(String text) => sent.addAll(text.codeUnits);
+
+  @override
+  void resize(int cols, int rows) {}
+
+  @override
+  void close() {
+    if (!_states.isClosed) _states.close();
+  }
+}
+
+final class FakeRawTerminal extends ChangeNotifier implements RawTerminal {
+  FakeRawTerminal({required this.cols, required this.rows, required List<String> text})
+      : _lines = [...text];
+
+  @override
+  final int cols;
+
+  @override
+  final int rows;
+
+  final List<String> _lines;
+
+  @override
+  String visibleText() => _lines.join('\n');
+
+  @override
+  Uint8List encodeKey(RawKey key, {bool ctrl = false, bool alt = false, bool shift = false}) {
+    final bytes = switch (key) {
+      RawKey.enter => [13],
+      RawKey.tab => [9],
+      RawKey.escape => [27],
+      RawKey.backspace => [127],
+      RawKey.up => [27, 91, 65],
+      RawKey.down => [27, 91, 66],
+      RawKey.right => [27, 91, 67],
+      RawKey.left => [27, 91, 68],
+      RawKey.home => [27, 91, 72],
+      RawKey.end => [27, 91, 70],
+      RawKey.delete => [27, 91, 51, 126],
+      RawKey.pageUp => [27, 91, 53, 126],
+      RawKey.pageDown => [27, 91, 54, 126],
+    };
+    if (ctrl && bytes.length == 1) {
+      final c = bytes.first;
+      if (c >= 0x40 && c <= 0x7f) return Uint8List.fromList([c & 0x1f]);
+    }
+    return Uint8List.fromList(bytes);
+  }
+}
+
+/// The raw view in the fake: the grid as mono text, until libghostty-vt paints it.
+class FakeTerminalView extends StatelessWidget {
+  const FakeTerminalView({required this.terminal, super.key});
+
+  final RawTerminal terminal;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: terminal,
+        builder: (context, _) => SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            terminal.visibleText(),
+            style: const TextStyle(
+              fontFamily: 'GeistMono',
+              fontSize: 11.5,
+              height: 1.5,
+              letterSpacing: 0,
+              color: Color(0xFF2A2A28),
+            ),
+          ),
+        ),
+      );
+}

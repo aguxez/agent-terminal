@@ -1,0 +1,203 @@
+/// The app: Home, the agent sheet, Terminal, Connect and Settings, wired to one
+/// controller. Every screen is a plain widget so it can be screenshot-tested.
+library;
+
+import 'package:at_native/at_native.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'app_controller.dart';
+import 'design/tokens.dart';
+import 'pairing/pair_store.dart';
+import 'pairing/pairing_service.dart';
+import 'proto/messages.dart';
+import 'screens/agent_sheet.dart';
+import 'screens/connect.dart';
+import 'screens/home.dart';
+import 'screens/settings.dart';
+import 'screens/terminal.dart';
+import 'state/settings.dart';
+
+class AgentTerminalApp extends StatefulWidget {
+  const AgentTerminalApp({
+    required this.native,
+    required this.pairStore,
+    required this.settingsStore,
+    this.deviceName = 'Phone',
+    super.key,
+  });
+
+  final AtNative native;
+  final PairStore pairStore;
+  final SettingsStore settingsStore;
+  final String deviceName;
+
+  @override
+  State<AgentTerminalApp> createState() => _AgentTerminalAppState();
+}
+
+class _AgentTerminalAppState extends State<AgentTerminalApp> {
+  late final AppController _controller = AppController(
+    native: widget.native,
+    pairStore: widget.pairStore,
+    settingsStore: widget.settingsStore,
+    deviceName: widget.deviceName,
+  );
+  final _navigator = GlobalKey<NavigatorState>();
+  bool _settingsOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onChange);
+    _controller.boot();
+  }
+
+  void _onChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChange);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = _controller.state;
+    return MaterialApp(
+      title: 'Agent Terminal',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: false,
+        scaffoldBackgroundColor: AtColors.bg,
+        fontFamily: AtFonts.sans,
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: const Color(0x00000000),
+      ),
+      navigatorKey: _navigator,
+      home: Material(
+        color: AtColors.bg,
+        child: !_controller.ready
+            ? const ColoredBox(color: AtColors.bg)
+            : !_controller.isPaired
+                ? ConnectScreen(
+                    pair: _controller.pairFromLink,
+                    initial: ConnectState.scan,
+                  )
+                : _settingsOpen
+                    ? SettingsScreen(
+                        pairing: _controller.pairing,
+                        connection: state.connection,
+                        settings: _controller.settings,
+                        buildInfo: widget.native.buildInfo(),
+                        onBack: () => setState(() => _settingsOpen = false),
+                        onPairAgain: () {
+                          setState(() => _settingsOpen = false);
+                          _push(
+                            ConnectScreen(
+                              pair: _controller.pairFromLink,
+                              initial: ConnectState.lost,
+                              fromSettings: true,
+                              lastHost: _controller.pairing?.host,
+                              lastSession: _controller.pairing?.session,
+                              onBack: () => _navigator.currentState?.maybePop(),
+                            ),
+                          );
+                        },
+                        onForget: () async {
+                          setState(() => _settingsOpen = false);
+                          await _controller.forget();
+                        },
+                        onLabels: (on) => _controller.setLabels(on: on),
+                        onTerminalView: _controller.setTerminalView,
+                      )
+                    : HomeScreen(
+                        state: state,
+                        settings: _controller.settings,
+                        onOpenAgent: _openAgent,
+                        onSettings: () => setState(() => _settingsOpen = true),
+                        onRetry: _controller.retry,
+                        onPairAgain: () {
+                          _push(
+                            ConnectScreen(
+                              pair: _controller.pairFromLink,
+                              initial: ConnectState.lost,
+                              lastHost: _controller.pairing?.host,
+                              lastSession: _controller.pairing?.session,
+                              onBack: () => _navigator.currentState?.maybePop(),
+                            ),
+                          );
+                        },
+                      ),
+      ),
+    );
+  }
+
+  void _push(Widget screen) {
+    _navigator.currentState?.push(
+      PageRouteBuilder<void>(
+        pageBuilder: (_, _, _) => Material(color: AtColors.bg, child: screen),
+        transitionDuration: AtMotion.tExit,
+        reverseTransitionDuration: AtMotion.tExit,
+        transitionsBuilder: (_, animation, _, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
+    );
+  }
+
+  Future<void> _openAgent(Pane pane) async {
+    _controller.setOpenPane(pane.id);
+    _controller.noteOpened(pane);
+    await showModalBottomSheet<void>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) {
+          final current = _controller.state.paneById(pane.id);
+          if (current == null) return const SizedBox.shrink();
+          return AgentSheet(
+            state: _controller.state,
+            pane: current,
+            onAnswer: (answer) => _controller.answer(pane.id, answer),
+            onOpenTerminal: () {
+              Navigator.of(_navigator.currentContext!).pop();
+              _openTerminal(current);
+            },
+          );
+        },
+      ),
+    );
+    _controller.setOpenPane(null);
+  }
+
+  void _openTerminal(Pane pane) {
+    final agent = pane.agent;
+    final view = agent == null ? TerminalView.raw : _controller.settings.terminalView;
+    _controller.watch(pane.id);
+    _push(
+      TerminalScreen(
+        state: _controller.state,
+        paneId: pane.id,
+        native: widget.native,
+        initialView: view,
+        hasRawPath: _controller.hasRawPath,
+        openRaw: _controller.openRaw,
+        onSend: (text) => _controller.sendPrompt(pane.id, text),
+        onAnswer: (answer) => _controller.answer(pane.id, answer),
+        onBack: () {
+          _controller.unwatch(pane.id);
+          _navigator.currentState?.maybePop();
+        },
+        onRetry: _controller.retry,
+      ),
+    );
+  }
+}
+
+/// Kept for the pair-again flow: the screen needs only the outcome kinds.
+typedef PairFn = Future<PairOutcome> Function(String link);

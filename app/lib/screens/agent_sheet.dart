@@ -1,0 +1,119 @@
+/// The agent sheet: who needs you, what it asks, and one tap to answer it.
+library;
+
+import 'package:flutter/widgets.dart';
+
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import '../state/derive.dart';
+import 'question_controls.dart';
+
+class AgentSheet extends StatelessWidget {
+  const AgentSheet({
+    required this.state,
+    required this.pane,
+    required this.onAnswer,
+    required this.onOpenTerminal,
+    super.key,
+  });
+
+  final AppState state;
+  final Pane pane;
+  final void Function(Answer) onAnswer;
+  final VoidCallback onOpenTerminal;
+
+  @override
+  Widget build(BuildContext context) {
+    final agent = pane.agent;
+    final stale = state.connection == Connection.offline ||
+        state.connection == Connection.reconnecting;
+    final question = state.questionFor(pane.id);
+    final blocked = question != null && agent?.status == AgentStatus.blocked && !stale;
+    final word = stale
+        ? 'LAST SEEN · ${(agent?.status ?? AgentStatus.idle).word.toUpperCase()}'
+        : (agent?.status.word ?? 'shell').toUpperCase();
+
+    return SheetSurface(
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              AgentLogo(agent?.harness.name ?? 'shell', size: 26),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  panePath(state, pane),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AtText.label.copyWith(color: AtColors.mu, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(pane.displayTitle, style: AtText.display),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              StatusDot(
+                blocked: !stale && agent?.status == AgentStatus.blocked,
+                hollow: stale,
+                hollowColor: AtColors.mu,
+                color: switch (agent?.status) {
+                  AgentStatus.working => AtColors.stWorking,
+                  AgentStatus.done => AtColors.stDone,
+                  _ => AtColors.stIdle,
+                },
+              ),
+              const SizedBox(width: 6),
+              Text(
+                word,
+                style: AtText.label.copyWith(
+                  color: stale ? AtColors.mu : AtColors.ink,
+                  letterSpacing: 0.21,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (blocked)
+            QuestionControls(question: question, onAnswer: onAnswer)
+          else
+            const SizedBox(height: 12),
+          const SizedBox(height: AtSpace.space4),
+          AtButton(
+            label: 'Open terminal',
+            look: blocked ? ButtonLook.ghost : ButtonLook.primary,
+            onPressed: stale ? null : onOpenTerminal,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Home with a sheet over it: the shape both the app and the screenshot test use.
+class AgentSheetScaffold extends StatelessWidget {
+  const AgentSheetScaffold({
+    required this.background,
+    required this.sheet,
+    super.key,
+  });
+
+  final Widget background;
+  final Widget sheet;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+        children: [
+          Positioned.fill(child: background),
+          const Positioned.fill(child: ColoredBox(color: AtColors.scrim)),
+          Align(alignment: Alignment.bottomCenter, child: sheet),
+        ],
+      );
+}

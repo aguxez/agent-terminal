@@ -1,0 +1,480 @@
+/// The design system as Flutter widgets: surfaces, type, buttons, agent
+/// tiles, status marks and the sheet chrome. Values come from `tokens.dart`,
+/// which is generated from the Open Design project's tokens.css.
+library;
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+import 'tokens.dart';
+
+TextStyle _style({
+  required double size,
+  required double weight,
+  required double height,
+  required double trackingEm,
+  required Color color,
+  String? family,
+}) =>
+    TextStyle(
+      fontFamily: family ?? AtFonts.sans,
+      fontSize: size,
+      fontWeight: FontWeight.values[(weight ~/ 100) - 1],
+      height: height,
+      letterSpacing: trackingEm * size,
+      color: color,
+    );
+
+/// The type scale, in the app's terms rather than the CSS tokens' numbers.
+abstract final class AtText {
+  static final display = _style(
+    size: AtType.text2xl, weight: 300, height: AtType.leadingTight,
+    trackingEm: AtType.trackingDisplay, color: AtColors.ink,
+  );
+  static final title = _style(
+    size: AtType.textXl, weight: 300, height: 1.2,
+    trackingEm: AtType.trackingTitle, color: AtColors.ink,
+  );
+  static final question = _style(
+    size: AtType.textLg, weight: 400, height: 1.4,
+    trackingEm: AtType.trackingUi, color: AtColors.ink,
+  );
+  static final body = _style(
+    size: AtType.textBody, weight: 400, height: AtType.leadingBody,
+    trackingEm: 0, color: AtColors.ink,
+  );
+  static final bodySoft = _style(
+    size: AtType.textBody, weight: 400, height: 1.5, trackingEm: 0, color: AtColors.ink2,
+  );
+  static final ui = _style(
+    size: AtType.textUi, weight: 400, height: AtType.leadingUi,
+    trackingEm: AtType.trackingUi, color: AtColors.ink,
+  );
+  static final small = _style(
+    size: AtType.textSm, weight: 400, height: 1.5, trackingEm: 0, color: AtColors.ink,
+  );
+  static final mono = _style(
+    size: AtType.textMono, weight: 400, height: AtType.leadingMono,
+    trackingEm: 0, color: AtColors.ink2, family: AtFonts.mono,
+  );
+  static final monoSmall = _style(
+    size: AtType.textMonoSm, weight: 400, height: AtType.leadingMono,
+    trackingEm: 0, color: AtColors.ink2, family: AtFonts.mono,
+  );
+  static final label = _style(
+    size: AtType.textLabel, weight: 400, height: 1.5,
+    trackingEm: AtType.trackingLabel, color: AtColors.mu, family: AtFonts.mono,
+  );
+  static final micro = _style(
+    size: AtType.textMicro, weight: 400, height: 1.4,
+    trackingEm: 0, color: AtColors.mu, family: AtFonts.mono,
+  );
+}
+
+/// A mono label: `// devbox`, `[ pi ]`, `needs you`.
+class Lbl extends StatelessWidget {
+  const Lbl(
+    this.text, {
+    this.color,
+    this.size,
+    this.letterSpacing,
+    this.maxLines = 1,
+    this.align,
+    super.key,
+  });
+
+  final String text;
+  final Color? color;
+  final double? size;
+  final double? letterSpacing;
+  final int maxLines;
+  final TextAlign? align;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = size == null ? AtText.label : AtText.label.copyWith(fontSize: size);
+    return Text(
+      text,
+      maxLines: maxLines,
+      overflow: maxLines == 1 ? TextOverflow.ellipsis : null,
+      textAlign: align,
+      style: base.copyWith(
+        color: color ?? AtColors.mu,
+        letterSpacing: letterSpacing ?? base.letterSpacing,
+      ),
+    );
+  }
+}
+
+/// A 1px hairline; the design has no shadows, only these.
+class Rule extends StatelessWidget {
+  const Rule({this.color, super.key});
+
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => Container(height: 1, color: color ?? AtColors.line);
+}
+
+/// Press feedback: 0.97 over 120ms, the design's only motion on a control.
+class Pressable extends StatefulWidget {
+  const Pressable({required this.child, this.onTap, this.onTapDown, super.key});
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onTapDown;
+
+  @override
+  State<Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<Pressable> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled
+          ? (_) {
+              setState(() => _down = true);
+              widget.onTapDown?.call();
+            }
+          : null,
+      onTapCancel: enabled ? () => setState(() => _down = false) : null,
+      onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.97 : 1,
+        duration: AtMotion.tPress,
+        curve: AtMotion.easeOut,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+enum ButtonLook { primary, ghost, ink, disabled }
+
+class AtButton extends StatelessWidget {
+  const AtButton({
+    required this.label,
+    this.onPressed,
+    this.look = ButtonLook.primary,
+    this.small = false,
+    this.expand = true,
+    super.key,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final ButtonLook look;
+  final bool small;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = onPressed == null ? ButtonLook.disabled : this.look;
+    final (background, foreground, ring) = switch (look) {
+      ButtonLook.primary => (AtColors.acc, AtColors.accInk, null),
+      ButtonLook.ghost => (null, AtColors.ink, AtColors.line),
+      ButtonLook.ink => (AtColors.ink, AtColors.paper, null),
+      ButtonLook.disabled => (AtColors.line, AtColors.mu, null),
+    };
+    final button = Container(
+      height: small ? 44 : AtSizes.btnH,
+      alignment: Alignment.center,
+      padding: EdgeInsets.symmetric(horizontal: small ? 16 : 18),
+      decoration: BoxDecoration(
+        color: background,
+        border: ring == null ? null : Border.all(color: ring),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: (small ? AtText.small : AtText.ui).copyWith(
+          color: foreground,
+          fontWeight: FontWeight.w400,
+        ),
+      ),
+    );
+    return Pressable(
+      onTap: onPressed,
+      child: expand ? SizedBox(width: double.infinity, child: button) : button,
+    );
+  }
+}
+
+/// A status dot: the only round thing in the app. Blocked is a yellow square
+/// with an ink outline; connection trouble is a hollow ink ring.
+class StatusDot extends StatelessWidget {
+  const StatusDot({
+    this.color,
+    this.blocked = false,
+    this.hollow = false,
+    this.hollowColor,
+    super.key,
+  });
+
+  static const size = AtSizes.dot;
+
+  final Color? color;
+  final bool blocked;
+  final bool hollow;
+  final Color? hollowColor;
+
+  @override
+  Widget build(BuildContext context) {
+    if (hollow) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: hollowColor ?? AtColors.ink, width: 2),
+        ),
+      );
+    }
+    if (blocked) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: AtColors.need,
+          border: Border.all(color: AtColors.needInk),
+        ),
+      );
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: color ?? AtColors.stIdle, shape: BoxShape.circle),
+    );
+  }
+}
+
+/// The agent's real logo, drawn in one ink colour.
+class AgentLogo extends StatelessWidget {
+  const AgentLogo(this.harness, {this.size = 24, this.color, super.key});
+
+  static const _assets = {
+    'hermes': 'assets/logos/hermes.svg',
+    'claude': 'assets/logos/claude.svg',
+    'codex': 'assets/logos/codex.svg',
+    'opencode': 'assets/logos/opencode.svg',
+    'pi': 'assets/logos/pi.svg',
+  };
+
+  /// Agent names as herdr reports them; anything else gets the generic mark.
+  final String harness;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = _assets[harness.toLowerCase()] ?? 'assets/logos/generic.svg';
+    return SvgPicture.asset(
+      asset,
+      width: size,
+      height: size,
+      colorFilter: ColorFilter.mode(color ?? AtColors.ink, BlendMode.srcIn),
+    );
+  }
+}
+
+/// A line glyph, drawn rather than taken from an icon font, so the app ships
+/// only Geist and its marks.
+class Glyph extends StatelessWidget {
+  const Glyph(this.shape, {this.size = 20, this.color, this.strokeWidth = 1.3, super.key});
+
+  final GlyphShape shape;
+  final double size;
+  final Color? color;
+  final double strokeWidth;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: _GlyphPainter(shape, color ?? AtColors.ink, strokeWidth * size / 20),
+        ),
+      );
+}
+
+enum GlyphShape { back, chevronDown, settings, shell, check }
+
+class _GlyphPainter extends CustomPainter {
+  _GlyphPainter(this.shape, this.color, this.stroke);
+
+  final GlyphShape shape;
+  final Color color;
+  final double stroke;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final w = size.width;
+    final h = size.height;
+    switch (shape) {
+      case GlyphShape.back:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.62, h * 0.2)
+            ..lineTo(w * 0.33, h * 0.5)
+            ..lineTo(w * 0.62, h * 0.8),
+          paint,
+        );
+      case GlyphShape.chevronDown:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.3, h * 0.42)
+            ..lineTo(w * 0.5, h * 0.62)
+            ..lineTo(w * 0.7, h * 0.42),
+          paint,
+        );
+      case GlyphShape.settings:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.17, h * 0.29)
+            ..lineTo(w * 0.66, h * 0.29)
+            ..moveTo(w * 0.83, h * 0.29)
+            ..lineTo(w * 0.92, h * 0.29)
+            ..moveTo(w * 0.17, h * 0.71)
+            ..lineTo(w * 0.38, h * 0.71)
+            ..moveTo(w * 0.5, h * 0.71)
+            ..lineTo(w * 0.92, h * 0.71)
+            ..moveTo(w * 0.58, h * 0.21)
+            ..lineTo(w * 0.58, h * 0.37)
+            ..moveTo(w * 0.79, h * 0.21)
+            ..lineTo(w * 0.79, h * 0.37)
+            ..moveTo(w * 0.29, h * 0.63)
+            ..lineTo(w * 0.29, h * 0.79)
+            ..moveTo(w * 0.5, h * 0.63)
+            ..lineTo(w * 0.5, h * 0.79),
+          paint,
+        );
+      case GlyphShape.shell:
+        canvas.drawRect(
+          Rect.fromLTWH(w * 0.15, h * 0.21, w * 0.7, h * 0.58),
+          paint,
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.29, h * 0.42)
+            ..lineTo(w * 0.42, h * 0.5)
+            ..lineTo(w * 0.29, h * 0.58)
+            ..moveTo(w * 0.5, h * 0.61)
+            ..lineTo(w * 0.71, h * 0.61),
+          paint,
+        );
+      case GlyphShape.check:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.22, h * 0.52)
+            ..lineTo(w * 0.43, h * 0.72)
+            ..lineTo(w * 0.8, h * 0.3),
+          paint,
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GlyphPainter old) =>
+      old.shape != shape || old.color != color || old.stroke != stroke;
+}
+
+/// A mono block on `--tile` with a hairline: code, a pane tail, a command.
+class CodeTile extends StatelessWidget {
+  const CodeTile(
+    this.text, {
+    this.label,
+    this.maxHeight,
+    this.textStyle,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    super.key,
+  });
+
+  final String text;
+  final String? label;
+  final double? maxHeight;
+  final TextStyle? textStyle;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Text(text, style: textStyle ?? AtText.mono);
+    return Container(
+      width: double.infinity,
+      constraints: maxHeight == null ? null : BoxConstraints(maxHeight: maxHeight!),
+      decoration: BoxDecoration(
+        color: AtColors.tile,
+        border: Border.all(color: AtColors.line),
+      ),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: padding,
+          child: label == null
+              ? body
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [Lbl(label!), const SizedBox(height: AtSpace.space1), body],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A sheet surface on `--paper`, above a light scrim, with no shadow.
+class SheetSurface extends StatelessWidget {
+  const SheetSurface({required this.child, this.padding, super.key});
+
+  final Widget child;
+  final EdgeInsets? padding;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: const BoxDecoration(
+          color: AtColors.paper,
+          border: Border(top: BorderSide(color: AtColors.line)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(width: 32, height: 3, color: AtColors.line),
+            Padding(
+              padding: padding ?? const EdgeInsets.fromLTRB(
+                AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5,
+              ),
+              child: child,
+            ),
+          ],
+        ),
+      );
+}
+
+/// `// value` in the app's orange-as-text, for host labels and the breadcrumb.
+class HostLabel extends StatelessWidget {
+  const HostLabel(this.host, this.session, {this.color, super.key});
+
+  final String host;
+  final String session;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        '// $host [ $session ]',
+        style: AtText.label.copyWith(color: color ?? AtColors.accText),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+}

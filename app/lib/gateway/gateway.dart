@@ -1,0 +1,224 @@
+/// The gateway client: one TCP connection to the phone's local forward, JSON
+/// lines, Hello on every connect, and the reconnect loop the design describes.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../proto/json.dart';
+import '../proto/messages.dart';
+
+/// A line-framed connection to the gateway. Swappable so tests can talk to an
+/// in-process server instead of a socket.
+abstract interface class GatewayChannel {
+  Stream<String> get lines;
+  void send(String line);
+  Future<void> close();
+}
+
+final class SocketChannel implements GatewayChannel {
+  SocketChannel(this._socket) {
+    _lines = _socket
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .asBroadcastStream();
+  }
+
+  static Future<SocketChannel> connect(String host, int port) async =>
+      SocketChannel(await Socket.connect(host, port));
+
+  final Socket _socket;
+  late final Stream<String> _lines;
+
+  @override
+  Stream<String> get lines => _lines;
+
+  @override
+  void send(String line) => _socket.write(line);
+
+  @override
+  Future<void> close() async {
+    await _socket.flush();
+    await _socket.close();
+    _socket.destroy();
+  }
+}
+
+sealed class GatewayStatus {
+  const GatewayStatus();
+}
+
+/// An attempt is in flight. [first] is true before the link was ever live.
+final class Attempting extends GatewayStatus {
+  const Attempting({required this.first});
+
+  final bool first;
+}
+
+final class GatewayLive extends GatewayStatus {
+  const GatewayLive();
+}
+
+/// Backoff after a failed attempt; [remaining] ticks down to the next try.
+final class GatewayWaiting extends GatewayStatus {
+  const GatewayWaiting({required this.attempt, required this.remaining});
+
+  final int attempt;
+  final Duration remaining;
+}
+
+final class GatewayClosed extends GatewayStatus {
+  const GatewayClosed();
+}
+
+/// Reconnect delays, in order, the last repeating.
+const gatewayBackoff = [
+  Duration(seconds: 5),
+  Duration(seconds: 10),
+  Duration(seconds: 20),
+  Duration(seconds: 30),
+];
+
+final class GatewayClient {
+  GatewayClient({
+    required this.connect,
+    required this.hello,
+    this.backoff = gatewayBackoff,
+    this.attemptTimeout = const Duration(seconds: 8),
+  });
+
+  /// Each call makes one fresh attempt: a new forward, then a new socket.
+  final Future<GatewayChannel> Function() connect;
+
+  /// Sent on every connect: nothing is replayed, so each connection starts over.
+  Hello hello;
+
+  final List<Duration> backoff;
+  final Duration attemptTimeout;
+
+  final _messages = StreamController<ServerMsg>.broadcast();
+  final _statuses = StreamController<GatewayStatus>.broadcast();
+
+  GatewayChannel? _channel;
+  StreamSubscription<String>? _lines;
+  Timer? _countdown;
+  Timer? _waitTimer;
+  int _failures = 0;
+  bool _everLive = false;
+  bool _closed = false;
+  Duration? _waiting;
+
+  Stream<ServerMsg> get messages => _messages.stream;
+  Stream<GatewayStatus> get statuses => _statuses.stream;
+
+  int get failures => _failures;
+
+  /// The status as of now, for widgets that build before the first event.
+  GatewayStatus get status {
+    final waiting = _waiting;
+    if (_closed) return const GatewayClosed();
+    if (waiting != null) return GatewayWaiting(attempt: _failures, remaining: waiting);
+    return Attempting(first: !_everLive);
+  }
+
+  void start() => _attempt();
+
+  /// The user pressed Retry now: try at once, whatever the countdown says.
+  void retryNow() {
+    if (_closed) return;
+    _stopWaiting();
+    _dropChannel();
+    _attempt();
+  }
+
+  void send(ClientMsg msg) {
+    final channel = _channel;
+    if (channel == null) return;
+    channel.send(encodeLine(msg.toJson()));
+  }
+
+  Future<void> dispose() async {
+    _closed = true;
+    _stopWaiting();
+    _dropChannel();
+    await _messages.close();
+    await _statuses.close();
+  }
+
+  void _dropChannel() {
+    _lines?.cancel();
+    _lines = null;
+    final channel = _channel;
+    _channel = null;
+    channel?.close();
+  }
+
+  Future<void> _attempt() async {
+    if (_closed) return;
+    _waiting = null;
+    _statuses.add(Attempting(first: !_everLive));
+    GatewayChannel channel;
+    try {
+      channel = await connect().timeout(attemptTimeout);
+    } on Object {
+      _fail();
+      return;
+    }
+    if (_closed) {
+      await channel.close();
+      return;
+    }
+    _channel = channel;
+    _failures = 0;
+    _everLive = true;
+    _statuses.add(const GatewayLive());
+    channel.send(encodeLine(hello.toJson()));
+    _lines = channel.lines.listen(
+      _onLine,
+      onError: (Object _) => _fail(),
+      onDone: _fail,
+      cancelOnError: true,
+    );
+  }
+
+  void _onLine(String line) {
+    if (line.trim().isEmpty) return;
+    try {
+      _messages.add(ServerMsg.fromJson(jsonObject(line)));
+    } on FormatException {
+      // A message this build doesn't know is not a reason to drop the link.
+    }
+  }
+
+  void _stopWaiting() {
+    _countdown?.cancel();
+    _countdown = null;
+    _waitTimer?.cancel();
+    _waitTimer = null;
+    _waiting = null;
+  }
+
+  void _fail() {
+    if (_closed) return;
+    _dropChannel();
+    _failures += 1;
+    final delay = backoff[_failures.clamp(1, backoff.length) - 1];
+    _stopWaiting();
+    _waiting = delay;
+    _statuses.add(GatewayWaiting(attempt: _failures, remaining: delay));
+    // The attempt is timed exactly; the ticker only drives the countdown label.
+    _waitTimer = Timer(delay, () {
+      _stopWaiting();
+      _attempt();
+    });
+    _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
+      final left = _waiting;
+      if (left == null) return;
+      final next = left - const Duration(seconds: 1);
+      _waiting = next > Duration.zero ? next : Duration.zero;
+      _statuses.add(GatewayWaiting(attempt: _failures, remaining: _waiting!));
+    });
+  }
+}
