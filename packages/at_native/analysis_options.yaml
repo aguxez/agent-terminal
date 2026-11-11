@@ -1,0 +1,13 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - example/**
+
+linter:
+  rules:
+    # Named parameters cannot start with an underscore, so a private field
+    # assigned from a named parameter can never use an initializing formal.
+    prefer_initializing_formals: false

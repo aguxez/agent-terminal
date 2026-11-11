@@ -1,0 +1,5 @@
+package dev.agentterminal.at_native_example
+
+import io.flutter.embedding.android.FlutterActivity
+
+class MainActivity : FlutterActivity()

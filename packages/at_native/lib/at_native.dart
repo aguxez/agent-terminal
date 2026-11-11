@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
+import 'src/ffi/at_native_ffi.dart';
+
 enum LinkState { connecting, connected, reconnecting, closed }
 
 /// An Ed25519 device key: PKCS#8 DER private bytes and the base64 raw public key.
@@ -90,7 +92,7 @@ enum RawKey { enter, backspace, tab, escape, up, down, left, right, home, end, p
 
 abstract interface class AtNative {
   /// Loads libosewa.so and libghostty-vt.so; throws [StateError] with the reason if either is missing.
-  static AtNative load() => throw StateError('at_native: no implementation registered');
+  static AtNative load() => AtNativeFfi.load();
 
   DeviceKey generateKey();
   OsewaLink openLink(LinkOptions options);
