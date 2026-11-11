@@ -153,7 +153,9 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ServerMsg {
-    Welcome { proto: u16, host: String, session: String },
+    /// `mirror_argv` is the osewa session argv for a pane's raw view, with
+    /// the literal `{pane}` replaced by the pane id.
+    Welcome { proto: u16, host: String, session: String, mirror_argv: Vec<String> },
     Fleet(Fleet),
     Changed { revision: Revision, workspace: WorkspaceId, pane: Pane },
     Gone { revision: Revision, pane: PaneId },
@@ -218,7 +220,12 @@ mod tests {
     #[test]
     fn round_trips_every_message_shape() {
         let msgs = vec![
-            ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into() },
+            ServerMsg::Welcome {
+                proto: PROTO_VERSION,
+                host: "devbox".into(),
+                session: "pi".into(),
+                mirror_argv: vec!["agent-terminal-host".into(), "mirror".into(), "{pane}".into()],
+            },
             ServerMsg::Asked(Question {
                 pane: PaneId("w1:p1".into()),
                 episode: 7,
