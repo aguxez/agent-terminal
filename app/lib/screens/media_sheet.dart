@@ -43,6 +43,15 @@ Future<List<Attachment>?> openMediaSheet(
   );
 }
 
+/// The gallery newest first, every size. Without an order MediaStore answers
+/// oldest first, so recent shots sat past the pages the sheet loads; the size
+/// check drops rows whose width the scanner has not filled in yet.
+FilterOptionGroup galleryFilter() => FilterOptionGroup(
+      imageOption: const FilterOption(sizeConstraint: SizeConstraint(ignoreSize: true)),
+      videoOption: const FilterOption(sizeConstraint: SizeConstraint(ignoreSize: true)),
+      orders: const [OrderOption(type: OrderOptionType.createDate, asc: false)],
+    );
+
 class MediaSheet extends StatefulWidget {
   const MediaSheet({required this.agentName, required this.caption, super.key});
 
@@ -88,7 +97,11 @@ class _MediaSheetState extends State<MediaSheet> {
       setState(() => _access = false);
       return;
     }
-    final paths = await PhotoManager.getAssetPathList(type: RequestType.common, onlyAll: true);
+    final paths = await PhotoManager.getAssetPathList(
+      type: RequestType.common,
+      onlyAll: true,
+      filterOption: galleryFilter(),
+    );
     if (!mounted) return;
     setState(() {
       _access = true;
