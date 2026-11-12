@@ -64,7 +64,7 @@ class HomeScreen extends StatelessWidget {
             Expanded(
               child: HoldSpace(
                 // herdr not reachable at all: there is no session to add a workspace to
-                enabled: state.hasFleet || state.connection == Connection.live,
+                enabled: state.hasFleet || state.connection == Connection.live && state.fleetKnown,
                 onOpen: onHomeMenu,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.only(top: 18, bottom: 24),
@@ -94,7 +94,11 @@ class HomeScreen extends StatelessWidget {
 
   Widget _body() {
     if (!state.hasFleet) {
-      if (state.connection == Connection.live) return _Empty(session: state.session);
+      // Before the first fleet there is nothing true to say yet; the rail already names the host.
+      if (state.connection == Connection.connecting) return const SizedBox.shrink();
+      if (state.connection == Connection.live) {
+        return state.fleetKnown ? _Empty(session: state.session) : const SizedBox.shrink();
+      }
       return _Unreachable(host: state.host, session: state.session);
     }
     final projects = projectsOf(state);

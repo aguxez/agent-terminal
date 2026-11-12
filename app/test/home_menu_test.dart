@@ -100,6 +100,33 @@ Offset _emptySpace(WidgetTester tester) {
 Finder get _ring => find.byWidgetPredicate((w) => w is CustomPaint && w.size == const Size(44, 44));
 
 void main() {
+  group('Home before the first fleet', () {
+    for (final connection in [Connection.connecting, Connection.live]) {
+      testWidgets('${connection.name}: no empty-state or herdr-down copy yet, and no hold', (tester) async {
+        var opened = 0;
+        await tester.pumpWidget(_frame(_home(_state(connection: connection, workspaces: const []), onHome: () => opened++)));
+        expect(find.textContaining('No workspaces'), findsNothing);
+        expect(find.textContaining('not running'), findsNothing);
+        expect(find.text('[ pi ]'), findsOneWidget);
+        final gesture = await tester.startGesture(_emptySpace(tester));
+        await tester.pump(const Duration(milliseconds: 600));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(opened, 0);
+      });
+    }
+
+    testWidgets('an empty fleet shows the empty state', (tester) async {
+      await tester.pumpWidget(_frame(_home(AppState(
+        connection: Connection.live,
+        host: 'devbox',
+        session: 'pi',
+        fleetKnown: true,
+      ))));
+      expect(find.text('No workspaces in [ pi ]'), findsOneWidget);
+    });
+  });
+
   group('holding empty space on Home', () {
     testWidgets('a tap does nothing; a 450 ms hold opens the Home menu', (tester) async {
       var opened = 0;

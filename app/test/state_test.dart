@@ -36,6 +36,18 @@ void main() {
       expect(state.hasFleet, isTrue);
     });
 
+    test('only a fleet says herdr has no workspaces; welcome alone does not', () {
+      const welcome = ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: []));
+      var state = reduce(const AppState(), const ConnectionEvent(Connection.live));
+      expect(state.fleetKnown, isFalse);
+      state = reduce(state, welcome);
+      expect(state.fleetKnown, isFalse);
+      state = reduce(state, ServerEvent(_fleet(1, const [])));
+      expect(state.fleetKnown, isTrue);
+      state = reduce(state, welcome);
+      expect(state.fleetKnown, isFalse, reason: 'a new connection has not told us yet');
+    });
+
     test('an older fleet is dropped', () {
       var state = reduce(const AppState(), ServerEvent(_fleet(7, [_ws('w1', [_pane('w1:p1')])])));
       state = reduce(state, ServerEvent(_fleet(6, [_ws('w9', [])])));

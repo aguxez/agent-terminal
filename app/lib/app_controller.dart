@@ -95,6 +95,11 @@ final class AppController extends ChangeNotifier {
       deviceName: pairing.deviceName,
     ));
     _link = link;
+    // Name the host from the pairing until its welcome does, so Home never draws `// ` and `[ ]`.
+    _state = _state.copyWith(
+      host: _state.host.isEmpty ? pairing.host : null,
+      session: _state.session.isEmpty ? pairing.session : null,
+    );
     var linkState = link.state;
     _linkStates = link.states.listen((next) {
       final was = linkState;

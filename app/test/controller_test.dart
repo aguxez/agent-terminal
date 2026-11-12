@@ -89,6 +89,21 @@ void main() {
     await _close(controller, gw, native);
   });
 
+  test('before the welcome, the pairing names the host and session', () async {
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', 1));
+    final controller = AppController(
+      native: native,
+      pairStore: MemoryPairStore(_pairing(1)),
+      settingsStore: MemorySettingsStore(),
+    );
+    await controller.boot();
+    expect(controller.state.host, 'devbox');
+    expect(controller.state.session, 'pi');
+    expect(controller.state.fleetKnown, isFalse);
+    controller.dispose();
+    native.dispose();
+  });
+
   test('a chat syncs until its turns arrive', () async {
     final (controller, gw, native) = await _live();
     gw.turnsFor = (_) => _turns;

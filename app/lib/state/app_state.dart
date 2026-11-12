@@ -216,6 +216,7 @@ final class AppState {
     this.connection = Connection.connecting,
     this.nextTry,
     this.revision = 0,
+    this.fleetKnown = false,
     this.workspaces = const [],
     this.questions = const {},
     this.turns = const {},
@@ -244,6 +245,10 @@ final class AppState {
 
   /// Highest host revision applied; older changes are dropped.
   final int revision;
+
+  /// A fleet arrived on this connection. Until then an empty [workspaces]
+  /// means "not told yet", not "herdr has none".
+  final bool fleetKnown;
   final List<Workspace> workspaces;
 
   /// The open question per pane, keyed by pane id; one episode at a time.
@@ -341,6 +346,7 @@ final class AppState {
     Duration? nextTry,
     bool clearNextTry = false,
     int? revision,
+    bool? fleetKnown,
     List<Workspace>? workspaces,
     Map<String, Question>? questions,
     Map<String, List<Turn>>? turns,
@@ -371,6 +377,7 @@ final class AppState {
         connection: connection ?? this.connection,
         nextTry: clearNextTry ? null : nextTry ?? this.nextTry,
         revision: revision ?? this.revision,
+        fleetKnown: fleetKnown ?? this.fleetKnown,
         workspaces: workspaces ?? this.workspaces,
         questions: questions ?? this.questions,
         turns: turns ?? this.turns,
@@ -441,6 +448,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         mirrorArgv: msg.mirrorArgv,
         launchers: msg.launchers,
         revision: 0,
+        fleetKnown: false,
         connection: Connection.live,
         clearNextTry: true,
         // The host knows nothing of this phone's watches until it resends them.
@@ -462,6 +470,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       if (msg.fleet.revision < state.revision) return state;
       return state.copyWith(
         revision: msg.fleet.revision,
+        fleetKnown: true,
         workspaces: msg.fleet.workspaces,
         lastSeenAt: DateTime.now(),
       );
