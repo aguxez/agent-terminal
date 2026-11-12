@@ -58,6 +58,10 @@ struct ServeArgs {
     /// osewa server public key (base64), instead of deriving it from server.key.
     #[arg(long)]
     server_key: Option<String>,
+    /// Prefix every enrollment's device name, marking this host a test device
+    /// (e.g. `at-dev-`). Env: AT_DEVICE_NAME_PREFIX.
+    #[arg(long = "device-name-prefix", env = "AT_DEVICE_NAME_PREFIX", value_name = "PREFIX")]
+    device_prefix: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -105,6 +109,7 @@ fn main() -> Result<()> {
                 mint_socket: args.mint_socket,
                 osewa_bin: args.osewa_bin,
                 server_key: args.server_key,
+                device_prefix: args.device_prefix,
             }))
         }
         Command::Pair(args) => {

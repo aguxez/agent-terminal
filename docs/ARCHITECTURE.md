@@ -31,6 +31,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - Every answer names its episode (herdr `state_change_seq` when the agent turned blocked). The host sends the keys only if the pane is still blocked in that episode; otherwise `Refused`.
 - osewa is linked as `libosewa.so` through `osewa.h`, never as Rust crates, so its private libghostty never meets the app's libghostty-vt.
 - The app's osewa is the same tag as the host's (`docs/DECISIONS.md` 1).
+- Pairing names an enrollment itself: the app's label plus a hex fingerprint of the key being enrolled (`enroll_name.rs`). `osewa enroll` replaces any line with the same name, whoever's key that line holds, so a name two devices could share is a way to lock one of them out; a name ending in its own key's fingerprint cannot be another device's.
 
 ## Host: `agent-terminal-host`
 

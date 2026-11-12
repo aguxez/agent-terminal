@@ -17,7 +17,7 @@ anyhow = "1"
 at-hermes.workspace = true
 at-proto.workspace = true
 base64 = "0.22"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 qrcode = { version = "0.14", default-features = false }
 serde = { workspace = true }

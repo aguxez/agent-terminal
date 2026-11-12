@@ -5,6 +5,7 @@
 //! repaints one pane into an osewa session's PTY.
 
 pub mod commands;
+pub mod enroll_name;
 pub mod fleet;
 pub mod herdr;
 pub mod launch;

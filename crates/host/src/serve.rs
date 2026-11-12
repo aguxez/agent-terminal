@@ -52,6 +52,8 @@ pub struct ServeOptions {
     pub mint_socket: Option<PathBuf>,
     pub osewa_bin: Option<PathBuf>,
     pub server_key: Option<String>,
+    /// Marks this host's enrollments as test devices, e.g. `at-dev-`.
+    pub device_prefix: Option<String>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -675,6 +677,10 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         .clone()
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin/osewa")))
         .ok_or_else(|| anyhow!("HOME is not set; pass --osewa-bin"))?;
+    if let Some(prefix) = &options.device_prefix {
+        crate::enroll_name::validate_prefix(prefix)
+            .with_context(|| format!("checking device name prefix {prefix:?}"))?;
+    }
     let identity = HostIdentity {
         host: options.host_name.clone(),
         session: options.session.clone(),
@@ -683,6 +689,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         gateway_port: options.gateway_port,
         server_key,
         osewa_bin,
+        device_prefix: options.device_prefix.clone(),
     };
     let pairing = Arc::new(Pairing::new(identity));
 

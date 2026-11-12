@@ -56,6 +56,8 @@ pub struct HostIdentity {
     pub gateway_port: u16,
     pub server_key: String,
     pub osewa_bin: PathBuf,
+    /// Marks this host's enrollments as test devices, e.g. `at-dev-`.
+    pub device_prefix: Option<String>,
 }
 
 #[derive(Debug)]
@@ -127,8 +129,27 @@ impl Pairing {
 
     /// Enrol the phone with osewa and answer with the server key it reports.
     pub async fn enroll(&self, request: &PairRequest) -> Result<PairResponse> {
+        let devices = crate::enroll_name::devices_path()?;
+        self.enroll_into(request, &devices).await
+    }
+
+    /// `enroll` against a named devices file, so a test can hand it its own.
+    async fn enroll_into(&self, request: &PairRequest, devices: &Path) -> Result<PairResponse> {
         validate_device(&request.device_name, &request.key)?;
-        let body = serde_json::json!({ "name": request.device_name, "key": request.key }).to_string();
+        // `osewa enroll` rewrites the line that holds the name it is given,
+        // whoever's key that line names, so the name has to be this device's
+        // alone: the host, not the app, decides it.
+        let taken = crate::enroll_name::read_devices(devices).unwrap_or_else(|error| {
+            eprintln!("could not read {}: {error:#}", devices.display());
+            Vec::new()
+        });
+        let name = crate::enroll_name::enrollment_name(
+            &request.device_name,
+            &request.key,
+            self.identity.device_prefix.as_deref(),
+            &taken,
+        )?;
+        let body = serde_json::json!({ "name": name, "key": request.key }).to_string();
         let mut child = Command::new(&self.identity.osewa_bin)
             .arg("enroll")
             .stdin(Stdio::piped())
@@ -148,11 +169,30 @@ impl Pairing {
         }
         let enrolled: EnrollOutput = serde_json::from_slice(&output.stdout)
             .with_context(|| format!("decoding osewa enroll output {:?}", String::from_utf8_lossy(&output.stdout)))?;
-        eprintln!(
-            "enrolled {} with osewa (protocol v{})",
-            request.device_name, enrolled.version
-        );
+        eprintln!("enrolled {name} with osewa (protocol v{})", enrolled.version);
+        warn_about_lost_devices(devices, &taken, &request.key);
         Ok(PairResponse::Paired { server_key: enrolled.server_key, port: enrolled.port })
+    }
+}
+
+/// Says so when an enrollment took another device's line with it. The name is
+/// this device's own, so it only happens when something else wrote the file
+/// with the old shared "Android phone" name: an older host on this machine.
+fn warn_about_lost_devices(devices: &Path, before: &[crate::enroll_name::DeviceLine], key: &str) {
+    use crate::enroll_name::{read_devices, same_key};
+    let after = read_devices(devices).unwrap_or_default();
+    let lost: Vec<&str> = before
+        .iter()
+        .filter(|line| !same_key(&line.key, key))
+        .filter(|line| !after.iter().any(|now| now.name == line.name && same_key(&now.key, &line.key)))
+        .map(|line| line.name.as_str())
+        .collect();
+    if !lost.is_empty() {
+        eprintln!(
+            "warning: this enrollment removed another device's osewa line ({}); every host on this machine shares {}",
+            lost.join(", "),
+            devices.display()
+        );
     }
 }
 
@@ -225,11 +265,7 @@ pub fn server_key(key_path: &Path) -> Result<String> {
 
 /// Default location of osewa's server key.
 pub fn osewa_key_path() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .ok_or_else(|| anyhow!("neither HOME nor XDG_CONFIG_HOME is set"))?;
-    Ok(base.join("osewa").join("server.key"))
+    Ok(crate::enroll_name::config_dir()?.join("server.key"))
 }
 
 /// Path of the local-only mint socket.
@@ -484,7 +520,84 @@ mod tests {
             gateway_port: 7461,
             server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(),
             osewa_bin: "/nonexistent/osewa".into(),
+            device_prefix: None,
         })
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("at-pairing-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    /// A stand-in for `osewa enroll`: keeps the line it was handed, answers
+    /// with the response shape osewa prints.
+    fn stub_osewa(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("osewa");
+        let captured = dir.join("enroll-request.json");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncat > {}\nprintf '{{\"server_key\":\"c2VydmVy\",\"port\":7322,\"version\":0}}\\n'\n",
+                captured.display()
+            ),
+        )
+        .expect("stub script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("make it runnable");
+        path
+    }
+
+    #[tokio::test]
+    async fn enrolling_a_second_key_under_a_shared_label_does_not_take_the_first_line() {
+        let dir = scratch("enroll");
+        let devices = dir.join("devices");
+        let miguel = "JLg/cwd5JLLFOYlKmq4F7H0Ps1xmNX/8vXrrTIoDvdw=";
+        let emulator = "l1wJpQM8y0Idp4FOTNvfL7kzX3PMaaEHAJGyYDDIWL8=";
+        // The file as the incident left it: one real phone under the generic name.
+        std::fs::write(&devices, format!("{{\"name\":\"Android phone\",\"key\":\"{miguel}\"}}\n")).expect("devices");
+
+        let pairing = Pairing::new(HostIdentity {
+            osewa_bin: stub_osewa(&dir),
+            device_prefix: Some("at-dev-".into()),
+            ..pairing().identity
+        });
+        let request = PairRequest {
+            token: "token".into(),
+            device_name: "Android phone".into(),
+            key: emulator.into(),
+        };
+        let response = pairing.enroll_into(&request, &devices).await.expect("enroll");
+        assert!(matches!(response, PairResponse::Paired { .. }), "{response:?}");
+
+        let sent: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("enroll-request.json")).expect("captured"))
+                .expect("json");
+        let name = sent["name"].as_str().expect("a name");
+        assert_eq!(sent["key"], emulator);
+        assert_ne!(name, "Android phone", "the real phone's line would be rewritten");
+        assert!(name.starts_with("at-dev-"), "{name}");
+        assert!(name.ends_with(" · 975c09"), "{name}: a fingerprint of the emulator's key");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn enrolling_the_same_key_twice_keeps_one_name() {
+        let dir = scratch("re-enroll");
+        let devices = dir.join("devices");
+        let key = "JLg/cwd5JLLFOYlKmq4F7H0Ps1xmNX/8vXrrTIoDvdw=";
+        std::fs::write(&devices, "").expect("devices");
+        let pairing = Pairing::new(HostIdentity { osewa_bin: stub_osewa(&dir), ..pairing().identity });
+        let request = PairRequest { token: "token".into(), device_name: "Android phone".into(), key: key.into() };
+
+        pairing.enroll_into(&request, &devices).await.expect("first");
+        let first: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("enroll-request.json")).expect("captured")).expect("json");
+        pairing.enroll_into(&request, &devices).await.expect("second");
+        let second: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("enroll-request.json")).expect("captured")).expect("json");
+        assert_eq!(first["name"], second["name"], "a re-pair rewrites its own line");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
