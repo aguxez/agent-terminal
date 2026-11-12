@@ -643,6 +643,9 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                 match message {
                     ClientMsg::Hello { .. } => {}
                     ClientMsg::Watch { pane } => {
+                        // A Watch asks for the whole conversation, even one
+                        // already watched: the phone can't tell what it missed.
+                        last_turns.remove(&pane);
                         if !watched.contains(&pane) {
                             watched.push(pane);
                         }

@@ -215,8 +215,24 @@ void main() {
     );
   });
 
+  testWidgets('zen says it is syncing until the turns arrive', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    expect(find.text('// syncing …'), findsOneWidget);
+    expect(find.text('// devbox [ pi ]'), findsNothing);
+    expect(find.text('// fetching the conversation …'), findsOneWidget);
+    expect(find.text('// no turns in this snapshot'), findsNothing);
+
+    final synced = reduce(_state(), ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
+    await tester.pumpWidget(_frame(_switchable(synced, (_) {})));
+    expect(find.text('// syncing …'), findsNothing);
+    expect(find.text('// devbox [ pi ]'), findsOneWidget);
+  });
+
   testWidgets('terminal zen, compacted and queued', (tester) async {
-    final state = _state().copyWith(turns: {
+    final state = _state().copyWith(synced: {'w1:p1'}, turns: {
       'w1:p1': const [
         YouTurn(text: 'build it', at: 1762880000, answered: true),
         AgentTurn(text: 'Built. The tests pass.', complete: true),

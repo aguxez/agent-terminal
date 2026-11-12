@@ -1,88 +1,13 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_terminal/gateway/gateway.dart';
-import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/fake_gateway.dart';
+
 const _hello = Hello(proto: 1, client: 'phone');
-
-/// A gateway on 127.0.0.1 that answers Hello from the fixture lines, exactly
-/// like `agent-terminal-host serve` answers on its loopback port.
-final class FakeGateway {
-  FakeGateway._(this._server, this._welcome, this._fleet);
-
-  static Future<FakeGateway> start({String? welcomeLine, String? fleetLine}) async {
-    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final fixtures = File('../fixtures/proto/messages.jsonl')
-        .readAsLinesSync()
-        .where((l) => l.trim().isNotEmpty)
-        .map(jsonObject)
-        .toList();
-    final welcome = welcomeLine ??
-        jsonEncode(fixtures.firstWhere((f) => f['type'] == 'welcome'));
-    final fleet = fleetLine ?? jsonEncode(fixtures.firstWhere((f) => f['type'] == 'fleet'));
-    final gw = FakeGateway._(server, welcome, fleet);
-    gw._serve();
-    return gw;
-  }
-
-  final ServerSocket _server;
-  final String _welcome;
-  final String _fleet;
-  final hellos = <Hello>[];
-  final received = <ClientMsg>[];
-  final _sockets = <Socket>[];
-  int connections = 0;
-
-  int get port => _server.port;
-
-  void _serve() {
-    _server.listen((socket) {
-      var counted = false;
-      socket
-          .cast<List<int>>()
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen((line) {
-        // devbox has a port prober that sends `GET /` to new listeners; only
-        // connections that speak JSON are the client under test.
-        if (!line.startsWith('{')) {
-          socket.destroy();
-          return;
-        }
-        if (!counted) {
-          counted = true;
-          connections += 1;
-          _sockets.add(socket);
-        }
-        final msg = ClientMsg.fromJson(jsonObject(line));
-        if (msg is Hello) {
-          hellos.add(msg);
-          socket.write('$_welcome\n');
-          socket.write('$_fleet\n');
-        } else {
-          received.add(msg);
-        }
-      });
-    });
-  }
-
-  /// Drops every live connection, as an osewa forward going away does.
-  Future<void> dropConnections() async {
-    for (final s in _sockets) {
-      s.destroy();
-    }
-    _sockets.clear();
-  }
-
-  Future<void> stop() async {
-    await dropConnections();
-    await _server.close();
-  }
-}
 
 Future<void> _settle([int ms = 120]) => Future<void>.delayed(Duration(milliseconds: ms));
 
@@ -169,6 +94,35 @@ void main() {
       reason: 'the host forgets watches with the connection',
     );
 
+    await client.dispose();
+    await gw.stop();
+  });
+
+  test('an attempt overtaken by Retry now closes instead of saying Hello too', () async {
+    final gw = await FakeGateway.start();
+    var calls = 0;
+    final client = GatewayClient(
+      connect: () async {
+        calls += 1;
+        if (calls == 1) await Future<void>.delayed(const Duration(milliseconds: 150));
+        return SocketChannel.connect('127.0.0.1', gw.port);
+      },
+      hello: _hello,
+    );
+    final welcomes = <Welcome>[];
+    final sub = client.messages.listen((m) {
+      if (m is Welcome) welcomes.add(m);
+    });
+
+    client.start();
+    client.retryNow();
+    await _settle(400);
+
+    expect(calls, 2);
+    expect(gw.hellos, hasLength(1), reason: 'the slow attempt must not open a second gateway');
+    expect(welcomes, hasLength(1));
+
+    await sub.cancel();
     await client.dispose();
     await gw.stop();
   });

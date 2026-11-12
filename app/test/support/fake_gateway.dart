@@ -1,0 +1,96 @@
+/// A fake `agent-terminal-host serve` for tests that need a real socket.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+
+/// A gateway on 127.0.0.1 that answers Hello from the fixture lines, exactly
+/// like `agent-terminal-host serve` answers on its loopback port.
+final class FakeGateway {
+  FakeGateway._(this._server, this._welcome, this._fleet);
+
+  static Future<FakeGateway> start({String? welcomeLine, String? fleetLine}) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final fixtures = File('../fixtures/proto/messages.jsonl')
+        .readAsLinesSync()
+        .where((l) => l.trim().isNotEmpty)
+        .map(jsonObject)
+        .toList();
+    final welcome = welcomeLine ??
+        jsonEncode(fixtures.firstWhere((f) => f['type'] == 'welcome'));
+    final fleet = fleetLine ?? jsonEncode(fixtures.firstWhere((f) => f['type'] == 'fleet'));
+    final gw = FakeGateway._(server, welcome, fleet);
+    gw._serve();
+    return gw;
+  }
+
+  final ServerSocket _server;
+  final String _welcome;
+  final String _fleet;
+
+  /// The turns line to answer a Watch with, as the host does on its next
+  /// poll; null leaves the Watch unanswered, as a lost reply would.
+  String? Function(Watch watch)? turnsFor;
+  final hellos = <Hello>[];
+  final received = <ClientMsg>[];
+  final _sockets = <Socket>[];
+  int connections = 0;
+
+  int get port => _server.port;
+
+  /// Client connections still open.
+  int get open => _sockets.length;
+
+  void _serve() {
+    _server.listen((socket) {
+      var counted = false;
+      socket
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        // devbox has a port prober that sends `GET /` to new listeners; only
+        // connections that speak JSON are the client under test.
+        if (!line.startsWith('{')) {
+          socket.destroy();
+          return;
+        }
+        if (!counted) {
+          counted = true;
+          connections += 1;
+          _sockets.add(socket);
+        }
+        final msg = ClientMsg.fromJson(jsonObject(line));
+        if (msg is Hello) {
+          hellos.add(msg);
+          socket.write('$_welcome\n');
+          socket.write('$_fleet\n');
+        } else {
+          received.add(msg);
+          final turns = msg is Watch ? turnsFor?.call(msg) : null;
+          if (turns != null) socket.write('$turns\n');
+        }
+      }, onDone: () {
+        // The client hung up, as the host sees a dropped forward.
+        _sockets.remove(socket);
+        socket.destroy();
+      }, onError: (Object _) => _sockets.remove(socket));
+    });
+  }
+
+  /// Drops every live connection, as an osewa forward going away does.
+  Future<void> dropConnections() async {
+    for (final s in [..._sockets]) {
+      s.destroy();
+    }
+    _sockets.clear();
+  }
+
+  Future<void> stop() async {
+    await dropConnections();
+    await _server.close();
+  }
+}

@@ -50,6 +50,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   final _appLinks = AppLinks();
   StreamSubscription<Uri>? _links;
   String? _incomingLink;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -58,6 +59,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.boot();
     // uriLinkStream also replays the link that launched the app.
     _links = _appLinks.uriLinkStream.listen(_onLink);
+    _lifecycle = AppLifecycleListener(onResume: _controller.resumed);
   }
 
   void _onLink(Uri uri) {
@@ -88,6 +90,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   @override
   void dispose() {
     _links?.cancel();
+    _lifecycle.dispose();
     _controller.removeListener(_onChange);
     _controller.dispose();
     super.dispose();

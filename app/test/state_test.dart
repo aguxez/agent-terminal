@@ -202,6 +202,64 @@ void main() {
     });
   });
 
+  group('syncing', () {
+    AppState live() {
+      var state = reduce(
+        const AppState(),
+        const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])),
+      );
+      state = reduce(state, ServerEvent(_fleet(1, [
+        _ws('w1', [
+          Pane(
+            id: 'h',
+            tab: 1,
+            kind: const AgentKind(
+              harness: HermesHarness(),
+              status: AgentStatus.idle,
+              completionSeq: 1,
+              stateChangeSeq: 1,
+            ),
+            title: 'hermes',
+            size: null,
+            seen: true,
+          ),
+          _pane('c'),
+        ]),
+      ])));
+      return state;
+    }
+
+    const turns = ServerEvent(TurnsMsg(pane: 'h', from: 0, turns: [
+      YouTurn(text: 'hi', at: 1, answered: true),
+    ]));
+
+    test('a Hermes chat syncs until its turns arrive on this connection', () {
+      var state = live();
+      expect(isSyncing(state, 'h'), isTrue);
+      state = reduce(state, turns);
+      expect(isSyncing(state, 'h'), isFalse);
+      state = reduce(
+        state,
+        const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])),
+      );
+      expect(isSyncing(state, 'h'), isTrue, reason: 'a new connection knows nothing yet');
+    });
+
+    test('asking again makes a synced chat sync', () {
+      final state = reduce(live(), turns);
+      expect(isSyncing(syncing(state, 'h'), 'h'), isTrue);
+    });
+
+    test('panes the host sends no turns for never sync', () {
+      expect(isSyncing(live(), 'c'), isFalse);
+    });
+
+    test('off the link the connection line speaks, not the sync', () {
+      final state = reduce(live(), const ConnectionEvent(Connection.reconnecting));
+      expect(isSyncing(state, 'h'), isFalse);
+    });
+  });
+
   group('turns', () {
     test('from 0 replaces, a later batch appends', () {
       var state = reduce(

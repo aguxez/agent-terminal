@@ -103,6 +103,7 @@ final class AppState {
     this.questions = const {},
     this.turns = const {},
     this.pending = const {},
+    this.synced = const {},
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
@@ -127,6 +128,10 @@ final class AppState {
 
   /// Prompts sent per pane that [turns] does not show yet, oldest first.
   final Map<String, List<PendingPrompt>> pending;
+
+  /// Panes whose turns arrived on the current connection since they were last
+  /// asked for. A watched pane outside it is syncing: what it shows may be stale.
+  final Set<String> synced;
 
   final String host;
   final String session;
@@ -184,6 +189,7 @@ final class AppState {
     Map<String, Question>? questions,
     Map<String, List<Turn>>? turns,
     Map<String, List<PendingPrompt>>? pending,
+    Set<String>? synced,
     String? host,
     String? session,
     List<String>? mirrorArgv,
@@ -199,6 +205,7 @@ final class AppState {
         questions: questions ?? this.questions,
         turns: turns ?? this.turns,
         pending: pending ?? this.pending,
+        synced: synced ?? this.synced,
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
@@ -228,6 +235,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         revision: 0,
         connection: Connection.live,
         clearNextTry: true,
+        // The host knows nothing of this phone's watches until it resends them.
+        synced: const {},
         // Anything sent before the drop may or may not have reached the host.
         pending: {
           for (final MapEntry(:key, :value) in state.pending.entries)
@@ -276,6 +285,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         questions: questions,
         turns: turns,
         pending: pending,
+        synced: {...state.synced}..remove(msg.pane),
       );
     case AskedMsg():
       final existing = state.questions[msg.question.pane];
@@ -295,6 +305,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
           ...state.pending,
           msg.pane: _stillPending(state.pending[msg.pane] ?? const [], next),
         },
+        synced: {...state.synced, msg.pane},
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);
@@ -322,6 +333,22 @@ AppState promptSent(AppState state, String paneId, String text, int at) {
   final pending = state.pending[paneId] ?? const <PendingPrompt>[];
   final prompt = PendingPrompt(text: text, at: at);
   return state.copyWith(pending: {...state.pending, paneId: [...pending, prompt]});
+}
+
+/// Only Hermes panes have turns; the host sends none for any other pane.
+bool hasTurns(AppState state, String paneId) =>
+    state.paneById(paneId)?.agent?.harness is HermesHarness;
+
+/// Watched, able to have turns, and none arrived since they were asked for.
+bool isSyncing(AppState state, String paneId) =>
+    state.connection == Connection.live &&
+    hasTurns(state, paneId) &&
+    !state.synced.contains(paneId);
+
+/// The pane's turns were asked for again: until they arrive it is syncing.
+AppState syncing(AppState state, String paneId) {
+  if (!state.synced.contains(paneId)) return state;
+  return state.copyWith(synced: {...state.synced}..remove(paneId));
 }
 
 /// Forgets one pending prompt, e.g. before sending it again.

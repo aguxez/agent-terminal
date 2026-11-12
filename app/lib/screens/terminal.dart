@@ -360,7 +360,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Widget _top(Pane pane, bool trouble, bool isAgent) {
     final connection = widget.state.connection;
+    // Live but the chat is not confirmed current: say so, never look settled.
+    final syncing = _view == TerminalView.zen && isSyncing(widget.state, pane.id);
     final first = switch (connection) {
+      Connection.live when syncing => '// syncing …',
       Connection.live => '// ${widget.state.host} [ ${widget.state.session} ]',
       Connection.connecting => '// connecting …',
       Connection.reconnecting => '// reconnecting …',
@@ -407,7 +410,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AtText.label.copyWith(
-                          color: connection == Connection.live
+                          color: connection == Connection.live && !syncing
                               ? AtColors.accText
                               : AtColors.ink,
                         ),
@@ -486,6 +489,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _zen(Pane pane) {
     final turns = _turns(widget.state);
     final pending = _pending(widget.state);
+    if (turns.isEmpty && pending.isEmpty && isSyncing(widget.state, pane.id)) {
+      // Not "no conversation": its turns just haven't arrived yet.
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet, 24, AtSpace.edgeSheet, 20),
+        child: Lbl('// fetching the conversation …'),
+      );
+    }
     if (turns.isEmpty && pending.isEmpty) {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(

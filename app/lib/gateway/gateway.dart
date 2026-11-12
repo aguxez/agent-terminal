@@ -113,6 +113,9 @@ final class GatewayClient {
   Timer? _countdown;
   Timer? _waitTimer;
   int _failures = 0;
+  // Bumped by every attempt and every drop, so an attempt that was overtaken
+  // (Retry now while connecting) closes its own socket instead of orphaning it.
+  int _generation = 0;
   bool _everLive = false;
   bool _closed = false;
   Duration? _waiting;
@@ -157,6 +160,7 @@ final class GatewayClient {
   }
 
   void _dropChannel() {
+    _generation += 1;
     _lines?.cancel();
     _lines = null;
     final channel = _channel;
@@ -167,15 +171,16 @@ final class GatewayClient {
   Future<void> _attempt() async {
     if (_closed) return;
     _waiting = null;
+    final generation = ++_generation;
     _statuses.add(Attempting(first: !_everLive));
     GatewayChannel channel;
     try {
       channel = await connect().timeout(attemptTimeout);
     } on Object {
-      _fail();
+      if (generation == _generation) _fail();
       return;
     }
-    if (_closed) {
+    if (_closed || generation != _generation) {
       await channel.close();
       return;
     }
@@ -187,10 +192,14 @@ final class GatewayClient {
     for (final msg in resume()) {
       channel.send(encodeLine(msg.toJson()));
     }
+    void lost() {
+      if (generation == _generation) _fail();
+    }
+
     _lines = channel.lines.listen(
       _onLine,
-      onError: (Object _) => _fail(),
-      onDone: _fail,
+      onError: (Object _) => lost(),
+      onDone: lost,
       cancelOnError: true,
     );
   }

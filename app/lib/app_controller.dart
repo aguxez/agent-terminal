@@ -22,6 +22,7 @@ final class AppController extends ChangeNotifier {
     required this.pairStore,
     required this.settingsStore,
     this.deviceName = 'Phone',
+    this.syncPatience = const Duration(seconds: 6),
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -51,6 +52,16 @@ final class AppController extends ChangeNotifier {
   bool _started = false;
   bool _disposed = false;
 
+  /// How long a watched pane may stay syncing on a live link before the app
+  /// asks again, and then once more before it redials.
+  final Duration syncPatience;
+  Timer? _syncTimer;
+  final Map<String, DateTime> _syncAsked = {};
+  final Set<String> _syncRetried = {};
+  // One redial per stuck spell: a Hermes pane the host can't map to a session
+  // never sends turns, and redialling for it forever would cut every chat.
+  bool _syncRedialed = false;
+
   /// Where the app is: still starting, needs a host, or connected to one.
   bool get ready => _started;
   bool get isPaired => _pairing != null;
@@ -76,14 +87,28 @@ final class AppController extends ChangeNotifier {
       deviceName: pairing.deviceName,
     ));
     _link = link;
-    _linkStates = link.states.listen((linkState) {
-      // A forward dies with the osewa connection, so a fresh attempt re-forwards.
-      if (linkState == LinkState.connected) _gateway?.retryNow();
+    var linkState = link.state;
+    _linkStates = link.states.listen((next) {
+      final was = linkState;
+      linkState = next;
+      // A forwarded connection dies with the osewa connection, so redial once
+      // it is back. osewa repeats `connected` on carrier changes; only the
+      // transition counts, or every repeat would cut a working gateway.
+      if (next == LinkState.connected && was != LinkState.connected) {
+        _gateway?.retryNow();
+      }
     });
+    // The forward's port outlives osewa reconnects; one per link is enough.
+    Future<int>? port;
     final gateway = GatewayClient(
       connect: () async {
-        final port = await link.forward('localhost', pairing.gatewayPort);
-        return SocketChannel.connect('127.0.0.1', port);
+        final local = port ??= link.forward('localhost', pairing.gatewayPort);
+        try {
+          return await SocketChannel.connect('127.0.0.1', await local);
+        } on Object {
+          port = null;
+          rethrow;
+        }
       },
       hello: const Hello(proto: 1, client: 'phone'),
       resume: () => [for (final pane in _watched) Watch(pane)],
@@ -95,7 +120,11 @@ final class AppController extends ChangeNotifier {
     _apply(const ConnectionEvent(Connection.connecting));
   }
 
-  void _onServerMsg(ServerMsg msg) => _apply(ServerEvent(msg));
+  void _onServerMsg(ServerMsg msg) {
+    // The resume Watches went out with Hello: their clock starts now.
+    if (msg is Welcome) _askedAgain(_watched);
+    _apply(ServerEvent(msg));
+  }
 
   void _onStatus(GatewayStatus status) => _apply(switch (status) {
         Attempting(first: final first) => ConnectionEvent(
@@ -145,11 +174,79 @@ final class AppController extends ChangeNotifier {
   void watch(String paneId) {
     _watched.add(paneId);
     _gateway?.send(Watch(paneId));
+    _askedAgain({paneId});
   }
 
   void unwatch(String paneId) {
     _watched.remove(paneId);
+    _syncAsked.remove(paneId);
+    _syncRetried.remove(paneId);
     _gateway?.send(Unwatch(paneId));
+    if (_watched.isEmpty) _stopSyncTimer();
+  }
+
+  /// The app came back to the foreground. The link may have died while it
+  /// was away without anything saying so, so ask for every open chat again.
+  void resumed() {
+    for (final pane in _watched) {
+      _resync(pane);
+    }
+  }
+
+  /// Unwatch then Watch: the host forgets what it last sent and sends it all.
+  void _resync(String paneId) {
+    _gateway?.send(Unwatch(paneId));
+    _gateway?.send(Watch(paneId));
+    _askedAgain({paneId});
+  }
+
+  void _askedAgain(Set<String> panes) {
+    if (panes.isEmpty) return;
+    final now = DateTime.now();
+    var next = _state;
+    for (final pane in panes) {
+      _syncAsked[pane] = now;
+      next = syncing(next, pane);
+    }
+    if (!identical(next, _state)) {
+      _state = next;
+      _notify();
+    }
+    _syncTimer ??= Timer.periodic(syncPatience ~/ 4, (_) => _checkSync());
+  }
+
+  /// Turns that never come leave the chat frozen with no sign of it; ask
+  /// once more, then treat the connection as dead and redial.
+  void _checkSync() {
+    if (_state.connection != Connection.live) return;
+    final now = DateTime.now();
+    for (final pane in _watched.toList()) {
+      if (_state.synced.contains(pane) || !hasTurns(_state, pane)) {
+        _syncAsked.remove(pane);
+        _syncRetried.remove(pane);
+        continue;
+      }
+      final asked = _syncAsked[pane];
+      if (asked == null || now.difference(asked) < syncPatience) continue;
+      if (_syncRetried.add(pane)) {
+        _resync(pane);
+      } else if (!_syncRedialed) {
+        _syncRedialed = true;
+        _syncRetried.clear();
+        _syncAsked.clear();
+        _gateway?.retryNow();
+        return;
+      } else {
+        _syncAsked.remove(pane);
+      }
+    }
+    if (_watched.every(_state.synced.contains)) _syncRedialed = false;
+    if (_syncAsked.isEmpty) _stopSyncTimer();
+  }
+
+  void _stopSyncTimer() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
   }
 
   void answer(String paneId, Answer answer) {
@@ -230,6 +327,7 @@ final class AppController extends ChangeNotifier {
   }
 
   void _teardownLink() {
+    _stopSyncTimer();
     _messages?.cancel();
     _statuses?.cancel();
     _linkStates?.cancel();
