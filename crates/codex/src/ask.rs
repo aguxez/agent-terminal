@@ -114,6 +114,23 @@ mod tests {
     }
 
     #[test]
+    fn numbered_command_output_above_an_approval_is_not_part_of_it() {
+        let asked = read(&fixture("approval-numbered-output")).expect("an approval");
+        assert_eq!(
+            asked.kind,
+            QuestionKind::Choose {
+                options: vec![
+                    "Yes, proceed".into(),
+                    "Yes, and don't ask again for commands that start with `git worktree add ../codexask-wt -b codexask-wt`".into(),
+                    "No, and tell Codex what to do differently".into(),
+                ]
+            }
+        );
+        assert!(asked.text.starts_with("Would you like to run the following command?"), "{}", asked.text);
+        assert_eq!(actions(&asked, &Answer::Pick(2)), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+    }
+
+    #[test]
     fn folder_trust_is_a_choice() {
         let asked = read(&fixture("trust")).expect("the trust prompt");
         assert_eq!(asked.kind, QuestionKind::Choose { options: vec!["Trust and continue".into(), "Quit".into()] });

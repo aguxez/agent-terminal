@@ -1,0 +1,27 @@
+› Run exactly: pwd; tail -3 notes.md   . Then run exactly: git worktree add ../codexask-wt -b codexask-wt   with
+  sandbox escalation. Do nothing else and do not explain.
+
+
+• Ran pwd; tail -3 notes.md
+  └ 17. **Subagents and secrets on the phone (12 Nov 2026, Miguel).** Children show under the parent.
+        1. **Claude Code and Codex adapters (12 Nov 2026, Miguel).** Both harnesses read their logs.
+        2. **New workspace from the phone (12 Nov 2026, Miguel; Open Design).** Hold empty space.
+    + 1 line (^t to expand)
+
+• Running git worktree add ../codexask-wt -b codexask-wt
+
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Allow creating the requested Git worktree outside the workspace?
+
+  $ git worktree add ../codexask-wt -b codexask-wt
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `git worktree add ../codexask-wt -b codexask-wt` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

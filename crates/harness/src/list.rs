@@ -42,23 +42,23 @@ impl CursorList {
 pub const REDRAW: Duration = Duration::from_millis(250);
 
 /// The list whose cursor row is the last line in `lines[top..bottom]` that
-/// starts with one of `glyphs` and a space. Numbered rows are every line in
-/// the range whose text starts `N. `; unnumbered rows are the unbroken run of
+/// starts with one of `glyphs` and a space. Numbered rows are the lines in
+/// the range whose text starts `N. ` and whose numbers count up by one through
+/// the cursor row; unnumbered rows are the unbroken run of
 /// lines around the cursor that start at the cursor row's label column.
 pub fn read(lines: &[String], top: usize, bottom: usize, glyphs: &[char]) -> Option<CursorList> {
     let bottom = bottom.min(lines.len());
     let cursor_line = (top..bottom).rev().find(|&at| cursor_label(&lines[at], glyphs).is_some())?;
     let (column, label) = cursor_label(&lines[cursor_line], glyphs)?;
     if numbered(label).is_some() {
-        let rows: Vec<(usize, String)> = (top..bottom)
-            .filter_map(|at| {
-                let text = row_text(&lines[at], glyphs);
-                numbered(text).map(|label| (at, label.to_owned()))
-            })
+        let numbered_lines: Vec<(usize, u32, &str)> = (top..bottom)
+            .filter_map(|at| numbered(row_text(&lines[at], glyphs)).map(|(number, label)| (at, number, label)))
             .collect();
-        let cursor = rows.iter().position(|(at, _)| *at == cursor_line)?;
+        let at_cursor = numbered_lines.iter().position(|(at, _, _)| *at == cursor_line)?;
+        let rows = counting_run(&numbered_lines, at_cursor);
+        let cursor = rows.iter().position(|(at, _, _)| *at == cursor_line)?;
         let first_line = rows.first()?.0;
-        return Some(CursorList { rows: rows.into_iter().map(|(_, label)| label).collect(), cursor, first_line });
+        return Some(CursorList { rows: rows.iter().map(|(_, _, label)| (*label).to_owned()).collect(), cursor, first_line });
     }
     let in_run = |at: usize| {
         let line = &lines[at];
@@ -95,14 +95,25 @@ fn row_text<'a>(line: &'a str, glyphs: &[char]) -> &'a str {
     }
 }
 
-/// `label` of a `N. label` row.
-fn numbered(text: &str) -> Option<&str> {
+/// The rows around `at_cursor` that count up by one with no gap: numbered
+/// lines above or below that do not continue the count (a transcript's own
+/// `1.`, `2.` still on screen) belong to something else.
+fn counting_run<'a>(numbered_lines: &'a [(usize, u32, &'a str)], at_cursor: usize) -> &'a [(usize, u32, &'a str)] {
+    let follows = |pair: &[(usize, u32, &str)]| pair[0].1.checked_add(1) == Some(pair[1].1);
+    let start = at_cursor - numbered_lines[..=at_cursor].windows(2).rev().take_while(|pair| follows(pair)).count();
+    let end = at_cursor + numbered_lines[at_cursor..].windows(2).take_while(|pair| follows(pair)).count();
+    &numbered_lines[start..=end]
+}
+
+/// The number and label of a `N. label` row.
+fn numbered(text: &str) -> Option<(u32, &str)> {
     let digits = text.chars().take_while(char::is_ascii_digit).count();
     if digits == 0 {
         return None;
     }
+    let number = text[..digits].parse().ok()?;
     let label = text[digits..].strip_prefix(". ")?.trim();
-    (!label.is_empty()).then_some(label)
+    (!label.is_empty()).then_some((number, label))
 }
 
 #[cfg(test)]
@@ -119,6 +130,14 @@ mod tests {
         let list = read(&screen, 0, screen.len(), &['❯']).expect("a list");
         assert_eq!(list.rows, ["Red", "Green", "Type something."]);
         assert_eq!((list.cursor, list.first_line), (0, 1));
+    }
+
+    #[test]
+    fn numbered_lines_that_do_not_continue_the_count_are_not_rows() {
+        let screen = lines("  1. a step from the transcript\n  2. another one\n\nRun it?\n  1. Yes\n› 2. No\n  3. Later\n\n  9. a footnote");
+        let list = read(&screen, 0, screen.len(), &['›']).expect("a list");
+        assert_eq!(list.rows, ["Yes", "No", "Later"]);
+        assert_eq!((list.cursor, list.first_line), (1, 4));
     }
 
     #[test]

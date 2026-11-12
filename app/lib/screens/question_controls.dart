@@ -83,18 +83,22 @@ class _QuestionControlsState extends State<QuestionControls> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
-                    style: AtText.question,
+                  _QuestionBody(
+                    children: [
+                      Text(
+                        kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
+                        style: AtText.question,
+                      ),
+                      if (kind is SecretQuestion) ...[
+                        const SizedBox(height: 12),
+                        CodeTile(kind.lines.join('\n'), textStyle: AtText.monoSmall),
+                      ],
+                      if (kind is ApproveQuestion && kind.command != null) ...[
+                        const SizedBox(height: 12),
+                        CodeTile(kind.command!),
+                      ],
+                    ],
                   ),
-                  if (kind is SecretQuestion) ...[
-                    const SizedBox(height: 12),
-                    CodeTile(kind.lines.join('\n'), textStyle: AtText.monoSmall),
-                  ],
-                  if (kind is ApproveQuestion && kind.command != null) ...[
-                    const SizedBox(height: 12),
-                    CodeTile(kind.command!),
-                  ],
                   const SizedBox(height: 16),
                   switch (kind) {
                     ApproveQuestion() => Row(
@@ -218,6 +222,51 @@ class _QuestionControlsState extends State<QuestionControls> {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// What the agent asks, at most [_share] of the space the keyboard leaves:
+/// a longer ask (a whole script to approve) scrolls inside it, so the answers
+/// below stay on screen.
+class _QuestionBody extends StatefulWidget {
+  const _QuestionBody({required this.children});
+
+  final List<Widget> children;
+
+  static const _share = 0.4;
+
+  @override
+  State<_QuestionBody> createState() => _QuestionBodyState();
+}
+
+class _QuestionBodyState extends State<_QuestionBody> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final room = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: room * _QuestionBody._share),
+      child: RawScrollbar(
+        controller: _scroll,
+        thumbVisibility: true,
+        thumbColor: AtColors.mu,
+        thickness: 2,
+        child: SingleChildScrollView(
+          controller: _scroll,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: widget.children,
+          ),
+        ),
+      ),
     );
   }
 }
