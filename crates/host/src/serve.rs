@@ -403,6 +403,20 @@ impl Host {
         Ok(())
     }
 
+    /// Close an agent's pane. Shells are refused: Home never offers them, so a
+    /// shell here means the phone's picture is stale.
+    async fn terminate(&self, pane: &PaneId) -> Result<(), String> {
+        terminable(self.pane(pane).await.map(|(found, _)| found.kind).as_ref(), pane)?;
+        self.herdr
+            .close_pane(&pane.0)
+            .await
+            .map_err(|error| format!("closing {} failed: {error:#}", pane.0))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a terminate failed: {error:#}");
+        }
+        Ok(())
+    }
+
     async fn commands(&self) -> Option<ServerMsg> {
         let commands = self.hermes_commands.read().await.clone()?;
         Some(ServerMsg::Commands { harness: Harness::Hermes, commands })
@@ -498,6 +512,14 @@ fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
             .find(|pane| &pane.id == pane_id)
             .map(|pane| (pane.clone(), workspace.id.clone()))
     })
+}
+
+fn terminable(kind: Option<&PaneKind>, pane: &PaneId) -> Result<(), String> {
+    match kind {
+        Some(PaneKind::Agent { .. }) => Ok(()),
+        Some(PaneKind::Shell) => Err(format!("{} is a shell, not an agent", pane.0)),
+        None => Err(format!("{} is not in this session", pane.0)),
+    }
 }
 
 fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
@@ -842,6 +864,14 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
                         }
                     }
+                    ClientMsg::Terminate { request, pane } => match host.terminate(&pane).await {
+                        Ok(()) => {
+                            // the fleet goes first, so the phone has already dropped the icon
+                            write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                            write_message(&mut write, &ServerMsg::Terminated { request, pane }).await?;
+                        }
+                        Err(reason) => write_message(&mut write, &ServerMsg::TerminateFailed { request, reason }).await?,
+                    },
                     ClientMsg::Answer { pane, episode, answer } => {
                         if let Err(reason) = host.answer(&pane, episode, &answer).await {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
@@ -912,6 +942,20 @@ mod tests {
             .collect();
         assert_eq!(status.len(), 2);
         assert_eq!(status[0]["pane_id"], json!("w1:p1"));
+    }
+
+    #[test]
+    fn only_an_agent_pane_can_be_terminated() {
+        let pane = PaneId("w1:p2".into());
+        let agent = PaneKind::Agent {
+            harness: Harness::Other("claude".into()),
+            status: AgentStatus::Idle,
+            completion_seq: 0,
+            state_change_seq: 0,
+        };
+        assert_eq!(terminable(Some(&agent), &pane), Ok(()));
+        assert_eq!(terminable(Some(&PaneKind::Shell), &pane), Err("w1:p2 is a shell, not an agent".into()));
+        assert_eq!(terminable(None, &pane), Err("w1:p2 is not in this session".into()));
     }
 
     #[test]

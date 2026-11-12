@@ -18,6 +18,7 @@ class HomeScreen extends StatelessWidget {
     required this.settings,
     required this.onOpenAgent,
     required this.onOpenWorkspace,
+    required this.onAgentMenu,
     required this.onSettings,
     required this.onRetry,
     required this.onPairAgain,
@@ -30,6 +31,9 @@ class HomeScreen extends StatelessWidget {
 
   /// Holds a workspace name: the workspace menu for that row.
   final ValueChanged<Workspace> onOpenWorkspace;
+
+  /// Holds an agent icon: that agent's options.
+  final ValueChanged<Pane> onAgentMenu;
   final VoidCallback onSettings;
   final VoidCallback onRetry;
   final VoidCallback onPairAgain;
@@ -97,6 +101,7 @@ class HomeScreen extends StatelessWidget {
           last: i == projects.length - 1,
           onOpenAgent: onOpenAgent,
           onOpenWorkspace: onOpenWorkspace,
+          onAgentMenu: onAgentMenu,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -165,6 +170,7 @@ class _ProjectBlock extends StatelessWidget {
     required this.last,
     required this.onOpenAgent,
     required this.onOpenWorkspace,
+    required this.onAgentMenu,
   });
 
   final Project project;
@@ -175,6 +181,7 @@ class _ProjectBlock extends StatelessWidget {
   final bool last;
   final ValueChanged<Pane> onOpenAgent;
   final ValueChanged<Workspace> onOpenWorkspace;
+  final ValueChanged<Pane> onAgentMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -199,6 +206,7 @@ class _ProjectBlock extends StatelessWidget {
               stale: stale,
               onOpenAgent: onOpenAgent,
               onOpenWorkspace: onOpenWorkspace,
+              onAgentMenu: onAgentMenu,
             )
           else
             SizedBox(
@@ -235,6 +243,7 @@ class _ProjectBlock extends StatelessWidget {
                       stale: stale,
                       onOpenAgent: onOpenAgent,
                       onOpenWorkspace: onOpenWorkspace,
+                      onAgentMenu: onAgentMenu,
                       indent: true,
                     ),
                 ],
@@ -255,6 +264,7 @@ class _WorkspaceRow extends StatelessWidget {
     required this.stale,
     required this.onOpenAgent,
     required this.onOpenWorkspace,
+    required this.onAgentMenu,
     this.indent = false,
   });
 
@@ -265,6 +275,7 @@ class _WorkspaceRow extends StatelessWidget {
   final bool stale;
   final ValueChanged<Pane> onOpenAgent;
   final ValueChanged<Workspace> onOpenWorkspace;
+  final ValueChanged<Pane> onAgentMenu;
   final bool indent;
 
   @override
@@ -309,10 +320,7 @@ class _WorkspaceRow extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 6,
-                runSpacing: 6,
+              child: _Tiles(
                 children: [
                   for (final pane in agents)
                     _AgentTileSlot(
@@ -321,12 +329,55 @@ class _WorkspaceRow extends StatelessWidget {
                       labels: labels,
                       stale: stale,
                       onTap: () => onOpenAgent(pane),
+                      onHold: () => onAgentMenu(pane),
                     ),
                   if (shells > 0) _ShellTile(count: shells, labels: labels),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Up to three tiles sit right-aligned. More become one strip that scrolls
+/// sideways, cut at three and a half tiles so the cut-off one says there is
+/// more; needs-you sorts first, so it is never the hidden one.
+class _Tiles extends StatelessWidget {
+  const _Tiles({required this.children});
+
+  final List<Widget> children;
+
+  static const _gap = 6.0;
+  static const _shown = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.length <= _shown) {
+      return Wrap(alignment: WrapAlignment.end, spacing: _gap, runSpacing: _gap, children: children);
+    }
+    // the 50px tiles overhang the row's padding, as the wrapped ones do
+    return OverflowBox(
+      minWidth: 0,
+      minHeight: 0,
+      maxHeight: double.infinity,
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: (_shown + 0.5) * AtSizes.tileSize + _shown * _gap),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const ClampingScrollPhysics(),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i > 0) const SizedBox(width: _gap),
+                children[i],
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -343,12 +394,16 @@ class HoldName extends StatefulWidget {
     required this.label,
     required this.onOpen,
     required this.child,
+    this.onTap,
     super.key,
   });
 
   /// The accessible name of the button, `<workspace>, workspace menu`.
   final String label;
   final VoidCallback onOpen;
+
+  /// A plain tap, for targets that do something else when tapped (agent icons).
+  final VoidCallback? onTap;
   final Widget child;
 
   static const hold = Duration(milliseconds: 450);
@@ -368,12 +423,17 @@ class _HoldNameState extends State<HoldName> {
   Widget build(BuildContext context) => Semantics(
         button: true,
         label: widget.label,
-        onTap: widget.onOpen,
+        onTap: widget.onTap ?? widget.onOpen,
         onLongPress: widget.onOpen,
         excludeSemantics: true,
         child: RawGestureDetector(
           behavior: HitTestBehavior.opaque,
           gestures: <Type, GestureRecognizerFactory>{
+            if (widget.onTap != null)
+              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                TapGestureRecognizer.new,
+                (recognizer) => recognizer.onTap = widget.onTap,
+              ),
             LongPressGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(duration: HoldName.hold),
@@ -406,6 +466,7 @@ class _AgentTileSlot extends StatelessWidget {
     required this.labels,
     required this.stale,
     required this.onTap,
+    required this.onHold,
   });
 
   final Pane pane;
@@ -413,36 +474,35 @@ class _AgentTileSlot extends StatelessWidget {
   final bool labels;
   final bool stale;
   final VoidCallback onTap;
+  final VoidCallback onHold;
 
   @override
   Widget build(BuildContext context) {
     final agent = pane.agent!;
     final name = '${agent.harness.name} $number';
-    return Semantics(
-      button: true,
+    return HoldName(
       label: '$name, ${stale ? 'last seen ' : ''}${agent.status.word}',
-      child: Pressable(
-        onTap: onTap,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AgentTile(pane: pane, stale: stale),
-            if (labels)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: SizedBox(
-                  width: AtSizes.tileSize,
-                  child: Text(
-                    agent.harness.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: AtText.micro,
-                  ),
+      onOpen: onHold,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AgentTile(pane: pane, stale: stale),
+          if (labels)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: SizedBox(
+                width: AtSizes.tileSize,
+                child: Text(
+                  agent.harness.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: AtText.micro,
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }

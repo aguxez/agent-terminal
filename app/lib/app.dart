@@ -13,12 +13,14 @@ import 'design/tokens.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'proto/messages.dart';
+import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
 import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
 import 'screens/workspace_menu.dart';
+import 'state/app_state.dart';
 import 'state/derive.dart';
 import 'state/settings.dart';
 
@@ -160,6 +162,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     settings: _controller.settings,
                     onOpenAgent: _openAgent,
                     onOpenWorkspace: _openWorkspaceMenu,
+                    onAgentMenu: _openAgentMenu,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
                     onPairAgain: () {
@@ -257,6 +260,34 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
     final started = _controller.takeStartedPane() ?? pane;
     if (started != null) await _openStarted(started);
+  }
+
+  /// Holding an agent icon: its options, for now only Terminate.
+  Future<void> _openAgentMenu(Pane pane) async {
+    _controller.clearTermination();
+    final state = _controller.state;
+    final agent = pane.agent;
+    if (agent == null) return;
+    final name = '${agent.harness.name} ${agentNumbers(state)[pane.id] ?? '01'}';
+    final path = panePath(state, pane);
+    await showModalBottomSheet<void>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => AgentMenu(
+          state: _controller.state,
+          // once terminated the pane leaves the fleet; the menu keeps the one it opened on
+          pane: _controller.state.paneById(pane.id) ?? pane,
+          name: name,
+          path: path,
+          onTerminate: () => _controller.terminate(pane.id, name),
+        ),
+      ),
+    );
+    if (_controller.state.termination is! TerminateSent) _controller.clearTermination();
   }
 
   /// Opens the terminal of an agent the host just started. The fleet that

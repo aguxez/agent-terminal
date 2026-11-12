@@ -188,6 +188,27 @@ final class AppController extends ChangeNotifier {
     return pane;
   }
 
+  int _terminateRequest = 0;
+
+  /// Asks the host to close [paneId]'s agent; [name] is how the menu calls it.
+  /// False when the link cannot carry it, and the menu says why.
+  bool terminate(String paneId, String name) {
+    if (!canTerminate(_state)) return false;
+    final request = ++_terminateRequest;
+    final sent = _gateway?.send(TerminateMsg(request: request, pane: paneId)) ?? false;
+    _update(_state.copyWith(
+      termination: sent
+          ? TerminateSent(request: request, pane: paneId, name: name)
+          : TerminateRefused(pane: paneId, name: name, reason: 'the link to ${_state.host} is not open'),
+    ));
+    return sent;
+  }
+
+  /// Drops what the last agent menu left, before the next one opens.
+  void clearTermination() {
+    if (_state.termination != null) _update(_state.copyWith(clearTermination: true));
+  }
+
   /// The pane the user is looking at, so Home can mark it expanded.
   String? _openPane;
   String? get openPane => _openPane;

@@ -5,6 +5,7 @@ import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/agent_menu.dart';
 import 'package:agent_terminal/screens/agent_sheet.dart';
 import 'package:agent_terminal/pairing/pairing_service.dart';
 import 'package:agent_terminal/screens/connect.dart';
@@ -109,6 +110,7 @@ void main() {
         settings: const Settings(),
         onOpenAgent: (_) {},
         onOpenWorkspace: (_) {},
+        onAgentMenu: (_) {},
         onSettings: () {},
         onRetry: () {},
         onPairAgain: () {},
@@ -126,6 +128,7 @@ void main() {
         settings: const Settings(labelsOn: true),
         onOpenAgent: (_) {},
         onOpenWorkspace: (_) {},
+        onAgentMenu: (_) {},
         onSettings: () {},
         onRetry: () {},
         onPairAgain: () {},
@@ -145,6 +148,7 @@ void main() {
         settings: const Settings(),
         onOpenAgent: (_) {},
         onOpenWorkspace: (_) {},
+        onAgentMenu: (_) {},
         onSettings: () {},
         onRetry: () {},
         onPairAgain: () {},
@@ -164,6 +168,7 @@ void main() {
           settings: const Settings(),
           onOpenAgent: (_) {},
           onOpenWorkspace: (_) {},
+          onAgentMenu: (_) {},
           onSettings: () {},
           onRetry: () {},
           onPairAgain: () {},
@@ -190,6 +195,7 @@ void main() {
           settings: const Settings(),
           onOpenAgent: (_) {},
           onOpenWorkspace: (_) {},
+          onAgentMenu: (_) {},
           onSettings: () {},
           onRetry: () {},
           onPairAgain: () {},
@@ -203,6 +209,82 @@ void main() {
       ),
       '../docs/screens/sheet-choose.png',
     );
+  });
+
+  Widget homeBehind(AppState state) => HomeScreen(
+        state: state,
+        settings: const Settings(),
+        onOpenAgent: (_) {},
+        onOpenWorkspace: (_) {},
+        onAgentMenu: (_) {},
+        onSettings: () {},
+        onRetry: () {},
+        onPairAgain: () {},
+      );
+
+  Widget agentMenu(AppState state) => AgentSheetScaffold(
+        background: homeBehind(state),
+        sheet: AgentMenu(
+          state: state,
+          pane: state.paneById('w1:p2')!,
+          name: 'claude 01',
+          path: 'datfit › tab 1 › claude 01',
+          onTerminate: () {},
+        ),
+      );
+
+  testWidgets('agent menu', (tester) async {
+    await _screenshot(tester, agentMenu(_state()), '../docs/screens/agent-menu.png');
+  });
+
+  testWidgets('agent menu, sliding to terminate', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(agentMenu(_state())));
+    await tester.tap(find.text('Terminate'));
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(tester.getCenter(find.bySemanticsLabel('Terminate claude 01').last));
+    await gesture.moveBy(const Offset(20, 0));
+    await gesture.moveBy(const Offset(130, 0));
+    await tester.pump();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/agent-menu-slide.png'));
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('home with more than three tiles in a row', (tester) async {
+    final state = _state();
+    final extra = [
+      for (final id in ['w1:p4', 'w1:p5', 'w1:p6'])
+        Pane(
+          id: id,
+          tab: 2,
+          kind: const AgentKind(
+            harness: OtherHarness('codex'),
+            status: AgentStatus.idle,
+            completionSeq: 0,
+            stateChangeSeq: 0,
+          ),
+          title: '',
+          size: null,
+          seen: true,
+        ),
+    ];
+    final crowded = state.copyWith(workspaces: [
+      for (final w in state.workspaces)
+        w.id == 'w1'
+            ? Workspace(
+                id: w.id,
+                label: w.label,
+                repo: w.repo,
+                linkedWorktree: w.linkedWorktree,
+                path: w.path,
+                panes: [...w.panes, ...extra],
+              )
+            : w,
+    ]);
+    await _screenshot(tester, homeBehind(crowded), '../docs/screens/home-many.png');
   });
 
   testWidgets('terminal zen', (tester) async {

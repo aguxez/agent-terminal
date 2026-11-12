@@ -552,6 +552,8 @@ sealed class ClientMsg {
         );
       case 'stop':
         return StopMsg(jsonStr(m, 'pane'));
+      case 'terminate':
+        return TerminateMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -653,6 +655,18 @@ final class StopMsg extends ClientMsg {
   Map<String, Object?> toJson() => {'type': 'stop', 'pane': pane};
 }
 
+/// Stop an agent for good: herdr closes its pane. [request] comes back in the
+/// host's `terminated` or `terminate_failed`.
+final class TerminateMsg extends ClientMsg {
+  const TerminateMsg({required this.request, required this.pane});
+
+  final int request;
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'terminate', 'request': request, 'pane': pane};
+}
+
 sealed class ServerMsg {
   const ServerMsg();
 
@@ -699,6 +713,10 @@ sealed class ServerMsg {
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
         return StartFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'terminated':
+        return TerminatedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
+      case 'terminate_failed':
+        return TerminateFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'commands':
         return CommandsMsg(
           harness: Harness.fromJson(jsonMap(m, 'harness')),
@@ -852,6 +870,30 @@ final class StartFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'start_failed', 'request': request, 'reason': reason};
+}
+
+/// The pane of a `Terminate` is closed; the `Fleet` without it came first.
+final class TerminatedMsg extends ServerMsg {
+  const TerminatedMsg({required this.request, required this.pane});
+
+  final int request;
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'terminated', 'request': request, 'pane': pane};
+}
+
+final class TerminateFailedMsg extends ServerMsg {
+  const TerminateFailedMsg({required this.request, required this.reason});
+
+  final int request;
+
+  /// The host's own words, shown in the agent menu as a code tile.
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'terminate_failed', 'request': request, 'reason': reason};
 }
 
 /// Everything a harness accepts after a `/`, built-in commands first.

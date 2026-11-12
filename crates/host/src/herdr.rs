@@ -358,6 +358,11 @@ impl Client {
         self.request("tab.close", json!({ "tab_id": tab_id })).await.map(|_| ())
     }
 
+    /// Ends the pane's process. herdr also closes a tab, then a workspace, the pane leaves empty.
+    pub async fn close_pane(&self, pane_id: &str) -> Result<()> {
+        self.request("pane.close", json!({ "pane_id": pane_id })).await.map(|_| ())
+    }
+
     /// Subscribe to events. The returned stream carries this connection's events.
     pub async fn subscribe(&self, subscriptions: Vec<Value>) -> Result<EventStream> {
         let id = format!("at-host:{}", self.seq.fetch_add(1, Ordering::Relaxed));

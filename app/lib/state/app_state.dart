@@ -118,6 +118,34 @@ final class StartFailure {
   final String reason;
 }
 
+/// One terminate from the agent menu. [name] (`hermes 01`) is kept because
+/// the pane leaves the fleet before the host answers.
+sealed class Termination {
+  const Termination({required this.pane, required this.name});
+
+  final String pane;
+  final String name;
+}
+
+/// Sent; the host has not answered yet.
+final class TerminateSent extends Termination {
+  const TerminateSent({required this.request, required super.pane, required super.name});
+
+  /// The phone's own id, echoed by the host's `terminated` / `terminate_failed`.
+  final int request;
+}
+
+final class TerminateDone extends Termination {
+  const TerminateDone({required super.pane, required super.name});
+}
+
+final class TerminateRefused extends Termination {
+  const TerminateRefused({required this.reason, required super.pane, required super.name});
+
+  /// The host's own words, shown in a code tile.
+  final String reason;
+}
+
 /// A pane's status bar and when the phone read it, so the clock can count on.
 final class Working {
   const Working({required this.busy, required this.readAt});
@@ -152,6 +180,7 @@ final class AppState {
     this.starting,
     this.startFailure,
     this.startedPane,
+    this.termination,
     this.refused,
     this.lastSeenAt,
   });
@@ -195,6 +224,9 @@ final class AppState {
 
   /// The pane a `started` answered, until the app has opened its terminal.
   final String? startedPane;
+
+  /// The agent menu's terminate, until the next menu opens.
+  final Termination? termination;
   final String? refused;
 
   /// When the fleet was last applied, for `last seen …`.
@@ -268,6 +300,8 @@ final class AppState {
     bool clearStartFailure = false,
     String? startedPane,
     bool clearStartedPane = false,
+    Termination? termination,
+    bool clearTermination = false,
     String? refused,
     bool clearRefused = false,
     DateTime? lastSeenAt,
@@ -290,6 +324,7 @@ final class AppState {
         starting: clearStarting ? null : starting ?? this.starting,
         startFailure: clearStartFailure ? null : startFailure ?? this.startFailure,
         startedPane: clearStartedPane ? null : startedPane ?? this.startedPane,
+        termination: clearTermination ? null : termination ?? this.termination,
         refused: clearRefused ? null : refused ?? this.refused,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       );
@@ -301,20 +336,33 @@ AppState reduce(AppState state, AppEvent event) => switch (event) {
       ServerEvent() => _reduceMsg(state, event.msg),
     };
 
-/// A start in flight dies with the connection that carried it: the host cannot
-/// tell us any more, so the menu offers `start` again and says why.
+/// A start or terminate in flight dies with the connection that carried it:
+/// the host cannot tell us any more, so the menu offers it again and says why.
 AppState _reduceConnection(AppState state, ConnectionEvent event) {
-  final next = state.copyWith(
+  var next = state.copyWith(
     connection: event.connection,
     nextTry: event.nextTry,
     clearNextTry: event.nextTry == null,
   );
+  if (event.connection == Connection.live) return next;
   final start = state.starting;
-  if (event.connection == Connection.live || start == null) return next;
-  return next.copyWith(
-    clearStarting: true,
-    startFailure: StartFailure(kind: start.kind, reason: 'the connection dropped'),
-  );
+  if (start != null) {
+    next = next.copyWith(
+      clearStarting: true,
+      startFailure: StartFailure(kind: start.kind, reason: 'the connection dropped'),
+    );
+  }
+  final termination = state.termination;
+  if (termination is TerminateSent) {
+    next = next.copyWith(
+      termination: TerminateRefused(
+        pane: termination.pane,
+        name: termination.name,
+        reason: 'the connection dropped',
+      ),
+    );
+  }
+  return next;
 }
 
 AppState _reduceMsg(AppState state, ServerMsg msg) {
@@ -429,6 +477,16 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         clearStarting: true,
         startFailure: StartFailure(kind: start.kind, reason: msg.reason),
       );
+    case TerminatedMsg():
+      final sent = state.termination;
+      if (sent is! TerminateSent || sent.request != msg.request) return state;
+      return state.copyWith(termination: TerminateDone(pane: sent.pane, name: sent.name));
+    case TerminateFailedMsg():
+      final sent = state.termination;
+      if (sent is! TerminateSent || sent.request != msg.request) return state;
+      return state.copyWith(
+        termination: TerminateRefused(pane: sent.pane, name: sent.name, reason: msg.reason),
+      );
   }
 }
 
@@ -525,3 +583,6 @@ AppState startNotesCleared(AppState state) {
   return state.copyWith(clearStartFailure: true, clearStartedPane: true);
 }
 
+/// Terminating needs the link, and one at a time.
+bool canTerminate(AppState state) =>
+    state.connection == Connection.live && state.termination is! TerminateSent;

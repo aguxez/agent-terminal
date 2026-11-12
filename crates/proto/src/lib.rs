@@ -202,6 +202,8 @@ pub enum ClientMsg {
     Start { request: u32, workspace: WorkspaceId, kind: String },
     /// Interrupt the agent's running turn with the harness's own interrupt keys.
     Stop { pane: PaneId },
+    /// Stop an agent for good: herdr closes its pane, and a tab or workspace it empties.
+    Terminate { request: u32, pane: PaneId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +233,9 @@ pub enum ServerMsg {
     /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
     Started { request: u32, pane: PaneId },
     StartFailed { request: u32, reason: String },
+    /// The pane of `Terminate` is closed. Its `Gone` (or a `Fleet` without it) comes first.
+    Terminated { request: u32, pane: PaneId },
+    TerminateFailed { request: u32, reason: String },
     /// Everything the harness accepts after a `/`, in the harness's own order:
     /// built-in commands first, then skills. Sent after `Fleet` and again when it changes;
     /// a harness with no list is never named.
@@ -308,6 +313,8 @@ mod tests {
             },
             ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
+            ServerMsg::Terminated { request: 5, pane: PaneId("w1:p4".into()) },
+            ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
             ServerMsg::Commands {
                 harness: Harness::Hermes,
                 commands: vec![
@@ -338,6 +345,8 @@ mod tests {
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&start).expect("encode")).expect("decode"), start);
         let stop = ClientMsg::Stop { pane: PaneId("w1:p1".into()) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&stop).expect("encode")).expect("decode"), stop);
+        let terminate = ClientMsg::Terminate { request: 5, pane: PaneId("w1:p4".into()) };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&terminate).expect("encode")).expect("decode"), terminate);
     }
 
     #[test]
