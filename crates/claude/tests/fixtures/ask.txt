@@ -1,0 +1,40 @@
+  Tides carry energy, and friction steadily converts some of that energy into heat, mostly in shallow seas. This has a
+  remarkable consequence. Because the Earth spins faster than the Moon orbits, the Earth's rotation drags the tidal
+  bulges slightly ahead of the line between the Earth and Moon. The Moon's gravity tugs back on these bulges, slowing
+  the Earth's spin, while the bulges pull the Moon forward in its orbit, causing it to drift slowly outward. Laser
+  measurements, made by bouncing light off reflectors left on the Moon by the Apollo astronauts, show the Moon receding
+  by about three point eight centimeters a year. The day, meanwhile, lengthens by roughly two milliseconds per
+  century. Growth bands in ancient corals and layered tidal sediments suggest that hundreds of millions of years ago a
+  day lasted only about twenty-one or twenty-two hours.
+
+  The same process has already finished its work on the Moon. Tides raised in the Moon by the Earth slowed its spin
+  until it became tidally locked, which is why we always see the same face.
+
+  People have also learned to draw power from the tides. The La Rance tidal power station in France opened in 1966, and
+  the Sihwa Lake station in South Korea is now even larger. Tidal energy is entirely predictable, years in advance,
+  which is something wind and sunlight cannot offer.
+
+  From the daily rhythm of a fishing harbor to the slow lengthening of the day across geological time, tides tie the
+  ocean to the sky. They are a reminder that the Earth is not an isolated object but part of a system of bodies in
+  constant gravitational conversation, and that the sea, in its patient rising and falling, has been recording that
+  conversation for four billion years.
+
+✻ Sautéed for 38s · done 4:30 PM
+
+❯ Use the AskUserQuestion tool to ask me which colour I prefer, options red, green, blue. Do nothing else.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Colour
+
+Which colour do you prefer?
+
+❯ 1. Red
+     The colour red
+  2. Green
+     The colour green
+  3. Blue
+     The colour blue
+  4. Type something.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

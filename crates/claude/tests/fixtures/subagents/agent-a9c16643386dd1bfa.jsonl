@@ -1,0 +1,4 @@
+{"type": "user", "isSidechain": true, "timestamp": "2026-11-12T17:28:26.644Z", "message": {"role": "user", "content": "Run the shell command `sleep 30 && echo gamma`."}}
+{"type": "assistant", "isSidechain": true, "timestamp": "2026-11-12T17:28:28.000Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "sleep 30 && echo gamma", "description": "Wait then print gamma"}}]}}
+{"type": "user", "isSidechain": true, "timestamp": "2026-11-12T17:28:59.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "gamma"}]}}
+{"type": "assistant", "isSidechain": true, "timestamp": "2026-11-12T17:29:00.000Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_2", "name": "SubagentHandback", "input": {"message": "Done. The command ran."}}]}}

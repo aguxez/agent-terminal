@@ -13,6 +13,7 @@ pub mod launch;
 pub mod mirror;
 pub mod pair;
 pub mod pairing;
+pub mod sent_media;
 pub mod serve;
 pub mod stops;
 pub mod uploads;

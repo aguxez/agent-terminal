@@ -1,0 +1,40 @@
+
+
+● Lighthouses went from open fires on hilltops and the Pharos of Alexandria (c. 280 BC) to engineered towers like
+  Eddystone, then to Fresnel-lensed beacons kept by resident keepers, and by the late 20th century to automated lights
+  that now mostly back up satellite navigation.
+
+✻ Brewed for 3s · done 4:29 PM
+
+❯ Write a 1500-word essay on tides. Plain prose, no tools.
+
+● The Breathing of the Sea
+
+  Twice a day, along most of the world's coastlines, the sea rises and falls. Harbors that held deep water at breakfast
+  are mud flats by lunch, and the boats sit tilted on their keels until evening brings the water back. People have
+  watched this rhythm for as long as they have lived beside the ocean, and for most of that time it was a mystery.
+  Tides are one of the most ordinary things in nature and also one of the most revealing. Explaining them properly took
+  some of the greatest minds in science, and what they found connects a puddle in a rock pool to the slow evolution of
+  the Earth and Moon over billions of years.
+
+  Early Observations
+
+  Ancient peoples noticed early that tides were linked to the Moon. In the fourth century BC the Greek explorer Pytheas
+  sailed to Britain, where the tides are far larger than in the nearly tideless Mediterranean, and reported that they
+  followed the Moon's phases. Later writers, including Pliny the Elder, recorded that the highest tides came near the
+  new and full Moon. The Venerable Bede, an English monk writing in the eighth century, observed that high tide arrived
+  at different times at different ports along the same coast, an early sign that tides were more than a simple global
+  rising and falling.
+
+  Knowing that the Moon was involved did not explain how. Galileo, normally a sharp observer, rejected the lunar
+  connection as occult nonsense and argued that tides came from the sloshing of water caused by the Earth's combined
+  rotation and orbital motion. He was wrong, and the right answer had to wait for a theory of gravity.
+
+  Newton's Explanation
+
+  In 1687 Isaac Newton published the Principia, and in it he gave the first physical account of the tides. The key
+                                                                               ✔ Update installed · /restart to apply
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent

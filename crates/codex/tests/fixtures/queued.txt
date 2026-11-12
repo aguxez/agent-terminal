@@ -1,0 +1,40 @@
+› Run the shell command: sleep 30 && echo done. Then reply with just ok.
+
+• ok
+
+  Worked for 37s • 4:29 PM
+
+
+› Run exactly this shell command with network access (request escalation if sandboxed): curl -sI https://example.com |
+  head -3
+
+
+• I’ll run the exact command and request escalation if network access is blocked.
+
+• Ran curl -sI https://example.com | head -3
+  └ (no output)
+
+✔ You approved codex to run curl -sI https://example.com | head -3 this time
+
+• Ran curl -sI https://example.com | head -3
+  └ (no output)
+
+• Ran the exact command with escalated network access. It exited with code 0 and produced no output.
+
+  Worked for 29s • 4:31 PM
+
+
+› Write a 1500-word essay on glaciers. Plain prose, no tools.
+
+
+• A glacier is a river of ice whose movement is usually too slow for a person to see. From
+
+
+› after that, one line on fjords
+
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol medium · ~/.hermes/cache/scratch/at-agents/proj · Run delayed shell command
+  ? for shortcuts

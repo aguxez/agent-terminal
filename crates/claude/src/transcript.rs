@@ -1,0 +1,318 @@
+//! A Claude Code session log as zen turns. Claude Code appends one JSON record
+//! per event to `~/.claude/projects/<cwd with every non-alphanumeric as ->/
+//! <session>.jsonl`: `user` and `assistant` messages (one record per content
+//! block), `system` records (`compact_boundary` where `/compact` ran), and
+//! `queue-operation` records for prompts sent while a turn ran. Records with
+//! `isSidechain` belong to subagents and stay out of the chat.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use at_harness::transcript;
+use at_harness::{media, tool, PaneView};
+use at_proto::{Media, MediaKind, Turn};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use serde_json::Value;
+
+/// The folder Claude Code logs a working directory's sessions to.
+pub fn project_dir(home: &Path, cwd: &str) -> PathBuf {
+    let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    home.join(".claude").join("projects").join(slug)
+}
+
+pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
+    if view.cwd.is_empty() {
+        return None;
+    }
+    let dir = project_dir(Path::new(&std::env::var_os("HOME")?), view.cwd);
+    match log_for(&dir, view.session)? {
+        Log::File(path) => transcript::records(&path),
+        Log::Fresh => Some(Arc::new(Vec::new())),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Log {
+    File(PathBuf),
+    /// herdr names a session that has no log yet: a fresh Claude with nothing said.
+    Fresh,
+}
+
+/// The pane's session log: the one herdr names, else the newest in its folder.
+/// A named session without a log is never stood in for by another pane's
+/// session from the same folder.
+fn log_for(dir: &Path, session: Option<&str>) -> Option<Log> {
+    match session {
+        Some(session) => {
+            let path = dir.join(format!("{session}.jsonl"));
+            Some(if path.is_file() { Log::File(path) } else { Log::Fresh })
+        }
+        None => newest_log(dir).map(Log::File),
+    }
+}
+
+fn newest_log(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, path)| path)
+}
+
+/// Your messages, Claude's replies, one line per tool call, notices and compactions.
+pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    for record in records {
+        if record.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let at = record.get("timestamp").and_then(Value::as_str).and_then(transcript::unix_seconds);
+        match record.get("type").and_then(Value::as_str) {
+            Some("user") => turns.extend(user_turn(record, at)),
+            Some("assistant") => turns.extend(assistant_turns(record)),
+            Some("system") if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+                turns.push(Turn::Compacted { at });
+            }
+            _ => {}
+        }
+    }
+    mark_answered(&mut turns);
+    transcript::window(turns)
+}
+
+/// Prompts sent while a turn ran and not yet taken: Claude Code logs each
+/// `enqueue` with its text, `dequeue` when the oldest starts, `remove` when one
+/// is taken back. Its own background-task notices queue the same way.
+pub(crate) fn queued(records: &[Value]) -> Vec<Turn> {
+    let mut queue: Vec<String> = Vec::new();
+    for record in records.iter().filter(|record| record.get("type").and_then(Value::as_str) == Some("queue-operation")) {
+        let content = record.get("content").and_then(Value::as_str);
+        match (record.get("operation").and_then(Value::as_str), content) {
+            (Some("enqueue"), Some(text)) => queue.push(text.to_owned()),
+            (Some("dequeue"), _) if !queue.is_empty() => {
+                queue.remove(0);
+            }
+            (Some("remove"), Some(text)) => {
+                if let Some(at) = queue.iter().position(|queued| queued == text) {
+                    queue.remove(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    queue
+        .into_iter()
+        .filter(|text| !text.starts_with('<'))
+        .map(|text| Turn::You { text, at: None, answered: false, queued: true, media: Vec::new() })
+        .collect()
+}
+
+fn user_turn(record: &Value, at: Option<i64>) -> Option<Turn> {
+    if record.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || record.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let content = record.get("message")?.get("content")?;
+    let (text, photos) = match content {
+        Value::String(text) => (text.trim().to_owned(), Vec::new()),
+        Value::Array(blocks) => {
+            let text = blocks
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_owned();
+            (text, blocks.iter().filter_map(photo).collect())
+        }
+        _ => return None,
+    };
+    if text.starts_with("[Request interrupted") {
+        return None;
+    }
+    if text.starts_with("<task-notification>") {
+        return Some(Turn::Note { text: tag(&text, "summary").unwrap_or("Background task finished").to_owned() });
+    }
+    // Slash commands, their output, `!` shell lines and reminders are Claude Code's own bookkeeping.
+    if text.starts_with('<') {
+        return None;
+    }
+    let (text, videos) = media::caption(&text);
+    if text.is_empty() && photos.is_empty() && videos.is_empty() {
+        return None;
+    }
+    let media = photos.into_iter().chain(videos).collect();
+    Some(Turn::You { text, at, answered: false, queued: false, media })
+}
+
+/// An image block as a photo. Claude stores the image itself, re-encoded when
+/// large, so its hash is the phone's id only for images Claude kept as they
+/// were; the host puts back the ids of photos it sent.
+fn photo(block: &Value) -> Option<Media> {
+    if block.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let data = block.get("source")?.get("data")?.as_str()?;
+    let bytes = BASE64.decode(data).ok()?;
+    let id = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(Media { id, kind: MediaKind::Photo })
+}
+
+fn assistant_turns(record: &Value) -> Vec<Turn> {
+    let Some(Value::Array(blocks)) = record.get("message").and_then(|message| message.get("content")) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| match block.get("type").and_then(Value::as_str)? {
+            "text" => {
+                let text = block.get("text")?.as_str()?.trim();
+                (!text.is_empty()).then(|| Turn::Agent { text: text.to_owned(), complete: true })
+            }
+            "tool_use" => {
+                let name = block.get("name")?.as_str()?;
+                Some(tool_turn(name, block.get("input").unwrap_or(&Value::Null)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Claude Code's own tool names where the shared verbs miss them, and MCP
+/// tools (`mcp__<server>__<tool>`) by their tool, titled by the server when
+/// called without arguments.
+fn tool_turn(name: &str, input: &Value) -> Turn {
+    let title = tool::title(input);
+    if let Some((server, call)) = name.strip_prefix("mcp__").and_then(|rest| rest.rsplit_once("__")) {
+        let server = server.strip_prefix("plugin_").unwrap_or(server);
+        let title = if title.is_empty() { server.replace('_', " ") } else { title };
+        return Turn::Tool { verb: tool::verb(call), title };
+    }
+    let verb = match name {
+        "Agent" => "delegated".to_owned(),
+        "AskUserQuestion" => "asked".to_owned(),
+        _ => tool::verb(name),
+    };
+    Turn::Tool { verb, title }
+}
+
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{name}>"))? + start;
+    Some(text[start..end].trim())
+}
+
+/// A `You` turn counts as answered once Claude has produced anything after it.
+fn mark_answered(turns: &mut [Turn]) {
+    let mut answered = false;
+    for turn in turns.iter_mut().rev() {
+        match turn {
+            Turn::You { answered: mark, .. } => *mark = answered,
+            Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
+            Turn::Note { .. } | Turn::Compacted { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use at_harness::transcript::TAIL_BYTES;
+
+    fn records() -> Vec<Value> {
+        let path = format!("{}/tests/fixtures/session.jsonl", env!("CARGO_MANIFEST_DIR"));
+        transcript::tail(Path::new(&path), TAIL_BYTES).expect("fixture")
+    }
+
+    #[test]
+    fn the_folder_is_the_cwd_with_every_other_character_as_a_dash() {
+        assert_eq!(
+            project_dir(Path::new("/h"), "/home/aguxez/.hermes/cache/scratch/at-agents/proj"),
+            PathBuf::from("/h/.claude/projects/-home-aguxez--hermes-cache-scratch-at-agents-proj")
+        );
+    }
+
+    #[test]
+    fn the_log_is_herdrs_session_else_the_newest_and_a_fresh_session_is_empty() {
+        let dir = std::env::temp_dir().join(format!("at-claude-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("old.jsonl"), "").expect("write");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("new.jsonl"), "").expect("write");
+        assert_eq!(log_for(&dir, Some("old")), Some(Log::File(dir.join("old.jsonl"))));
+        assert_eq!(log_for(&dir, None), Some(Log::File(dir.join("new.jsonl"))));
+        assert_eq!(log_for(&dir, Some("not-written-yet")), Some(Log::Fresh));
+        assert_eq!(log_for(&dir.join("missing"), None), None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_live_session_reads_as_turns() {
+        let turns = turns_from_records(&records());
+        let you = |text: &str, at: i64| Turn::You { text: text.into(), at: Some(at), answered: true, queued: false, media: vec![] };
+        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true };
+        assert_eq!(
+            turns,
+            vec![
+                you("Run the shell command: sleep 30 && echo done. Then reply with just ok.", 1_794_500_902),
+                Turn::Tool { verb: "ran".into(), title: "sleep 30 && echo done".into() },
+                agent("The command is running in the background. I'll reply once it finishes."),
+                Turn::Note { text: "Background command \"Wait 30 seconds then print done\" completed (exit code 0)".into() },
+                agent("ok"),
+                you("Use the AskUserQuestion tool to ask me which fruit I prefer, options apple, pear. Then repeat my answer.", 1_794_501_183),
+                Turn::Tool { verb: "asked".into(), title: "Which fruit do you prefer?".into() },
+                agent("Mango."),
+                Turn::Compacted { at: Some(1_794_501_300) },
+                Turn::You { text: "after that, one line on fjords".into(), at: Some(1_794_501_310), answered: false, queued: false, media: vec![] },
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_tools_read_as_their_call_and_server() {
+        assert_eq!(
+            tool_turn("mcp__plugin_openseo_openseo__whoami", &serde_json::json!({})),
+            Turn::Tool { verb: "whoami".into(), title: "openseo openseo".into() }
+        );
+        assert_eq!(
+            tool_turn("mcp__open-design__get_file", &serde_json::json!({"path": "app/terminal.html"})),
+            Turn::Tool { verb: "get_file".into(), title: "app/terminal.html".into() }
+        );
+        assert_eq!(tool_turn("Agent", &serde_json::json!({"description": "Review the diff"})), Turn::Tool { verb: "delegated".into(), title: "Review the diff".into() });
+    }
+
+    #[test]
+    fn a_message_with_images_is_its_caption_and_one_photo_per_image() {
+        // A 1x1 PNG, stored by Claude as it was pasted.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let id: String = Sha256::digest(BASE64.decode(png).expect("png")).iter().map(|byte| format!("{byte:02x}")).collect();
+        let record = serde_json::json!({
+            "type": "user", "timestamp": "2026-11-12T17:42:30.000Z", "imagePasteIds": [1, 2],
+            "message": {"role": "user", "content": [
+                {"type": "text", "text": "[Image #1][Image #2] what two colours are these images? one line"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}
+            ]}
+        });
+        let photo = Media { id, kind: MediaKind::Photo };
+        assert_eq!(
+            user_turn(&record, Some(1)),
+            Some(Turn::You { text: "what two colours are these images? one line".into(), at: Some(1), answered: false, queued: false, media: vec![photo.clone(), photo] })
+        );
+    }
+
+    #[test]
+    fn prompts_waiting_in_the_queue_are_the_ones_not_yet_taken() {
+        assert_eq!(
+            queued(&records()),
+            vec![Turn::You { text: "and one on icebergs".into(), at: None, answered: false, queued: true, media: vec![] }]
+        );
+    }
+}

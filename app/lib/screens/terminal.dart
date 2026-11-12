@@ -858,7 +858,7 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
       );
     }
 
-    // Decision U: the bar and stop only where the host reads the harness (Hermes).
+    // Decision U: the bar and stop only where the host has an adapter for the harness.
     final working = !trouble &&
         agent?.status == AgentStatus.working &&
         hasTurns(widget.state, pane.id);

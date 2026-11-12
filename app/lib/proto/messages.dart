@@ -34,12 +34,15 @@ enum AgentStatus {
 sealed class Harness {
   const Harness();
 
-  factory Harness.fromJson(Map<String, Object?> m) {
-    final name = jsonStr(m, 'name');
-    if (name == 'hermes') return const HermesHarness();
-    if (name == 'other') return OtherHarness(jsonStr(m, 'raw'));
-    throw FormatException('unknown harness: $name');
-  }
+  /// A name this build does not know yet reads as that harness without an
+  /// adapter, so a newer host never breaks the fleet.
+  factory Harness.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'name')) {
+        'hermes' => const HermesHarness(),
+        'claude' => const ClaudeHarness(),
+        'codex' => const CodexHarness(),
+        'other' => OtherHarness(jsonStr(m, 'raw')),
+        final name => OtherHarness(name),
+      };
 
   /// The name used for the icon and the breadcrumb (`claude`, `codex`, …).
   String get name;
@@ -55,6 +58,26 @@ final class HermesHarness extends Harness {
 
   @override
   Map<String, Object?> toJson() => {'name': 'hermes'};
+}
+
+final class ClaudeHarness extends Harness {
+  const ClaudeHarness();
+
+  @override
+  String get name => 'claude';
+
+  @override
+  Map<String, Object?> toJson() => {'name': 'claude'};
+}
+
+final class CodexHarness extends Harness {
+  const CodexHarness();
+
+  @override
+  String get name => 'codex';
+
+  @override
+  Map<String, Object?> toJson() => {'name': 'codex'};
 }
 
 final class OtherHarness extends Harness {

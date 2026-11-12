@@ -7,7 +7,7 @@ Pane _pane(String id, {AgentStatus status = AgentStatus.working, int seq = 1, in
       id: id,
       tab: 1,
       kind: AgentKind(
-        harness: const OtherHarness('claude'),
+        harness: const OtherHarness('opencode'),
         status: status,
         completionSeq: completion,
         stateChangeSeq: seq,
@@ -252,6 +252,29 @@ void main() {
 
     test('panes the host sends no turns for never sync', () {
       expect(isSyncing(live(), 'c'), isFalse);
+    });
+
+    test('every harness with an adapter has turns, others and shells do not', () {
+      Pane agent(String id, Harness harness) => Pane(
+            id: id,
+            tab: 1,
+            kind: AgentKind(harness: harness, status: AgentStatus.idle, completionSeq: 0, stateChangeSeq: 0),
+            title: '',
+            size: null,
+            seen: true,
+          );
+      final state = reduce(
+        const AppState(),
+        ServerEvent(_fleet(1, [
+          _ws('w1', [
+            agent('h', const HermesHarness()),
+            agent('cl', const ClaudeHarness()),
+            agent('cx', const CodexHarness()),
+            agent('o', const OtherHarness('opencode')),
+          ]),
+        ])),
+      );
+      expect([for (final id in ['h', 'cl', 'cx', 'o', 'missing']) hasTurns(state, id)], [true, true, true, false, false]);
     });
 
     test('off the link the connection line speaks, not the sync', () {

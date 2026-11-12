@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use at_proto::{is_media_id, Media, MediaKind};
+use at_proto::{Media, MediaKind};
 
 use at_harness::KeyAction;
 
@@ -87,20 +87,10 @@ fn hinted(line: &str) -> Option<Media> {
         let rest = line.strip_prefix(IMAGE_REF)?;
         (rest.trim_matches(|c| c == '"' || c == '`' || c == '\''), MediaKind::Photo)
     };
-    Some(Media { id: media_id(path)?, kind })
+    Some(Media { id: at_harness::media::media_id(path)?, kind })
 }
 
 /// The phone's uploads are named `<id>.<ext>`; Hermes's copies sit in a folder named after the id.
-fn media_id(path: &str) -> Option<String> {
-    let mut parts = path.rsplit('/');
-    let file = parts.next()?;
-    let stem = file.split_once('.').map_or(file, |(stem, _)| stem);
-    if is_media_id(stem) {
-        return Some(stem.to_owned());
-    }
-    parts.find(|part| is_media_id(part)).map(str::to_owned)
-}
-
 fn is_screenshot_marker(line: &str) -> bool {
     line == "[screenshot]" || (line.starts_with("[screenshot ") && line.ends_with(']'))
 }

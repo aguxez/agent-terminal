@@ -1,0 +1,40 @@
+
+  "No," Edwin said. "I don't suppose it would."
+
+  They stood there a while longer. Then Tobias took out a notebook and wrote something in it, and Edwin didn't ask
+  what.
+
+  ---
+
+  The crew came in May and installed the new lamp. It was smaller than the old one, and brighter, and it turned without
+  anyone needing to wind it. On his last night Edwin climbed the hundred and fourteen steps one final time and sat in
+  the lamp room until dawn, watching it work.
+
+  He took the house in the village. It had a window that faced the sea, and on clear nights he could see the beam from
+  Carrow Point sweeping across the water, steady and patient.
+
+  In the autumn a letter came from Tobias. The company had added a volunteer coastal watch to its new contracts: local
+  people trained to monitor the automated lights and keep a radio on during storms. They wanted to know whether Edwin
+  would teach the first class.
+
+  He read it twice, folded it into quarters, and went to find his coat.
+
+✻ Baked for 22s · done 4:29 PM
+
+❯ now think hard about the history of lighthouses then summarise in one line
+
+● Lighthouses went from open fires on hilltops and the Pharos of Alexandria (c. 280 BC) to engineered towers like
+  Eddystone, then to Fresnel-lensed beacons kept by resident keepers, and by the late 20th century to automated lights
+  that now mostly back up satellite navigation.
+
+✻ Brewed for 3s · done 4:29 PM
+
+❯ Write a 1500-word essay on tides. Plain prose, no tools.
+
+✶ Smooshing… (0s · thinking with medium effort)
+  ⎿  Tip: Connect Claude to your IDE · /ide
+                                                                               ✔ Update installed · /restart to apply
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent

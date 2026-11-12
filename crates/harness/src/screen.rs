@@ -5,7 +5,7 @@
 //! the panel parsers work on either.
 
 /// The screen split into lines: escapes and carriage returns gone, right blanks trimmed.
-pub(crate) fn lines(screen: &str) -> Vec<String> {
+pub fn lines(screen: &str) -> Vec<String> {
     screen.split('\n').map(clean).collect()
 }
 

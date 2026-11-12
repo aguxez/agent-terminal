@@ -1,0 +1,272 @@
+//! A Codex thread's rollout as zen turns. Codex lists its threads in
+//! `~/.codex/state_5.sqlite` (`threads`: cwd, name, source, rollout path) and
+//! appends each finished item to the rollout as an `event_msg` /
+//! `item_completed` record: `UserMessage`, `AgentMessage`, `CommandExecution`,
+//! `FileChange`, `McpToolCall`, `Extension` (web search), `ImageView`,
+//! `ContextCompaction`. A reply is written once it is complete.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use at_harness::transcript;
+use at_harness::{media, tool, PaneView};
+use at_proto::{Media, MediaKind, Turn};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+
+const BUSY_MS: u64 = 200;
+
+/// Codex's thread index.
+pub(crate) fn threads_db() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex").join("state_5.sqlite"))
+}
+
+pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
+    match thread_for(&threads_db()?, view)? {
+        Thread::Rollout(path) => transcript::records(&path),
+        Thread::Unnamed => Some(Arc::new(Vec::new())),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Thread {
+    Rollout(PathBuf),
+    /// Codex titles its terminal with the bare folder until a thread is named,
+    /// which it does after the first message: nothing has been said yet.
+    Unnamed,
+}
+
+/// A thread's rollout by its id: how a parent finds its children's logs.
+pub(crate) fn rollout_of(db: &Path, thread: &str) -> Option<PathBuf> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
+    conn.query_row("SELECT rollout_path FROM threads WHERE id = ?1", [thread], |row| row.get::<_, String>(0)).ok().map(PathBuf::from)
+}
+
+/// The pane's thread: Codex titles its terminal `<thread name> | <folder>`, so
+/// the newest interactive thread in the pane's folder with that name, else the
+/// newest one there (a name changed since the title was read).
+fn thread_for(db: &Path, view: &PaneView) -> Option<Thread> {
+    if view.cwd.is_empty() {
+        return None;
+    }
+    let Some((name, _)) = view.title.rsplit_once(" | ") else {
+        return Some(Thread::Unnamed);
+    };
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
+    let query = "SELECT rollout_path FROM threads
+                  WHERE cwd = ?1 AND source = 'cli' AND archived = 0 AND (?2 = '' OR name = ?2)
+                  ORDER BY updated_at_ms DESC LIMIT 1";
+    let find = |name: &str| conn.query_row(query, rusqlite::params![view.cwd, name], |row| row.get::<_, String>(0)).ok();
+    find(name.trim()).or_else(|| find("")).map(|path| Thread::Rollout(PathBuf::from(path)))
+}
+
+pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    for record in records {
+        let Some(payload) = record.get("payload") else { continue };
+        if record.get("type").and_then(Value::as_str) != Some("event_msg")
+            || payload.get("type").and_then(Value::as_str) != Some("item_completed")
+        {
+            continue;
+        }
+        let Some(item) = payload.get("item") else { continue };
+        let at = record.get("timestamp").and_then(Value::as_str).and_then(transcript::unix_seconds);
+        turns.extend(item_turn(item, at));
+    }
+    mark_answered(&mut turns);
+    transcript::window(turns)
+}
+
+fn item_turn(item: &Value, at: Option<i64>) -> Option<Turn> {
+    let field = |name: &str| item.get(name).and_then(Value::as_str);
+    let tool_line = |verb: &str, title: String| Some(Turn::Tool { verb: verb.to_owned(), title });
+    match field("type")? {
+        "UserMessage" => {
+            let (text, videos) = media::caption(&texts(item).unwrap_or_default());
+            let photos = local_images(item);
+            if text.is_empty() && photos.is_empty() && videos.is_empty() {
+                return None;
+            }
+            Some(Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(videos).collect() })
+        }
+        "AgentMessage" => Some(Turn::Agent { text: texts(item)?, complete: true }),
+        "CommandExecution" => tool_line("ran", command(item.get("command")?)),
+        "FileChange" => {
+            let paths: Vec<&str> = item.get("changes")?.as_object()?.keys().map(String::as_str).collect();
+            tool_line("edited", tool::elide(&short_paths(&paths)))
+        }
+        "McpToolCall" => {
+            let name = field("tool")?;
+            Some(Turn::Tool { verb: tool::verb(name), title: tool::title(item.get("arguments").unwrap_or(&Value::Null)) })
+        }
+        "Extension" => Some(extension(item)),
+        "ImageView" => tool_line("read", tool::elide(field("path")?.trim_start_matches("file://"))),
+        "ContextCompaction" => Some(Turn::Compacted { at }),
+        _ => None,
+    }
+}
+
+/// Codex's built-in tools: `web.search` (a query, or a page it opened), `clock.sleep`, and others by their kind.
+fn extension(item: &Value) -> Turn {
+    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("tool");
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let action = item.get("action");
+    let (verb, title) = match kind {
+        "web.search" => {
+            let url = text(action.and_then(|action| action.get("url")));
+            let verb = if url.is_some() && text(item.get("query")).is_none() { "opened" } else { "searched" };
+            (verb.to_owned(), text(item.get("query")).or(url).unwrap_or_else(|| "the web".to_owned()))
+        }
+        "clock.sleep" => {
+            let seconds = item.get("durationMs").and_then(Value::as_u64).map_or(0, |ms| ms / 1_000);
+            ("waited".to_owned(), format!("{seconds}s"))
+        }
+        _ => (kind.to_owned(), tool::title(action.unwrap_or(&Value::Null))),
+    };
+    Turn::Tool { verb, title: tool::elide(&title) }
+}
+
+/// Images Codex attached from a pasted path, named by the upload's id; one
+/// pasted from elsewhere has none the phone knows and is left out.
+fn local_images(item: &Value) -> Vec<Media> {
+    let Some(parts) = item.get("content").and_then(Value::as_array) else { return Vec::new() };
+    parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("local_image"))
+        .filter_map(|part| media::media_id(part.get("path")?.as_str()?))
+        .map(|id| Media { id, kind: MediaKind::Photo })
+        .collect()
+}
+
+/// The `text` of every content part, joined; None when there is none.
+fn texts(item: &Value) -> Option<String> {
+    let text = item
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The script of `bash -lc <script>`, else the argv joined.
+fn command(argv: &Value) -> String {
+    let parts: Vec<&str> = argv.as_array().map(|parts| parts.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let line = match parts.as_slice() {
+        [shell, flag, script] if shell.ends_with("sh") && flag.starts_with('-') && flag.ends_with('c') => (*script).to_owned(),
+        _ => parts.join(" "),
+    };
+    tool::title(&Value::String(line))
+}
+
+fn short_paths(paths: &[&str]) -> String {
+    let names: Vec<&str> = paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path)).collect();
+    names.join(", ")
+}
+
+fn mark_answered(turns: &mut [Turn]) {
+    let mut answered = false;
+    for turn in turns.iter_mut().rev() {
+        match turn {
+            Turn::You { answered: mark, .. } => *mark = answered,
+            Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
+            Turn::Note { .. } | Turn::Compacted { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use at_harness::transcript::TAIL_BYTES;
+
+    fn records() -> Vec<Value> {
+        let path = format!("{}/tests/fixtures/rollout.jsonl", env!("CARGO_MANIFEST_DIR"));
+        transcript::tail(Path::new(&path), TAIL_BYTES).expect("fixture")
+    }
+
+    #[test]
+    fn a_live_rollout_reads_as_turns() {
+        let you = |text: &str, at: i64, answered: bool| Turn::You { text: text.into(), at: Some(at), answered, queued: false, media: vec![] };
+        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true };
+        let tool = |verb: &str, title: &str| Turn::Tool { verb: verb.into(), title: title.into() };
+        assert_eq!(
+            turns_from_records(&records()),
+            vec![
+                you("Run the shell command: sleep 30 && echo done. Then reply with just ok.", 1_794_500_904, true),
+                agent("I’ll run the command now."),
+                tool("ran", "sleep 30 && echo done"),
+                agent("ok"),
+                you("Write a 1500-word essay on glaciers. Plain prose, no tools.", 1_794_501_214, true),
+                you("after that, one line on fjords", 1_794_501_219, true),
+                tool("edited", "README.md, app.ts"),
+                tool("searched", "codex rollout format"),
+                tool("read", "/home/u/shot.png"),
+                Turn::Compacted { at: Some(1_794_501_400) },
+                agent("Done."),
+            ]
+        );
+    }
+
+    #[test]
+    fn pasted_images_are_named_by_their_upload_id() {
+        let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
+        let item = serde_json::json!({"type": "UserMessage", "content": [
+            {"type": "local_image", "path": format!("/home/u/.local/state/agent-terminal/uploads/{id}.jpg")},
+            {"type": "local_image", "path": "/home/u/Pictures/shot.png"},
+            {"type": "text", "text": "[Image #1] [Image #2]  what two colours are these images? one line"}
+        ]});
+        assert_eq!(
+            item_turn(&item, Some(1)),
+            Some(Turn::You {
+                text: "what two colours are these images? one line".into(),
+                at: Some(1),
+                answered: false,
+                queued: false,
+                media: vec![Media { id: id.into(), kind: MediaKind::Photo }],
+            })
+        );
+    }
+
+    #[test]
+    fn built_in_tools_always_get_a_title() {
+        let item = |value: Value| extension(&value);
+        assert_eq!(item(serde_json::json!({"kind": "clock.sleep", "durationMs": 40_000})), Turn::Tool { verb: "waited".into(), title: "40s".into() });
+        assert_eq!(
+            item(serde_json::json!({"kind": "web.search", "query": "", "action": {"type": "openPage", "url": "https://x.dev/a"}})),
+            Turn::Tool { verb: "opened".into(), title: "https://x.dev/a".into() }
+        );
+        assert_eq!(item(serde_json::json!({"kind": "web.search", "query": "", "action": {"type": "other"}})), Turn::Tool { verb: "searched".into(), title: "the web".into() });
+    }
+
+    #[test]
+    fn the_pane_finds_its_thread_by_folder_and_name() {
+        let dir = std::env::temp_dir().join(format!("at-codex-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = dir.join("state.sqlite");
+        let conn = Connection::open(&db).expect("db");
+        conn.execute_batch(
+            "CREATE TABLE threads (rollout_path TEXT, cwd TEXT, source TEXT, archived INTEGER, name TEXT, updated_at_ms INTEGER);
+             INSERT INTO threads VALUES ('/r/old.jsonl', '/p', 'cli', 0, 'Fix the build', 1);
+             INSERT INTO threads VALUES ('/r/new.jsonl', '/p', 'cli', 0, 'Other work', 2);
+             INSERT INTO threads VALUES ('/r/guard.jsonl', '/p', '{\"subagent\":{\"other\":\"guardian\"}}', 0, 'Guardian review', 3);
+             INSERT INTO threads VALUES ('/r/else.jsonl', '/q', 'cli', 0, 'Fix the build', 4);",
+        )
+        .expect("rows");
+        let view = |title| PaneView { pane_id: "w1:p1", cwd: "/p", agent_name: None, session: None, title, screen: "" };
+        assert_eq!(thread_for(&db, &view("Fix the build | p")), Some(Thread::Rollout(PathBuf::from("/r/old.jsonl"))));
+        assert_eq!(thread_for(&db, &view("Renamed since | p")), Some(Thread::Rollout(PathBuf::from("/r/new.jsonl"))));
+        assert_eq!(thread_for(&db, &view("p")), Some(Thread::Unnamed), "a fresh codex is not the folder's last thread");
+        conn.execute("ALTER TABLE threads ADD COLUMN id TEXT", []).expect("column");
+        conn.execute("UPDATE threads SET id = 'child-1' WHERE rollout_path = '/r/guard.jsonl'", []).expect("id");
+        assert_eq!(rollout_of(&db, "child-1"), Some(PathBuf::from("/r/guard.jsonl")));
+        assert_eq!(rollout_of(&db, "nobody"), None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}

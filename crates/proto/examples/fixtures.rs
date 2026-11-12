@@ -20,8 +20,10 @@ fn main() -> serde_json::Result<()> {
             path: Some("/home/u/src/datfit".into()),
             panes: vec![
                 Pane { subagents: 2, ..pane("w1:p1", agent(AgentStatus::Blocked)) },
-                pane("w1:p2", PaneKind::Agent { harness: Harness::Other("claude".into()), status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
+                pane("w1:p2", PaneKind::Agent { harness: Harness::Claude, status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
                 Pane { size: None, ..pane("w1:p3", PaneKind::Shell) },
+                pane("w1:p4", PaneKind::Agent { harness: Harness::Codex, status: AgentStatus::Idle, completion_seq: 3, state_change_seq: 5 }),
+                pane("w1:p5", PaneKind::Agent { harness: Harness::Other("opencode".into()), status: AgentStatus::Idle, completion_seq: 0, state_change_seq: 1 }),
             ],
         }],
     };

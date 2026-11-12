@@ -33,6 +33,7 @@ fn run(path: &str) -> Result<(), String> {
     let screen = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let cwd = std::env::var("ZEN_CWD").unwrap_or_default();
     let view = PaneView {
+        session: None,
         pane_id: "w1:p1",
         cwd: &cwd,
         agent_name: None,

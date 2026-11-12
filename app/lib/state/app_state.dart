@@ -569,9 +569,12 @@ AppState updatePending(
   });
 }
 
-/// Only Hermes panes have turns; the host sends none for any other pane.
-bool hasTurns(AppState state, String paneId) =>
-    state.paneById(paneId)?.agent?.harness is HermesHarness;
+/// Panes whose harness has a host adapter have turns; the host sends none for
+/// shells or any other harness.
+bool hasTurns(AppState state, String paneId) => switch (state.paneById(paneId)?.agent?.harness) {
+      HermesHarness() || ClaudeHarness() || CodexHarness() => true,
+      OtherHarness() || null => false,
+    };
 
 /// Watched, able to have turns, and none arrived since they were asked for.
 bool isSyncing(AppState state, String paneId) =>

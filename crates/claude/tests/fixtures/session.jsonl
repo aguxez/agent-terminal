@@ -1,0 +1,26 @@
+{"type": "user", "timestamp": "2026-11-12T16:28:22.518Z", "isSidechain": false, "message": {"role": "user", "content": "Run the shell command: sleep 30 && echo done. Then reply with just ok."}}
+{"type": "attachment", "timestamp": "2026-11-12T16:28:22.518Z", "attachment": {"type": "date", "date": "2026-11-12"}}
+{"type": "assistant", "timestamp": "2026-11-12T16:28:24.494Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": ""}]}}
+{"type": "assistant", "timestamp": "2026-11-12T16:28:25.001Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01UrWNjqYc2voFpSZ4wcLd7i", "name": "Bash", "input": {"command": "sleep 30 && echo done", "description": "Wait 30 seconds then print done", "run_in_background": true}}]}}
+{"type": "user", "timestamp": "2026-11-12T16:28:26.092Z", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01UrWNjqYc2voFpSZ4wcLd7i", "content": "(output)"}]}}
+{"type": "assistant", "timestamp": "2026-11-12T16:28:27.651Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "The command is running in the background. I'll reply once it finishes."}]}}
+{"type": "system", "subtype": "turn_duration", "timestamp": "2026-11-12T16:28:27.712Z"}
+{"type": "user", "timestamp": "2026-11-12T16:28:56.121Z", "isSidechain": false, "message": {"role": "user", "content": "<task-notification>\n<task-id>bw6c10qv0</task-id>\n<tool-use-id>toolu_01UrWNjqYc2voFpSZ4wcLd7i</tool-use-id>\n<output-file>/tmp/claude/-home-aguxez--hermes-cache-scratch-at-agents-proj/1acaf437-946d-45ad-a6ee-d237bfb27a18/tasks/bw6c10qv0.output</output-file>\n<status>completed</status>\n<summary>Background command \"Wait 30 seconds then print done\" completed (exit code 0)</summary>\n</task-notification>"}}
+{"type": "assistant", "timestamp": "2026-11-12T16:28:57.315Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}
+{"type": "user", "timestamp": "2026-11-12T16:33:03.991Z", "isSidechain": false, "message": {"role": "user", "content": "Use the AskUserQuestion tool to ask me which fruit I prefer, options apple, pear. Then repeat my answer."}}
+{"type": "assistant", "timestamp": "2026-11-12T16:33:05.569Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01G3oFnH45CJ7oQeob29sdUQ", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which fruit do you prefer?", "header": "Fruit", "multiSelect": false, "options": [{"label": "Apple", "description": "The fruit apple"}, {"label": "Pear", "description": "The fruit pear"}]}]}}]}}
+{"type": "user", "timestamp": "2026-11-12T16:33:21.183Z", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01G3oFnH45CJ7oQeob29sdUQ", "content": "(output)"}]}}
+{"type": "assistant", "timestamp": "2026-11-12T16:33:22.298Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "Mango."}]}}
+{"type": "user", "timestamp": "2026-11-12T16:34:00.000Z", "isMeta": true, "message": {"role": "user", "content": "<local-command-caveat>Caveat</local-command-caveat>"}}
+{"type": "user", "timestamp": "2026-11-12T16:34:00.100Z", "message": {"role": "user", "content": "<command-name>/compact</command-name>"}}
+{"type": "system", "subtype": "compact_boundary", "timestamp": "2026-11-12T16:35:00.000Z", "content": "Conversation compacted"}
+{"type": "user", "timestamp": "2026-11-12T16:35:00.500Z", "isCompactSummary": true, "message": {"role": "user", "content": "This session is being continued from a previous conversation."}}
+{"type": "user", "timestamp": "2026-11-12T16:35:05.000Z", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
+{"type": "assistant", "timestamp": "2026-11-12T16:35:06.000Z", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "subagent work"}]}}
+{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-12T16:35:09.000Z", "content": "after that, one line on fjords"}
+{"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-11-12T16:35:10.000Z"}
+{"type": "user", "timestamp": "2026-11-12T16:35:10.000Z", "message": {"role": "user", "content": "after that, one line on fjords"}}
+{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-12T16:35:11.000Z", "content": "and one on icebergs"}
+{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-12T16:35:12.000Z", "content": "<task-notification>\n<summary>x</summary>\n</task-notification>"}
+{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-12T16:35:13.000Z", "content": "never mind this one"}
+{"type": "queue-operation", "operation": "remove", "timestamp": "2026-11-12T16:35:14.000Z", "content": "never mind this one"}

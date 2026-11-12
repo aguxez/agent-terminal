@@ -44,6 +44,8 @@ pub enum AgentStatus {
 #[serde(rename_all = "snake_case", tag = "name", content = "raw")]
 pub enum Harness {
     Hermes,
+    Claude,
+    Codex,
     Other(String),
 }
 

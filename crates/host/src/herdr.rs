@@ -188,6 +188,14 @@ pub struct AgentInfo {
     pub terminal_title_stripped: Option<String>,
     #[serde(default)]
     pub interactive_ready: bool,
+    /// The harness's own session, when herdr's integration reports it.
+    #[serde(default)]
+    pub agent_session: Option<AgentSession>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentSession {
+    pub value: String,
 }
 
 /// Socket path herdr uses for a named session.

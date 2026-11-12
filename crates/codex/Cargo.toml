@@ -1,0 +1,11 @@
+[package]
+name = "at-codex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+at-harness.workspace = true
+at-proto.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json.workspace = true

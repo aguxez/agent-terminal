@@ -1,0 +1,40 @@
+
+● Mango.
+
+✻ Baked for 2s · done 4:33 PM
+
+❯ Write a 1500-word essay on glaciers. Plain prose, no tools.
+
+● Rivers of Ice
+
+  Glaciers look still. From a mountain trail or a ship's deck, a glacier seems as fixed as the rock around it, a frozen
+  white river that forgot to move. That stillness is misleading. Glaciers flow, grind, carve, and carry, and over
+  hundreds of thousands of years they have shaped much of the land people live on today. They hold most of the world's
+  fresh water, keep a detailed record of past climates, and are now among the clearest signs that the planet is
+  warming. To understand glaciers is to understand a slow but powerful force that connects mountains, oceans, climate,
+  and human history.
+
+  How a Glacier Forms
+
+  A glacier begins as snow. In places where more snow falls each winter than melts each summer, the leftover snow
+  accumulates year after year. Fresh snowflakes are delicate, intricate crystals with a great deal of air between them.
+  As new layers pile on top, the weight presses down on the older snow below. The crystals lose their sharp points and
+  become rounded grains, a material called firn, which has the texture of coarse wet sugar. Over years or decades, as
+  burial continues, the grains fuse together and the air is squeezed out or trapped in small bubbles. Eventually the
+  firn becomes dense glacial ice, close to the density of a solid block of ice from a freezer.
+
+  This transformation can take anywhere from a few years in warm, wet climates to centuries in the cold, dry interior
+  of Antarctica, where very little snow falls. Once the ice becomes thick enough, typically a few tens of meters,
+  something
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ after that, one line on fjords
+
+●
+
+✽ Topsy-turvying… (2s · ↓ 113 tokens · thought for 2s)
+                                                                               ✔ Update installed · /restart to apply
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt · ← 1 agent

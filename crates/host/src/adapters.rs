@@ -3,14 +3,16 @@
 //! goes through the pane's adapter; a harness without one shows its herdr
 //! status and opens raw. Adding a harness is one more entry in [`ALL`].
 
+use at_claude::Claude;
+use at_codex::Codex;
 use at_harness::Adapter;
 use at_hermes::Hermes;
 use at_proto::{Harness, Launcher, PaneKind};
 
 /// Every adapter, in the order the workspace menu lists their launchers.
-pub static ALL: &[&dyn Adapter] = &[&Hermes];
+pub static ALL: &[&dyn Adapter] = &[&Hermes, &Claude, &Codex];
 
-/// The adapter for herdr's agent name (`hermes`).
+/// The adapter for herdr's agent kind (`hermes`, `claude`, `codex`).
 pub fn by_agent(agent: &str) -> Option<&'static dyn Adapter> {
     ALL.iter().copied().find(|adapter| adapter.agent() == agent)
 }
@@ -48,8 +50,27 @@ mod tests {
     #[test]
     fn herdr_names_map_to_their_adapter_or_stay_other() {
         assert_eq!(harness_of("hermes"), Harness::Hermes);
-        assert_eq!(harness_of("claude"), Harness::Other("claude".to_owned()));
-        assert!(for_harness(&Harness::Other("claude".to_owned())).is_none());
+        assert_eq!(harness_of("claude"), Harness::Claude);
+        assert_eq!(harness_of("codex"), Harness::Codex);
+        assert_eq!(harness_of("opencode"), Harness::Other("opencode".to_owned()));
+        assert!(for_harness(&Harness::Other("opencode".to_owned())).is_none());
         assert!(for_pane(&PaneKind::Shell).is_none());
+    }
+
+    #[test]
+    fn every_adapter_is_found_by_its_own_harness_and_kind() {
+        for adapter in ALL {
+            assert_eq!(for_harness(&adapter.harness()).map(|found| found.agent()), Some(adapter.agent()));
+            assert_eq!(by_agent(adapter.agent()).map(|found| found.harness()), Some(adapter.harness()));
+        }
+    }
+
+    #[test]
+    fn the_menu_offers_every_adapter_with_its_arguments() {
+        let offered: Vec<(String, Vec<String>)> = launchers().into_iter().map(|launcher| (launcher.kind, launcher.args)).collect();
+        assert_eq!(
+            offered,
+            vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec![])]
+        );
     }
 }

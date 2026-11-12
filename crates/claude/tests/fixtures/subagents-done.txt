@@ -1,0 +1,40 @@
+
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "alpha" finished · 52s
+
+› Message from @general-purpose (ctrl+o to expand)
+
+● done
+
+● Agent "beta" finished · 1m 5s
+
+❯ Launch one background subagent with the Agent tool named gamma that runs 'sleep 30 && echo gamma' in the shell.
+  Reply with just launched, do not wait.
+
+● Agent(gamma) Haiku 5.5
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● launched
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "gamma" is waiting on its own background work · 18s
+
+● Gamma is still running and hasn't reported yet.
+
+✻ Baked for 1m 29s · done 5:28 PM
+
+› Message from @general-purpose (ctrl+o to expand)
+
+● Gamma finished and printed gamma.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "gamma" finished · 42s
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · /tasks to see subagents · ← 1 agent

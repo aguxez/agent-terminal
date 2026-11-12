@@ -77,6 +77,7 @@ impl Drop for Scratch {
 
 fn view<'a>(screen: &'a str, agent: Option<&'a str>, cwd: &'a str) -> PaneView<'a> {
     PaneView {
+        session: None,
         pane_id: "w1:p1",
         cwd,
         agent_name: agent,

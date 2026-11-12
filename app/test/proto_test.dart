@@ -100,9 +100,16 @@ void main() {
     final fleet = (ServerMsg.fromJson(json) as FleetMsg).fleet;
     final panes = fleet.workspaces.single.panes;
     expect(panes[0].agent!.harness.name, 'hermes');
-    expect(panes[1].agent!.harness.name, 'claude');
+    expect(panes[1].agent!.harness, isA<ClaudeHarness>());
     expect(panes[2].size, isNull);
     expect(panes[2].kind, isA<ShellKind>());
+    expect(panes[3].agent!.harness, isA<CodexHarness>());
+    expect(panes[4].agent!.harness.name, 'opencode');
+  });
+
+  test('a harness this build does not know keeps its name instead of failing the fleet', () {
+    expect(Harness.fromJson({'name': 'gemini'}).name, 'gemini');
+    expect(Harness.fromJson({'name': 'gemini'}), isA<OtherHarness>());
   });
 
   test('the host names the agents it can start and the folder it starts them in', () {

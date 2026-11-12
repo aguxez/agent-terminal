@@ -14,7 +14,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
  │        └ sessions → raw view  │  Ed25519 both ends  │   ├ gateway 127.0.0.1:7461 (JSON)    │
  │ plugins deep link, secure     │                     │   ├ pair    127.0.0.1:7462 (HTTP)    │
  │        key storage            │                     │   ├ herdr client (socket API)        │
- └───────────────────────────────┘                     │   └ adapters: hermes                 │
+ └───────────────────────────────┘                     │   └ adapters: hermes claude codex    │
                                                        │ agent-terminal-host mirror <pane>    │
                                                        │   (inside an osewa session, raw view)│
                                                        │ herdr server --session <session>     │
@@ -35,7 +35,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 ## Host: `agent-terminal-host`
 
-- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server. Everything harness-specific (questions, answers, prompts, the interrupt keys, the status rule, zen turns, subagents, launchers) goes through the pane's `at_harness::Adapter`, looked up in `adapters.rs`; `docs/HARNESSES.md` records what each harness draws. Hermes (`at-hermes`) is the only adapter so far.
+- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server. Everything harness-specific (questions, answers, prompts, the interrupt keys, the status rule, zen turns, subagents, launchers) goes through the pane's `at_harness::Adapter`, looked up in `adapters.rs`; `docs/HARNESSES.md` records what each harness draws. Adapters: Hermes (`at-hermes`), Claude Code (`at-claude`), Codex (`at-codex`).
 - `pair`: asks the running `serve` for a one-time token (2 minutes) and prints the QR code and the link as text.
 - `mirror <pane>`: runs inside an osewa session; repaints the herdr pane into its own PTY on `pane_output_changed` and relays stdin to the pane.
 - Runs as a systemd user unit, deployed from `pi-remote-infra`.

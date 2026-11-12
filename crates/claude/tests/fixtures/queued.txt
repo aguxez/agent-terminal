@@ -1,0 +1,40 @@
+
+❯ Use the AskUserQuestion tool to ask me which colour I prefer, options red, green, blue. Do nothing else.
+
+● User answered Claude's questions:
+  ⎿  · Which colour do you prefer? → Green
+
+● Green.
+
+✻ Crunched for 2s · done 4:31 PM
+
+❯ Run this bash command in the foreground: curl -sI https://example.com | head -1
+
+  Ran 1 shell command
+  ⎿  Interrupted · What should Claude do instead?
+
+✻ Crunched for 1s · done 4:33 PM
+
+❯ Use the AskUserQuestion tool to ask me which fruit I prefer, options apple, pear. Then repeat my answer.
+
+● User answered Claude's questions:
+  ⎿  · Which fruit do you prefer? → mango
+
+● Mango.
+
+✻ Baked for 2s · done 4:33 PM
+
+❯ Write a 1500-word essay on glaciers. Plain prose, no tools.
+
+● Rivers of Ice
+
+  Glaciers look still. From a mountain trail or a ship's deck, a glacier seems as fixed as the rock around it, a frozen
+  white river that forgot to move. That stillness is misleading. Glaciers flow, grind, carve, and carry, and over
+
+❯ after that, one line on fjords
+  ctrl+enter to send now
+                                                                               ✔ Update installed · /restart to apply
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt · ← 1 agent

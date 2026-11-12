@@ -12,12 +12,21 @@ use std::time::Duration;
 
 use at_proto::{Answer, Busy, Harness, MediaKind, Question, Subagents, Turn};
 
+pub mod list;
+pub mod media;
+pub mod screen;
+pub mod text;
+pub mod tool;
+pub mod transcript;
+
 /// What the host read about one pane.
 pub struct PaneView<'a> {
     pub pane_id: &'a str,
     pub cwd: &'a str,
     /// herdr's agent name, e.g. `hermes-93150`.
     pub agent_name: Option<&'a str>,
+    /// The harness's own session id when herdr knows it (`agent_session`; Claude Code reports it).
+    pub session: Option<&'a str>,
     pub title: &'a str,
     /// `pane.read` of the visible screen, plain text.
     pub screen: &'a str,

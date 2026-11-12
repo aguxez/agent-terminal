@@ -1,0 +1,2 @@
+{"timestamp": "2026-11-12T17:31:58.658Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": "const r = await tools.exec_command({cmd:\"sleep 35 && echo ok\",yield_time_ms:1000,max_output_tokens:100});\ntext(r);\n"}}
+{"timestamp": "2026-11-12T17:32:02.478Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": "text(await tools.write_stdin({session_id:11790,chars:\"\",yield_time_ms:40000,max_output_tokens:100}));\n"}}

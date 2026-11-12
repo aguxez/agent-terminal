@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
-    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
+    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Media, Pane, PaneId, PaneKind, Question,
     Revision, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
 };
 use serde_json::{json, Value};
@@ -20,8 +20,9 @@ use tokio::sync::{broadcast, RwLock};
 use crate::adapters;
 use crate::fleet::{self, Seen};
 use crate::launch;
-use crate::herdr::{Client as Herdr, Snapshot};
+use crate::herdr::{AgentInfo, Client as Herdr, Snapshot};
 use crate::pairing::{HostIdentity, Pairing};
+use crate::sent_media::SentMedia;
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
 use crate::waiting::{self, Waiting};
@@ -63,6 +64,7 @@ struct Screen {
     pane_id: String,
     cwd: String,
     agent_name: Option<String>,
+    session: Option<String>,
     title: String,
     text: String,
 }
@@ -73,6 +75,7 @@ impl Screen {
             pane_id: &self.pane_id,
             cwd: &self.cwd,
             agent_name: self.agent_name.as_deref(),
+            session: self.session.as_deref(),
             title: &self.title,
             screen: &self.text,
         }
@@ -110,8 +113,10 @@ pub struct Host {
     refreshing: tokio::sync::Mutex<()>,
     events: broadcast::Sender<ServerMsg>,
     stops: Mutex<Stops>,
+    sent_media: Mutex<SentMedia>,
     /// Hermes's slash list, once it has been read.
-    hermes_commands: RwLock<Option<Vec<SlashCommand>>>,
+    /// The last slash list read per harness.
+    commands: RwLock<Vec<(Harness, Vec<SlashCommand>)>>,
     uploads: Uploads,
     /// live subagents per agent pane, as last read; a pane with none is absent
     subagents: Mutex<HashMap<PaneId, u32>>,
@@ -132,7 +137,8 @@ impl Host {
             refreshing: tokio::sync::Mutex::new(()),
             events,
             stops: Mutex::new(Stops::default()),
-            hermes_commands: RwLock::new(None),
+            sent_media: Mutex::new(SentMedia::default()),
+            commands: RwLock::new(Vec::new()),
             uploads,
             subagents: Mutex::new(HashMap::new()),
         }
@@ -160,14 +166,13 @@ impl Host {
     async fn screen(&self, pane_id: &str) -> Result<Screen> {
         let pane = self.herdr.pane(pane_id).await?;
         let text = self.herdr.pane_text(pane_id).await?;
-        let agent_name = {
+        let (agent_name, session) = {
             let state = self.state.read().await;
-            state
-                .snapshot
-                .agents
-                .iter()
-                .find(|agent| agent.pane_id == pane_id)
-                .and_then(|agent| agent.name.clone())
+            let agent = state.snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
+            (
+                agent.and_then(|agent| agent.name.clone()),
+                agent.and_then(|agent| agent.agent_session.as_ref()).map(|session| session.value.clone()),
+            )
         };
         let cwd = pane.foreground_cwd.or(pane.cwd).unwrap_or_default();
         let title = pane
@@ -175,7 +180,7 @@ impl Host {
             .or(pane.terminal_title)
             .or(pane.label)
             .unwrap_or_default();
-        Ok(Screen { pane_id: pane.pane_id, cwd, agent_name, title, text })
+        Ok(Screen { pane_id: pane.pane_id, cwd, agent_name, session, title, text })
     }
 
     async fn fleet(&self) -> Fleet {
@@ -287,14 +292,14 @@ impl Host {
             let question = match self.screen(&pane.0).await {
                 Ok(screen) => adapter.question(&screen.view(), episode),
                 Err(error) => {
-                    eprintln!("hermes waiting: could not read {}: {error:#}", pane.0);
+                    eprintln!("waiting fallback: could not read {}: {error:#}", pane.0);
                     continue;
                 }
             };
             match self.lock_waiting().record(&pane, episode, question) {
                 waiting::Decision::Asked { pane, episode, question } => {
                     eprintln!(
-                        "hermes waiting: {} is waiting on a panel but herdr says working; showing it blocked in episode {episode}",
+                        "waiting fallback: {} is waiting on a panel but herdr says working; showing it blocked in episode {episode}",
                         pane.0
                     );
                     asked.push((pane, episode, question));
@@ -378,7 +383,16 @@ impl Host {
         match kind {
             Some(kind @ PaneKind::Agent { .. }) => match adapters::for_pane(&kind) {
                 Some(adapter) if files.is_empty() => self.run_actions(pane, adapter.prompt(text)).await,
-                Some(adapter) => self.run_actions(pane, adapter.prompt_with_media(text, &files)).await,
+                Some(adapter) => {
+                    self.run_actions(pane, adapter.prompt_with_media(text, &files)).await?;
+                    let sent: Vec<Media> = media
+                        .iter()
+                        .zip(&files)
+                        .filter_map(|(name, (_, kind))| Some(Media { id: name.split_once('.')?.0.to_owned(), kind: *kind }))
+                        .collect();
+                    self.lock_sent_media().sent(pane, text, &sent);
+                    Ok(())
+                }
                 None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
             },
             Some(PaneKind::Shell) | None => {
@@ -386,6 +400,10 @@ impl Host {
                 self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await
             }
         }
+    }
+
+    fn lock_sent_media(&self) -> std::sync::MutexGuard<'_, SentMedia> {
+        self.sent_media.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock_stops(&self) -> std::sync::MutexGuard<'_, Stops> {
@@ -428,7 +446,7 @@ impl Host {
         let adapter = adapters::for_pane(&self.pane(pane).await?.0.kind)?;
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
-        let turns = adapter.turns(&view)?;
+        let turns = self.lock_sent_media().apply(pane, adapter.turns(&view)?);
         let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, adapter.queued(&view), busy.as_ref());
         Some((turns, busy, adapter.subagents(&view)))
@@ -470,9 +488,13 @@ impl Host {
         Ok(())
     }
 
-    async fn commands(&self) -> Option<ServerMsg> {
-        let commands = self.hermes_commands.read().await.clone()?;
-        Some(ServerMsg::Commands { harness: Harness::Hermes, commands })
+    async fn commands(&self) -> Vec<ServerMsg> {
+        self.commands
+            .read()
+            .await
+            .iter()
+            .map(|(harness, commands)| ServerMsg::Commands { harness: harness.clone(), commands: commands.clone() })
+            .collect()
     }
 
     fn welcome(&self) -> ServerMsg {
@@ -534,15 +556,17 @@ impl Host {
     }
 
     /// herdr answers `agent.start` before the agent runs. Opening the pane earlier
-    /// would show a shell, so wait until herdr detects the agent ready for input.
+    /// would show a shell, so wait until herdr detects the agent ready for input,
+    /// or asking something before it is (a folder trust or update prompt).
     async fn wait_ready(&self, pane: &str, kind: &str) -> Result<(), String> {
         let deadline = Instant::now() + START_READY_TIMEOUT;
         loop {
-            let ready = self.herdr.snapshot().await.ok().is_some_and(|snapshot| {
-                snapshot.agents.iter().any(|agent| {
-                    agent.pane_id == pane && agent.agent.as_deref() == Some(kind) && agent.interactive_ready
-                })
-            });
+            let ready = self
+                .herdr
+                .snapshot()
+                .await
+                .ok()
+                .is_some_and(|snapshot| snapshot.agents.iter().any(|agent| launched(agent, pane, kind)));
             if ready {
                 return Ok(());
             }
@@ -555,6 +579,11 @@ impl Host {
             tokio::time::sleep(START_READY_POLL).await;
         }
     }
+}
+
+/// The started agent can take input, or waits on a question the phone can answer.
+fn launched(agent: &AgentInfo, pane: &str, kind: &str) -> bool {
+    agent.pane_id == pane && agent.agent.as_deref() == Some(kind) && (agent.interactive_ready || agent.agent_status == "blocked")
 }
 
 fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
@@ -711,7 +740,7 @@ async fn pump_waiting(host: Arc<Host>) {
             continue;
         }
         if let Err(error) = host.refresh().await {
-            eprintln!("hermes waiting refresh failed: {error:#}");
+            eprintln!("waiting fallback refresh failed: {error:#}");
         }
     }
 }
@@ -728,26 +757,30 @@ async fn pump_subagents(host: Arc<Host>) {
     }
 }
 
-/// Rereads Hermes's slash list now and then and tells every client when it changed.
+/// Rereads every harness's slash list now and then and tells every client
+/// about each one that changed.
 async fn pump_commands(host: Arc<Host>) {
     let mut ticker = tokio::time::interval(COMMANDS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        let commands = match crate::commands::hermes().await {
-            Ok(commands) => commands,
-            Err(error) => {
-                eprintln!("hermes slash list unavailable: {error:#}");
-                continue;
+        for (harness, read) in crate::commands::all().await {
+            let commands = match read {
+                Ok(commands) => commands,
+                Err(error) => {
+                    eprintln!("{harness:?} slash list unavailable: {error:#}");
+                    continue;
+                }
+            };
+            let mut known = host.commands.write().await;
+            match known.iter_mut().find(|(known_harness, _)| known_harness == &harness) {
+                Some((_, current)) if *current == commands => continue,
+                Some((_, current)) => *current = commands.clone(),
+                None => known.push((harness.clone(), commands.clone())),
             }
-        };
-        let mut known = host.hermes_commands.write().await;
-        if known.as_ref() == Some(&commands) {
-            continue;
+            drop(known);
+            host.publish(ServerMsg::Commands { harness, commands });
         }
-        *known = Some(commands.clone());
-        drop(known);
-        host.publish(ServerMsg::Commands { harness: Harness::Hermes, commands });
     }
 }
 
@@ -855,7 +888,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     for question in host.current_questions().await {
         write_message(&mut write, &ServerMsg::Asked(question)).await?;
     }
-    if let Some(commands) = host.commands().await {
+    for commands in host.commands().await {
         write_message(&mut write, &commands).await?;
     }
 
@@ -1007,6 +1040,21 @@ async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_is_done_once_the_agent_takes_input_or_asks_first() {
+        let agent = |status: &str, ready: bool| -> AgentInfo {
+            serde_json::from_value(serde_json::json!({
+                "pane_id": "w1:p4", "agent": "codex", "agent_status": status, "interactive_ready": ready
+            }))
+            .expect("agent")
+        };
+        assert!(launched(&agent("idle", true), "w1:p4", "codex"));
+        assert!(launched(&agent("blocked", false), "w1:p4", "codex"), "a trust or update prompt");
+        assert!(!launched(&agent("working", false), "w1:p4", "codex"), "still starting");
+        assert!(!launched(&agent("idle", true), "w1:p5", "codex"));
+        assert!(!launched(&agent("idle", true), "w1:p4", "claude"));
+    }
 
     #[test]
     fn mirror_argv_is_absolute_and_names_the_pane_slot() {

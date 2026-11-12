@@ -28,10 +28,10 @@ const _turns =
 const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
    {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},
-   {"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Store screenshots","size":{"cols":120,"rows":40},"seen":false},
+   {"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Store screenshots","size":{"cols":120,"rows":40},"seen":false},
    {"id":"w1:p3","tab":2,"kind":{"kind":"shell"},"title":"","size":null,"seen":false}]},
  {"id":"w2","label":"screens","repo":"datfit","linked_worktree":true,"panes":[
-   {"id":"w2:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"codex"},"status":"idle","completion_seq":4,"state_change_seq":9},"title":"Devices","size":{"cols":100,"rows":32},"seen":false}]},
+   {"id":"w2:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"idle","completion_seq":4,"state_change_seq":9},"title":"Devices","size":{"cols":100,"rows":32},"seen":false}]},
  {"id":"w3","label":"workspace","repo":null,"linked_worktree":false,"panes":[
    {"id":"w3:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"opencode"},"status":"done","completion_seq":7,"state_change_seq":11},"title":"Nails","size":{"cols":100,"rows":32},"seen":false}]}]}''';
 
@@ -411,7 +411,7 @@ void main() {
           id: id,
           tab: 2,
           kind: const AgentKind(
-            harness: OtherHarness('codex'),
+            harness: CodexHarness(),
             status: AgentStatus.idle,
             completionSeq: 0,
             stateChangeSeq: 0,

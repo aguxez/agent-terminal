@@ -1,0 +1,40 @@
+
+› Run the shell command: sleep 30 && echo done. Then reply with just ok.
+
+
+• I’ll run the command now.
+
+• Ran sleep 30 && echo done
+  └ done
+
+• ok
+
+  Worked for 37s • 4:29 PM
+
+
+› Run exactly this shell command with network access (request escalation if sandboxed): curl -sI https://example.com |
+  head -3
+
+
+• I’ll run the exact command and request escalation if network access is blocked.
+
+• Ran curl -sI https://example.com | head -3
+  └ (no output)
+
+• Running curl -sI https://example.com | head -3
+
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: May I run the exact curl command with network access outside the sandbox?
+
+  $ curl -sI https://example.com | head -3
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `curl -sI https://example.com` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

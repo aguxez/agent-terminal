@@ -1,0 +1,40 @@
+  the Sihwa Lake station in South Korea is now even larger. Tidal energy is entirely predictable, years in advance,
+  which is something wind and sunlight cannot offer.
+
+  From the daily rhythm of a fishing harbor to the slow lengthening of the day across geological time, tides tie the
+  ocean to the sky. They are a reminder that the Earth is not an isolated object but part of a system of bodies in
+  constant gravitational conversation, and that the sea, in its patient rising and falling, has been recording that
+  conversation for four billion years.
+
+✻ Sautéed for 38s · done 4:30 PM
+
+❯ Use the AskUserQuestion tool to ask me which colour I prefer, options red, green, blue. Do nothing else.
+
+● User answered Claude's questions:
+  ⎿  · Which colour do you prefer? → Green
+
+● Green.
+
+✻ Crunched for 2s · done 4:31 PM
+
+❯ Run this bash command in the foreground: curl -sI https://example.com | head -1
+
+  Fetching HTTP status line from example.com
+  ⎿  $ curl -sI https://example.com | head -1
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Tip: auto mode handles these prompts for you — choose "switch to auto mode" below
+ Fetch HTTP status line from example.com
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ curl -sI https://example.com | head -1
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ This command requires approval
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don’t ask again for: curl -sI https://example.com
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ Esc to cancel · Tab to amend

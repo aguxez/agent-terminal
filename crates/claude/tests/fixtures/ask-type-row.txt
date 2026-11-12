@@ -1,0 +1,40 @@
+  which is something wind and sunlight cannot offer.
+
+  From the daily rhythm of a fishing harbor to the slow lengthening of the day across geological time, tides tie the
+  ocean to the sky. They are a reminder that the Earth is not an isolated object but part of a system of bodies in
+  constant gravitational conversation, and that the sea, in its patient rising and falling, has been recording that
+  conversation for four billion years.
+
+✻ Sautéed for 38s · done 4:30 PM
+
+❯ Use the AskUserQuestion tool to ask me which colour I prefer, options red, green, blue. Do nothing else.
+
+● User answered Claude's questions:
+  ⎿  · Which colour do you prefer? → Green
+
+● Green.
+
+✻ Crunched for 2s · done 4:31 PM
+
+❯ Run this bash command in the foreground: curl -sI https://example.com | head -1
+
+  Ran 1 shell command
+  ⎿  Interrupted · What should Claude do instead?
+
+✻ Crunched for 1s · done 4:33 PM
+
+❯ Use the AskUserQuestion tool to ask me which fruit I prefer, options apple, pear. Then repeat my answer.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Fruit
+
+Which fruit do you prefer?
+
+  1. Apple
+     The fruit apple
+  2. Pear
+     The fruit pear
+❯ 3. Type something.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · ctrl+g to edit in Vim · Esc to cancel

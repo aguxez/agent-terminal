@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Opus 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/.hermes/cache/scratch/at-agents/proj3
+
+  Fable 5.2 is here for your longest and toughest coding tasks. It draws down usage faster than Opus 5.5. Switch with
+  /model.
+
+❯ Launch two subagents in parallel with the Agent tool, both in the background: one named alpha that runs the shell
+  command 'sleep 40 && echo alpha', one named beta that runs 'sleep 50 && echo beta'. Then wait for both and reply
+  with just done.
+
+● 2 background agents launched (↓ to manage)
+   ├ alpha
+   └ beta
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+· Honking… (4s · ↓ 287 tokens · thought for 1s)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent · ↓ to manage
+
+  ● main
+  ◯ general-purpose  alpha                                                                                         0s
+  ◯ general-purpose  beta                                                                                          0s

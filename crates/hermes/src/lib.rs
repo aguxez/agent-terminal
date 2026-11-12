@@ -13,7 +13,7 @@ mod masked;
 mod media;
 mod panel;
 mod queue;
-mod screen;
+pub(crate) use at_harness::screen;
 mod store;
 mod subagents;
 mod tui;
