@@ -151,6 +151,8 @@ fn verb(name: &str) -> String {
     let has = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
     let verb = if has(&["terminal", "shell", "bash", "zsh", "exec"]) {
         "ran"
+    } else if has(&["skill"]) {
+        "loaded"
     } else if has(&["write", "create"]) {
         "wrote"
     } else if has(&["edit", "patch", "replace", "insert"]) {
@@ -167,8 +169,6 @@ fn verb(name: &str) -> String {
         "planned"
     } else if has(&["memory", "remember"]) {
         "remembered"
-    } else if has(&["skill"]) {
-        "loaded"
     } else {
         return name.to_owned();
     };
@@ -177,27 +177,47 @@ fn verb(name: &str) -> String {
 
 /// One line from the call's arguments: the command, path, query or url it touched.
 fn title(arguments: &serde_json::Value) -> String {
-    const KEYS: [&str; 9] = [
+    first_line(arguments).map(elide).unwrap_or_default()
+}
+
+/// Known keys first, in order of how well they name the call; then any string, so a
+/// tool whose argument names nobody listed still gets a line instead of a blank.
+fn first_line(value: &serde_json::Value) -> Option<&str> {
+    const KEYS: [&str; 20] = [
         "command",
         "path",
         "file_path",
         "pattern",
         "query",
         "url",
+        "urls",
+        "image_url",
         "prompt",
+        "goal",
+        "question",
         "skill",
+        "name",
+        "names",
+        "queries",
         "description",
+        "code",
+        "calls",
+        "tasks",
+        "questions",
     ];
-    for key in KEYS {
-        if let Some(text) = arguments.get(key).and_then(serde_json::Value::as_str) {
-            return elide(text);
-        }
+    match value {
+        serde_json::Value::String(text) => text.lines().map(str::trim).find(|line| !line.is_empty()),
+        serde_json::Value::Array(items) => items.iter().find_map(first_line),
+        serde_json::Value::Object(fields) => KEYS
+            .iter()
+            .filter_map(|key| fields.get(*key))
+            .chain(fields.values())
+            .find_map(first_line),
+        _ => None,
     }
-    String::new()
 }
 
-fn elide(text: &str) -> String {
-    let line = text.lines().next().unwrap_or("").trim();
+fn elide(line: &str) -> String {
     if line.chars().count() <= 72 {
         line.to_owned()
     } else {
