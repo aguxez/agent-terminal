@@ -2,8 +2,10 @@
 //! per event to `~/.claude/projects/<cwd with every non-alphanumeric as ->/
 //! <session>.jsonl`: `user` and `assistant` messages (one record per content
 //! block), `system` records (`compact_boundary` where `/compact` ran), and
-//! `queue-operation` records for prompts sent while a turn ran. Records with
-//! `isSidechain` belong to subagents and stay out of the chat.
+//! `queue-operation` records for prompts sent while a turn ran, and an
+//! `attachment` of type `queued_command` for each one Claude absorbed into the
+//! running turn instead. Records with `isSidechain` belong to subagents and
+//! stay out of the chat.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,6 +76,7 @@ pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
         match record.get("type").and_then(Value::as_str) {
             Some("user") => turns.extend(user_turn(record, at)),
             Some("assistant") => turns.extend(assistant_turns(record)),
+            Some("attachment") => turns.extend(absorbed_prompt(record, at)),
             Some("system") if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
                 turns.push(Turn::Compacted { at });
             }
@@ -117,7 +120,25 @@ fn user_turn(record: &Value, at: Option<i64>) -> Option<Turn> {
     {
         return None;
     }
-    let content = record.get("message")?.get("content")?;
+    prompt_turn(record.get("message")?.get("content")?, at)
+}
+
+/// A prompt you sent mid-turn that Claude took into the running turn: its log
+/// has no `user` record, only this attachment (the queue logs it as removed).
+/// Task notices and subagent hand-backs arrive the same way, not from a human.
+fn absorbed_prompt(record: &Value, at: Option<i64>) -> Option<Turn> {
+    let attachment = record.get("attachment")?;
+    let field = |name: &str| attachment.get(name).and_then(Value::as_str);
+    if field("type") != Some("queued_command")
+        || field("commandMode") != Some("prompt")
+        || attachment.get("origin")?.get("kind").and_then(Value::as_str) != Some("human")
+    {
+        return None;
+    }
+    prompt_turn(attachment.get("prompt")?, at)
+}
+
+fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     let (text, photos) = match content {
         Value::String(text) => (text.trim().to_owned(), Vec::new()),
         Value::Array(blocks) => {
@@ -306,6 +327,31 @@ mod tests {
             user_turn(&record, Some(1)),
             Some(Turn::You { text: "what two colours are these images? one line".into(), at: Some(1), answered: false, queued: false, media: vec![photo.clone(), photo] })
         );
+    }
+
+    #[test]
+    fn a_prompt_absorbed_mid_turn_is_yours_and_task_notices_are_not() {
+        let absorbed = |kind: &str, mode: &str, prompt: &str| {
+            serde_json::json!({
+                "type": "attachment", "timestamp": "2026-11-12T18:04:18.013Z", "isSidechain": false,
+                "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": mode, "origin": {"kind": kind}}
+            })
+        };
+        let records = [
+            serde_json::json!({"type": "user", "timestamp": "2026-11-12T18:04:00.000Z", "message": {"role": "user", "content": "add the drawer"}}),
+            serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}),
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": "send me the design"}),
+            serde_json::json!({"type": "queue-operation", "operation": "remove", "content": "send me the design", "reason": "absorbed_mid_turn"}),
+            absorbed("human", "prompt", "send me the design"),
+            absorbed("task-notification", "task-notification", "<task-notification>\n<summary>x</summary>\n</task-notification>"),
+            absorbed("peer", "prompt", "<agent-message from=\"a1\">done</agent-message>"),
+        ];
+        let at = transcript::unix_seconds("2026-11-12T18:04:18.013Z");
+        assert_eq!(
+            turns_from_records(&records)[2..],
+            [Turn::You { text: "send me the design".into(), at, answered: false, queued: false, media: vec![] }]
+        );
+        assert_eq!(queued(&records), vec![]);
     }
 
     #[test]
