@@ -17,6 +17,7 @@ import '../state/app_state.dart';
 import '../state/derive.dart';
 import '../state/settings.dart';
 import 'markdown_view.dart';
+import 'pane_switcher.dart';
 import 'question_controls.dart';
 
 class TerminalScreen extends StatefulWidget {
@@ -30,6 +31,7 @@ class TerminalScreen extends StatefulWidget {
     required this.onAnswer,
     required this.onBack,
     required this.onRetry,
+    required this.onSwitch,
     this.hasRawPath = true,
     super.key,
   });
@@ -45,6 +47,9 @@ class TerminalScreen extends StatefulWidget {
   final void Function(Answer) onAnswer;
   final VoidCallback onBack;
   final VoidCallback onRetry;
+
+  /// Opens another pane in place of this one.
+  final void Function(Pane) onSwitch;
 
   /// False until the host has said how to start a mirror session.
   final bool hasRawPath;
@@ -178,6 +183,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _toBottom() {
     if (_newBelow) setState(() => _newBelow = false);
     _settle((position) => position.maxScrollExtent);
+  }
+
+  Future<void> _openSwitcher() async {
+    final picked = await showModalBottomSheet<Pane>(
+      context: context,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      builder: (sheet) => PaneSwitcher(
+        state: widget.state,
+        currentPaneId: widget.paneId,
+        onPick: (pane) => Navigator.of(sheet).pop(pane),
+        onClose: () => Navigator.of(sheet).pop(),
+      ),
+    );
+    if (!mounted || picked == null || picked.id == widget.paneId) return;
+    widget.onSwitch(picked);
   }
 
   void _sendComposer() {
@@ -321,43 +343,51 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           ),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    first,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AtText.label.copyWith(
-                      color: connection == Connection.live
-                          ? AtColors.accText
-                          : AtColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
+            child: Semantics(
+              button: true,
+              label: 'Switch pane. Now on ${panePath(widget.state, pane)}',
+              excludeSemantics: true,
+              child: Pressable(
+                onTap: _openSwitcher,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      dot,
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          panePath(widget.state, pane),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AtText.mono.copyWith(fontSize: 12.5),
+                      Text(
+                        first,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AtText.label.copyWith(
+                          color: connection == Connection.live
+                              ? AtColors.accText
+                              : AtColors.ink,
                         ),
                       ),
-                      const Glyph(
-                        GlyphShape.chevronDown,
-                        size: 14,
-                        color: AtColors.mu,
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          dot,
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              panePath(widget.state, pane),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AtText.mono.copyWith(fontSize: 12.5),
+                            ),
+                          ),
+                          const Glyph(
+                            GlyphShape.chevronDown,
+                            size: 14,
+                            color: AtColors.mu,
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

@@ -1,0 +1,268 @@
+/// The pane switcher: every pane in the session, grouped by project with
+/// linked worktrees nested under their project, in one bottom sheet.
+library;
+
+import 'package:flutter/widgets.dart';
+
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import '../state/derive.dart';
+
+class PaneSwitcher extends StatelessWidget {
+  const PaneSwitcher({
+    required this.state,
+    required this.currentPaneId,
+    required this.onPick,
+    required this.onClose,
+    super.key,
+  });
+
+  final AppState state;
+  final String currentPaneId;
+  final ValueChanged<Pane> onPick;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final numbers = agentNumbers(state);
+    // herdr numbers workspaces in the order the host sends them.
+    String number(Workspace w) =>
+        (state.workspaces.indexOf(w) + 1).toString().padLeft(2, '0');
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.85;
+
+    // SheetSurface pads its child, which a scrolling list can't flex inside.
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      decoration: const BoxDecoration(
+        color: AtColors.paper,
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 10),
+          Center(child: Container(width: 32, height: 3, color: AtColors.line)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text('Switch pane', style: AtText.title.copyWith(fontSize: 20)),
+                  ),
+                ),
+                AtButton(
+                  label: 'Close',
+                  look: ButtonLook.ghost,
+                  small: true,
+                  expand: false,
+                  onPressed: onClose,
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.only(bottom: 16 + MediaQuery.paddingOf(context).bottom),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final project in projectsOf(state))
+                    _ProjectGroup(
+                      project: project,
+                      number: number,
+                      rows: (workspace, where) => [
+                        for (final pane in workspace.panes)
+                          _PaneRow(
+                            pane: pane,
+                            number: numbers[pane.id] ?? '01',
+                            where: where,
+                            current: pane.id == currentPaneId,
+                            onTap: () => onPick(pane),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProjectGroup extends StatelessWidget {
+  const _ProjectGroup({
+    required this.project,
+    required this.number,
+    required this.rows,
+  });
+
+  final Project project;
+  final String Function(Workspace) number;
+  final List<Widget> Function(Workspace workspace, String where) rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final main = project.main;
+    return Container(
+      padding: const EdgeInsets.only(top: 10, bottom: 6),
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AtSpace.edgeSheet,
+              0,
+              AtSpace.edgeSheet,
+              4,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Expanded(child: Text(project.head, style: AtText.ui)),
+                if (main != null) Lbl(number(main)),
+              ],
+            ),
+          ),
+          if (main != null) ...rows(main, '${project.head}, main checkout'),
+          for (final tree in project.trees)
+            // A worktree lives inside its project: indented under a hairline,
+            // never a peer of it.
+            Container(
+              margin: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, 0, 2),
+              decoration: const BoxDecoration(
+                border: Border(left: BorderSide(color: AtColors.line)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      12,
+                      8,
+                      AtSpace.edgeSheet,
+                      2,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tree.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.ui,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Lbl('worktree · ${number(tree)}'),
+                      ],
+                    ),
+                  ),
+                  ...rows(tree, '${tree.label} worktree of ${project.head}'),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PaneRow extends StatelessWidget {
+  const _PaneRow({
+    required this.pane,
+    required this.number,
+    required this.where,
+    required this.current,
+    required this.onTap,
+  });
+
+  final Pane pane;
+  final String number;
+  final String where;
+  final bool current;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final agent = pane.agent;
+    final name = agent == null ? 'shell' : '${agent.harness.name} $number';
+    final word = agent?.status.word ?? 'shell';
+    final sub = pane.title.trim();
+    return Semantics(
+      button: true,
+      selected: current,
+      label: '$name, $where, tab ${pane.tab}, $word${current ? ', current' : ''}',
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: AtSizes.paneRowH),
+          // The ink edge takes its width out of the padding so nothing shifts.
+          padding: EdgeInsets.fromLTRB(
+            AtSpace.edgeSheet - (current ? 2 : 0),
+            6,
+            AtSpace.edgeSheet,
+            6,
+          ),
+          decoration: BoxDecoration(
+            color: current ? AtColors.tile : null,
+            border: current
+                ? const Border(left: BorderSide(color: AtColors.ink, width: 2))
+                : null,
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 24,
+                child: Center(
+                  child: agent == null
+                      ? const Glyph(GlyphShape.shell, size: 22)
+                      : AgentLogo(agent.harness.name, size: 22),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(name, style: AtText.ui),
+                    const SizedBox(height: 2),
+                    Text(
+                      sub.isEmpty ? 'tab ${pane.tab}' : 'tab ${pane.tab} · $sub',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.label.copyWith(color: AtColors.mu),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              StatusDot(
+                blocked: agent?.status == AgentStatus.blocked,
+                color: switch (agent?.status) {
+                  AgentStatus.working => AtColors.stWorking,
+                  AgentStatus.done => AtColors.stDone,
+                  _ => AtColors.stIdle,
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

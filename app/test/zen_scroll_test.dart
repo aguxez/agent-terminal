@@ -50,6 +50,7 @@ Widget _screen(AppState state, {String pane = 'w1:p1'}) => MaterialApp(
       onAnswer: (_) {},
       onBack: () {},
       onRetry: () {},
+      onSwitch: (_) {},
     ),
   ),
 );

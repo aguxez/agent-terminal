@@ -65,6 +65,19 @@ Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
   await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
 }
 
+Widget _switchable(AppState state, void Function(Pane) onSwitch) => TerminalScreen(
+      state: state,
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) {},
+      onAnswer: (_) {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: onSwitch,
+    );
+
 SavedPairing _pairing() => SavedPairing(
       host: 'devbox',
       addr: '100.89.161.105:7322',
@@ -194,6 +207,7 @@ void main() {
         onAnswer: (_) {},
         onBack: () {},
         onRetry: () {},
+        onSwitch: (_) {},
       ),
       '../docs/screens/terminal-zen.png',
     );
@@ -225,6 +239,7 @@ void main() {
         onAnswer: (_) {},
         onBack: () {},
         onRetry: () {},
+        onSwitch: (_) {},
       ),
       '../docs/screens/terminal-zen-queue.png',
     );
@@ -253,6 +268,7 @@ void main() {
         onAnswer: (_) {},
         onBack: () {},
         onRetry: () {},
+        onSwitch: (_) {},
       ),
       '../docs/screens/terminal-raw.png',
     );
@@ -267,6 +283,53 @@ void main() {
       ),
       '../docs/screens/connect-scan.png',
     );
+  });
+
+  testWidgets('terminal, pane switcher', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('../docs/screens/terminal-switcher.png'),
+    );
+  });
+
+  testWidgets('the breadcrumb switches to the pane picked in the sheet', (tester) async {
+    final picked = <String>[];
+    await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
+    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Switch pane'), findsOneWidget);
+    expect(find.text('worktree · 02'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'^hermes 01, datfit, main checkout, tab 1, .*, current$')), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^codex 01, screens worktree of datfit')));
+    await tester.pumpAndSettle();
+    expect(picked, ['w2:p1']);
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('picking the current pane or Close only closes the sheet', (tester) async {
+    final picked = <String>[];
+    await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel(RegExp(r', current$')));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+    expect(picked, isEmpty);
   });
 
   testWidgets('connect, expired', (tester) async {

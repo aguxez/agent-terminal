@@ -174,25 +174,29 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
   }
 
-  void _push(Widget screen) {
-    _navigator.currentState?.push(
-      PageRouteBuilder<void>(
-        // No Scaffold here, so lift the screen above the keyboard ourselves.
-        pageBuilder: (context, _, _) => Material(
-          color: AtColors.bg,
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: screen,
+  void _push(Widget screen, {bool replace = false}) {
+    final route = PageRouteBuilder<void>(
+      // No Scaffold here, so lift the screen above the keyboard ourselves.
+      pageBuilder: (context, _, _) => Material(
+        color: AtColors.bg,
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
           ),
+          child: screen,
         ),
-        transitionDuration: AtMotion.tExit,
-        reverseTransitionDuration: AtMotion.tExit,
-        transitionsBuilder: (_, animation, _, child) =>
-            FadeTransition(opacity: animation, child: child),
       ),
+      transitionDuration: AtMotion.tExit,
+      reverseTransitionDuration: AtMotion.tExit,
+      transitionsBuilder: (_, animation, _, child) =>
+          FadeTransition(opacity: animation, child: child),
     );
+    final navigator = _navigator.currentState;
+    if (replace) {
+      navigator?.pushReplacement(route);
+    } else {
+      navigator?.push(route);
+    }
   }
 
   Future<void> _openAgent(Pane pane) async {
@@ -223,7 +227,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.setOpenPane(null);
   }
 
-  void _openTerminal(Pane pane) {
+  void _openTerminal(Pane pane, {bool replace = false}) {
     final agent = pane.agent;
     final view = agent == null
         ? TerminalView.raw
@@ -246,8 +250,14 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             _navigator.currentState?.maybePop();
           },
           onRetry: _controller.retry,
+          onSwitch: (next) {
+            _controller.unwatch(pane.id);
+            _controller.noteOpened(next);
+            _openTerminal(next, replace: true);
+          },
         ),
       ),
+      replace: replace,
     );
   }
 }
