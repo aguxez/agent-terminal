@@ -73,6 +73,13 @@ pub struct Pane {
     pub size: Option<GridSize>,
     /// Set once the app has opened this agent after its latest completion (the done check is cleared).
     pub seen: bool,
+    /// Subagents the agent runs; they can outlive its own turn.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub subagents: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +147,11 @@ pub enum QuestionKind {
     Approve { command: Option<String> },
     Choose { options: Vec<String> },
     Text,
+    /// A password, secret or code the harness masks as it is typed. `need`
+    /// names it for a title (`your sudo password`); `lines` are the
+    /// harness's own prompt lines. Answered with `Answer::Reply`, which the
+    /// host types into the pane and never logs or echoes.
+    Secret { need: String, lines: Vec<String> },
     /// No adapter could read the prompt: the last lines of the pane.
     Unreadable { tail: Vec<String> },
 }
@@ -223,6 +235,24 @@ pub const UPLOAD_CHUNK: usize = 192 * 1024;
 /// The host refuses an upload past this size.
 pub const UPLOAD_MAX: u64 = 64 * 1024 * 1024;
 
+/// One subagent a harness shows while it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    /// The task it was given, as the harness clipped it.
+    pub goal: String,
+    pub elapsed: Option<u32>,
+    /// What it is doing now (its last tool or note).
+    pub activity: Option<String>,
+}
+
+/// The subagents a pane shows. `live` counts them even when the harness
+/// collapsed its list and `shown` is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagents {
+    pub live: u32,
+    pub shown: Vec<Subagent>,
+}
+
 /// The harness's own status bar while a turn runs, as its adapter read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Busy {
@@ -287,6 +317,8 @@ pub enum ServerMsg {
     Turns { pane: PaneId, from: u32, turns: Vec<Turn> },
     /// A watched pane's status bar while it works; `busy` None once the bar shows no running turn.
     Working { pane: PaneId, busy: Option<Busy> },
+    /// A watched pane's subagents, sent when they change; `live` 0 once the last one reported.
+    Subagents { pane: PaneId, subagents: Subagents },
     Refused { reason: String },
     /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
     Started { request: u32, pane: PaneId },
@@ -374,6 +406,19 @@ mod tests {
                 }),
             },
             ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
+            ServerMsg::Subagents {
+                pane: PaneId("w1:p1".into()),
+                subagents: Subagents {
+                    live: 2,
+                    shown: vec![Subagent { goal: "Lint the repo".into(), elapsed: Some(27), activity: Some("terminal".into()) }],
+                },
+            },
+            ServerMsg::Asked(Question {
+                pane: PaneId("w1:p1".into()),
+                episode: 8,
+                text: "sudo password required".into(),
+                kind: QuestionKind::Secret { need: "your sudo password".into(), lines: vec!["🔐 sudo password required".into()] },
+            }),
             ServerMsg::Received { name: format!("{}.jpg", "ab".repeat(32)), bytes: 196_608 },
             ServerMsg::UploadFailed { name: format!("{}.jpg", "ab".repeat(32)), reason: "arrived damaged".into() },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },

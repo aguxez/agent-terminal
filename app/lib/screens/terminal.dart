@@ -125,6 +125,9 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
   bool _tray = false;
   bool _hinted = false;
 
+  /// Decision X: the subagent strip starts folded to its count.
+  bool _subsOpen = false;
+
   /// The camera beside Enter, slid out by a right-to-left swipe on the message box.
   late final _attach = AnimationController(
     vsync: this,
@@ -168,6 +171,8 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
+    // a half-typed secret must not show in clear once its prompt has gone
+    if (_secretIn(old.state) != null && _secret == null) _rawInput.clear();
     final before = _turns(old.state);
     final now = _turns(widget.state);
     final pendingBefore = _pending(old.state);
@@ -326,9 +331,20 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
 
   TextEditingController get _input => _view == TerminalView.raw ? _rawInput : _composer;
 
+  /// The masked prompt the pane is blocked on, if any (decision Y).
+  SecretQuestion? get _secret => _secretIn(widget.state);
+
+  SecretQuestion? _secretIn(AppState state) {
+    if (state.paneById(widget.paneId)?.status != AgentStatus.blocked) return null;
+    final kind = state.questionFor(widget.paneId)?.kind;
+    return kind is SecretQuestion ? kind : null;
+  }
+
   /// The slash rows for what the input holds now, or null when the list is closed.
   List<SlashRow>? get _slashRows {
     if (widget.commands.isEmpty) return null;
+    // a secret typed in raw is never matched against commands, nor shown in the list
+    if (_view == TerminalView.raw && _secret != null) return null;
     final text = _input.text;
     final query = slashQuery(text);
     if (query == null || text == _slashDismissed) return null;
@@ -454,10 +470,11 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
     final session = _session;
     if (session == null) return;
     final text = _rawInput.text;
-    _noteCommand(text);
+    final secret = _secret != null;
+    if (!secret) _noteCommand(text);
     // An empty line still sends Enter: confirming a menu or a prompt needs it.
     if (text.isNotEmpty) {
-      _history.add(text);
+      if (!secret) _history.add(text);
       session.send(Uint8List.fromList(utf8.encode(text)));
     }
     _pressRaw(RawKey.enter);
@@ -833,6 +850,7 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
           ),
           child: QuestionControls(
             question: question,
+            agent: agent?.harness.name ?? 'the agent',
             onAnswer: widget.onAnswer,
             padding: const EdgeInsets.only(top: 14),
           ),
@@ -910,11 +928,25 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
               child: row,
             ),
           ));
+    final subagents = trouble ? null : widget.state.subagents[pane.id];
     return _footWith(
-      lead: working
-          ? Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: _WorkingLine(name: name, working: widget.state.working[pane.id]),
+      lead: working || subagents != null
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (subagents != null)
+                  _SubagentStrip(
+                    subagents: subagents,
+                    open: _subsOpen,
+                    onToggle: () => setState(() => _subsOpen = !_subsOpen),
+                  ),
+                if (working)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                    child: _WorkingLine(name: name, working: widget.state.working[pane.id]),
+                  ),
+              ],
             )
           : null,
       input: composer,
@@ -989,10 +1021,16 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
       ('→', RawKey.right),
       ('↵', RawKey.enter),
     ];
+    final secret = _secret;
     return _footWith(
       input: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (secret != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6, left: 2),
+              child: Lbl('// ${secret.need} · hidden', color: AtColors.ink),
+            ),
           if (!_hinted)
             Padding(
               padding: const EdgeInsets.only(bottom: 6, left: 2, right: 2),
@@ -1078,6 +1116,8 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
                       controller: _rawInput,
                       focusNode: _rawFocus,
                       enabled: !trouble,
+                      obscureText: secret != null,
+                      enableIMEPersonalizedLearning: secret == null,
                       textInputAction: TextInputAction.send,
                       onEditingComplete: () => _keepFocusForSlash(_rawFocus),
                       onSubmitted: (_) => _sendRaw(),
@@ -1107,6 +1147,124 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
                 onPressed: trouble ? null : _sendRaw,
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Decision X: the agent's subagents at the top of the zen foot. Folded it
+/// says only how many run (one activity could not say whose it is); open, one
+/// row per subagent with its task, its clock and what it is doing.
+class _SubagentStrip extends StatelessWidget {
+  const _SubagentStrip({required this.subagents, required this.open, required this.onToggle});
+
+  final Subagents subagents;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = subagentCount(subagents.live);
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: AtColors.paper,
+        border: Border(bottom: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            button: true,
+            expanded: open,
+            label: '$count running',
+            excludeSemantics: true,
+            child: Pressable(
+              onTap: subagents.shown.isEmpty ? null : onToggle,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 40),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  children: [
+                    const StatusDot(color: AtColors.stWorking),
+                    const SizedBox(width: 8),
+                    Expanded(child: Lbl(count, color: AtColors.ink)),
+                    if (subagents.shown.isNotEmpty)
+                      RotatedBox(
+                        quarterTurns: open ? 2 : 0,
+                        child: const Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (open && subagents.shown.isNotEmpty)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.34),
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                itemCount: subagents.shown.length,
+                separatorBuilder: (_, _) => const ColoredBox(color: AtColors.line, child: SizedBox(height: 1)),
+                itemBuilder: (_, i) => _SubagentRow(subagents.shown[i]),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubagentRow extends StatelessWidget {
+  const _SubagentRow(this.subagent);
+
+  final Subagent subagent;
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed = subagent.elapsed;
+    final activity = subagent.activity;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: StatusDot(color: AtColors.stWorking),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        subagent.goal,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AtText.body.copyWith(fontSize: 14, height: 1.35),
+                      ),
+                    ),
+                    if (elapsed != null) ...[
+                      const SizedBox(width: 10),
+                      Lbl(workingClock(elapsed)),
+                    ],
+                  ],
+                ),
+                if (activity != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Lbl('↳ $activity'),
+                  ),
+              ],
+            ),
           ),
         ],
       ),

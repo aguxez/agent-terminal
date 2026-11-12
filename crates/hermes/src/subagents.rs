@@ -13,7 +13,7 @@
 //! queued children. The classic CLI draws a different dock this adapter does
 //! not read.
 
-use at_harness::{Subagent, Subagents};
+use at_proto::{Subagent, Subagents};
 
 use crate::screen;
 

@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use at_proto::{Answer, Busy, Harness, MediaKind, Question, Turn};
+use at_proto::{Answer, Busy, Harness, MediaKind, Question, Subagents, Turn};
 
 /// What the host read about one pane.
 pub struct PaneView<'a> {
@@ -51,24 +51,6 @@ pub struct Interrupt {
     pub label: &'static str,
 }
 
-/// One subagent the harness shows on screen while it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Subagent {
-    /// The task it was given, as the harness clipped it.
-    pub goal: String,
-    pub elapsed: Option<u32>,
-    /// What it is doing now (its last tool or note).
-    pub activity: Option<String>,
-}
-
-/// The subagents a pane shows. `live` counts them even when the harness
-/// collapsed its list and `shown` is empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Subagents {
-    pub live: u32,
-    pub shown: Vec<Subagent>,
-}
-
 /// Everything the host does to an agent pane, for one harness.
 pub trait Adapter: Sync {
     fn harness(&self) -> Harness;
@@ -76,9 +58,8 @@ pub trait Adapter: Sync {
     fn agent(&self) -> &'static str;
     fn launch_args(&self) -> &'static [&'static str];
 
-    /// The question a waiting pane asks. A prompt the phone must not answer (a
-    /// password, a secret) comes back as `QuestionKind::Unreadable` with its
-    /// lines, so the phone sends the user to the raw view.
+    /// The question a waiting pane asks. A masked prompt (a password, a
+    /// secret, a code) is `QuestionKind::Secret`, naming what it needs.
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question>;
     /// The keys that give `answer` to the question on screen.
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError>;

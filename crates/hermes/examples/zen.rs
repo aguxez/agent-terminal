@@ -90,6 +90,7 @@ fn describe(question: &Question) -> String {
             format!("Choose{options:?} {:?}", redact(&question.text, 80))
         }
         QuestionKind::Text => format!("Text {:?}", redact(&question.text, 80)),
+        QuestionKind::Secret { need, .. } => format!("Secret {need:?}"),
         QuestionKind::Unreadable { tail } => format!("Unreadable{{{} lines}}", tail.len()),
     }
 }
@@ -107,7 +108,7 @@ fn answers(question: &Question) -> Vec<Answer> {
             }
             answers
         }
-        QuestionKind::Text => vec![Answer::Reply("typed answer".to_owned())],
+        QuestionKind::Text | QuestionKind::Secret { .. } => vec![Answer::Reply("typed answer".to_owned())],
         QuestionKind::Unreadable { .. } => Vec::new(),
     }
 }

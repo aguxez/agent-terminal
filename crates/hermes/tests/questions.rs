@@ -1,9 +1,9 @@
 //! Reading questions out of captured Hermes screens, classic CLI (`fixtures/`)
 //! and TUI (`fixtures/tui/`), and answering them with each front end's keys.
 
-use at_harness::{Adapter, KeyAction, PaneView, Subagent};
+use at_harness::{Adapter, KeyAction, PaneView};
 use at_hermes::Hermes;
-use at_proto::{Answer, PaneId, QuestionKind};
+use at_proto::{Answer, PaneId, QuestionKind, Subagent};
 
 const APPROVAL_4: &str = include_str!("fixtures/approval-4option.txt");
 const APPROVAL_3: &str = include_str!("fixtures/approval-3option.txt");
@@ -193,10 +193,16 @@ fn the_tui_other_field_takes_text() {
 }
 
 #[test]
-fn a_sudo_prompt_is_left_to_the_terminal() {
+fn a_sudo_prompt_is_answered_by_typing_into_its_field() {
     let asked = question(TUI_SUDO);
-    assert_eq!(asked.kind, QuestionKind::Unreadable { tail: vec!["🔐 sudo password required".to_owned()] });
-    assert!(Hermes.answer(&view(TUI_SUDO), &Answer::Reply("x".to_owned())).is_err());
+    assert_eq!(asked.text, "sudo password required");
+    assert_eq!(
+        asked.kind,
+        QuestionKind::Secret { need: "your sudo password".to_owned(), lines: vec!["🔐 sudo password required".to_owned()] }
+    );
+    let keys = Hermes.answer(&view(TUI_SUDO), &Answer::Reply("hunter2 x".to_owned())).expect("a secret takes a reply");
+    assert_eq!(keys.first(), Some(&KeyAction::Text("hunter2 x".to_owned())));
+    assert_eq!(keys.last(), Some(&KeyAction::Keys(vec!["enter".to_owned()])));
 }
 
 #[test]

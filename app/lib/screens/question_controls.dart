@@ -1,5 +1,5 @@
-/// The four question kinds, drawn once and used by both the agent sheet and
-/// the terminal's footer. Each answer sends on tap where the design says so.
+/// The question kinds, drawn once and used by both the agent sheet and the
+/// terminal's footer. Each answer sends on tap where the design says so.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -11,14 +11,23 @@ import '../proto/messages.dart';
 class QuestionControls extends StatefulWidget {
   const QuestionControls({
     required this.question,
+    required this.agent,
     required this.onAnswer,
     this.padding = const EdgeInsets.only(top: AtSpace.space5),
+    this.typeSecret = true,
     super.key,
   });
 
   final Question question;
+
+  /// The harness's name, for the title of a secret: `hermes needs …`.
+  final String agent;
   final ValueChanged<Answer> onAnswer;
   final EdgeInsets padding;
+
+  /// Decision Y: a secret is typed in the terminal, in whichever view is
+  /// open. The agent sheet shows the prompt and sends you there instead.
+  final bool typeSecret;
 
   @override
   State<QuestionControls> createState() => _QuestionControlsState();
@@ -29,11 +38,14 @@ class _QuestionControlsState extends State<QuestionControls> {
   final _focus = FocusNode();
   bool _canSend = false;
 
+  bool get _secret => widget.question.kind is SecretQuestion;
+
   @override
   void initState() {
     super.initState();
     _reply.addListener(() {
-      final can = _reply.text.trim().isNotEmpty;
+      // a secret is sent as typed: spaces may be part of it
+      final can = _secret ? _reply.text.isNotEmpty : _reply.text.trim().isNotEmpty;
       if (can != _canSend) setState(() => _canSend = can);
     });
   }
@@ -46,7 +58,7 @@ class _QuestionControlsState extends State<QuestionControls> {
   }
 
   void _sendReply() {
-    final text = _reply.text.trim();
+    final text = _secret ? _reply.text : _reply.text.trim();
     if (text.isEmpty) return;
     _reply.clear();
     widget.onAnswer(ReplyAnswer(text));
@@ -71,7 +83,14 @@ class _QuestionControlsState extends State<QuestionControls> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(widget.question.text, style: AtText.question),
+                  Text(
+                    kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
+                    style: AtText.question,
+                  ),
+                  if (kind is SecretQuestion) ...[
+                    const SizedBox(height: 12),
+                    CodeTile(kind.lines.join('\n'), textStyle: AtText.monoSmall),
+                  ],
                   if (kind is ApproveQuestion && kind.command != null) ...[
                     const SizedBox(height: 12),
                     CodeTile(kind.command!),
@@ -111,6 +130,9 @@ class _QuestionControlsState extends State<QuestionControls> {
                         ],
                       ),
                     TextQuestion() => _replyField(),
+                    SecretQuestion(:final need) => widget.typeSecret
+                        ? _secretField(need)
+                        : const Lbl('// you type it in the terminal, hidden as you type'),
                     UnreadableQuestion() => const SizedBox.shrink(),
                   },
                 ],
@@ -120,6 +142,46 @@ class _QuestionControlsState extends State<QuestionControls> {
       ),
     );
   }
+
+  /// Hidden as typed; the value goes to the host once and nowhere else.
+  Widget _secretField(String need) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            label: '$need, hidden',
+            textField: true,
+            child: Container(
+              decoration: BoxDecoration(
+                color: AtColors.tile,
+                border: Border.all(color: AtColors.line),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+              child: TextField(
+                controller: _reply,
+                focusNode: _focus,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _sendReply(),
+                style: AtText.mono.copyWith(fontSize: 16, letterSpacing: 2.9),
+                cursorColor: AtColors.ink,
+                cursorWidth: 1.5,
+                cursorRadius: Radius.zero,
+                decoration: InputDecoration.collapsed(
+                  hintText: 'hidden as you type',
+                  hintStyle: AtText.mono.copyWith(fontSize: 16, color: AtColors.mu),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Lbl('// sent once to the pane. Never shown, never kept on the phone.', maxLines: 2),
+          const SizedBox(height: AtSpace.space2),
+          AtButton(label: 'Send', onPressed: _canSend ? _sendReply : null),
+        ],
+      );
 
   Widget _replyField() {
     final field = Container(

@@ -42,6 +42,8 @@ pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, 
             Ok(actions)
         }
         (QuestionKind::Text, Answer::Reply(text)) => Ok(prompt(text)),
+        // a line break would submit the field early with part of the secret
+        (QuestionKind::Secret { .. }, Answer::Reply(secret)) if !secret.contains(['\n', '\r']) => Ok(prompt(secret)),
         _ => Err(AnswerError::Mismatch),
     }
 }
@@ -178,7 +180,8 @@ mod tests {
         let approve = asked(QuestionKind::Approve { command: None }, Front::Cli);
         let choose_question = choose(&["yes", "no"], Front::Cli);
         let text = asked(QuestionKind::Text, Front::Cli);
-        let unreadable = asked(QuestionKind::Unreadable { tail: vec!["🔐 sudo password required".to_owned()] }, TUI);
+        let unreadable = asked(QuestionKind::Unreadable { tail: vec!["last line".to_owned()] }, TUI);
+        let secret = asked(QuestionKind::Secret { need: "your sudo password".to_owned(), lines: Vec::new() }, TUI);
 
         assert_eq!(actions(&approve, &Answer::Pick(0)), Err(AnswerError::Mismatch));
         assert_eq!(actions(&approve, &reply("yes")), Err(AnswerError::Mismatch));
@@ -187,5 +190,7 @@ mod tests {
         assert_eq!(actions(&text, &Answer::Pick(0)), Err(AnswerError::Mismatch));
         assert_eq!(actions(&text, &Answer::Allow), Err(AnswerError::Mismatch));
         assert_eq!(actions(&unreadable, &reply("hunter2")), Err(AnswerError::Mismatch));
+        assert_eq!(actions(&secret, &Answer::Allow), Err(AnswerError::Mismatch));
+        assert_eq!(actions(&secret, &reply("hun\nter2")), Err(AnswerError::Mismatch));
     }
 }

@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
-    Revision, ServerMsg, SlashCommand, Turn, WorkspaceId, PROTO_VERSION,
+    Revision, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -38,6 +38,8 @@ const START_READY_POLL: Duration = Duration::from_millis(300);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A skill installed meanwhile shows up in the phone's slash list within this long.
 const COMMANDS_INTERVAL: Duration = Duration::from_secs(300);
+/// How often every agent pane is read for its subagents, which no herdr event announces.
+const SUBAGENTS_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -111,6 +113,8 @@ pub struct Host {
     /// Hermes's slash list, once it has been read.
     hermes_commands: RwLock<Option<Vec<SlashCommand>>>,
     uploads: Uploads,
+    /// live subagents per agent pane, as last read; a pane with none is absent
+    subagents: Mutex<HashMap<PaneId, u32>>,
 }
 
 impl Host {
@@ -130,6 +134,7 @@ impl Host {
             stops: Mutex::new(Stops::default()),
             hermes_commands: RwLock::new(None),
             uploads,
+            subagents: Mutex::new(HashMap::new()),
         }
     }
 
@@ -197,6 +202,7 @@ impl Host {
             let waiting = self.lock_waiting();
             waiting::apply(&mut built, waiting.overrides());
         }
+        apply_subagents(&mut built, &self.lock_subagents());
 
         let (deltas, renamed, resolved, blocked, asked_by_fallback) = {
             let mut state = self.state.write().await;
@@ -386,19 +392,46 @@ impl Host {
         self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The zen turns and the status rule, from one read of the pane. Live
-    /// subagents join the bar's extras.
-    async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>)> {
+    fn lock_subagents(&self) -> std::sync::MutexGuard<'_, HashMap<PaneId, u32>> {
+        self.subagents.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Read every agent pane's subagents; refresh the fleet when a count moved.
+    async fn read_subagents(&self) -> Result<()> {
+        let panes: Vec<(PaneId, &'static dyn Adapter)> = {
+            let state = self.state.read().await;
+            state
+                .fleet
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.panes)
+                .filter_map(|pane| Some((pane.id.clone(), adapters::for_pane(&pane.kind)?)))
+                .collect()
+        };
+        let mut counts = HashMap::new();
+        for (pane, adapter) in panes {
+            let Ok(screen) = self.screen(&pane.0).await else { continue };
+            let live = adapter.subagents(&screen.view()).live;
+            if live > 0 {
+                counts.insert(pane, live);
+            }
+        }
+        if *self.lock_subagents() == counts {
+            return Ok(());
+        }
+        *self.lock_subagents() = counts;
+        self.refresh().await
+    }
+
+    /// The zen turns, the status rule and the subagents, from one read of the pane.
+    async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>, Subagents)> {
         let adapter = adapters::for_pane(&self.pane(pane).await?.0.kind)?;
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
         let turns = adapter.turns(&view)?;
-        let busy = adapter.working(&view).map(|mut busy| {
-            busy.extras.extend(subagents_extra(adapter.subagents(&view).live));
-            busy
-        });
+        let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, adapter.queued(&view), busy.as_ref());
-        Some((turns, busy))
+        Some((turns, busy, adapter.subagents(&view)))
     }
 
     /// Interrupt a running turn with its adapter's keys. Anything else is
@@ -564,12 +597,9 @@ fn blocked_panes(state: &Fleet) -> Vec<(PaneId, u64, &'static dyn Adapter)> {
         .collect()
 }
 
-/// `2 subagents` for the working bar; nothing when none run.
-fn subagents_extra(live: u32) -> Option<String> {
-    match live {
-        0 => None,
-        1 => Some("1 subagent".to_owned()),
-        many => Some(format!("{many} subagents")),
+fn apply_subagents(fleet: &mut Fleet, counts: &HashMap<PaneId, u32>) {
+    for pane in fleet.workspaces.iter_mut().flat_map(|workspace| workspace.panes.iter_mut()) {
+        pane.subagents = counts.get(&pane.id).copied().unwrap_or(0);
     }
 }
 
@@ -686,6 +716,18 @@ async fn pump_waiting(host: Arc<Host>) {
     }
 }
 
+/// Subagents change with no herdr event (the parent may sit idle), so poll them.
+async fn pump_subagents(host: Arc<Host>) {
+    let mut ticker = tokio::time::interval(SUBAGENTS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        if let Err(error) = host.read_subagents().await {
+            eprintln!("subagents refresh failed: {error:#}");
+        }
+    }
+}
+
 /// Rereads Hermes's slash list now and then and tells every client when it changed.
 async fn pump_commands(host: Arc<Host>) {
     let mut ticker = tokio::time::interval(COMMANDS_INTERVAL);
@@ -766,6 +808,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     tokio::spawn(pump_events(host.clone()));
     tokio::spawn(pump_waiting(host.clone()));
     tokio::spawn(pump_commands(host.clone()));
+    tokio::spawn(pump_subagents(host.clone()));
 
     loop {
         match listener.accept().await {
@@ -803,7 +846,8 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
             bail!("client speaks proto {proto}, this host speaks {PROTO_VERSION}");
         }
         ClientMsg::Hello { .. } => {}
-        other => bail!("expected Hello, got {other:?}"),
+        // not `{other:?}`: an Answer can carry a secret, and this goes to the journal
+        _ => bail!("expected Hello first"),
     }
 
     write_message(&mut write, &host.welcome()).await?;
@@ -821,6 +865,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
+    let mut last_subagents: HashMap<PaneId, Subagents> = HashMap::new();
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -854,6 +899,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         // already watched: the phone can't tell what it missed.
                         last_turns.remove(&pane);
                         last_working.remove(&pane);
+                        last_subagents.remove(&pane);
                         if !watched.contains(&pane) {
                             watched.push(pane);
                         }
@@ -862,6 +908,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         watched.retain(|candidate| candidate != &pane);
                         last_turns.remove(&pane);
                         last_working.remove(&pane);
+                        last_subagents.remove(&pane);
                     }
                     ClientMsg::Opened { pane, completion_seq } => {
                         host.mark_opened(&pane, completion_seq);
@@ -924,7 +971,12 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
             }
             _ = ticker.tick(), if !watched.is_empty() => {
                 for pane in watched.clone() {
-                    let Some((turns, busy)) = host.read_zen(&pane).await else { continue };
+                    let Some((turns, busy, subagents)) = host.read_zen(&pane).await else { continue };
+                    // the first read goes out even when empty, so a Watch always learns the list
+                    if last_subagents.get(&pane) != Some(&subagents) {
+                        write_message(&mut write, &ServerMsg::Subagents { pane: pane.clone(), subagents: subagents.clone() }).await?;
+                        last_subagents.insert(pane.clone(), subagents);
+                    }
                     let now = Instant::now();
                     if stops::working_changed(last_working.get(&pane), &busy, now) {
                         write_message(&mut write, &ServerMsg::Working { pane: pane.clone(), busy: busy.clone() }).await?;
@@ -1033,6 +1085,7 @@ mod tests {
                     title: "task".into(),
                     size: None,
                     seen: true,
+                    subagents: 0,
                 }],
             }],
         };

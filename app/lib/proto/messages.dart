@@ -140,6 +140,7 @@ final class Pane {
     required this.title,
     required this.size,
     required this.seen,
+    this.subagents = 0,
   });
 
   factory Pane.fromJson(Map<String, Object?> m) => Pane(
@@ -149,6 +150,7 @@ final class Pane {
         title: jsonStr(m, 'title'),
         size: jsonOptMap(m, 'size') == null ? null : GridSize.fromJson(jsonMap(m, 'size')),
         seen: jsonBool(m, 'seen'),
+        subagents: jsonOptInt(m, 'subagents') ?? 0,
       );
 
   final String id;
@@ -161,6 +163,9 @@ final class Pane {
   final String title;
   final GridSize? size;
   final bool seen;
+
+  /// Subagents the agent runs; they can outlive its own turn.
+  final int subagents;
 
   AgentKind? get agent => kind is AgentKind ? kind as AgentKind : null;
 
@@ -176,6 +181,7 @@ final class Pane {
         title: title,
         size: size,
         seen: seen ?? this.seen,
+        subagents: subagents,
       );
 
   Map<String, Object?> toJson() => {
@@ -185,6 +191,7 @@ final class Pane {
         'title': title,
         'size': size?.toJson(),
         'seen': seen,
+        if (subagents > 0) 'subagents': subagents,
       };
 }
 
@@ -261,6 +268,42 @@ final class Busy {
   Map<String, Object?> toJson() => {'verb': verb, 'elapsed': elapsed, 'extras': extras};
 }
 
+/// One subagent a harness shows while it runs.
+final class Subagent {
+  const Subagent({required this.goal, this.elapsed, this.activity});
+
+  factory Subagent.fromJson(Map<String, Object?> m) => Subagent(
+        goal: jsonStr(m, 'goal'),
+        elapsed: jsonOptInt(m, 'elapsed'),
+        activity: jsonOptStr(m, 'activity'),
+      );
+
+  /// The task it was given, as the harness clipped it.
+  final String goal;
+  final int? elapsed;
+
+  /// What it is doing now (its last tool or note).
+  final String? activity;
+
+  Map<String, Object?> toJson() => {'goal': goal, 'elapsed': elapsed, 'activity': activity};
+}
+
+/// A pane's subagents. `live` counts them even when the harness collapsed
+/// its list and `shown` is empty.
+final class Subagents {
+  const Subagents({required this.live, required this.shown});
+
+  factory Subagents.fromJson(Map<String, Object?> m) => Subagents(
+        live: jsonInt(m, 'live'),
+        shown: jsonObjectList(m, 'shown').map(Subagent.fromJson).toList(growable: false),
+      );
+
+  final int live;
+  final List<Subagent> shown;
+
+  Map<String, Object?> toJson() => {'live': live, 'shown': shown.map((s) => s.toJson()).toList(growable: false)};
+}
+
 final class Launcher {
   const Launcher({required this.kind, required this.args});
 
@@ -328,6 +371,7 @@ sealed class QuestionKind {
         'approve' => ApproveQuestion(jsonOptStr(m, 'command')),
         'choose' => ChooseQuestion(jsonStrList(m, 'options')),
         'text' => const TextQuestion(),
+        'secret' => SecretQuestion(need: jsonStr(m, 'need'), lines: jsonStrList(m, 'lines')),
         'unreadable' => UnreadableQuestion(jsonStrList(m, 'tail')),
         final other => throw FormatException('unknown question kind: $other'),
       };
@@ -358,6 +402,21 @@ final class TextQuestion extends QuestionKind {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'text'};
+}
+
+/// A password, secret or code the harness masks as it is typed. Answered
+/// with a [ReplyAnswer] the app never shows or keeps.
+final class SecretQuestion extends QuestionKind {
+  const SecretQuestion({required this.need, required this.lines});
+
+  /// What it asks for, as a title says it: `your sudo password`.
+  final String need;
+
+  /// The harness's own prompt lines.
+  final List<String> lines;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'secret', 'need': need, 'lines': lines};
 }
 
 final class UnreadableQuestion extends QuestionKind {
@@ -782,6 +841,8 @@ sealed class ServerMsg {
       case 'working':
         final busy = jsonOptMap(m, 'busy');
         return WorkingMsg(pane: jsonStr(m, 'pane'), busy: busy == null ? null : Busy.fromJson(busy));
+      case 'subagents':
+        return SubagentsMsg(pane: jsonStr(m, 'pane'), subagents: Subagents.fromJson(jsonMap(m, 'subagents')));
       case 'started':
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
@@ -910,6 +971,17 @@ final class WorkingMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'working', 'pane': pane, 'busy': busy?.toJson()};
+}
+
+/// A watched pane's subagents, sent when they change.
+final class SubagentsMsg extends ServerMsg {
+  const SubagentsMsg({required this.pane, required this.subagents});
+
+  final String pane;
+  final Subagents subagents;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'subagents', 'pane': pane, 'subagents': subagents.toJson()};
 }
 
 final class RefusedMsg extends ServerMsg {

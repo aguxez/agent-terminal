@@ -481,7 +481,8 @@ class _AgentTileSlot extends StatelessWidget {
     final agent = pane.agent!;
     final name = '${agent.harness.name} $number';
     return HoldName(
-      label: '$name, ${stale ? 'last seen ' : ''}${agent.status.word}',
+      label: '$name, ${stale ? 'last seen ' : ''}${agent.status.word}'
+          '${!stale && pane.subagents > 0 ? ', ${subagentCount(pane.subagents)}' : ''}',
       onOpen: onHold,
       onTap: onTap,
       child: Column(
@@ -579,6 +580,28 @@ class AgentTile extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                   color: AtColors.stDone,
                   height: 1,
+                ),
+              ),
+            ),
+          // Decision X: its subagents, in the tile's free corner, in the working blue.
+          if (!stale && pane.subagents > 0)
+            Positioned(
+              right: 3,
+              bottom: 3,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 13),
+                height: 13,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                alignment: Alignment.center,
+                color: AtColors.stWorking,
+                child: Text(
+                  '${pane.subagents}',
+                  style: AtText.mono.copyWith(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w600,
+                    color: AtColors.paper,
+                    height: 1,
+                  ),
                 ),
               ),
             ),

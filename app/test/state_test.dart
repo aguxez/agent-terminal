@@ -529,4 +529,17 @@ void main() {
       expect(state.working, isEmpty);
     });
   });
+
+  group('subagents', () {
+    test('kept per pane until the last one reports, and dropped with the connection', () {
+      const two = Subagents(live: 2, shown: [Subagent(goal: 'Lint the repo', elapsed: 3, activity: 'terminal')]);
+      var state = reduce(const AppState(), const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: two)));
+      expect(state.subagents['w1:p1']?.live, 2);
+      state = reduce(state, const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: Subagents(live: 0, shown: []))));
+      expect(state.subagents, isEmpty);
+      state = reduce(state, const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: two)));
+      state = reduce(state, const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])));
+      expect(state.subagents, isEmpty);
+    });
+  });
 }

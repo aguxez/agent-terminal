@@ -24,7 +24,7 @@ void main() {
     final types = lines.map((l) => l['type'] ?? l['v'] ?? l['result'] ?? l['token']).toSet();
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-      'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'commands',
+      'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
       'received', 'upload_failed',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
       1, 'paired', 'expired',
@@ -204,7 +204,7 @@ void main() {
 
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-  'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'commands',
+  'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
   'received', 'upload_failed',
 };
 

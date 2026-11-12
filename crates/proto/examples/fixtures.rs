@@ -5,7 +5,7 @@
 use at_proto::*;
 
 fn pane(id: &str, kind: PaneKind) -> Pane {
-    Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false }
+    Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false, subagents: 0 }
 }
 
 fn main() -> serde_json::Result<()> {
@@ -19,7 +19,7 @@ fn main() -> serde_json::Result<()> {
             linked_worktree: false,
             path: Some("/home/u/src/datfit".into()),
             panes: vec![
-                pane("w1:p1", agent(AgentStatus::Blocked)),
+                Pane { subagents: 2, ..pane("w1:p1", agent(AgentStatus::Blocked)) },
                 pane("w1:p2", PaneKind::Agent { harness: Harness::Other("claude".into()), status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
                 Pane { size: None, ..pane("w1:p3", PaneKind::Shell) },
             ],
@@ -35,6 +35,7 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Asked(q(QuestionKind::Choose { options: vec!["Allow once".into(), "Allow for this session".into(), "Deny".into()] })),
         ServerMsg::Asked(q(QuestionKind::Text)),
         ServerMsg::Asked(q(QuestionKind::Unreadable { tail: vec!["last line".into()] })),
+        ServerMsg::Asked(q(QuestionKind::Secret { need: "your sudo password".into(), lines: vec!["🔐 sudo password required".into()] })),
         ServerMsg::Resolved { pane: PaneId("w1:p1".into()), episode: 40 },
         ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![
             Turn::You { text: "build it".into(), at: Some(1_762_880_000), answered: false, queued: false, media: Vec::new() },
@@ -58,6 +59,11 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
+        ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents { live: 2, shown: vec![
+            Subagent { goal: "Run the shell command 'sleep 45' and report its output.".into(), elapsed: Some(27), activity: Some("terminal".into()) },
+            Subagent { goal: "Lint the repo".into(), elapsed: None, activity: None },
+        ] } },
+        ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents::default() },
         ServerMsg::Commands { harness: Harness::Hermes, commands: vec![
             SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
             SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },

@@ -31,9 +31,11 @@ class AgentSheet extends StatelessWidget {
         state.connection == Connection.reconnecting;
     final question = state.questionFor(pane.id);
     final blocked = question != null && agent?.status == AgentStatus.blocked && !stale;
+    final secret = blocked && question.kind is SecretQuestion;
+    final running = !stale && pane.subagents > 0 ? ' · ${subagentCount(pane.subagents)} running' : '';
     final word = stale
         ? 'LAST SEEN · ${(agent?.status ?? AgentStatus.idle).word.toUpperCase()}'
-        : (agent?.status.word ?? 'shell').toUpperCase();
+        : '${agent?.status.word ?? 'shell'}$running'.toUpperCase();
 
     return SheetSurface(
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
@@ -82,13 +84,19 @@ class AgentSheet extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           if (blocked)
-            QuestionControls(question: question, onAnswer: onAnswer)
+            QuestionControls(
+              question: question,
+              agent: agent?.harness.name ?? 'the agent',
+              onAnswer: onAnswer,
+              typeSecret: false,
+            )
           else
             const SizedBox(height: 12),
           const SizedBox(height: AtSpace.space4),
+          // Decision Y: a secret is typed in the terminal, so opening it is the answer.
           AtButton(
-            label: 'Open terminal',
-            look: blocked ? ButtonLook.ghost : ButtonLook.primary,
+            label: secret ? 'Type it' : 'Open terminal',
+            look: blocked && !secret ? ButtonLook.ghost : ButtonLook.primary,
             onPressed: stale ? null : onOpenTerminal,
           ),
         ],

@@ -45,6 +45,12 @@ const _askedApprove = r'''{"type":"asked","pane":"w1:p1","episode":40,"text":"Ru
 
 const _askedChoose = r'''{"type":"asked","pane":"w1:p2","episode":2,"text":"The workout screen has no log-set button. How should I continue?","kind":{"kind":"choose","options":["Rebuild the debug APK and rerun the suite","Skip the workout session test for now","Stop here and wait for me"]}}''';
 
+const _askedSecret = r'''{"type":"asked","pane":"w1:p1","episode":40,"text":"sudo password required","kind":{"kind":"secret","need":"your sudo password","lines":["🔐 sudo password required"]}}''';
+
+const _hermesIdleWithSubagents = r'''{"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":41},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"subagents":2}}''';
+
+const _subagents = r'''{"type":"subagents","pane":"w1:p1","subagents":{"live":2,"shown":[{"goal":"Run the shell command 'sleep 45 && echo A' using the terminal tool and report its exact output.","elapsed":27,"activity":"terminal"},{"goal":"Lint the repo","elapsed":null,"activity":null}]}}''';
+
 AppState _state({List<String> extra = const [], Connection connection = Connection.live}) {
   var state = reduce(
     const AppState(),
@@ -251,6 +257,150 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/agent-menu-slide.png'));
     await gesture.up();
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('agent sheet, secret: says what it needs and sends you to type it', (tester) async {
+    final state = _state(extra: const [_askedSecret]);
+    var opened = 0;
+    await _screenshot(
+      tester,
+      AgentSheetScaffold(
+        background: homeBehind(state),
+        sheet: AgentSheet(
+          state: state,
+          pane: state.paneById('w1:p1')!,
+          onAnswer: (_) => fail('a secret is never answered from the sheet'),
+          onOpenTerminal: () => opened++,
+        ),
+      ),
+      '../docs/screens/sheet-secret.png',
+    );
+    expect(find.text('hermes needs your sudo password.'), findsOneWidget);
+    expect(find.text('🔐 sudo password required'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Type it'));
+    expect(opened, 1);
+  });
+
+  testWidgets('zen, secret: typed hidden and sent exactly as typed', (tester) async {
+    final answers = <Answer>[];
+    final state = _state(extra: const [_turns, _askedSecret]);
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: state,
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: answers.add,
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.enterText(field, ' hunter 2 ');
+    await tester.pump();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-secret.png'));
+    await tester.tap(find.text('Send'));
+    expect(answers.single, isA<ReplyAnswer>().having((a) => a.text, 'text', ' hunter 2 '));
+  });
+
+  testWidgets('raw, secret: the input line turns hidden', (tester) async {
+    final native = FakeAtNative();
+    final link = native.openLink(LinkOptions(
+      addr: '127.0.0.1:7322',
+      serverKey: 'k',
+      deviceKey: DeviceKey(pkcs8: Uint8List(32), publicKey: 'p'),
+      clientId: 'c',
+      deviceName: 'Pixel',
+    ));
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: _state(extra: const [_askedSecret]),
+      paneId: 'w1:p1',
+      native: native,
+      initialView: TerminalView.raw,
+      openRaw: (_) async => link.openSession(argv: const ['mirror'], tag: 'pane:w1:p1', cols: 100, rows: 40),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) => fail('raw types straight into the pane'),
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('// your sudo password · hidden'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).obscureText, isTrue);
+
+    await tester.enterText(find.byType(TextField), 'half typ');
+    final resolved = reduce(
+      _state(extra: const [_askedSecret]),
+      ServerEvent(ServerMsg.fromJson(jsonObject(r'{"type":"resolved","pane":"w1:p1","episode":40}'))),
+    );
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: resolved,
+      paneId: 'w1:p1',
+      native: native,
+      initialView: TerminalView.raw,
+      openRaw: (_) async => link.openSession(argv: const ['mirror'], tag: 'pane:w1:p1', cols: 100, rows: 40),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) {},
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.obscureText, isFalse);
+    expect(field.controller!.text, isEmpty, reason: 'a half-typed secret never shows in clear');
+  });
+
+  testWidgets('zen, subagents: folded to the count, open shows each one', (tester) async {
+    final state = _state(extra: const [_turns, _hermesIdleWithSubagents, _subagents]);
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    await tester.pumpAndSettle();
+    expect(find.text('2 subagents'), findsOneWidget);
+    expect(find.text('Lint the repo'), findsNothing);
+    expect(find.text('↳ terminal'), findsNothing, reason: 'folded, one activity could not say whose it is');
+    await tester.tap(find.bySemanticsLabel('2 subagents running'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lint the repo'), findsOneWidget);
+    expect(find.text('↳ terminal'), findsOneWidget);
+    expect(find.text('27s'), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-subagents.png'));
+  });
+
+  testWidgets('home and the sheet count an agent\'s subagents', (tester) async {
+    final state = _state(extra: const [_hermesIdleWithSubagents]);
+    await _screenshot(
+      tester,
+      AgentSheetScaffold(
+        background: homeBehind(state),
+        sheet: AgentSheet(
+          state: state,
+          pane: state.paneById('w1:p1')!,
+          onAnswer: (_) {},
+          onOpenTerminal: () {},
+        ),
+      ),
+      '../docs/screens/sheet-subagents.png',
+    );
+    expect(find.bySemanticsLabel('hermes 01, resting, 2 subagents'), findsOneWidget);
+    expect(find.text('RESTING · 2 SUBAGENTS RUNNING'), findsOneWidget);
   });
 
   testWidgets('home with more than three tiles in a row', (tester) async {

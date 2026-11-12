@@ -1,11 +1,12 @@
 {"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["/home/u/.local/bin/agent-terminal-host","mirror","{pane}"],"launchers":[{"kind":"hermes","args":["--tui"]}]}
-{"type":"fleet","revision":3,"workspaces":[{"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"path":"/home/u/src/datfit","panes":[{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p3","tab":1,"kind":{"kind":"shell"},"title":"Fix the build","size":null,"seen":false}]}]}
+{"type":"fleet","revision":3,"workspaces":[{"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"path":"/home/u/src/datfit","panes":[{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"subagents":2},{"id":"w1:p2","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false},{"id":"w1:p3","tab":1,"kind":{"kind":"shell"},"title":"Fix the build","size":null,"seen":false}]}]}
 {"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}
 {"type":"gone","revision":5,"pane":"w1:p3"}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push"}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"choose","options":["Allow once","Allow for this session","Deny"]}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"text"}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"secret","need":"your sudo password","lines":["🔐 sudo password required"]}}
 {"type":"resolved","pane":"w1:p1","episode":40}
 {"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true},{"kind":"you","text":"this screen","at":1762880200,"answered":false,"queued":false,"media":[{"id":"abababababababababababababababababababababababababababababababab","kind":"photo"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","kind":"video"}]}]}
 {"type":"refused","reason":"question already answered"}
@@ -18,6 +19,8 @@
 {"type":"working","pane":"w1:p1","busy":{"verb":"contemplating…","elapsed":601,"extras":["opus 5.5","22% context"]}}
 {"type":"working","pane":"w1:p1","busy":{"verb":null,"elapsed":null,"extras":[]}}
 {"type":"working","pane":"w1:p1","busy":null}
+{"type":"subagents","pane":"w1:p1","subagents":{"live":2,"shown":[{"goal":"Run the shell command 'sleep 45' and report its output.","elapsed":27,"activity":"terminal"},{"goal":"Lint the repo","elapsed":null,"activity":null}]}}
+{"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}
 {"type":"commands","harness":{"name":"hermes"},"commands":[{"name":"compress","description":"Compress conversation context","kind":"command"},{"name":"how","description":"Explain how code works","kind":"skill"}]}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"watch","pane":"w1:p1"}

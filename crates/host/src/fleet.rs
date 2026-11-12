@@ -168,6 +168,7 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
                     title: title_of(pane),
                     size: sizes.get(pane.pane_id.as_str()).copied(),
                     seen: seen_flag,
+                    subagents: 0,
                 }
             })
             .collect();

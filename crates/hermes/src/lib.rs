@@ -4,8 +4,8 @@
 //! zone). The adapter reads both and answers each with its own keys. Pure: the
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
-use at_harness::{Adapter, AnswerError, Interrupt, KeyAction, PaneView, Subagents};
-use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Turn};
+use at_harness::{Adapter, AnswerError, Interrupt, KeyAction, PaneView};
+use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Subagents, Turn};
 
 mod answer;
 mod commands;

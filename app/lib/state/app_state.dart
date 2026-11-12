@@ -195,6 +195,7 @@ final class AppState {
     this.pending = const {},
     this.synced = const {},
     this.working = const {},
+    this.subagents = const {},
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
@@ -232,6 +233,9 @@ final class AppState {
 
   /// The status bar of each watched pane with a turn running.
   final Map<String, Working> working;
+
+  /// The subagents of each watched pane that runs any.
+  final Map<String, Subagents> subagents;
 
   final String host;
   final String session;
@@ -312,6 +316,7 @@ final class AppState {
     Map<String, List<PendingPrompt>>? pending,
     Set<String>? synced,
     Map<String, Working>? working,
+    Map<String, Subagents>? subagents,
     String? host,
     String? session,
     List<String>? mirrorArgv,
@@ -339,6 +344,7 @@ final class AppState {
         pending: pending ?? this.pending,
         synced: synced ?? this.synced,
         working: working ?? this.working,
+        subagents: subagents ?? this.subagents,
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
@@ -403,6 +409,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         // The host knows nothing of this phone's watches until it resends them.
         synced: const {},
         working: const {},
+        subagents: const {},
         // Anything sent before the drop may or may not have reached the host.
         pending: {
           for (final MapEntry(:key, :value) in state.pending.entries)
@@ -453,6 +460,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         pending: pending,
         synced: {...state.synced}..remove(msg.pane),
         working: {...state.working}..remove(msg.pane),
+        subagents: {...state.subagents}..remove(msg.pane),
       );
     case AskedMsg():
       final existing = state.questions[msg.question.pane];
@@ -480,6 +488,12 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         working: busy == null
             ? ({...state.working}..remove(msg.pane))
             : {...state.working, msg.pane: Working(busy: busy, readAt: DateTime.now())},
+      );
+    case SubagentsMsg():
+      return state.copyWith(
+        subagents: msg.subagents.live == 0
+            ? ({...state.subagents}..remove(msg.pane))
+            : {...state.subagents, msg.pane: msg.subagents},
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);

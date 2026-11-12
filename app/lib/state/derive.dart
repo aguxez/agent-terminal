@@ -87,3 +87,6 @@ String panePath(AppState state, Pane pane) {
 
 /// A folder as the app prints it: `/home/aguxez/workspace` is `~/workspace`.
 String shortFolder(String path) => path.replaceFirst(RegExp(r'^/home/[^/]+'), '~');
+
+/// `1 subagent`, `2 subagents`.
+String subagentCount(int count) => count == 1 ? '1 subagent' : '$count subagents';
