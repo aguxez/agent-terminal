@@ -30,7 +30,8 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 - herdr session `pi` is Miguel's live work. **Never send input, keys, prompts, create, close or focus anything in session `pi`.** Read-only calls (`snapshot`, `pane.read`, `agent.list`, `events.subscribe`) are fine. Every write test runs in a herdr session you start yourself, e.g. `herdr --session at-test server` (stop it when done).
 - Never bind `0.0.0.0` or the tailnet IP. The host binds `127.0.0.1` only. Publishing uses `devbox-expose` (slot 8455 is reserved for pairing).
 - Don't restart `osewa.service`, `herdr.service` or `open-design.service`.
-- Enrolling a test device in osewa appends to `~/.config/osewa/devices`; name it `at-dev-*` and remove your line when done.
+- Every host on devbox shares `~/.config/osewa/devices`, and `osewa enroll` replaces the line that holds the same name, whoever's key it has (`docs/DECISIONS.md` 12). Any host you start for a test runs with `--device-name-prefix at-dev-` (or `AT_DEVICE_NAME_PREFIX=at-dev-`), so its enrollments read `at-dev-<label> · <key fingerprint>`. When done, remove only your own `at-dev-*` lines. Never delete or rewrite another device's line, and never restore the whole file from a copy: either can lock Miguel's phone out (`auth: device not enrolled`).
+- Never pair anything against the real host (`127.0.0.1:7461`/`7462`, mint socket `/run/user/1000/agent-terminal-host/pair.sock`).
 - No secrets in the repo, logs or commits.
 
 ## Git
