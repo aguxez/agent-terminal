@@ -140,8 +140,8 @@ fn the_last_two_hundred_rows_load_oldest_first() {
     let store = Store::open(scratch.path());
     let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
     assert_eq!(turns.len(), 200);
-    assert_eq!(turns.first(), Some(&Turn::You { text: "m51".to_owned(), at: Some(1_794_423_051), answered: false, queued: false }));
-    assert_eq!(turns.last(), Some(&Turn::You { text: "m250".to_owned(), at: Some(1_794_423_250), answered: false, queued: false }));
+    assert_eq!(turns.first(), Some(&Turn::You { text: "m51".to_owned(), at: Some(1_794_423_051), answered: false, queued: false, media: Vec::new() }));
+    assert_eq!(turns.last(), Some(&Turn::You { text: "m250".to_owned(), at: Some(1_794_423_250), answered: false, queued: false, media: Vec::new() }));
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn tool_output_and_rewound_rows_stay_out() {
         turns_from_messages(&store.messages_for(SESSION))
     );
     assert_eq!(turns.len(), 2);
-    assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true, queued: false });
+    assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true, queued: false, media: Vec::new() });
     assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });
 }
 
@@ -223,11 +223,11 @@ fn compacted_history_stays_readable_with_a_marker() {
     assert_eq!(
         turns,
         vec![
-            Turn::You { text: "first ask".to_owned(), at: Some(13), answered: true, queued: false },
+            Turn::You { text: "first ask".to_owned(), at: Some(13), answered: true, queued: false, media: Vec::new() },
             Turn::Agent { text: "first answer".to_owned(), complete: true },
             Turn::Note { text: "Background Process Finished: ls".to_owned() },
             Turn::Compacted { at: Some(14) },
-            Turn::You { text: "keep going".to_owned(), at: Some(15), answered: false, queued: false },
+            Turn::You { text: "keep going".to_owned(), at: Some(15), answered: false, queued: false, media: Vec::new() },
         ]
     );
 }

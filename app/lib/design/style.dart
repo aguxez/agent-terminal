@@ -304,7 +304,7 @@ class Glyph extends StatelessWidget {
       );
 }
 
-enum GlyphShape { back, chevronDown, settings, shell, check }
+enum GlyphShape { back, chevronDown, settings, shell, check, camera, close, play }
 
 class _GlyphPainter extends CustomPainter {
   _GlyphPainter(this.shape, this.color, this.stroke);
@@ -382,6 +382,41 @@ class _GlyphPainter extends CustomPainter {
             ..lineTo(w * 0.43, h * 0.72)
             ..lineTo(w * 0.8, h * 0.3),
           paint,
+        );
+      // The design's 24-unit camera: body with the bump, then the lens.
+      case GlyphShape.camera:
+        final u = w / 24;
+        canvas.drawPath(
+          Path()
+            ..moveTo(3.5 * u, 8 * u)
+            ..lineTo(7 * u, 8 * u)
+            ..lineTo(8.5 * u, 5.5 * u)
+            ..lineTo(15.5 * u, 5.5 * u)
+            ..lineTo(17 * u, 8 * u)
+            ..lineTo(20.5 * u, 8 * u)
+            ..lineTo(20.5 * u, 19 * u)
+            ..lineTo(3.5 * u, 19 * u)
+            ..close(),
+          paint,
+        );
+        canvas.drawCircle(Offset(12 * u, 13.2 * u), 3.6 * u, paint);
+      case GlyphShape.close:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.25, h * 0.25)
+            ..lineTo(w * 0.75, h * 0.75)
+            ..moveTo(w * 0.75, h * 0.25)
+            ..lineTo(w * 0.25, h * 0.75),
+          paint,
+        );
+      case GlyphShape.play:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.29, h * 0.19)
+            ..lineTo(w * 0.29, h * 0.81)
+            ..lineTo(w * 0.81, h * 0.5)
+            ..close(),
+          paint..style = PaintingStyle.fill,
         );
     }
   }

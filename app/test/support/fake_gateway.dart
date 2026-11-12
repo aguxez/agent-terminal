@@ -38,6 +38,9 @@ final class FakeGateway {
   /// The lines to answer a Start with, in order: the fleet holding the new
   /// pane, then `started`. Null leaves it unanswered, as a slow host would.
   List<String> Function(StartMsg start)? startFor;
+
+  /// The lines to answer an upload chunk with; null leaves it unacknowledged.
+  List<String> Function(UploadMsg chunk)? uploadFor;
   final hellos = <Hello>[];
   final received = <ClientMsg>[];
   final _sockets = <Socket>[];
@@ -80,6 +83,8 @@ final class FakeGateway {
             if (turns != null) lines = [turns];
           } else if (msg is StartMsg) {
             lines = startFor?.call(msg);
+          } else if (msg is UploadMsg) {
+            lines = uploadFor?.call(msg);
           }
           for (final line in lines ?? const <String>[]) {
             socket.write('$line\n');

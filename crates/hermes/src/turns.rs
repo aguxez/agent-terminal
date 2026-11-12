@@ -64,11 +64,9 @@ fn mark_answered(turns: &mut [Turn]) {
 /// A user row is your message, a steer you sent mid-turn, or a notice Hermes
 /// injected (`display_kind` names which).
 fn user_turn(message: &StoredMessage) -> Option<Turn> {
-    let you = |text: String| Turn::You {
-        text,
-        at: Some(message.timestamp as i64),
-        answered: false,
-        queued: false,
+    let you = |text: String| {
+        let (text, media) = crate::media::split(&text);
+        Turn::You { text, at: Some(message.timestamp as i64), answered: false, queued: false, media }
     };
     match message.display_kind.as_deref() {
         None | Some("") => body(message).map(you),

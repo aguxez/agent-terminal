@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_harness::{Adapter, AnswerError, KeyAction, PaneView};
+use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
     Revision, ServerMsg, SlashCommand, Turn, WorkspaceId, PROTO_VERSION,
@@ -23,6 +23,7 @@ use crate::launch;
 use crate::herdr::{Client as Herdr, Snapshot};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::stops::{self, Stops};
+use crate::uploads::Uploads;
 use crate::waiting::{self, Waiting};
 
 /// how long a burst of herdr events is folded into one snapshot refresh
@@ -109,10 +110,11 @@ pub struct Host {
     stops: Mutex<Stops>,
     /// Hermes's slash list, once it has been read.
     hermes_commands: RwLock<Option<Vec<SlashCommand>>>,
+    uploads: Uploads,
 }
 
 impl Host {
-    fn new(herdr: Herdr, session: String, host_name: String) -> Self {
+    fn new(herdr: Herdr, session: String, host_name: String, uploads: Uploads) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
             herdr,
@@ -127,6 +129,7 @@ impl Host {
             events,
             stops: Mutex::new(Stops::default()),
             hermes_commands: RwLock::new(None),
+            uploads,
         }
     }
 
@@ -324,6 +327,7 @@ impl Host {
             match action {
                 KeyAction::Text(text) => self.herdr.send_text(&pane.0, &text).await?,
                 KeyAction::Keys(keys) => self.herdr.send_keys(&pane.0, &keys).await?,
+                KeyAction::Paste(text) => self.herdr.send_input(&pane.0, &format!("\x1b[200~{text}\x1b[201~")).await?,
                 KeyAction::Wait(pause) => tokio::time::sleep(pause).await,
             }
         }
@@ -358,15 +362,21 @@ impl Host {
         Ok(())
     }
 
-    async fn send(&self, pane: &PaneId, text: &str) -> Result<()> {
+    async fn send(&self, pane: &PaneId, text: &str, media: &[String]) -> Result<()> {
+        let files = media
+            .iter()
+            .map(|name| self.uploads.resolve(name))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(|reason| anyhow!(reason))?;
         let kind = self.pane(pane).await.map(|(pane, _)| pane.kind);
         match kind {
             Some(kind @ PaneKind::Agent { .. }) => match adapters::for_pane(&kind) {
-                Some(adapter) => self.run_actions(pane, adapter.prompt(text)).await,
-                None => self.herdr.prompt_agent(&pane.0, text).await,
+                Some(adapter) if files.is_empty() => self.run_actions(pane, adapter.prompt(text)).await,
+                Some(adapter) => self.run_actions(pane, adapter.prompt_with_media(text, &files)).await,
+                None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
             },
             Some(PaneKind::Shell) | None => {
-                self.herdr.send_text(&pane.0, text).await?;
+                self.herdr.send_text(&pane.0, &with_hints(text, &files)).await?;
                 self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await
             }
         }
@@ -730,7 +740,8 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     };
     let pairing = Arc::new(Pairing::new(identity));
 
-    let host = Arc::new(Host::new(herdr, options.session.clone(), options.host_name.clone()));
+    let uploads = Uploads::new(Uploads::default_dir()?);
+    let host = Arc::new(Host::new(herdr, options.session.clone(), options.host_name.clone(), uploads));
     host.refresh()
         .await
         .with_context(|| format!("reading herdr session {}", options.session))?;
@@ -858,8 +869,15 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             eprintln!("refresh after Opened failed: {error:#}");
                         }
                     }
-                    ClientMsg::Send { pane, text } => {
-                        if let Err(error) = host.send(&pane, &text).await {
+                    ClientMsg::Upload { name, offset, data, last } => {
+                        let message = match host.uploads.write(&name, offset, &data, last).await {
+                            Ok(bytes) => ServerMsg::Received { name, bytes },
+                            Err(reason) => ServerMsg::UploadFailed { name, reason },
+                        };
+                        write_message(&mut write, &message).await?;
+                    }
+                    ClientMsg::Send { pane, text, media } => {
+                        if let Err(error) = host.send(&pane, &text, &media).await {
                             write_message(&mut write, &ServerMsg::Refused {
                                 reason: format!("sending to {} failed: {error}", pane.0),
                             }).await?;

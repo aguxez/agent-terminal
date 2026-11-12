@@ -42,7 +42,7 @@ fn user_and_assistant_become_you_and_agent() {
     assert_eq!(
         turns,
         vec![
-            Turn::You { text: "run the tests".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
+            Turn::You { text: "run the tests".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
             Turn::Agent { text: "They pass.".to_owned(), complete: true },
         ]
     );
@@ -59,7 +59,7 @@ fn a_tool_call_becomes_one_short_line() {
     assert_eq!(
         turns,
         vec![
-            Turn::You { text: "clean the build".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
+            Turn::You { text: "clean the build".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
             Turn::Tool { verb: "ran".to_owned(), title: "rm -rf build".to_owned() },
             Turn::Agent { text: "Done.".to_owned(), complete: true },
         ]
@@ -128,7 +128,7 @@ fn tool_output_and_system_rows_are_skipped_and_a_summary_marks_the_compaction() 
         turns,
         vec![
             Turn::Compacted { at: Some(1_794_423_000) },
-            Turn::You { text: "hello".to_owned(), at: Some(1_794_423_000), answered: false, queued: false },
+            Turn::You { text: "hello".to_owned(), at: Some(1_794_423_000), answered: false, queued: false, media: Vec::new() },
         ]
     );
 }
@@ -153,7 +153,7 @@ fn a_streaming_reply_is_incomplete() {
     assert_eq!(
         turns_from_messages(&[user("hi"), streaming]),
         vec![
-            Turn::You { text: "hi".to_owned(), at: Some(1_794_423_000), answered: true, queued: false },
+            Turn::You { text: "hi".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
             Turn::Agent { text: "half a sen".to_owned(), complete: false },
         ]
     );

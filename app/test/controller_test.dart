@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:agent_terminal/app_controller.dart';
@@ -6,6 +7,7 @@ import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -51,7 +53,9 @@ Future<void> _until(bool Function() done, {int ms = 3000}) async {
 
 bool _synced(AppController controller) => controller.state.synced.contains('w1:p1');
 
-Future<(AppController, FakeGateway, FakeAtNative)> _live() async {
+Future<(AppController, FakeGateway, FakeAtNative)> _live({
+  Duration uploadPatience = const Duration(seconds: 30),
+}) async {
   final gw = await FakeGateway.start();
   final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
   final controller = AppController(
@@ -59,6 +63,7 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live() async {
     pairStore: MemoryPairStore(_pairing(gw.port)),
     settingsStore: MemorySettingsStore(),
     syncPatience: const Duration(milliseconds: 300),
+    uploadPatience: uploadPatience,
   );
   await controller.boot();
   // The fake link comes up 40 ms in, after the gateway did; that first
@@ -187,4 +192,62 @@ void main() {
     expect(controller.state.startFailure?.reason, 'the connection dropped');
     await _close(controller, gw, native);
   });
+
+  test('media goes up in acknowledged chunks, then the message names it', () async {
+    final (controller, gw, native) = await _live();
+    gw.uploadFor = (chunk) => [_received(chunk)];
+    final photo = _photo(uploadChunk * 2 + 100);
+
+    expect(controller.sendMedia('w1:p1', 'look', [photo]), isTrue);
+    expect(controller.state.pending['w1:p1']?.single.media.single.id, photo.id, reason: 'shown at once');
+    await _until(() => gw.received.whereType<SendMsg>().isNotEmpty);
+
+    final chunks = gw.received.whereType<UploadMsg>().toList();
+    expect([for (final c in chunks) c.offset], [0, uploadChunk, uploadChunk * 2]);
+    expect([for (final c in chunks) c.last], [false, false, true]);
+    expect(chunks.every((c) => c.name == photo.name), isTrue);
+    final send = gw.received.whereType<SendMsg>().single;
+    expect(send.text, 'look');
+    expect(send.media, [photo.name]);
+    expect(gw.received.indexOf(send), greaterThan(gw.received.indexOf(chunks.last)));
+    expect(controller.state.pending['w1:p1']?.single.uploaded, 1);
+    expect(mediaPreviews[photo.id], same(photo.preview));
+    await _close(controller, gw, native);
+  });
+
+  test('a host that stops acknowledging holds the upload at four chunks, then the message is not sent',
+      () async {
+    final (controller, gw, native) = await _live(uploadPatience: const Duration(milliseconds: 400));
+    controller.sendMedia('w1:p1', '', [_photo(uploadChunk * 6)]);
+    await _until(() => gw.received.whereType<UploadMsg>().length == 4);
+    await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
+    expect(gw.received.whereType<UploadMsg>(), hasLength(4));
+    expect(gw.received.whereType<SendMsg>(), isEmpty);
+    await _close(controller, gw, native);
+  });
+
+  test('an upload the host drops marks the message not sent', () async {
+    final (controller, gw, native) = await _live();
+    gw.uploadFor = (chunk) => ['{"type":"upload_failed","name":"${chunk.name}","reason":"arrived damaged"}'];
+    controller.sendMedia('w1:p1', 'look', [_photo(100)]);
+    await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
+    expect(gw.received.whereType<SendMsg>(), isEmpty);
+    await _close(controller, gw, native);
+  });
+}
+
+String _received(UploadMsg chunk) =>
+    '{"type":"received","name":"${chunk.name}","bytes":${chunk.offset + base64Decode(chunk.data).length}}';
+
+Attachment _photo(int size) {
+  final bytes = Uint8List(size);
+  final id = size.toRadixString(16).padLeft(64, '0');
+  return Attachment(
+    id: id,
+    ext: 'jpg',
+    kind: MediaKind.photo,
+    size: size,
+    read: () async => bytes,
+    preview: MediaPreview(bytes: Uint8List(0), width: 4, height: 3),
+  );
 }

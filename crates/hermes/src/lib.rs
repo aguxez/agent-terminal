@@ -5,11 +5,12 @@
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
 use at_harness::{Adapter, AnswerError, Interrupt, KeyAction, PaneView, Subagents};
-use at_proto::{Answer, Busy, Harness, PaneId, Question, QuestionKind, Turn};
+use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Turn};
 
 mod answer;
 mod commands;
 mod masked;
+mod media;
 mod panel;
 mod queue;
 mod screen;
@@ -76,6 +77,10 @@ impl Adapter for Hermes {
 
     fn prompt(&self, text: &str) -> Vec<KeyAction> {
         answer::prompt(text)
+    }
+
+    fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+        media::prompt(text, media)
     }
 
     /// Not Ctrl+C: on an idle Hermes that exits the TUI, and with a draft in

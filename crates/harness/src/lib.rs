@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use at_proto::{Answer, Busy, Harness, Question, Turn};
+use at_proto::{Answer, Busy, Harness, MediaKind, Question, Turn};
 
 /// What the host read about one pane.
 pub struct PaneView<'a> {
@@ -24,12 +24,15 @@ pub struct PaneView<'a> {
 }
 
 /// One step of input for herdr: literal text (`pane.send_text`), named keys
-/// (`pane.send_keys`), or a pause for the harness to redraw before the next
-/// step (a field a key just opened drops text that arrives before it mounts).
+/// (`pane.send_keys`), text as one bracketed paste (`pane.send_input`, which a
+/// composer may treat as a dropped file), or a pause for the harness to redraw
+/// before the next step (a field a key just opened drops text that arrives
+/// before it mounts).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {
     Text(String),
     Keys(Vec<String>),
+    Paste(String),
     Wait(Duration),
 }
 
@@ -81,6 +84,11 @@ pub trait Adapter: Sync {
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError>;
     /// Composer text sent as a prompt.
     fn prompt(&self, text: &str) -> Vec<KeyAction>;
+    /// A prompt with photos and videos, each given as its path on the host.
+    /// Without an attach of its own, a harness gets the paths as hint lines.
+    fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+        self.prompt(&with_hints(text, media))
+    }
     /// None when the host knows no safe interrupt for this harness.
     fn interrupt(&self) -> Option<Interrupt>;
 
@@ -92,4 +100,30 @@ pub trait Adapter: Sync {
     /// How many entries at the end of [`Adapter::turns`] are queued prompts.
     fn queued(&self, view: &PaneView) -> usize;
     fn subagents(&self, view: &PaneView) -> Subagents;
+}
+
+/// The text with one `[Image attached at: <path>]` or `[Video attached at:
+/// <path>]` line per file after it, in the hint style Hermes uses for images.
+pub fn with_hints(text: &str, media: &[(String, MediaKind)]) -> String {
+    let hints = media.iter().map(|(path, kind)| match kind {
+        MediaKind::Photo => format!("[Image attached at: {path}]"),
+        MediaKind::Video => format!("[Video attached at: {path}]"),
+    });
+    std::iter::once(text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .chain(hints)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_follow_the_text() {
+        let media = [("/u/a.jpg".to_owned(), MediaKind::Photo), ("/u/b.mp4".to_owned(), MediaKind::Video)];
+        assert_eq!(with_hints(" look ", &media), "look\n[Image attached at: /u/a.jpg]\n[Video attached at: /u/b.mp4]");
+        assert_eq!(with_hints("", &media[..1]), "[Image attached at: /u/a.jpg]");
+    }
 }

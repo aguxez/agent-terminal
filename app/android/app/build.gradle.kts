@@ -26,6 +26,12 @@ android {
         versionName = flutter.versionName
     }
 
+    // Release lint crashes inside camera_android_camerax's sources (a lint
+    // JavaDocParser NoSuchMethodError), so it would fail every APK build.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             // Signing with the debug keys for now, so `flutter run --release` works.

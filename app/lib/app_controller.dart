@@ -3,6 +3,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart';
@@ -14,6 +16,7 @@ import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
 import 'proto/pair.dart';
 import 'state/app_state.dart';
+import 'state/media.dart';
 import 'state/settings.dart';
 
 final class AppController extends ChangeNotifier {
@@ -23,6 +26,7 @@ final class AppController extends ChangeNotifier {
     required this.settingsStore,
     this.deviceName = 'Phone',
     this.syncPatience = const Duration(seconds: 6),
+    this.uploadPatience = const Duration(seconds: 30),
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -61,6 +65,10 @@ final class AppController extends ChangeNotifier {
   // One redial per stuck spell: a Hermes pane the host can't map to a session
   // never sends turns, and redialling for it forever would cut every chat.
   bool _syncRedialed = false;
+
+  /// How long an upload waits for the host to acknowledge a chunk.
+  final Duration uploadPatience;
+  final Map<String, _Upload> _uploads = {};
 
   /// Where the app is: still starting, needs a host, or connected to one.
   bool get ready => _started;
@@ -123,10 +131,22 @@ final class AppController extends ChangeNotifier {
   void _onServerMsg(ServerMsg msg) {
     // The resume Watches went out with Hello: their clock starts now.
     if (msg is Welcome) _askedAgain(_watched);
+    if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
+    if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
     _apply(ServerEvent(msg));
   }
 
-  void _onStatus(GatewayStatus status) => _apply(switch (status) {
+  void _onStatus(GatewayStatus status) {
+    // The host keeps nothing per connection, but chunks in flight are lost with it.
+    if (status is! GatewayLive) {
+      for (final upload in _uploads.values) {
+        upload.fail('the link to ${_state.host} dropped');
+      }
+    }
+    _onConnection(status);
+  }
+
+  void _onConnection(GatewayStatus status) => _apply(switch (status) {
         Attempting(first: final first) => ConnectionEvent(
             first ? Connection.connecting : Connection.reconnecting,
           ),
@@ -330,8 +350,83 @@ final class AppController extends ChangeNotifier {
     return true;
   }
 
+  /// A message with photos or videos: shown at once, uploaded, then sent.
+  /// False when there is no link to send it down.
+  bool sendMedia(String paneId, String text, List<Attachment> media) {
+    if (_gateway == null || _state.connection != Connection.live) return false;
+    for (final item in media) {
+      mediaPreviews[item.id] = item.preview;
+    }
+    final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _state = promptSent(_state, paneId, text, at, media: media);
+    _notify();
+    unawaited(_deliver(paneId, text, media, at));
+    return true;
+  }
+
+  Future<void> _deliver(String paneId, String text, List<Attachment> media, int at) async {
+    try {
+      final total = media.fold<int>(0, (sum, item) => sum + item.size);
+      var done = 0;
+      for (final item in media) {
+        final before = done;
+        await _upload(item.name, await item.read(), (acked) {
+          _state = updatePending(_state, paneId, at, (p) => p.withUploaded((before + acked) / total));
+          _notify();
+        });
+        done += item.size;
+      }
+      final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: [for (final m in media) m.name])) ?? false;
+      if (!sent) throw UploadError('the link to ${_state.host} dropped');
+    } on UploadError catch (error) {
+      debugPrint('upload for $paneId failed: ${error.reason}');
+      _state = updatePending(_state, paneId, at, (p) => p.withDelivery(Delivery.failed));
+      _notify();
+    }
+  }
+
+  /// Chunks go out a few at a time and wait for the host's count, so a slow
+  /// link holds the next chunk on the phone instead of in the socket's buffer.
+  Future<void> _upload(String name, Uint8List bytes, void Function(int acked) onAcked) async {
+    if (bytes.isEmpty || bytes.length > uploadMax) {
+      throw UploadError('videos up to ${uploadMax ~/ 1024 ~/ 1024} MB');
+    }
+    final upload = _uploads[name] = _Upload(onAcked);
+    try {
+      var offset = 0;
+      while (offset < bytes.length || upload.received < bytes.length) {
+        if (offset < bytes.length && offset - upload.received < _uploadWindow * uploadChunk) {
+          final end = math.min(offset + uploadChunk, bytes.length);
+          final chunk = UploadMsg(
+            name: name,
+            offset: offset,
+            data: base64Encode(Uint8List.sublistView(bytes, offset, end)),
+            last: end == bytes.length,
+          );
+          if (!(_gateway?.send(chunk) ?? false)) throw UploadError('the link to ${_state.host} dropped');
+          offset = end;
+          continue;
+        }
+        await upload.next().timeout(
+          uploadPatience,
+          onTimeout: () => throw UploadError('${_state.host} stopped answering'),
+        );
+      }
+    } finally {
+      _uploads.remove(name);
+    }
+  }
+
+  static const _uploadWindow = 4;
+
   /// Sends an unconfirmed prompt again, in place of the old one.
   void resendPrompt(String paneId, PendingPrompt prompt) {
+    if (prompt.media.isNotEmpty) {
+      if (_gateway == null || _state.connection != Connection.live) return;
+      _state = dropPending(_state, paneId, prompt);
+      sendMedia(paneId, prompt.text, prompt.media);
+      return;
+    }
     final sent = _gateway?.send(SendMsg(pane: paneId, text: prompt.text)) ?? false;
     if (!sent) return;
     _state = promptSent(
@@ -429,3 +524,44 @@ PairProblemKind? problemOf(PairOutcome outcome) =>
 
 /// The pairing link the host prints, as a pasteable string.
 String? encodePairLink(PairCode code) => PairLink.encode(code);
+
+final class UploadError implements Exception {
+  const UploadError(this.reason);
+
+  final String reason;
+
+  @override
+  String toString() => 'UploadError: $reason';
+}
+
+/// One upload in flight: the host's count so far, and a wake-up for each change.
+final class _Upload {
+  _Upload(this._onAcked);
+
+  final void Function(int acked) _onAcked;
+  int received = 0;
+  String? _failure;
+  Completer<void>? _wake;
+
+  void acked(int bytes) {
+    received = math.max(received, bytes);
+    _onAcked(received);
+    _wake?.complete();
+    _wake = null;
+  }
+
+  void fail(String reason) {
+    _failure ??= reason;
+    _wake?.complete();
+    _wake = null;
+  }
+
+  /// Completes on the next count; throws once the upload failed.
+  Future<void> next() async {
+    final failure = _failure;
+    if (failure != null) throw UploadError(failure);
+    await (_wake ??= Completer<void>()).future;
+    final after = _failure;
+    if (after != null) throw UploadError(after);
+  }
+}

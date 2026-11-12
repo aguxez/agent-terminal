@@ -102,11 +102,11 @@ mod tests {
     }
 
     fn you(text: &str) -> Turn {
-        Turn::You { text: text.into(), at: Some(1), answered: false, queued: false }
+        Turn::You { text: text.into(), at: Some(1), answered: false, queued: false, media: Vec::new() }
     }
 
     fn queued(text: &str) -> Turn {
-        Turn::You { text: text.into(), at: None, answered: false, queued: true }
+        Turn::You { text: text.into(), at: None, answered: false, queued: true, media: Vec::new() }
     }
 
     fn agent(text: &str) -> Turn {

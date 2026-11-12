@@ -7,7 +7,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart' show CustomSemanticsAction, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,8 +16,12 @@ import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart';
+import '../state/media.dart';
 import '../state/settings.dart';
+import 'insets.dart';
 import 'markdown_view.dart';
+import 'media_sheet.dart';
+import 'media_tiles.dart';
 import 'pane_switcher.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
@@ -41,6 +45,7 @@ class TerminalScreen extends StatefulWidget {
     this.onCommandUsed,
     this.hasRawPath = true,
     this.startedIn,
+    this.onSendMedia,
     super.key,
   });
 
@@ -53,6 +58,10 @@ class TerminalScreen extends StatefulWidget {
   final Future<RawSession> Function(Pane) openRaw;
   /// False when the prompt never left the phone.
   final bool Function(String text) onSend;
+
+  /// Sends a message with photos and videos; false when it never left the
+  /// phone. Without it the message box offers no attachments.
+  final bool Function(String text, List<Attachment> media)? onSendMedia;
   final void Function(PendingPrompt) onResend;
   final void Function(Answer) onAnswer;
 
@@ -88,7 +97,7 @@ class TerminalScreen extends StatefulWidget {
 /// "at the latest turn", a number is the scroll offset from the top.
 final Map<String, double?> _scrollMemory = {};
 
-class _TerminalScreenState extends State<TerminalScreen> {
+class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProviderStateMixin {
   final _log = ScrollController();
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
@@ -115,6 +124,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _ctrl = false;
   bool _tray = false;
   bool _hinted = false;
+
+  /// The camera beside Enter, slid out by a right-to-left swipe on the message box.
+  late final _attach = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tExit,
+  );
+  late final _attachCurve = CurvedAnimation(parent: _attach, curve: AtMotion.easeOut);
+  bool _attachOpen = false;
+  Offset? _swipeFrom;
+
+  /// Shortest swipe that moves the tray, as in the design.
+  static const _swipe = 24.0;
 
   bool get _atBottom {
     if (!_log.hasClients) return true;
@@ -261,6 +283,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _composerFocus.dispose();
     _rawInput.dispose();
     _rawFocus.dispose();
+    _attachCurve.dispose();
+    _attach.dispose();
     _session?.close();
     super.dispose();
   }
@@ -380,6 +404,51 @@ class _TerminalScreenState extends State<TerminalScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
   }
 
+  void _setAttach(bool open) {
+    if (open == _attachOpen) return;
+    setState(() => _attachOpen = open);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _attach.value = open ? 1 : 0;
+    } else if (open) {
+      _attach.forward();
+    } else {
+      _attach.reverse();
+    }
+  }
+
+  void _swipeEnd(PointerUpEvent event) {
+    final from = _swipeFrom;
+    _swipeFrom = null;
+    if (from == null) return;
+    final d = event.position - from;
+    if (d.dx.abs() < _swipe || d.dx.abs() <= d.dy.abs()) return;
+    _setAttach(d.dx < 0);
+  }
+
+  String _agentName(Pane pane) =>
+      '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
+
+  Future<void> _openMedia() async {
+    final pane = _pane;
+    if (pane == null) return;
+    final caption = _composer.text.trim();
+    final send = widget.onSendMedia;
+    if (send == null) return;
+    // Otherwise the route hands focus back on close and the keyboard pops up over the sent message.
+    _composerFocus.unfocus();
+    final picked = await openMediaSheet(context, agentName: _agentName(pane), caption: caption);
+    if (!mounted) return;
+    _setAttach(false);
+    if (picked == null || picked.isEmpty) return;
+    if (!send(caption, picked)) {
+      setState(() => _unsent = true);
+      return;
+    }
+    _composer.clear();
+    if (_unsent) setState(() => _unsent = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+  }
+
   void _sendRaw() {
     if (_submitSlash()) return;
     final session = _session;
@@ -444,35 +513,38 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _top(pane, trouble, agent != null),
             _head(pane),
             Expanded(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: _view == TerminalView.raw ? _raw(pane) : _zen(pane),
-                  ),
-                  if (_newBelow)
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Pressable(
-                          onTap: _toBottom,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            color: AtColors.ink,
-                            child: Text(
-                              'new below ↓',
-                              style: AtText.label.copyWith(
-                                color: AtColors.paper,
+              child: Listener(
+                onPointerDown: (_) => _setAttach(false),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: _view == TerminalView.raw ? _raw(pane) : _zen(pane),
+                    ),
+                    if (_newBelow)
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Pressable(
+                            onTap: _toBottom,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              color: AtColors.ink,
+                              child: Text(
+                                'new below ↓',
+                                style: AtText.label.copyWith(
+                                  color: AtColors.paper,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             _foot(pane, agent, trouble),
@@ -672,14 +744,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
       itemBuilder: (context, i) {
         if (i >= turns.length) {
           final prompt = pending[i - turns.length];
-          final unconfirmed = prompt.delivery == Delivery.unconfirmed;
+          final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
           return _YouBlock(
-            label: unconfirmed
-                ? 'you · not confirmed · tap to resend'
-                : 'you · sending …',
+            label: switch (prompt.delivery) {
+              Delivery.unconfirmed => 'you · not confirmed · tap to resend',
+              Delivery.failed => 'you · not sent · tap to resend',
+              _ when prompt.media.isNotEmpty && prompt.uploaded < 1 =>
+                'you · sending ${(prompt.uploaded * 100).floor()}%',
+              _ => 'you · sending …',
+            },
             text: prompt.text,
+            media: [for (final item in prompt.media) item.media],
             outlined: true,
-            onTap: unconfirmed ? () => widget.onResend(prompt) : null,
+            onTap: retry ? () => widget.onResend(prompt) : null,
           );
         }
         final turn = turns[i];
@@ -748,11 +825,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             AtSpace.edgeSheet,
             0,
             AtSpace.edgeSheet,
-            16,
+            bottomGap(context, base: 16),
           ),
           child: QuestionControls(
             question: question,
@@ -767,8 +844,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final working = !trouble &&
         agent?.status == AgentStatus.working &&
         hasTurns(widget.state, pane.id);
-    final name = '${agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
-    final composer = _withUnsentNote(Row(
+    final name = _agentName(pane);
+    final attach = agent != null && widget.onSendMedia != null;
+    final row = Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
@@ -799,6 +877,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ),
             ),
           ),
+          if (attach)
+            _AttachTray(
+              animation: _attachCurve,
+              open: _attachOpen,
+              onTap: trouble ? null : _openMedia,
+            ),
           const SizedBox(width: AtSpace.space2),
           if (working && !_typed)
             _StopButton(name: name, onTap: _stop)
@@ -811,7 +895,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
               onPressed: trouble ? null : _sendComposer,
             ),
         ],
-      ));
+      );
+    // Nothing on screen hints at the swipe; screen readers get it as an action.
+    final composer = _withUnsentNote(!attach
+        ? row
+        : Semantics(
+            customSemanticsActions: trouble
+                ? null
+                : {const CustomSemanticsAction(label: 'Add a photo or video'): _openMedia},
+            child: Listener(
+              onPointerDown: (event) => _swipeFrom = event.position,
+              onPointerUp: _swipeEnd,
+              onPointerCancel: (_) => _swipeFrom = null,
+              child: row,
+            ),
+          ));
     return _footWith(
       lead: working
           ? Padding(
@@ -856,7 +954,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           Padding(
             key: const ValueKey('input'),
-            padding: EdgeInsets.fromLTRB(12, lead != null && rows == null ? 6 : 10, 12, 12),
+            padding: EdgeInsets.fromLTRB(12, lead != null && rows == null ? 6 : 10, 12, bottomGap(context)),
             child: input,
           ),
         ],
@@ -1120,9 +1218,50 @@ class _FootShell extends StatelessWidget {
     decoration: const BoxDecoration(
       border: Border(top: BorderSide(color: AtColors.line)),
     ),
-    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+    padding: EdgeInsets.fromLTRB(12, 10, 12, bottomGap(context)),
     child: child,
   );
+}
+
+/// The camera beside Enter: no width while closed, so the message box keeps the row.
+class _AttachTray extends StatelessWidget {
+  const _AttachTray({required this.animation, required this.open, required this.onTap});
+
+  final Animation<double> animation;
+  final bool open;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        excluding: !open,
+        child: IgnorePointer(
+          ignoring: !open,
+          child: SizeTransition(
+            sizeFactor: animation,
+            axis: Axis.horizontal,
+            alignment: AlignmentDirectional.centerStart,
+            child: FadeTransition(
+              opacity: animation,
+              child: Padding(
+                padding: const EdgeInsets.only(left: AtSpace.space2),
+                child: Semantics(
+                  button: true,
+                  label: 'Add a photo or video',
+                  excludeSemantics: true,
+                  child: Pressable(
+                    onTap: onTap,
+                    child: const SizedBox(
+                      width: AtSizes.hit,
+                      height: AtSizes.hit,
+                      child: Center(child: Glyph(GlyphShape.camera, size: 22)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 class _YouBlock extends StatelessWidget {
@@ -1130,6 +1269,7 @@ class _YouBlock extends StatelessWidget {
     required this.label,
     required this.text,
     required this.outlined,
+    this.media = const [],
     this.onTap,
   });
 
@@ -1144,6 +1284,7 @@ class _YouBlock extends StatelessWidget {
           ? 'you · queued'
           : 'you${turn.answered ? ' · answered' : ''}$time',
       text: turn.text,
+      media: turn.media,
       outlined: turn.queued,
     );
   }
@@ -1151,6 +1292,9 @@ class _YouBlock extends StatelessWidget {
   final String label;
   final String text;
   final bool outlined;
+
+  /// Above the text, the full frame when alone.
+  final List<Media> media;
   final VoidCallback? onTap;
 
   @override
@@ -1172,12 +1316,15 @@ class _YouBlock extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            _withCommand(
-              text,
-              AtText.body.copyWith(
-                color: outlined ? AtColors.ink : AtColors.paper,
+            if (media.isNotEmpty) MessageMedia(media: media),
+            if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+            if (text.isNotEmpty)
+              _withCommand(
+                text,
+                AtText.body.copyWith(
+                  color: outlined ? AtColors.ink : AtColors.paper,
+                ),
               ),
-            ),
           ],
         ),
       ),

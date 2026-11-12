@@ -447,6 +447,9 @@ sealed class Turn {
             at: jsonOptInt(m, 'at'),
             answered: jsonBool(m, 'answered'),
             queued: m['queued'] == true,
+            media: m['media'] == null
+                ? const []
+                : jsonObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
           ),
         'agent' => AgentTurn(text: jsonStr(m, 'text'), complete: jsonBool(m, 'complete')),
         'tool' => ToolTurn(verb: jsonStr(m, 'verb'), title: jsonStr(m, 'title')),
@@ -458,8 +461,36 @@ sealed class Turn {
   Map<String, Object?> toJson();
 }
 
+enum MediaKind { photo, video }
+
+/// A photo or video in a message.
+final class Media {
+  const Media({required this.id, required this.kind});
+
+  factory Media.fromJson(Map<String, Object?> m) => Media(
+        id: jsonStr(m, 'id'),
+        kind: switch (jsonStr(m, 'kind')) {
+          'photo' => MediaKind.photo,
+          'video' => MediaKind.video,
+          final other => throw FormatException('unknown media kind: $other'),
+        },
+      );
+
+  /// Lowercase hex SHA-256 of the file; the key of its preview on this phone.
+  final String id;
+  final MediaKind kind;
+
+  Map<String, Object?> toJson() => {'id': id, 'kind': kind.name};
+}
+
 final class YouTurn extends Turn {
-  const YouTurn({required this.text, required this.at, required this.answered, this.queued = false});
+  const YouTurn({
+    required this.text,
+    required this.at,
+    required this.answered,
+    this.queued = false,
+    this.media = const [],
+  });
 
   final String text;
 
@@ -472,9 +503,18 @@ final class YouTurn extends Turn {
   /// The harness holds it for a later turn.
   final bool queued;
 
+  /// Photos and videos sent with it, in order.
+  final List<Media> media;
+
   @override
-  Map<String, Object?> toJson() =>
-      {'kind': 'you', 'text': text, 'at': at, 'answered': answered, 'queued': queued};
+  Map<String, Object?> toJson() => {
+        'kind': 'you',
+        'text': text,
+        'at': at,
+        'answered': answered,
+        'queued': queued,
+        if (media.isNotEmpty) 'media': [for (final m in media) m.toJson()],
+      };
 }
 
 final class AgentTurn extends Turn {
@@ -538,7 +578,18 @@ sealed class ClientMsg {
           answer: _answer(jsonMap(m, 'answer')),
         );
       case 'send':
-        return SendMsg(pane: jsonStr(m, 'pane'), text: jsonStr(m, 'text'));
+        return SendMsg(
+          pane: jsonStr(m, 'pane'),
+          text: jsonStr(m, 'text'),
+          media: m['media'] == null ? const [] : jsonStrList(m, 'media'),
+        );
+      case 'upload':
+        return UploadMsg(
+          name: jsonStr(m, 'name'),
+          offset: jsonInt(m, 'offset'),
+          data: jsonStr(m, 'data'),
+          last: jsonBool(m, 'last'),
+        );
       case 'opened':
         return OpenedMsg(
           pane: jsonStr(m, 'pane'),
@@ -611,13 +662,31 @@ final class AnswerMsg extends ClientMsg {
 }
 
 final class SendMsg extends ClientMsg {
-  const SendMsg({required this.pane, required this.text});
+  const SendMsg({required this.pane, required this.text, this.media = const []});
 
   final String pane;
   final String text;
 
+  /// Upload names (`<id>.<ext>`) that finished before this message.
+  final List<String> media;
+
   @override
-  Map<String, Object?> toJson() => {'type': 'send', 'pane': pane, 'text': text};
+  Map<String, Object?> toJson() =>
+      {'type': 'send', 'pane': pane, 'text': text, if (media.isNotEmpty) 'media': media};
+}
+
+/// One chunk of an upload; [offset] is where the base64 [data] starts in the file.
+final class UploadMsg extends ClientMsg {
+  const UploadMsg({required this.name, required this.offset, required this.data, required this.last});
+
+  final String name;
+  final int offset;
+  final String data;
+  final bool last;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'upload', 'name': name, 'offset': offset, 'data': data, 'last': last};
 }
 
 final class OpenedMsg extends ClientMsg {
@@ -706,6 +775,10 @@ sealed class ServerMsg {
         );
       case 'refused':
         return RefusedMsg(jsonStr(m, 'reason'));
+      case 'received':
+        return ReceivedMsg(name: jsonStr(m, 'name'), bytes: jsonInt(m, 'bytes'));
+      case 'upload_failed':
+        return UploadFailedMsg(name: jsonStr(m, 'name'), reason: jsonStr(m, 'reason'));
       case 'working':
         final busy = jsonOptMap(m, 'busy');
         return WorkingMsg(pane: jsonStr(m, 'pane'), busy: busy == null ? null : Busy.fromJson(busy));
@@ -846,6 +919,27 @@ final class RefusedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'refused', 'reason': reason};
+}
+
+/// [bytes] of upload [name] are on the host.
+final class ReceivedMsg extends ServerMsg {
+  const ReceivedMsg({required this.name, required this.bytes});
+
+  final String name;
+  final int bytes;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'received', 'name': name, 'bytes': bytes};
+}
+
+final class UploadFailedMsg extends ServerMsg {
+  const UploadFailedMsg({required this.name, required this.reason});
+
+  final String name;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'upload_failed', 'name': name, 'reason': reason};
 }
 
 /// The agent of a `Start` runs in [pane]; the `Fleet` holding it came first.

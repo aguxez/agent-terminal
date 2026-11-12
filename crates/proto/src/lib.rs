@@ -165,6 +165,9 @@ pub enum Turn {
         answered: bool,
         #[serde(default)]
         queued: bool,
+        /// Photos and videos sent with the message, in the order they were sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<Media>,
     },
     /// Markdown as the harness wrote it. `complete` is false while it is still arriving.
     Agent { text: String, complete: bool },
@@ -174,6 +177,51 @@ pub enum Turn {
     /// The harness summarised the turns above to free context; they stay readable.
     Compacted { at: Option<i64> },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Photo,
+    Video,
+}
+
+/// A photo or video in a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Media {
+    /// Lowercase hex SHA-256 of the file: the phone keys its previews by it,
+    /// and Hermes files its own copy of an image under it.
+    pub id: String,
+    pub kind: MediaKind,
+}
+
+/// The extensions an upload may carry, and what each one is.
+pub fn media_kind(ext: &str) -> Option<MediaKind> {
+    match ext {
+        "jpg" | "jpeg" | "png" | "webp" | "heic" | "gif" => Some(MediaKind::Photo),
+        "mp4" | "mov" | "webm" | "3gp" | "mkv" => Some(MediaKind::Video),
+        _ => None,
+    }
+}
+
+pub fn is_media_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `<media id>.<known ext>`: the only upload names a host accepts, so a name
+/// can never leave the uploads folder.
+pub fn upload_kind(name: &str) -> Option<MediaKind> {
+    let (id, ext) = name.split_once('.')?;
+    if !is_media_id(id) {
+        return None;
+    }
+    media_kind(ext)
+}
+
+/// Raw bytes per `Upload` chunk; base64 makes the line a third longer.
+pub const UPLOAD_CHUNK: usize = 192 * 1024;
+
+/// The host refuses an upload past this size.
+pub const UPLOAD_MAX: u64 = 64 * 1024 * 1024;
 
 /// The harness's own status bar while a turn runs, as its adapter read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,8 +242,18 @@ pub enum ClientMsg {
     Watch { pane: PaneId },
     Unwatch { pane: PaneId },
     Answer { pane: PaneId, episode: u64, answer: Answer },
-    /// Composer text: sent to the agent as a prompt (Enter included).
-    Send { pane: PaneId, text: String },
+    /// Composer text: sent to the agent as a prompt (Enter included), with the
+    /// uploads named in `media`, which must have finished before this message.
+    Send {
+        pane: PaneId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<String>,
+    },
+    /// One chunk of a photo or video, in order: `offset` is where `data`
+    /// (base64) starts in the file, and `last` closes it. Same connection as
+    /// the `Send` that names it.
+    Upload { name: String, offset: u64, data: String, last: bool },
     /// The user opened this agent; clears its done check.
     Opened { pane: PaneId, completion_seq: u64 },
     /// Start a launcher's agent in a new tab of this workspace. `request` comes back in the answer.
@@ -236,6 +294,10 @@ pub enum ServerMsg {
     /// The pane of `Terminate` is closed. Its `Gone` (or a `Fleet` without it) comes first.
     Terminated { request: u32, pane: PaneId },
     TerminateFailed { request: u32, reason: String },
+    /// `bytes` of upload `name` are on the host: the phone keeps a few chunks in flight, no more.
+    Received { name: String, bytes: u64 },
+    /// Upload `name` was dropped; a `Send` naming it would be refused.
+    UploadFailed { name: String, reason: String },
     /// Everything the harness accepts after a `/`, in the harness's own order:
     /// built-in commands first, then skills. Sent after `Fleet` and again when it changes;
     /// a harness with no list is never named.
@@ -312,6 +374,8 @@ mod tests {
                 }),
             },
             ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
+            ServerMsg::Received { name: format!("{}.jpg", "ab".repeat(32)), bytes: 196_608 },
+            ServerMsg::UploadFailed { name: format!("{}.jpg", "ab".repeat(32)), reason: "arrived damaged".into() },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
             ServerMsg::Terminated { request: 5, pane: PaneId("w1:p4".into()) },
             ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
@@ -347,6 +411,33 @@ mod tests {
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&stop).expect("encode")).expect("decode"), stop);
         let terminate = ClientMsg::Terminate { request: 5, pane: PaneId("w1:p4".into()) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&terminate).expect("encode")).expect("decode"), terminate);
+        let name = format!("{}.jpg", "ab".repeat(32));
+        let upload = ClientMsg::Upload { name: name.clone(), offset: 0, data: "AAEC".into(), last: true };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&upload).expect("encode")).expect("decode"), upload);
+        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "look".into(), media: vec![name] };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&send).expect("encode")).expect("decode"), send);
+    }
+
+    #[test]
+    fn a_send_and_a_you_turn_without_media_keep_their_old_shape() {
+        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "hi".into(), media: vec![] };
+        assert_eq!(encode_line(&send).expect("encode"), "{\"type\":\"send\",\"pane\":\"w1:p1\",\"text\":\"hi\"}\n");
+        let old: ClientMsg = decode_line(r#"{"type":"send","pane":"w1:p1","text":"hi"}"#).expect("decode");
+        assert_eq!(old, send);
+        let you: Turn = serde_json::from_str(r#"{"kind":"you","text":"hi","at":1,"answered":false}"#).expect("decode");
+        assert_eq!(you, Turn::You { text: "hi".into(), at: Some(1), answered: false, queued: false, media: vec![] });
+    }
+
+    #[test]
+    fn only_hex_ids_with_known_extensions_are_upload_names() {
+        let id = "0123456789abcdef".repeat(4);
+        assert_eq!(upload_kind(&format!("{id}.jpg")), Some(MediaKind::Photo));
+        assert_eq!(upload_kind(&format!("{id}.mp4")), Some(MediaKind::Video));
+        let upper = id.to_uppercase();
+        let short = &id[..63];
+        for bad in ["../etc/passwd.jpg".to_owned(), format!("{upper}.jpg"), format!("{short}.jpg"), format!("{id}.sh"), id.clone(), format!("{id}.jpg.sh"), format!("{short}/.jpg")] {
+            assert_eq!(upload_kind(&bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ library;
 import 'dart:math' as math;
 
 import '../proto/messages.dart';
+import 'media.dart';
 
 /// How the link to the host is doing, in the words the design uses.
 enum Connection {
@@ -52,6 +53,9 @@ enum Delivery {
 
   /// The host's turns after a reconnect did not have it: it may never have arrived.
   unconfirmed,
+
+  /// A photo or video did not reach the host, so the message was never sent.
+  failed,
 }
 
 /// A prompt the user sent that the host's turns do not show yet.
@@ -60,6 +64,8 @@ final class PendingPrompt {
     required this.text,
     required this.at,
     this.delivery = Delivery.sending,
+    this.media = const [],
+    this.uploaded = 0,
   });
 
   final String text;
@@ -67,9 +73,16 @@ final class PendingPrompt {
   /// Unix seconds, the phone's clock.
   final int at;
   final Delivery delivery;
+  final List<Attachment> media;
+
+  /// Share of the media's bytes the host has, 0 to 1.
+  final double uploaded;
 
   PendingPrompt withDelivery(Delivery delivery) =>
-      PendingPrompt(text: text, at: at, delivery: delivery);
+      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded);
+
+  PendingPrompt withUploaded(double uploaded) =>
+      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded);
 
   /// The host shows this prompt: queued, or stored no earlier than it was sent.
   /// Matched by time, not by count: the host sends a sliding window, so an
@@ -77,8 +90,10 @@ final class PendingPrompt {
   /// queue dock is read off the screen, clipped to the pane width.
   bool shownIn(List<Turn> turns) {
     final sent = _squash(text);
+    final ids = [for (final m in media) m.id];
     return turns.any((turn) {
       if (turn is! YouTurn) return false;
+      if (ids.isNotEmpty && !_sameIds(ids, turn.media)) return false;
       final shown = _squash(turn.text);
       if (turn.queued) {
         final head = shown.endsWith('…')
@@ -91,6 +106,14 @@ final class PendingPrompt {
   }
 
   static String _squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+  static bool _sameIds(List<String> ids, List<Media> media) {
+    if (ids.length != media.length) return false;
+    for (var i = 0; i < ids.length; i++) {
+      if (ids[i] != media[i].id) return false;
+    }
+    return true;
+  }
 
   /// Phone and host clocks are both NTP-synced; this covers what they drift.
   static const clockSlack = 30;
@@ -460,6 +483,10 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);
+    // The controller paces uploads on these; the screens only see the progress it records.
+    case ReceivedMsg():
+    case UploadFailedMsg():
+      return state;
     case StartedMsg():
       // Only the answer to the start this phone asked for counts.
       if (state.starting?.request != msg.request) return state;
@@ -506,11 +533,26 @@ List<PendingPrompt> _stillPending(List<PendingPrompt> pending, List<Turn> turns)
 /// Records a prompt that left the phone, so the conversation shows it at once.
 /// A slash command is not one: Hermes runs it without storing a user row
 /// (`/clear` starts a new session), so it would wait as "sending" forever.
-AppState promptSent(AppState state, String paneId, String text, int at) {
-  if (text.trimLeft().startsWith('/')) return state;
+AppState promptSent(AppState state, String paneId, String text, int at, {List<Attachment> media = const []}) {
+  if (media.isEmpty && text.trimLeft().startsWith('/')) return state;
   final pending = state.pending[paneId] ?? const <PendingPrompt>[];
-  final prompt = PendingPrompt(text: text, at: at);
+  final prompt = PendingPrompt(text: text, at: at, media: media);
   return state.copyWith(pending: {...state.pending, paneId: [...pending, prompt]});
+}
+
+/// Rewrites the pending prompt sent at [at] (its identity across rewrites).
+AppState updatePending(
+  AppState state,
+  String paneId,
+  int at,
+  PendingPrompt Function(PendingPrompt) change,
+) {
+  final pending = state.pending[paneId];
+  if (pending == null) return state;
+  return state.copyWith(pending: {
+    ...state.pending,
+    paneId: [for (final p in pending) p.at == at && p.media.isNotEmpty ? change(p) : p],
+  });
 }
 
 /// Only Hermes panes have turns; the host sends none for any other pane.

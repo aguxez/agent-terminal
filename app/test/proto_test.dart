@@ -25,7 +25,8 @@ void main() {
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
       'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'commands',
-      'hello', 'watch', 'unwatch', 'answer', 'send', 'opened', 'start', 'stop', 'terminate',
+      'received', 'upload_failed',
+      'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -76,7 +77,7 @@ void main() {
     final json = lines.firstWhere((l) => l['type'] == 'turns');
     final msg = ServerMsg.fromJson(json) as TurnsMsg;
     expect(msg.from, 0);
-    expect(msg.turns, hasLength(6));
+    expect(msg.turns, hasLength(7));
     expect(msg.turns[0], isA<YouTurn>());
     expect((msg.turns[0] as YouTurn).at, 1762880000);
     expect(msg.turns[1], isA<ToolTurn>());
@@ -88,6 +89,10 @@ void main() {
     expect(queued.queued, isTrue);
     expect(queued.at, isNull);
     expect((msg.turns[0] as YouTurn).queued, isFalse);
+    expect((msg.turns[0] as YouTurn).media, isEmpty);
+    final withMedia = msg.turns[6] as YouTurn;
+    expect([for (final m in withMedia.media) m.kind], [MediaKind.photo, MediaKind.video]);
+    expect(withMedia.media.first.id, 'ab' * 32);
   });
 
   test('a pane keeps herdr\'s harness name and null size', () {
@@ -200,6 +205,7 @@ void main() {
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
   'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'commands',
+  'received', 'upload_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

@@ -7,8 +7,10 @@
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"text"}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}
 {"type":"resolved","pane":"w1:p1","episode":40}
-{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true}]}
+{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true},{"kind":"you","text":"this screen","at":1762880200,"answered":false,"queued":false,"media":[{"id":"abababababababababababababababababababababababababababababababab","kind":"photo"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","kind":"video"}]}]}
 {"type":"refused","reason":"question already answered"}
+{"type":"received","name":"abababababababababababababababababababababababababababababababab.jpg","bytes":196608}
+{"type":"upload_failed","name":"abababababababababababababababababababababababababababababababab.jpg","reason":"arrived damaged"}
 {"type":"started","request":1,"pane":"w1:p4"}
 {"type":"start_failed","request":2,"reason":"hermes did not start"}
 {"type":"terminated","request":3,"pane":"w1:p4"}
@@ -25,6 +27,8 @@
 {"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"pick","value":1}}
 {"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"reply","value":"yes"}}
 {"type":"send","pane":"w1:p1","text":"hello"}
+{"type":"upload","name":"abababababababababababababababababababababababababababababababab.jpg","offset":0,"data":"/9j/4A==","last":true}
+{"type":"send","pane":"w1:p1","text":"this screen","media":["abababababababababababababababababababababababababababababababab.jpg"]}
 {"type":"opened","pane":"w1:p1","completion_seq":12}
 {"type":"start","request":1,"workspace":"w1","kind":"hermes"}
 {"type":"stop","pane":"w1:p1"}

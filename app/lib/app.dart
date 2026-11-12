@@ -321,6 +321,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           hasRawPath: _controller.hasRawPath,
           openRaw: _controller.openRaw,
           onSend: (text) => _controller.sendPrompt(pane.id, text),
+          onSendMedia: (text, media) => _controller.sendMedia(pane.id, text, media),
           onResend: (prompt) => _controller.resendPrompt(pane.id, prompt),
           onAnswer: (answer) => _controller.answer(pane.id, answer),
           onStop: () => _controller.stop(pane.id),

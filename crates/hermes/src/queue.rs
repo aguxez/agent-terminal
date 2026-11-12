@@ -22,7 +22,7 @@ pub(crate) fn turns(screen_text: &str) -> Vec<Turn> {
     for line in &lines[heading + 1..] {
         let line = line.trim();
         if let Some(text) = item(line) {
-            turns.push(Turn::You { text: text.to_owned(), at: None, answered: false, queued: true });
+            turns.push(Turn::You { text: text.to_owned(), at: None, answered: false, queued: true, media: Vec::new() });
         } else if let Some(more) = line.strip_prefix('+').filter(|rest| rest.ends_with(" more")) {
             turns.push(Turn::Note { text: format!("+{more} queued") });
             break;
@@ -48,7 +48,7 @@ mod tests {
     use super::*;
 
     fn queued(text: &str) -> Turn {
-        Turn::You { text: text.to_owned(), at: None, answered: false, queued: true }
+        Turn::You { text: text.to_owned(), at: None, answered: false, queued: true, media: Vec::new() }
     }
 
     #[test]
