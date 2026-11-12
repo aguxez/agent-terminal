@@ -299,4 +299,67 @@ void main() {
       expect(base.workspaces, hasLength(1));
     });
   });
+
+  group('prompts sent from the phone', () {
+    const sentAt = 1762880000;
+    AppState turns(AppState state, List<Turn> turns) =>
+        reduce(state, ServerEvent(TurnsMsg(pane: 'p', from: 0, turns: turns)));
+    const welcome = ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: []));
+    List<Delivery> deliveries(AppState state) =>
+        [for (final p in state.pending['p'] ?? const <PendingPrompt>[]) p.delivery];
+
+    test('a sent prompt shows until the host stores it', () {
+      var state = turns(const AppState(), const [YouTurn(text: 'yes', at: sentAt - 600, answered: false)]);
+      state = promptSent(state, 'p', 'yes', sentAt);
+      expect(deliveries(state), [Delivery.sending]);
+
+      state = turns(state, const [
+        YouTurn(text: 'yes', at: sentAt - 600, answered: false),
+        AgentTurn(text: 'working', complete: false),
+      ]);
+      expect(deliveries(state), [Delivery.sending], reason: 'an older identical prompt is not this one');
+
+      state = turns(state, const [
+        AgentTurn(text: 'working', complete: true),
+        YouTurn(text: 'yes', at: sentAt + 1, answered: false),
+      ]);
+      expect(deliveries(state), isEmpty);
+    });
+
+    test('the queue dock confirms a prompt, clipped to the pane width', () {
+      var state = promptSent(const AppState(), 'p', 'then run the smoke tests on staging', sentAt);
+      state = turns(state, const [
+        YouTurn(text: 'then run the smoke…', at: null, answered: false, queued: true),
+      ]);
+      expect(deliveries(state), isEmpty);
+    });
+
+    test('a prompt the host never got is unconfirmed after a reconnect', () {
+      var state = promptSent(const AppState(), 'p', 'deploy', sentAt);
+      state = reduce(state, welcome);
+      expect(deliveries(state), [Delivery.checking]);
+
+      state = turns(state, const [AgentTurn(text: 'done', complete: true)]);
+      expect(deliveries(state), [Delivery.unconfirmed]);
+
+      state = dropPending(state, 'p', state.pending['p']!.single);
+      expect(deliveries(state), isEmpty);
+    });
+
+    test('a prompt that arrived before the drop is confirmed after it', () {
+      var state = promptSent(const AppState(), 'p', 'deploy', sentAt);
+      state = reduce(state, welcome);
+      state = turns(state, const [YouTurn(text: 'deploy', at: sentAt, answered: false)]);
+      expect(deliveries(state), isEmpty);
+    });
+
+    test('a slash command never waits, and /clear empties the chat', () {
+      var state = turns(const AppState(), const [YouTurn(text: 'hi', at: sentAt - 60, answered: true)]);
+      state = promptSent(state, 'p', '/clear', sentAt);
+      expect(deliveries(state), isEmpty);
+
+      state = turns(state, const []);
+      expect(state.turns['p'], isEmpty);
+    });
+  });
 }

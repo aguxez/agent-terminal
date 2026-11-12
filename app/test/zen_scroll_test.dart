@@ -37,7 +37,12 @@ AppState _state(Map<String, List<Turn>> turns) {
   return state.copyWith(turns: turns);
 }
 
-Widget _screen(AppState state, {String pane = 'w1:p1'}) => MaterialApp(
+Widget _screen(
+  AppState state, {
+  String pane = 'w1:p1',
+  bool Function(String)? onSend,
+  void Function(PendingPrompt)? onResend,
+}) => MaterialApp(
   home: Material(
     child: TerminalScreen(
       key: ValueKey(pane),
@@ -46,7 +51,8 @@ Widget _screen(AppState state, {String pane = 'w1:p1'}) => MaterialApp(
       native: FakeAtNative(),
       initialView: TerminalView.zen,
       openRaw: (_) async => throw StateError('zen only'),
-      onSend: (_) {},
+      onSend: onSend ?? (_) => true,
+      onResend: onResend ?? (_) {},
       onAnswer: (_) {},
       onBack: () {},
       onRetry: () {},
@@ -169,5 +175,85 @@ void main() {
       find.text('Background Process Finished: cargo test'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a reply growing in place while you read above shows new below', (
+    tester,
+  ) async {
+    final first = [
+      ..._conversation(40),
+      const AgentTurn(text: 'still writing', complete: false),
+    ];
+    await _open(tester, _screen(_state({'w1:p1': first})));
+    await tester.fling(find.byType(ListView), const Offset(0, 3000), 3000);
+    await tester.pumpAndSettle();
+
+    final grown = [
+      ...first.take(first.length - 1),
+      const AgentTurn(text: 'still writing, and now done', complete: true),
+    ];
+    await tester.pumpWidget(_screen(_state({'w1:p1': grown})));
+    await tester.pumpAndSettle();
+    expect(find.text('new below ↓'), findsOneWidget);
+  });
+
+  testWidgets('the keyboard opening does not stop following', (tester) async {
+    final first = _conversation(40);
+    await _open(tester, _screen(_state({'w1:p1': first})));
+    // Scroll memory lives for the app run, so start from the end on purpose.
+    await tester.fling(find.byType(ListView), const Offset(0, -30000), 5000);
+    await tester.pumpAndSettle();
+    expect(_gapToEnd(tester), 0);
+
+    // The viewport shrinks as the keyboard opens; the offset stays put.
+    tester.view.physicalSize = const Size(412, 520);
+    await tester.pumpAndSettle();
+
+    final more = [...first, ..._conversation(2, tag: 'live ')];
+    await tester.pumpWidget(_screen(_state({'w1:p1': more})));
+    await tester.pumpAndSettle();
+    expect(_visible(tester, 'reply live 1'), isTrue);
+    expect(_gapToEnd(tester), 0);
+    expect(find.text('new below ↓'), findsNothing);
+  });
+
+  testWidgets('a prompt in flight shows, and an unconfirmed one resends on tap', (
+    tester,
+  ) async {
+    var state = _state({'w1:p1': _conversation(3)});
+    state = promptSent(state, 'w1:p1', 'deploy it', 1762880000);
+    await _open(tester, _screen(state));
+    expect(find.text('you · sending …'), findsOneWidget);
+    expect(_visible(tester, 'deploy it'), isTrue);
+
+    state = reduce(
+      state,
+      ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))),
+    );
+    state = reduce(
+      state,
+      ServerEvent(TurnsMsg(pane: 'w1:p1', from: 0, turns: _conversation(3))),
+    );
+    final resent = <String>[];
+    await tester.pumpWidget(
+      _screen(state, onResend: (prompt) => resent.add(prompt.text)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('you · not confirmed · tap to resend'));
+    expect(resent, ['deploy it']);
+  });
+
+  testWidgets('a prompt that could not be sent stays in the composer', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      _screen(_state({'w1:p1': _conversation(3)}), onSend: (_) => false),
+    );
+    await tester.enterText(find.byType(TextField), 'ship it');
+    await tester.tap(find.text('↵'));
+    await tester.pumpAndSettle();
+    expect(find.text('// not sent: no connection, your text is kept'), findsOneWidget);
+    expect(find.text('ship it'), findsOneWidget);
   });
 }

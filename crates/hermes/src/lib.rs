@@ -61,14 +61,12 @@ pub fn prompt_actions(text: &str) -> Vec<KeyAction> {
 }
 
 /// The zen view of the pane: your messages, agent replies, tool titles, then
-/// whatever Hermes has queued for its next turns.
-pub fn turns(view: &PaneView) -> Vec<Turn> {
-    let mut turns = match Store::open_default() {
-        Some(store) => store.turns_for(view),
-        None => Vec::new(),
-    };
+/// whatever Hermes has queued for its next turns. None when the store could
+/// not be read, so a passing lock is not mistaken for an emptied chat.
+pub fn turns(view: &PaneView) -> Option<Vec<Turn>> {
+    let mut turns = Store::open_default()?.turns_for(view)?;
     turns.extend(queue::turns(view.screen));
-    turns
+    Some(turns)
 }
 
 /// The zen view of a stored transcript, without I/O.

@@ -61,7 +61,7 @@ fn run(path: &str) -> Result<(), String> {
     println!("session: {}", session.as_deref().unwrap_or("-"));
 
     let started = Instant::now();
-    let turns = store.turns_for(&view);
+    let turns = store.turns_for(&view).unwrap_or_default();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     let rows = session.as_deref().map_or(0, |session| store.messages_for(session).len());
     println!("store: {rows} rows, {} turns, {elapsed:.1} ms", turns.len());

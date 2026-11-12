@@ -86,6 +86,7 @@ final class AppController extends ChangeNotifier {
         return SocketChannel.connect('127.0.0.1', port);
       },
       hello: const Hello(proto: 1, client: 'phone'),
+      resume: () => [for (final pane in _watched) Watch(pane)],
     );
     _gateway = gateway;
     _messages = gateway.messages.listen(_onServerMsg);
@@ -139,9 +140,17 @@ final class AppController extends ChangeNotifier {
     }
   }
 
-  void watch(String paneId) => _gateway?.send(Watch(paneId));
+  final Set<String> _watched = {};
 
-  void unwatch(String paneId) => _gateway?.send(Unwatch(paneId));
+  void watch(String paneId) {
+    _watched.add(paneId);
+    _gateway?.send(Watch(paneId));
+  }
+
+  void unwatch(String paneId) {
+    _watched.remove(paneId);
+    _gateway?.send(Unwatch(paneId));
+  }
 
   void answer(String paneId, Answer answer) {
     final msg = answerMessage(_state, paneId, answer);
@@ -149,17 +158,26 @@ final class AppController extends ChangeNotifier {
     _gateway?.send(msg);
   }
 
-  void sendPrompt(String paneId, String text) {
-    if (text.trim().isEmpty) return;
-    _gateway?.send(SendMsg(pane: paneId, text: text));
-    final turns = _state.turns[paneId] ?? const <Turn>[];
-    _state = _state.copyWith(turns: {
-      ..._state.turns,
-      paneId: [
-        ...turns,
-        YouTurn(text: text, at: DateTime.now().millisecondsSinceEpoch ~/ 1000, answered: false),
-      ],
-    });
+  /// False when the prompt never left the phone, so the composer can keep it.
+  bool sendPrompt(String paneId, String text) {
+    if (text.trim().isEmpty) return false;
+    final sent = _gateway?.send(SendMsg(pane: paneId, text: text)) ?? false;
+    if (!sent) return false;
+    _state = promptSent(_state, paneId, text, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    _notify();
+    return true;
+  }
+
+  /// Sends an unconfirmed prompt again, in place of the old one.
+  void resendPrompt(String paneId, PendingPrompt prompt) {
+    final sent = _gateway?.send(SendMsg(pane: paneId, text: prompt.text)) ?? false;
+    if (!sent) return;
+    _state = promptSent(
+      dropPending(_state, paneId, prompt),
+      paneId,
+      prompt.text,
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
     _notify();
   }
 

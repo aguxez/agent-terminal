@@ -147,6 +147,32 @@ void main() {
     await gw.stop();
   });
 
+  test('every connect replays the resume messages after Hello', () async {
+    final gw = await FakeGateway.start();
+    final client = GatewayClient(
+      connect: () => SocketChannel.connect('127.0.0.1', gw.port),
+      hello: _hello,
+      resume: () => const [Watch('w1:p1')],
+      backoff: const [Duration(milliseconds: 60), Duration(milliseconds: 60)],
+    );
+
+    client.start();
+    await _settle();
+    expect(gw.received.whereType<Watch>().map((w) => w.pane), ['w1:p1']);
+
+    await gw.dropConnections();
+    await _settle(400);
+    expect(gw.connections, 2);
+    expect(
+      gw.received.whereType<Watch>().map((w) => w.pane),
+      ['w1:p1', 'w1:p1'],
+      reason: 'the host forgets watches with the connection',
+    );
+
+    await client.dispose();
+    await gw.stop();
+  });
+
   test('a line this build does not know is skipped, not fatal', () async {
     final gw = await FakeGateway.start();
     final client = GatewayClient(

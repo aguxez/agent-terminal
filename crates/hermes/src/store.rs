@@ -54,23 +54,18 @@ impl Store {
 
     /// The newest 200 user and assistant rows of a session, oldest first.
     pub fn messages_for(&self, session: &str) -> Vec<turns::StoredMessage> {
-        let conn = match self.connect() {
-            Some(conn) => conn,
-            None => return Vec::new(),
-        };
-        messages(&conn, session)
+        self.connect()
+            .and_then(|conn| messages(&conn, session))
+            .unwrap_or_default()
     }
 
-    pub fn turns_for(&self, view: &PaneView) -> Vec<Turn> {
-        let conn = match self.connect() {
-            Some(conn) => conn,
-            None => return Vec::new(),
-        };
-        let session = match session_for(&conn, view) {
-            Some(session) => session,
-            None => return Vec::new(),
-        };
-        turns::from_messages(&messages(&conn, &session))
+    /// None when the store could not say: locked, unreadable, or no session
+    /// for this pane. An empty list is a session with nothing in it yet, e.g.
+    /// right after `/clear`.
+    pub fn turns_for(&self, view: &PaneView) -> Option<Vec<Turn>> {
+        let conn = self.connect()?;
+        let session = session_for(&conn, view)?;
+        Some(turns::from_messages(&messages(&conn, &session)?))
     }
 
     fn connect(&self) -> Option<Connection> {
@@ -213,7 +208,7 @@ fn process_start(pid: u32) -> Option<f64> {
 /// Hermes's display projection (`get_messages(include_compacted=True)`): one row
 /// per `display_order`, the live copy over its compacted original, rows a
 /// compaction archived included and model-only rows left out.
-fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
+fn messages(conn: &Connection, session: &str) -> Option<Vec<turns::StoredMessage>> {
     let sql = "SELECT role, content, tool_calls, timestamp, finish_reason, display_kind,
                       display_metadata, _compressed_summary
          FROM (SELECT m.*, COALESCE(display_order, id) AS slot,
@@ -226,10 +221,7 @@ fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
           AND COALESCE(CASE WHEN json_valid(display_metadata)
                             THEN json_extract(display_metadata, '$.model_only') END, 0) = 0
         ORDER BY slot DESC LIMIT ?2";
-    let mut statement = match conn.prepare(sql) {
-        Ok(statement) => statement,
-        Err(_) => return Vec::new(),
-    };
+    let mut statement = conn.prepare(sql).ok()?;
     let rows = statement.query_map(rusqlite::params![session, WINDOW], |row| {
         Ok(turns::StoredMessage {
             role: row.get(0)?,
@@ -242,12 +234,9 @@ fn messages(conn: &Connection, session: &str) -> Vec<turns::StoredMessage> {
             compressed: row.get::<_, i64>(7)? != 0,
         })
     });
-    let mut messages: Vec<turns::StoredMessage> = match rows {
-        Ok(rows) => rows.filter_map(Result::ok).collect(),
-        Err(_) => return Vec::new(),
-    };
+    let mut messages: Vec<turns::StoredMessage> = rows.ok()?.filter_map(Result::ok).collect();
     messages.reverse();
-    messages
+    Some(messages)
 }
 
 #[cfg(test)]

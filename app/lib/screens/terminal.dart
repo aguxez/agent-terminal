@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -28,6 +29,7 @@ class TerminalScreen extends StatefulWidget {
     required this.initialView,
     required this.openRaw,
     required this.onSend,
+    required this.onResend,
     required this.onAnswer,
     required this.onBack,
     required this.onRetry,
@@ -43,7 +45,9 @@ class TerminalScreen extends StatefulWidget {
 
   /// Opens (or reuses) the osewa session that mirrors this pane.
   final Future<RawSession> Function(Pane) openRaw;
-  final void Function(String text) onSend;
+  /// False when the prompt never left the phone.
+  final bool Function(String text) onSend;
+  final void Function(PendingPrompt) onResend;
   final void Function(Answer) onAnswer;
   final VoidCallback onBack;
   final VoidCallback onRetry;
@@ -70,6 +74,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   late TerminalView _view;
   RawSession? _session;
   bool _newBelow = false;
+
+  /// The view sticks to the latest turn until the user scrolls away from it,
+  /// and again once they scroll back. Decided by what the user did, not by
+  /// geometry: the keyboard or a lazy-list estimate moves the end on its own.
+  bool _follow = true;
+  bool _unsent = false;
   bool _ctrl = false;
   bool _tray = false;
   bool _hinted = false;
@@ -96,20 +106,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
     super.didUpdateWidget(old);
     final before = _turns(old.state);
     final now = _turns(widget.state);
-    if (identical(before, now)) return;
-    if (before.isEmpty) {
+    final pendingBefore = _pending(old.state);
+    final pendingNow = _pending(widget.state);
+    if (identical(before, now) && identical(pendingBefore, pendingNow)) return;
+    if (before.isEmpty && pendingBefore.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
       return;
     }
+    // A reply growing in place changes the tail without adding a turn.
+    final tailChanged = now.length != before.length ||
+        pendingNow.length != pendingBefore.length ||
+        (now.isNotEmpty &&
+            before.isNotEmpty &&
+            jsonEncode(now.last.toJson()) != jsonEncode(before.last.toJson()));
     // Measured before the new turns are laid out: afterwards the list is longer
     // and nobody looks at the bottom any more (decision J).
-    final follow = _atBottom;
-    final grew = now.length > before.length;
+    final follow = _follow || _atBottom;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (follow) {
         _toBottom();
-      } else if (grew && !_newBelow) {
+      } else if (tailChanged && !_newBelow) {
         setState(() => _newBelow = true);
       }
     });
@@ -123,11 +140,34 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   void _remember() {
     if (_view != TerminalView.zen || !_log.hasClients) return;
-    _scrollMemory[widget.paneId] = _atBottom ? null : _log.position.pixels;
+    _scrollMemory[widget.paneId] = _follow ? null : _log.position.pixels;
+  }
+
+  /// Only user scrolls report a direction; [_settle]'s jumps stay idle.
+  bool _onUserScroll(UserScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification.direction == ScrollDirection.idle) {
+      _follow = _atBottom;
+      _remember();
+    } else {
+      _follow = false;
+    }
+    return false;
+  }
+
+  /// The keyboard or a re-estimated list moved the end: stay on it.
+  bool _onMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth == 0 && _follow && !_atBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _follow) _toBottom();
+      });
+    }
+    return false;
   }
 
   void _restore() {
     final saved = _scrollMemory[widget.paneId];
+    _follow = saved == null;
     if (saved == null) {
       _toBottom();
     } else {
@@ -159,6 +199,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   List<Turn> _turns(AppState state) => state.turns[widget.paneId] ?? const [];
 
+  List<PendingPrompt> _pending(AppState state) =>
+      state.pending[widget.paneId] ?? const [];
+
   @override
   void dispose() {
     _log.dispose();
@@ -181,6 +224,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   void _toBottom() {
+    _follow = true;
     if (_newBelow) setState(() => _newBelow = false);
     _settle((position) => position.maxScrollExtent);
   }
@@ -205,8 +249,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _sendComposer() {
     final text = _composer.text.trim();
     if (text.isEmpty) return;
-    widget.onSend(text);
+    if (!widget.onSend(text)) {
+      setState(() => _unsent = true);
+      return;
+    }
     _composer.clear();
+    if (_unsent) setState(() => _unsent = false);
     WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
   }
 
@@ -259,9 +307,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
     final agent = pane.agent;
-    final trouble =
-        widget.state.connection == Connection.offline ||
-        widget.state.connection == Connection.reconnecting;
+    // Until the gateway is live there is nothing to send a prompt down.
+    final trouble = widget.state.connection != Connection.live;
 
     return ColoredBox(
       color: AtColors.bg,
@@ -438,7 +485,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Widget _zen(Pane pane) {
     final turns = _turns(widget.state);
-    if (turns.isEmpty) {
+    final pending = _pending(widget.state);
+    if (turns.isEmpty && pending.isEmpty) {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
           AtSpace.edgeSheet,
@@ -471,7 +519,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
-    return ListView.builder(
+    final list = ListView.builder(
       controller: _log,
       padding: const EdgeInsets.fromLTRB(
         AtSpace.edgeSheet,
@@ -479,12 +527,24 @@ class _TerminalScreenState extends State<TerminalScreen> {
         AtSpace.edgeSheet,
         20,
       ),
-      itemCount: turns.length,
+      itemCount: turns.length + pending.length,
       itemBuilder: (context, i) {
+        if (i >= turns.length) {
+          final prompt = pending[i - turns.length];
+          final unconfirmed = prompt.delivery == Delivery.unconfirmed;
+          return _YouBlock(
+            label: unconfirmed
+                ? 'you · not confirmed · tap to resend'
+                : 'you · sending …',
+            text: prompt.text,
+            outlined: true,
+            onTap: unconfirmed ? () => widget.onResend(prompt) : null,
+          );
+        }
         final turn = turns[i];
         switch (turn) {
           case YouTurn():
-            return _YouBlock(turn: turn);
+            return _YouBlock.turn(turn, context);
           case ToolTurn():
             return _ToolLine(turn: turn);
           case NoteTurn():
@@ -498,6 +558,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
             );
         }
       },
+    );
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _onMetrics,
+      child: NotificationListener<UserScrollNotification>(
+        onNotification: _onUserScroll,
+        child: list,
+      ),
     );
   }
 
@@ -559,7 +626,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     return _FootShell(
-      child: Row(
+      child: _withUnsentNote(Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
@@ -597,7 +664,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
             onPressed: trouble ? null : _sendComposer,
           ),
         ],
-      ),
+      )),
+    );
+  }
+
+  /// The composer keeps a prompt that never left the phone; this says why.
+  Widget _withUnsentNote(Widget composer) {
+    if (!_unsent) return composer;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: Lbl('// not sent: no connection, your text is kept'),
+        ),
+        composer,
+      ],
     );
   }
 
@@ -755,47 +838,64 @@ class _FootShell extends StatelessWidget {
 }
 
 class _YouBlock extends StatelessWidget {
-  const _YouBlock({required this.turn});
+  const _YouBlock({
+    required this.label,
+    required this.text,
+    required this.outlined,
+    this.onTap,
+  });
 
-  final YouTurn turn;
-
-  @override
-  Widget build(BuildContext context) {
+  /// A message that has not reached the agent yet is outlined, not filled.
+  factory _YouBlock.turn(YouTurn turn, BuildContext context) {
     final at = turn.at;
     final time = at == null
         ? ''
         : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
-    // A queued message has not reached the agent yet: outlined, not filled.
-    final queued = turn.queued;
-    return Padding(
+    return _YouBlock(
+      label: turn.queued
+          ? 'you · queued'
+          : 'you${turn.answered ? ' · answered' : ''}$time',
+      text: turn.text,
+      outlined: turn.queued,
+    );
+  }
+
+  final String label;
+  final String text;
+  final bool outlined;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final block = Padding(
       padding: const EdgeInsets.only(top: 20, left: 56),
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        decoration: queued
+        decoration: outlined
             ? BoxDecoration(border: Border.all(color: AtColors.ink))
             : const BoxDecoration(color: AtColors.ink),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              queued
-                  ? 'you · queued'
-                  : 'you${turn.answered ? ' · answered' : ''}$time',
+              label,
               style: AtText.label.copyWith(
-                color: queued ? AtColors.mu : AtColors.muInv,
+                color: outlined ? AtColors.mu : AtColors.muInv,
               ),
             ),
             const SizedBox(height: 6),
             Text(
-              turn.text,
+              text,
               style: AtText.body.copyWith(
-                color: queued ? AtColors.ink : AtColors.paper,
+                color: outlined ? AtColors.ink : AtColors.paper,
               ),
             ),
           ],
         ),
       ),
     );
+    final tap = onTap;
+    return tap == null ? block : Pressable(onTap: tap, child: block);
   }
 }
 

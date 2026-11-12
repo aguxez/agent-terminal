@@ -351,11 +351,9 @@ impl Host {
         }
     }
 
-    async fn turns(&self, pane: &PaneId) -> Vec<at_proto::Turn> {
-        match self.screen(&pane.0).await {
-            Ok(screen) => at_hermes::turns(&screen.view()),
-            Err(_) => Vec::new(),
-        }
+    async fn turns(&self, pane: &PaneId) -> Option<Vec<at_proto::Turn>> {
+        let screen = self.screen(&pane.0).await.ok()?;
+        at_hermes::turns(&screen.view())
     }
 
     fn welcome(&self) -> ServerMsg {
@@ -675,9 +673,9 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
             }
             _ = ticker.tick(), if !watched.is_empty() => {
                 for pane in watched.clone() {
-                    let turns = host.turns(&pane).await;
-                    let changed = last_turns.get(&pane) != Some(&turns);
-                    if changed && !turns.is_empty() {
+                    let Some(turns) = host.turns(&pane).await else { continue };
+                    // An empty list goes out too: `/clear` starts a session with nothing in it.
+                    if last_turns.get(&pane) != Some(&turns) {
                         write_message(&mut write, &ServerMsg::Turns {
                             pane: pane.clone(),
                             from: 0,

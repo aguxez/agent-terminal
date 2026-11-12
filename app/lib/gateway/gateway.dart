@@ -81,10 +81,13 @@ const gatewayBackoff = [
   Duration(seconds: 30),
 ];
 
+List<ClientMsg> _nothing() => const [];
+
 final class GatewayClient {
   GatewayClient({
     required this.connect,
     required this.hello,
+    this.resume = _nothing,
     this.backoff = gatewayBackoff,
     this.attemptTimeout = const Duration(seconds: 8),
   });
@@ -92,8 +95,12 @@ final class GatewayClient {
   /// Each call makes one fresh attempt: a new forward, then a new socket.
   final Future<GatewayChannel> Function() connect;
 
-  /// Sent on every connect: nothing is replayed, so each connection starts over.
+  /// Sent first on every connect; the host answers with a full Fleet.
   Hello hello;
+
+  /// Sent after Hello on every connect: the host keeps per-connection state
+  /// (watched panes) and forgets it when the connection ends.
+  final List<ClientMsg> Function() resume;
 
   final List<Duration> backoff;
   final Duration attemptTimeout;
@@ -133,10 +140,12 @@ final class GatewayClient {
     _attempt();
   }
 
-  void send(ClientMsg msg) {
+  /// False when there is no connection to write to: the message is dropped.
+  bool send(ClientMsg msg) {
     final channel = _channel;
-    if (channel == null) return;
+    if (channel == null) return false;
     channel.send(encodeLine(msg.toJson()));
+    return true;
   }
 
   Future<void> dispose() async {
@@ -175,6 +184,9 @@ final class GatewayClient {
     _everLive = true;
     _statuses.add(const GatewayLive());
     channel.send(encodeLine(hello.toJson()));
+    for (final msg in resume()) {
+      channel.send(encodeLine(msg.toJson()));
+    }
     _lines = channel.lines.listen(
       _onLine,
       onError: (Object _) => _fail(),

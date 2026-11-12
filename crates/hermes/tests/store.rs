@@ -113,7 +113,20 @@ fn an_unknown_pane_loads_no_turns() {
     let scratch = Scratch::new("unknown");
     scratch.add_session(SESSION, "/tmp", 1_794_423_000.0);
     let store = Store::open(scratch.path());
-    assert!(store.turns_for(&view(&banner(), Some("hermes-999999"), "/nowhere")).is_empty());
+    assert_eq!(store.turns_for(&view("no banner here\n❯\n", Some("hermes-999999"), "/nowhere")), None);
+}
+
+/// `/clear` prints a new banner whose session has no rows yet; that is an
+/// empty chat, not an unreadable one.
+#[test]
+fn a_cleared_session_reads_as_empty() {
+    let scratch = Scratch::new("cleared");
+    scratch.add_session(SESSION, "/tmp", 1_794_423_000.0);
+    scratch.add_message(SESSION, "user", "before the clear", 1_794_423_001.0);
+    let fresh = "local-98526faa2c0f39dbf7f27a67cd9df6d0b7f64e3a24d7753fc18790aba27ed175";
+    scratch.add_session(fresh, "/tmp", 1_794_423_100.0);
+    let store = Store::open(scratch.path());
+    assert_eq!(store.turns_for(&view("  Session: 98526faa\n❯\n", None, "/tmp")), Some(Vec::new()));
 }
 
 #[test]
@@ -124,7 +137,7 @@ fn the_last_two_hundred_rows_load_oldest_first() {
         scratch.add_message(SESSION, "user", &format!("m{index}"), 1_794_423_000.0 + f64::from(index));
     }
     let store = Store::open(scratch.path());
-    let turns = store.turns_for(&view(&banner(), None, "/tmp"));
+    let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
     assert_eq!(turns.len(), 200);
     assert_eq!(turns.first(), Some(&Turn::You { text: "m51".to_owned(), at: Some(1_794_423_051), answered: false, queued: false }));
     assert_eq!(turns.last(), Some(&Turn::You { text: "m250".to_owned(), at: Some(1_794_423_250), answered: false, queued: false }));
@@ -147,7 +160,7 @@ fn tool_output_and_rewound_rows_stay_out() {
         .execute("UPDATE messages SET finish_reason = 'stop' WHERE role = 'assistant'", [])
         .expect("finish reason");
     let store = Store::open(scratch.path());
-    let turns = store.turns_for(&view(&banner(), None, "/tmp"));
+    let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
     assert_eq!(
         turns,
         turns_from_messages(&store.messages_for(SESSION))
@@ -205,7 +218,7 @@ fn compacted_history_stays_readable_with_a_marker() {
             .expect("row");
     }
     let store = Store::open(scratch.path());
-    let turns = store.turns_for(&view("Session: c", None, "/tmp/c"));
+    let turns = store.turns_for(&view("Session: c", None, "/tmp/c")).expect("readable");
     assert_eq!(
         turns,
         vec![

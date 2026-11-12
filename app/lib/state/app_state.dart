@@ -40,6 +40,60 @@ final class ConnectionEvent extends AppEvent {
   final Duration? nextTry;
 }
 
+/// Where a prompt sent from this phone stands until the host shows it.
+enum Delivery {
+  /// Left the phone; not in the host's turns yet.
+  sending,
+
+  /// The link dropped and came back; the next turns from the host decide.
+  checking,
+
+  /// The host's turns after a reconnect did not have it: it may never have arrived.
+  unconfirmed,
+}
+
+/// A prompt the user sent that the host's turns do not show yet.
+final class PendingPrompt {
+  const PendingPrompt({
+    required this.text,
+    required this.at,
+    this.delivery = Delivery.sending,
+  });
+
+  final String text;
+
+  /// Unix seconds, the phone's clock.
+  final int at;
+  final Delivery delivery;
+
+  PendingPrompt withDelivery(Delivery delivery) =>
+      PendingPrompt(text: text, at: at, delivery: delivery);
+
+  /// The host shows this prompt: queued, or stored no earlier than it was sent.
+  /// Matched by time, not by count: the host sends a sliding window, so an
+  /// older identical prompt ("yes") can leave it as the new one arrives. The
+  /// queue dock is read off the screen, clipped to the pane width.
+  bool shownIn(List<Turn> turns) {
+    final sent = _squash(text);
+    return turns.any((turn) {
+      if (turn is! YouTurn) return false;
+      final shown = _squash(turn.text);
+      if (turn.queued) {
+        final head = shown.endsWith('…')
+            ? shown.substring(0, shown.length - 1).trimRight()
+            : shown;
+        return head.isNotEmpty && sent.startsWith(head);
+      }
+      return (turn.at ?? 0) >= at - clockSlack && shown.contains(sent);
+    });
+  }
+
+  static String _squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+  /// Phone and host clocks are both NTP-synced; this covers what they drift.
+  static const clockSlack = 30;
+}
+
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -48,6 +102,7 @@ final class AppState {
     this.workspaces = const [],
     this.questions = const {},
     this.turns = const {},
+    this.pending = const {},
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
@@ -69,6 +124,9 @@ final class AppState {
 
   /// Zen turns per pane.
   final Map<String, List<Turn>> turns;
+
+  /// Prompts sent per pane that [turns] does not show yet, oldest first.
+  final Map<String, List<PendingPrompt>> pending;
 
   final String host;
   final String session;
@@ -125,6 +183,7 @@ final class AppState {
     List<Workspace>? workspaces,
     Map<String, Question>? questions,
     Map<String, List<Turn>>? turns,
+    Map<String, List<PendingPrompt>>? pending,
     String? host,
     String? session,
     List<String>? mirrorArgv,
@@ -139,6 +198,7 @@ final class AppState {
         workspaces: workspaces ?? this.workspaces,
         questions: questions ?? this.questions,
         turns: turns ?? this.turns,
+        pending: pending ?? this.pending,
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
@@ -168,6 +228,16 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         revision: 0,
         connection: Connection.live,
         clearNextTry: true,
+        // Anything sent before the drop may or may not have reached the host.
+        pending: {
+          for (final MapEntry(:key, :value) in state.pending.entries)
+            key: [
+              for (final prompt in value)
+                prompt.delivery == Delivery.sending
+                    ? prompt.withDelivery(Delivery.checking)
+                    : prompt,
+            ],
+        },
       );
     case FleetMsg():
       if (msg.fleet.revision < state.revision) return state;
@@ -199,11 +269,13 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       ];
       final questions = {...state.questions}..remove(msg.pane);
       final turns = {...state.turns}..remove(msg.pane);
+      final pending = {...state.pending}..remove(msg.pane);
       return state.copyWith(
         revision: msg.revision,
         workspaces: workspaces,
         questions: questions,
         turns: turns,
+        pending: pending,
       );
     case AskedMsg():
       final existing = state.questions[msg.question.pane];
@@ -217,10 +289,49 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final current = state.turns[msg.pane] ?? const <Turn>[];
       final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
       final next = [...kept, ...msg.turns];
-      return state.copyWith(turns: {...state.turns, msg.pane: next});
+      return state.copyWith(
+        turns: {...state.turns, msg.pane: next},
+        pending: {
+          ...state.pending,
+          msg.pane: _stillPending(state.pending[msg.pane] ?? const [], next),
+        },
+      );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);
   }
+}
+
+/// Drops the prompts [turns] now shows; after a reconnect, the ones it doesn't
+/// show are no longer "sending".
+List<PendingPrompt> _stillPending(List<PendingPrompt> pending, List<Turn> turns) {
+  if (pending.isEmpty) return const [];
+  return [
+    for (final prompt in pending)
+      if (!prompt.shownIn(turns))
+        prompt.delivery == Delivery.checking
+            ? prompt.withDelivery(Delivery.unconfirmed)
+            : prompt,
+  ];
+}
+
+/// Records a prompt that left the phone, so the conversation shows it at once.
+/// A slash command is not one: Hermes runs it without storing a user row
+/// (`/clear` starts a new session), so it would wait as "sending" forever.
+AppState promptSent(AppState state, String paneId, String text, int at) {
+  if (text.trimLeft().startsWith('/')) return state;
+  final pending = state.pending[paneId] ?? const <PendingPrompt>[];
+  final prompt = PendingPrompt(text: text, at: at);
+  return state.copyWith(pending: {...state.pending, paneId: [...pending, prompt]});
+}
+
+/// Forgets one pending prompt, e.g. before sending it again.
+AppState dropPending(AppState state, String paneId, PendingPrompt prompt) {
+  final pending = state.pending[paneId];
+  if (pending == null) return state;
+  return state.copyWith(pending: {
+    ...state.pending,
+    paneId: [for (final p in pending) if (!identical(p, prompt)) p],
+  });
 }
 
 /// The answer to send for a pane, carrying the episode its question belongs to.
