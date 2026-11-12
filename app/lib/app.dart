@@ -298,6 +298,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             _navigator.currentState?.maybePop();
           },
           onRetry: _controller.retry,
+          commands: agent == null
+              ? const []
+              : _controller.state.commands[agent.harness.name] ?? const [],
+          recentCommands: agent == null
+              ? const []
+              : _controller.settings.recentCommands[agent.harness.name] ?? const [],
+          onCommandUsed: (name) {
+            if (agent != null) unawaited(_controller.usedCommand(agent.harness.name, name));
+          },
           onSwitch: (next) {
             _controller.unwatch(pane.id);
             _controller.noteOpened(next);

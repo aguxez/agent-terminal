@@ -148,6 +148,7 @@ final class AppState {
     this.session = '',
     this.mirrorArgv = const [],
     this.launchers = const [],
+    this.commands = const {},
     this.starting,
     this.startFailure,
     this.startedPane,
@@ -186,6 +187,9 @@ final class AppState {
 
   /// The agents the host can start, as its `welcome` listed them.
   final List<Launcher> launchers;
+
+  /// Each harness's slash list, keyed by harness name; a harness absent here gets no list.
+  final Map<String, List<SlashCommand>> commands;
   final AgentStart? starting;
   final StartFailure? startFailure;
 
@@ -257,6 +261,7 @@ final class AppState {
     String? session,
     List<String>? mirrorArgv,
     List<Launcher>? launchers,
+    Map<String, List<SlashCommand>>? commands,
     AgentStart? starting,
     bool clearStarting = false,
     StartFailure? startFailure,
@@ -281,6 +286,7 @@ final class AppState {
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
         launchers: launchers ?? this.launchers,
+        commands: commands ?? this.commands,
         starting: clearStarting ? null : starting ?? this.starting,
         startFailure: clearStartFailure ? null : startFailure ?? this.startFailure,
         startedPane: clearStartedPane ? null : startedPane ?? this.startedPane,
@@ -414,6 +420,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         clearStartFailure: true,
         startedPane: msg.pane,
       );
+    case CommandsMsg():
+      return state.copyWith(commands: {...state.commands, msg.harness.name: msg.commands});
     case StartFailedMsg():
       final start = state.starting;
       if (start == null || start.request != msg.request) return state;

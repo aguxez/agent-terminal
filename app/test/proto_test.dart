@@ -24,7 +24,7 @@ void main() {
     final types = lines.map((l) => l['type'] ?? l['v'] ?? l['result'] ?? l['token']).toSet();
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-      'started', 'start_failed', 'working',
+      'started', 'start_failed', 'working', 'commands',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'opened', 'start', 'stop',
       1, 'paired', 'expired',
     ]) {
@@ -199,7 +199,7 @@ void main() {
 
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-  'started', 'start_failed', 'working',
+  'started', 'start_failed', 'working', 'commands',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

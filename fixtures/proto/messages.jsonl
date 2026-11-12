@@ -14,6 +14,7 @@
 {"type":"working","pane":"w1:p1","busy":{"verb":"contemplating…","elapsed":601,"extras":["opus 5.5","22% context"]}}
 {"type":"working","pane":"w1:p1","busy":{"verb":null,"elapsed":null,"extras":[]}}
 {"type":"working","pane":"w1:p1","busy":null}
+{"type":"commands","harness":{"name":"hermes"},"commands":[{"name":"compress","description":"Compress conversation context","kind":"command"},{"name":"how","description":"Explain how code works","kind":"skill"}]}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"watch","pane":"w1:p1"}
 {"type":"unwatch","pane":"w1:p1"}

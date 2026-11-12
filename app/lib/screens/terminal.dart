@@ -20,6 +20,7 @@ import '../state/settings.dart';
 import 'markdown_view.dart';
 import 'pane_switcher.dart';
 import 'question_controls.dart';
+import 'slash_list.dart';
 
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
@@ -35,6 +36,9 @@ class TerminalScreen extends StatefulWidget {
     required this.onBack,
     required this.onRetry,
     required this.onSwitch,
+    this.commands = const [],
+    this.recentCommands = const [],
+    this.onCommandUsed,
     this.hasRawPath = true,
     this.startedIn,
     super.key,
@@ -60,6 +64,15 @@ class TerminalScreen extends StatefulWidget {
   /// Opens another pane in place of this one.
   final void Function(Pane) onSwitch;
 
+  /// What this agent's harness accepts after a `/`; empty for shells and unknown harnesses.
+  final List<SlashCommand> commands;
+
+  /// Its slash commands used last, most recent first.
+  final List<String> recentCommands;
+
+  /// A message starting with one of [commands] was sent.
+  final void Function(String name)? onCommandUsed;
+
   /// False until the host has said how to start a mirror session.
   final bool hasRawPath;
 
@@ -80,7 +93,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
+  final _rawFocus = FocusNode();
   final _history = <String>[];
+
+  /// The highlighted slash row, and the text Escape closed the list for.
+  int _slashSel = 0;
+  String? _slashDismissed;
+  String _slashText = '';
   late TerminalView _view;
   RawSession? _session;
   bool _newBelow = false;
@@ -112,6 +131,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (_view == TerminalView.raw) unawaited(_ensureSession());
     _log.addListener(_onScroll);
     _composer.addListener(_onComposer);
+    _composer.addListener(_onInputText);
+    _rawInput.addListener(_onInputText);
+    _composerFocus.onKeyEvent = _onSlashKey;
+    _rawFocus.onKeyEvent = _onSlashKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _restore();
       if (widget.startedIn != null && _view == TerminalView.zen) {
@@ -237,6 +260,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _composer.dispose();
     _composerFocus.dispose();
     _rawInput.dispose();
+    _rawFocus.dispose();
     _session?.close();
     super.dispose();
   }
@@ -276,22 +300,92 @@ class _TerminalScreenState extends State<TerminalScreen> {
     widget.onSwitch(picked);
   }
 
+  TextEditingController get _input => _view == TerminalView.raw ? _rawInput : _composer;
+
+  /// The slash rows for what the input holds now, or null when the list is closed.
+  List<SlashRow>? get _slashRows {
+    if (widget.commands.isEmpty) return null;
+    final text = _input.text;
+    final query = slashQuery(text);
+    if (query == null || text == _slashDismissed) return null;
+    final rows = slashRows(query: query, commands: widget.commands, recent: widget.recentCommands);
+    return rows.isEmpty ? null : rows;
+  }
+
+  // Controllers also notify on caret moves; only a text change resets the highlight.
+  void _onInputText() {
+    final text = _input.text;
+    if (text == _slashText) return;
+    setState(() {
+      _slashText = text;
+      _slashSel = 0;
+      if (text != _slashDismissed) _slashDismissed = null;
+    });
+  }
+
+  void _pickSlash(SlashCommand command) {
+    final text = '/${command.name} ';
+    _input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+  }
+
+  /// Hardware keys while the list is open: ↑ ↓ move, Tab picks, Escape closes.
+  /// Enter picks through the field's own submit, like the phone keyboard's.
+  KeyEventResult _onSlashKey(FocusNode node, KeyEvent event) {
+    final rows = _slashRows;
+    if (rows == null || event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+      final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      setState(() => _slashSel = (_slashSel + step) % rows.length);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.tab) {
+      _pickSlash(rows[_slashSel.clamp(0, rows.length - 1)].command);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      setState(() => _slashDismissed = _input.text);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Enter with the list open picks the highlighted row; the next Enter sends.
+  bool _submitSlash() {
+    final rows = _slashRows;
+    if (rows == null) return false;
+    _pickSlash(rows[_slashSel.clamp(0, rows.length - 1)].command);
+    return true;
+  }
+
+  void _noteCommand(String text) {
+    final used = widget.onCommandUsed;
+    final name = RegExp(r'^/(\S+)').firstMatch(text)?.group(1);
+    if (used == null || name == null) return;
+    if (widget.commands.any((c) => c.name == name)) used(name);
+  }
+
   void _sendComposer() {
+    if (_submitSlash()) return;
     final text = _composer.text.trim();
     if (text.isEmpty) return;
     if (!widget.onSend(text)) {
       setState(() => _unsent = true);
       return;
     }
+    _noteCommand(text);
     _composer.clear();
     if (_unsent) setState(() => _unsent = false);
     WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
   }
 
   void _sendRaw() {
+    if (_submitSlash()) return;
     final session = _session;
     if (session == null) return;
     final text = _rawInput.text;
+    _noteCommand(text);
     // An empty line still sends Enter: confirming a menu or a prompt needs it.
     if (text.isNotEmpty) {
       _history.add(text);
@@ -692,6 +786,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 maxLines: 4,
                 enabled: !trouble,
                 textInputAction: TextInputAction.send,
+                onEditingComplete: () => _keepFocusForSlash(_composerFocus),
                 onSubmitted: (_) => _sendComposer(),
                 style: AtText.body,
                 cursorColor: AtColors.ink,
@@ -717,18 +812,55 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
         ],
       ));
-    return _FootShell(
-      child: working
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _WorkingLine(name: name, working: widget.state.working[pane.id]),
-                const SizedBox(height: 6),
-                composer,
-              ],
+    return _footWith(
+      lead: working
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: _WorkingLine(name: name, working: widget.state.working[pane.id]),
             )
-          : composer,
+          : null,
+      input: composer,
+    );
+  }
+
+  /// Picking from the list keeps the keyboard up; a real send closes it as before.
+  void _keepFocusForSlash(FocusNode focus) {
+    if (_slashRows == null) focus.unfocus();
+  }
+
+  /// The foot: the working line (zen, while the agent works), then the slash
+  /// list when open, then the input. One keyed Column, so the input keeps its
+  /// state and focus while the line and the list come and go.
+  Widget _footWith({required Widget input, Widget? lead}) {
+    final rows = widget.state.connection == Connection.live ? _slashRows : null;
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?lead,
+          if (rows != null)
+            Padding(
+              key: const ValueKey('slash'),
+              padding: EdgeInsets.only(top: lead == null ? 0 : 8),
+              child: SlashList(
+                rows: rows,
+                query: slashQuery(_input.text) ?? '',
+                selected: _slashSel.clamp(0, rows.length - 1),
+                onPick: _pickSlash,
+                ruleAbove: lead != null,
+              ),
+            ),
+          Padding(
+            key: const ValueKey('input'),
+            padding: EdgeInsets.fromLTRB(12, lead != null && rows == null ? 6 : 10, 12, 12),
+            child: input,
+          ),
+        ],
+      ),
     );
   }
 
@@ -759,12 +891,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ('→', RawKey.right),
       ('↵', RawKey.enter),
     ];
-    return Container(
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: AtColors.line)),
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-      child: Column(
+    return _footWith(
+      input: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (!_hinted)
@@ -850,8 +978,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     alignment: Alignment.centerLeft,
                     child: TextField(
                       controller: _rawInput,
+                      focusNode: _rawFocus,
                       enabled: !trouble,
                       textInputAction: TextInputAction.send,
+                      onEditingComplete: () => _keepFocusForSlash(_rawFocus),
                       onSubmitted: (_) => _sendRaw(),
                       style: AtText.mono.copyWith(fontSize: 16),
                       cursorColor: AtColors.ink,
@@ -1042,9 +1172,9 @@ class _YouBlock extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            Text(
+            _withCommand(
               text,
-              style: AtText.body.copyWith(
+              AtText.body.copyWith(
                 color: outlined ? AtColors.ink : AtColors.paper,
               ),
             ),
@@ -1055,6 +1185,19 @@ class _YouBlock extends StatelessWidget {
     final tap = onTap;
     return tap == null ? block : Pressable(onTap: tap, child: block);
   }
+}
+
+/// A message that starts with a slash command shows the command in mono.
+Widget _withCommand(String text, TextStyle style) {
+  final command = RegExp(r'^/\S+').firstMatch(text);
+  if (command == null) return Text(text, style: style);
+  return Text.rich(TextSpan(style: style, children: [
+    TextSpan(
+      text: command.group(0),
+      style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
+    ),
+    TextSpan(text: text.substring(command.end)),
+  ]));
 }
 
 class _NoteLine extends StatelessWidget {

@@ -50,6 +50,10 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
+        ServerMsg::Commands { harness: Harness::Hermes, commands: vec![
+            SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
+            SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },
+        ] },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());

@@ -1,4 +1,5 @@
-/// Display settings: the labels toggle and which view Terminal opens in.
+/// Display settings: the labels toggle and which view Terminal opens in, plus
+/// the slash commands used last per harness, which head the slash list.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
 
@@ -8,8 +9,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 enum TerminalView { zen, raw }
 
+/// How many recently used slash commands the list keeps per harness.
+const recentCommandsKept = 3;
+
 final class Settings {
-  const Settings({this.labelsOn = false, this.terminalView = TerminalView.zen});
+  const Settings({
+    this.labelsOn = false,
+    this.terminalView = TerminalView.zen,
+    this.recentCommands = const {},
+  });
 
   /// Names under the agent icons on Home. Off is the calm default.
   final bool labelsOn;
@@ -17,17 +25,48 @@ final class Settings {
   /// Which view an agent pane opens in; shells always open raw.
   final TerminalView terminalView;
 
-  Settings copyWith({bool? labelsOn, TerminalView? terminalView}) => Settings(
+  /// Harness name to its slash commands, most recent first.
+  final Map<String, List<String>> recentCommands;
+
+  Settings copyWith({
+    bool? labelsOn,
+    TerminalView? terminalView,
+    Map<String, List<String>>? recentCommands,
+  }) =>
+      Settings(
         labelsOn: labelsOn ?? this.labelsOn,
         terminalView: terminalView ?? this.terminalView,
+        recentCommands: recentCommands ?? this.recentCommands,
       );
 
-  Map<String, Object?> toJson() => {'labels': labelsOn, 'terminal_view': terminalView.name};
+  /// [name] moves to the front of [harness]'s recent commands.
+  Settings usedCommand(String harness, String name) => copyWith(recentCommands: {
+        ...recentCommands,
+        harness: [
+          name,
+          ...?recentCommands[harness]?.where((n) => n != name),
+        ].take(recentCommandsKept).toList(growable: false),
+      });
+
+  Map<String, Object?> toJson() => {
+        'labels': labelsOn,
+        'terminal_view': terminalView.name,
+        'recent_commands': recentCommands,
+      };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
         labelsOn: m['labels'] == true,
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
+        recentCommands: _recent(m['recent_commands']),
       );
+
+  static Map<String, List<String>> _recent(Object? raw) {
+    if (raw is! Map<String, Object?>) return const {};
+    return {
+      for (final MapEntry(:key, :value) in raw.entries)
+        if (value is List<Object?>) key: value.whereType<String>().toList(growable: false),
+    };
+  }
 }
 
 abstract interface class SettingsStore {

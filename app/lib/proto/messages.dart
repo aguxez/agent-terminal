@@ -279,6 +279,30 @@ final class Launcher {
   Map<String, Object?> toJson() => {'kind': kind, 'args': args};
 }
 
+enum SlashKind { command, skill }
+
+/// One entry of the slash list above the composer.
+final class SlashCommand {
+  const SlashCommand({required this.name, required this.description, required this.kind});
+
+  factory SlashCommand.fromJson(Map<String, Object?> m) => SlashCommand(
+        name: jsonStr(m, 'name'),
+        description: jsonStr(m, 'description'),
+        kind: switch (jsonStr(m, 'kind')) {
+          'command' => SlashKind.command,
+          'skill' => SlashKind.skill,
+          final other => throw FormatException('unknown slash kind: $other'),
+        },
+      );
+
+  /// Without the leading `/`.
+  final String name;
+  final String description;
+  final SlashKind kind;
+
+  Map<String, Object?> toJson() => {'name': name, 'description': description, 'kind': kind.name};
+}
+
 final class Fleet {
   const Fleet({required this.revision, required this.workspaces});
 
@@ -675,6 +699,11 @@ sealed class ServerMsg {
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
         return StartFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'commands':
+        return CommandsMsg(
+          harness: Harness.fromJson(jsonMap(m, 'harness')),
+          commands: jsonObjectList(m, 'commands').map(SlashCommand.fromJson).toList(growable: false),
+        );
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -823,4 +852,19 @@ final class StartFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'start_failed', 'request': request, 'reason': reason};
+}
+
+/// Everything a harness accepts after a `/`, built-in commands first.
+final class CommandsMsg extends ServerMsg {
+  const CommandsMsg({required this.harness, required this.commands});
+
+  final Harness harness;
+  final List<SlashCommand> commands;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'commands',
+        'harness': harness.toJson(),
+        'commands': commands.map((c) => c.toJson()).toList(growable: false),
+      };
 }

@@ -5,6 +5,7 @@
 use at_proto::{Answer, Busy, PaneId, Question, Turn};
 
 mod answer;
+mod commands;
 mod panel;
 mod queue;
 mod screen;
@@ -12,6 +13,7 @@ mod store;
 mod turns;
 mod working;
 
+pub use commands::{catalog_argv, slash_commands, RUNTIME_MODULE};
 pub use store::Store;
 pub use turns::StoredMessage;
 

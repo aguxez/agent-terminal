@@ -362,6 +362,12 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  Future<void> usedCommand(String harness, String name) async {
+    _settings = _settings.usedCommand(harness, name);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   Future<void> forget() async {
     _teardownLink();
     await pairStore.clear();

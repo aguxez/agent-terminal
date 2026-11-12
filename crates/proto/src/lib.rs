@@ -108,6 +108,23 @@ pub struct Fleet {
     pub workspaces: Vec<Workspace>,
 }
 
+/// Whether a slash name runs one of the harness's own commands or loads a skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlashKind {
+    Command,
+    Skill,
+}
+
+/// One entry of the slash list above the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    /// Without the leading `/`.
+    pub name: String,
+    pub description: String,
+    pub kind: SlashKind,
+}
+
 /// One blocked episode of one agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
@@ -214,6 +231,10 @@ pub enum ServerMsg {
     /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
     Started { request: u32, pane: PaneId },
     StartFailed { request: u32, reason: String },
+    /// Everything the harness accepts after a `/`, in the harness's own order:
+    /// built-in commands first, then skills. Sent after `Fleet` and again when it changes;
+    /// a harness with no list is never named.
+    Commands { harness: Harness, commands: Vec<SlashCommand> },
 }
 
 /// What the QR code carries, JSON inside base64url in `agentterminal://pair?d=`.
@@ -287,6 +308,13 @@ mod tests {
             },
             ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
+            ServerMsg::Commands {
+                harness: Harness::Hermes,
+                commands: vec![
+                    SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
+                    SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },
+                ],
+            },
             ServerMsg::Asked(Question {
                 pane: PaneId("w1:p1".into()),
                 episode: 7,

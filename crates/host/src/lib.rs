@@ -4,6 +4,7 @@
 //! gateway plus the pairing endpoint; `pair` mints a pairing code; `mirror`
 //! repaints one pane into an osewa session's PTY.
 
+pub mod commands;
 pub mod fleet;
 pub mod herdr;
 pub mod launch;

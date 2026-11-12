@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use at_hermes::{KeyAction, PaneView};
 use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
-    Revision, ServerMsg, Turn, WorkspaceId, PROTO_VERSION,
+    Revision, ServerMsg, SlashCommand, Turn, WorkspaceId, PROTO_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -36,6 +36,8 @@ const START_READY_POLL: Duration = Duration::from_millis(300);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// what the stop line says Hermes was sent; see `at_hermes::stop_actions`
 const HERMES_STOP_KEYS: &str = "Esc Esc";
+/// A skill installed meanwhile shows up in the phone's slash list within this long.
+const COMMANDS_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -104,6 +106,8 @@ pub struct Host {
     refreshing: tokio::sync::Mutex<()>,
     events: broadcast::Sender<ServerMsg>,
     stops: Mutex<Stops>,
+    /// Hermes's slash list, once it has been read.
+    hermes_commands: RwLock<Option<Vec<SlashCommand>>>,
 }
 
 impl Host {
@@ -121,6 +125,7 @@ impl Host {
             refreshing: tokio::sync::Mutex::new(()),
             events,
             stops: Mutex::new(Stops::default()),
+            hermes_commands: RwLock::new(None),
         }
     }
 
@@ -396,6 +401,11 @@ impl Host {
         Ok(())
     }
 
+    async fn commands(&self) -> Option<ServerMsg> {
+        let commands = self.hermes_commands.read().await.clone()?;
+        Some(ServerMsg::Commands { harness: Harness::Hermes, commands })
+    }
+
     fn welcome(&self) -> ServerMsg {
         ServerMsg::Welcome {
             proto: PROTO_VERSION,
@@ -627,6 +637,29 @@ async fn pump_waiting(host: Arc<Host>) {
     }
 }
 
+/// Rereads Hermes's slash list now and then and tells every client when it changed.
+async fn pump_commands(host: Arc<Host>) {
+    let mut ticker = tokio::time::interval(COMMANDS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let commands = match crate::commands::hermes().await {
+            Ok(commands) => commands,
+            Err(error) => {
+                eprintln!("hermes slash list unavailable: {error:#}");
+                continue;
+            }
+        };
+        let mut known = host.hermes_commands.write().await;
+        if known.as_ref() == Some(&commands) {
+            continue;
+        }
+        *known = Some(commands.clone());
+        drop(known);
+        host.publish(ServerMsg::Commands { harness: Harness::Hermes, commands });
+    }
+}
+
 /// Run the gateway and pairing servers against one herdr session.
 pub async fn run(options: ServeOptions) -> Result<()> {
     let herdr = match &options.socket {
@@ -677,6 +710,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     tokio::spawn(pump_events(host.clone()));
     tokio::spawn(pump_waiting(host.clone()));
+    tokio::spawn(pump_commands(host.clone()));
 
     loop {
         match listener.accept().await {
@@ -721,6 +755,9 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
     for question in host.current_questions().await {
         write_message(&mut write, &ServerMsg::Asked(question)).await?;
+    }
+    if let Some(commands) = host.commands().await {
+        write_message(&mut write, &commands).await?;
     }
 
     let mut events = host.events.subscribe();
