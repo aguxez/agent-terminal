@@ -321,10 +321,13 @@ class _WorkspaceRow extends StatelessWidget {
 
     return HoldRow(
       onOpen: () => onOpenWorkspace(workspace),
-      child: SizedBox(
-      height: indent ? 56 : AtSizes.rowMin,
+      // a minimum, not a height: labels under the tiles grow the row instead of spilling into the next
+      child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: indent ? 56 : AtSizes.rowMin),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(indent ? 12 : AtSpace.edgeHome, 8, AtSpace.edgeHome, 8),
+        padding: indent
+            ? const EdgeInsets.fromLTRB(12, 8, AtSpace.edgeHome, 8)
+            : const EdgeInsets.symmetric(horizontal: AtSpace.edgeHome, vertical: 12),
         child: Row(
           children: [
             HoldName(
@@ -393,11 +396,7 @@ class _Tiles extends StatelessWidget {
     if (children.length <= _shown) {
       return Wrap(alignment: WrapAlignment.end, spacing: _gap, runSpacing: _gap, children: children);
     }
-    // the 50px tiles overhang the row's padding, as the wrapped ones do
-    return OverflowBox(
-      minWidth: 0,
-      minHeight: 0,
-      maxHeight: double.infinity,
+    return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: (_shown + 0.5) * AtSizes.tileSize + _shown * _gap),

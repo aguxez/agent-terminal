@@ -193,6 +193,44 @@ void main() {
     );
   });
 
+  testWidgets('labels stay inside their own row, wrapped or in a strip', (tester) async {
+    // three more agents in the screens worktree make its tiles a sideways strip
+    final crowd = [
+      for (final n in [2, 3, 4])
+        '{"type":"changed","revision":${3 + n},"workspace":"w2","pane":{"id":"w2:p$n","tab":$n,'
+            '"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":0,"state_change_seq":1},'
+            '"title":"","size":null,"seen":false}}',
+    ];
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(HomeScreen(
+      state: _state(extra: crowd),
+      settings: const Settings(labelsOn: true),
+      onOpenAgent: (_) {},
+      onOpenWorkspace: (_) {},
+      onAgentMenu: (_) {},
+      onHomeMenu: () {},
+      onSettings: () {},
+      onRetry: () {},
+      onPairAgain: () {},
+    )));
+    await tester.pumpAndSettle();
+
+    final rows = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_WorkspaceRow');
+    final labels = find.byWidgetPredicate(
+      (w) => w is Text && (w.data == 'hermes' || w.data == 'codex' || w.data == 'claude' || w.data == '1 sh'),
+    );
+    expect(labels, findsAtLeastNWidgets(7));
+    for (final label in labels.evaluate()) {
+      final row = find.ancestor(of: find.byWidget(label.widget), matching: rows).first;
+      final inner = tester.getRect(find.byWidget(label.widget));
+      final outer = tester.getRect(row);
+      expect(inner.top >= outer.top && inner.bottom <= outer.bottom, isTrue,
+          reason: '${(label.widget as Text).data} at $inner spills out of its row at $outer');
+    }
+  });
+
   testWidgets('home offline', (tester) async {
     final state = _state(connection: Connection.offline).copyWith(
       nextTry: const Duration(seconds: 8),
