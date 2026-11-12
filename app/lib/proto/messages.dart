@@ -194,6 +194,7 @@ final class Workspace {
     required this.label,
     required this.repo,
     required this.linkedWorktree,
+    required this.path,
     required this.panes,
   });
 
@@ -202,6 +203,8 @@ final class Workspace {
         label: jsonStr(m, 'label'),
         repo: jsonOptStr(m, 'repo'),
         linkedWorktree: jsonBool(m, 'linked_worktree'),
+        // Hosts before the workspace menu sent no folder: the menu shows none.
+        path: jsonOptStr(m, 'path'),
         panes: jsonObjectList(m, 'panes').map(Pane.fromJson).toList(growable: false),
       );
 
@@ -211,6 +214,9 @@ final class Workspace {
   /// herdr's worktree.repo_key; workspaces sharing it are one project.
   final String? repo;
   final bool linkedWorktree;
+
+  /// Absolute folder new tabs start in: the checkout, else the first pane's cwd.
+  final String? path;
   final List<Pane> panes;
 
   Workspace copyWith({List<Pane>? panes}) => Workspace(
@@ -218,6 +224,7 @@ final class Workspace {
         label: label,
         repo: repo,
         linkedWorktree: linkedWorktree,
+        path: path,
         panes: panes ?? this.panes,
       );
 
@@ -226,8 +233,28 @@ final class Workspace {
         'label': label,
         'repo': repo,
         'linked_worktree': linkedWorktree,
+        'path': path,
         'panes': panes.map((p) => p.toJson()).toList(growable: false),
       };
+}
+
+/// An agent the host can start in a workspace, as the workspace menu lists it.
+final class Launcher {
+  const Launcher({required this.kind, required this.args});
+
+  factory Launcher.fromJson(Map<String, Object?> m) => Launcher(
+        kind: jsonStr(m, 'kind'),
+        args: jsonStrList(m, 'args'),
+      );
+
+  /// herdr's agent kind; also the executable.
+  final String kind;
+  final List<String> args;
+
+  /// The command as the menu prints it: `hermes --tui`.
+  String get command => [kind, ...args].join(' ');
+
+  Map<String, Object?> toJson() => {'kind': kind, 'args': args};
 }
 
 final class Fleet {
@@ -471,6 +498,12 @@ sealed class ClientMsg {
           pane: jsonStr(m, 'pane'),
           completionSeq: jsonInt(m, 'completion_seq'),
         );
+      case 'start':
+        return StartMsg(
+          request: jsonInt(m, 'request'),
+          workspace: jsonStr(m, 'workspace'),
+          kind: jsonStr(m, 'kind'),
+        );
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -548,6 +581,20 @@ final class OpenedMsg extends ClientMsg {
       {'type': 'opened', 'pane': pane, 'completion_seq': completionSeq};
 }
 
+/// Start a launcher's agent in a new tab of a workspace; [request] comes back
+/// in the host's `started` or `start_failed`.
+final class StartMsg extends ClientMsg {
+  const StartMsg({required this.request, required this.workspace, required this.kind});
+
+  final int request;
+  final String workspace;
+  final String kind;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'start', 'request': request, 'workspace': workspace, 'kind': kind};
+}
+
 sealed class ServerMsg {
   const ServerMsg();
 
@@ -560,6 +607,10 @@ sealed class ServerMsg {
           host: jsonStr(m, 'host'),
           session: jsonStr(m, 'session'),
           mirrorArgv: jsonStrList(m, 'mirror_argv'),
+          // Hosts without a workspace menu cannot start anything: no launchers.
+          launchers: m['launchers'] == null
+              ? const []
+              : jsonObjectList(m, 'launchers').map(Launcher.fromJson).toList(growable: false),
         );
       case 'fleet':
         return FleetMsg(Fleet.fromJson(m));
@@ -583,6 +634,10 @@ sealed class ServerMsg {
         );
       case 'refused':
         return RefusedMsg(jsonStr(m, 'reason'));
+      case 'started':
+        return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
+      case 'start_failed':
+        return StartFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -597,6 +652,7 @@ final class Welcome extends ServerMsg {
     required this.host,
     required this.session,
     required this.mirrorArgv,
+    this.launchers = const [],
   });
 
   final int proto;
@@ -606,6 +662,9 @@ final class Welcome extends ServerMsg {
   /// osewa session argv for a pane's raw view, with the literal `{pane}`.
   final List<String> mirrorArgv;
 
+  /// The agents this host can start; empty when it has no workspace menu.
+  final List<Launcher> launchers;
+
   @override
   Map<String, Object?> toJson() => {
         'type': 'welcome',
@@ -613,6 +672,7 @@ final class Welcome extends ServerMsg {
         'host': host,
         'session': session,
         'mirror_argv': mirrorArgv,
+        'launchers': launchers.map((l) => l.toJson()).toList(growable: false),
       };
 }
 
@@ -691,4 +751,28 @@ final class RefusedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'refused', 'reason': reason};
+}
+
+/// The agent of a `Start` runs in [pane]; the `Fleet` holding it came first.
+final class StartedMsg extends ServerMsg {
+  const StartedMsg({required this.request, required this.pane});
+
+  final int request;
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'started', 'request': request, 'pane': pane};
+}
+
+final class StartFailedMsg extends ServerMsg {
+  const StartFailedMsg({required this.request, required this.reason});
+
+  final int request;
+
+  /// The host's own words, shown under the launcher list as a code tile.
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'start_failed', 'request': request, 'reason': reason};
 }

@@ -156,6 +156,7 @@ mod tests {
                 label: "at".into(),
                 repo: None,
                 linked_worktree: false,
+                path: None,
                 panes,
             }],
         }

@@ -143,9 +143,49 @@ final class AppController extends ChangeNotifier {
     _notify();
   }
 
+  void _update(AppState next) {
+    if (identical(next, _state)) return;
+    _state = next;
+    _notify();
+  }
+
   void retry() {
     _apply(const ConnectionEvent(Connection.reconnecting));
     _gateway?.retryNow();
+  }
+
+  /// The request ids the host echoes back; unique per run is enough.
+  int _startRequest = 0;
+
+  /// Asks the host to start [launcher] in [workspaceId]. False when the link
+  /// cannot carry it, so the menu keeps offering `start`.
+  ///
+  /// The host answers only once the agent is running, which can take tens of
+  /// seconds: nothing here times it out. A dropped connection ends it instead.
+  bool startAgent(String workspaceId, Launcher launcher) {
+    if (!canStart(_state)) return false;
+    final request = ++_startRequest;
+    final sent =
+        _gateway?.send(StartMsg(request: request, workspace: workspaceId, kind: launcher.kind)) ??
+            false;
+    _update(sent
+        ? startRequested(
+            _state,
+            AgentStart(request: request, workspace: workspaceId, kind: launcher.kind),
+          )
+        : startFailed(_state, launcher.kind, 'the link to ${_state.host} is not open'));
+    return sent;
+  }
+
+  /// Drops a closed menu's failure and opened pane before the next one opens.
+  void clearStartNotes() => _update(startNotesCleared(_state));
+
+  /// The pane a `started` answered, consumed by the app as it opens it.
+  String? takeStartedPane() {
+    final pane = _state.startedPane;
+    if (pane == null) return null;
+    _update(_state.copyWith(clearStartedPane: true));
+    return pane;
   }
 
   /// The pane the user is looking at, so Home can mark it expanded.

@@ -14,6 +14,20 @@ import 'support/fake_gateway.dart';
 const _turns =
     r'{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false}]}';
 
+/// The fleet after a start: w1 gains a fourth tab, a resting hermes.
+const _fleetWithNewPane = '{"type":"fleet","revision":9,"workspaces":[{"id":"w1","label":"datfit",'
+    '"repo":"datfit","linked_worktree":false,"path":"/home/u/src/datfit","panes":['
+    '{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked",'
+    '"completion_seq":12,"state_change_seq":40},"title":"Fix the build",'
+    '"size":{"cols":120,"rows":40},"seen":false},'
+    '{"id":"w1:p4","tab":4,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle",'
+    '"completion_seq":0,"state_change_seq":0},"title":"","size":null,"seen":false}]}]}';
+
+String _started(int request) => '{"type":"started","request":$request,"pane":"w1:p4"}';
+
+String _startFailed(int request, String reason) =>
+    '{"type":"start_failed","request":$request,"reason":"$reason"}';
+
 SavedPairing _pairing(int port) => SavedPairing(
       host: 'devbox',
       addr: '127.0.0.1:7322',
@@ -118,6 +132,59 @@ void main() {
     expect(isSyncing(controller.state, 'w1:p1'), isTrue);
     await _until(() => _synced(controller));
     expect(gw.received.whereType<Watch>(), hasLength(2));
+    await _close(controller, gw, native);
+  });
+
+  test('a start leaves the phone with a request id, one at a time', () async {
+    final (controller, gw, native) = await _live();
+    // No answer: the host is still booting the agent, as it does for seconds.
+    expect(controller.startAgent('w1', controller.state.launchers.single), isTrue);
+    await _until(() => gw.received.whereType<StartMsg>().isNotEmpty);
+    final sent = gw.received.whereType<StartMsg>().single;
+    expect(sent.workspace, 'w1');
+    expect(sent.kind, 'hermes');
+    expect(sent.request, greaterThan(0));
+    expect(controller.state.starting?.request, sent.request);
+
+    expect(controller.startAgent('w1', controller.state.launchers.single), isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(gw.received.whereType<StartMsg>(), hasLength(1));
+    await _close(controller, gw, native);
+  });
+
+  test('the started answer names the pane the app opens', () async {
+    final (controller, gw, native) = await _live();
+    gw.startFor = (start) => [_fleetWithNewPane, _started(start.request)];
+
+    controller.startAgent('w1', controller.state.launchers.single);
+    await _until(() => controller.state.startedPane != null);
+    expect(controller.state.starting, isNull);
+    expect(controller.state.startFailure, isNull);
+    expect(controller.state.paneById('w1:p4'), isNotNull, reason: 'the fleet came first');
+    expect(controller.takeStartedPane(), 'w1:p4');
+    expect(controller.takeStartedPane(), isNull, reason: 'the app opens it once');
+    await _close(controller, gw, native);
+  });
+
+  test('a refused start keeps the host\'s reason for the menu', () async {
+    final (controller, gw, native) = await _live();
+    gw.startFor = (start) => [_startFailed(start.request, 'hermes did not start')];
+
+    controller.startAgent('w1', controller.state.launchers.single);
+    await _until(() => controller.state.startFailure != null);
+    expect(controller.state.starting, isNull);
+    expect(controller.state.startFailure?.kind, 'hermes');
+    expect(controller.state.startFailure?.reason, 'hermes did not start');
+    expect(controller.state.startedPane, isNull);
+    await _close(controller, gw, native);
+  });
+
+  test('a start in flight fails when the link drops, and says why', () async {
+    final (controller, gw, native) = await _live();
+    controller.startAgent('w1', controller.state.launchers.single);
+    controller.retry();
+    expect(controller.state.starting, isNull);
+    expect(controller.state.startFailure?.reason, 'the connection dropped');
     await _close(controller, gw, native);
   });
 }

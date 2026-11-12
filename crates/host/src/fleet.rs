@@ -9,7 +9,7 @@ use at_proto::{
     AgentStatus, Fleet, GridSize, Harness, Pane, PaneId, PaneKind, Revision, Workspace, WorkspaceId,
 };
 
-use crate::herdr::{AgentInfo, PaneInfo, Snapshot};
+use crate::herdr::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
 
 /// herdr's per-pane agent state for `pane_id`, when herdr recognised an agent there.
 pub fn agent_of<'a>(snapshot: &'a Snapshot, pane_id: &str) -> Option<&'a AgentInfo> {
@@ -187,11 +187,28 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
                 .worktree
                 .as_ref()
                 .is_some_and(|worktree| worktree.is_linked_worktree),
+            path: workspace_path(snapshot, workspace),
             panes,
         });
     }
 
     Fleet { revision, workspaces }
+}
+
+/// Where a new tab starts: the checkout for a repo, else the folder of the workspace's first pane.
+fn workspace_path(snapshot: &Snapshot, workspace: &WorkspaceInfo) -> Option<String> {
+    let checkout = workspace
+        .worktree
+        .as_ref()
+        .map(|worktree| worktree.checkout_path.clone())
+        .filter(|path| !path.is_empty());
+    checkout.or_else(|| {
+        snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.workspace_id == workspace.workspace_id)
+            .find_map(|pane| pane.cwd.clone().filter(|cwd| !cwd.is_empty()))
+    })
 }
 
 /// What changed between two fleets, as gateway messages worth sending.
@@ -267,6 +284,17 @@ mod tests {
         let raw = include_str!("../tests/fixtures/at-test-snapshot.json");
         let value: Value = serde_json::from_str(raw).expect("fixture is JSON");
         serde_json::from_value(value["result"]["snapshot"].clone()).expect("fixture decodes")
+    }
+
+    #[test]
+    fn a_workspace_starts_new_tabs_in_its_checkout_or_its_first_pane_folder() {
+        let fleet = build(&pi_snapshot(), &Seen::default(), Revision(1));
+        let path = |label: &str| {
+            fleet.workspaces.iter().find(|workspace| workspace.label == label).and_then(|workspace| workspace.path.clone())
+        };
+        assert_eq!(path("nails").as_deref(), Some("/home/aguxez/workspace/nails-development"));
+        assert_eq!(path("screens").as_deref(), Some("/home/aguxez/src/datfit/.worktrees/screens"));
+        assert_eq!(path("workspace").as_deref(), Some("/home/aguxez/workspace"), "no repo: the first pane's folder");
     }
 
     #[test]

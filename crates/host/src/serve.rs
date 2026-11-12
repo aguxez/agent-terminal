@@ -18,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock};
 
 use crate::fleet::{self, Seen};
+use crate::launch;
 use crate::herdr::{Client as Herdr, Snapshot};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::waiting::{self, Waiting};
@@ -28,6 +29,10 @@ const REFRESH_DEBOUNCE: Duration = Duration::from_millis(80);
 const TURNS_INTERVAL: Duration = Duration::from_millis(300);
 /// pause before resubscribing when herdr's event stream drops
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
+/// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
+const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
+const START_READY_POLL: Duration = Duration::from_millis(300);
+const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -362,6 +367,78 @@ impl Host {
             host: self.host_name.clone(),
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
+            launchers: launch::launchers(),
+        }
+    }
+
+    /// Start a launcher's agent in a new tab at the workspace's folder; returns its pane.
+    async fn start(&self, workspace: &WorkspaceId, kind: &str) -> Result<PaneId, String> {
+        let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let (path, taken) = {
+            let state = self.state.read().await;
+            let found = state
+                .fleet
+                .workspaces
+                .iter()
+                .find(|candidate| &candidate.id == workspace)
+                .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?;
+            let taken: Vec<String> = state.snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect();
+            (found.path.clone(), taken)
+        };
+        let name = launch::free_name(kind, taken.iter().map(String::as_str));
+        let (tab, pane) = self
+            .herdr
+            .create_tab(&workspace.0, path.as_deref(), kind)
+            .await
+            .map_err(|error| format!("could not open a tab: {error:#}"))?;
+        if let Err(error) = self.start_when_shell_ready(&name, kind, &pane, &launcher.args).await {
+            // an empty tab left behind would read as a stray shell on Home
+            if let Err(close) = self.herdr.close_tab(&tab).await {
+                eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+            }
+            return Err(format!("{kind} did not start: {error:#}"));
+        }
+        self.wait_ready(&pane, kind).await?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a start failed: {error:#}");
+        }
+        Ok(PaneId(pane))
+    }
+
+    /// A new tab's shell needs a moment to reach its prompt; until then herdr
+    /// answers `agent_pane_busy`, so only that error is retried.
+    async fn start_when_shell_ready(&self, name: &str, kind: &str, pane: &str, args: &[String]) -> Result<()> {
+        let deadline = Instant::now() + SHELL_READY_TIMEOUT;
+        loop {
+            match self.herdr.start_agent(name, kind, pane, args).await {
+                Err(error) if format!("{error:#}").contains("agent_pane_busy") && Instant::now() < deadline => {
+                    tokio::time::sleep(START_READY_POLL).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// herdr answers `agent.start` before the agent runs. Opening the pane earlier
+    /// would show a shell, so wait until herdr detects the agent ready for input.
+    async fn wait_ready(&self, pane: &str, kind: &str) -> Result<(), String> {
+        let deadline = Instant::now() + START_READY_TIMEOUT;
+        loop {
+            let ready = self.herdr.snapshot().await.ok().is_some_and(|snapshot| {
+                snapshot.agents.iter().any(|agent| {
+                    agent.pane_id == pane && agent.agent.as_deref() == Some(kind) && agent.interactive_ready
+                })
+            });
+            if ready {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{kind} was not ready after {}s; its tab stays open in case it is only slow",
+                    START_READY_TIMEOUT.as_secs()
+                ));
+            }
+            tokio::time::sleep(START_READY_POLL).await;
         }
     }
 }
@@ -612,6 +689,8 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     }
 
     let mut events = host.events.subscribe();
+    // starts run off this loop: an agent takes seconds to come up, and turns must keep flowing meanwhile
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<PaneId, String>)>();
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
@@ -667,11 +746,29 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             }).await?;
                         }
                     }
+                    ClientMsg::Start { request, workspace, kind } => {
+                        let host = Arc::clone(&host);
+                        let started_tx = started_tx.clone();
+                        tokio::spawn(async move {
+                            let result = host.start(&workspace, &kind).await;
+                            let _ = started_tx.send((request, result));
+                        });
+                    }
                     ClientMsg::Answer { pane, episode, answer } => {
                         if let Err(reason) = host.answer(&pane, episode, &answer).await {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
                         }
                     }
+                }
+            }
+            Some((request, result)) = started_rx.recv() => {
+                match result {
+                    Ok(pane) => {
+                        // the fleet goes first, so the phone already knows the pane it opens
+                        write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                        write_message(&mut write, &ServerMsg::Started { request, pane }).await?;
+                    }
+                    Err(reason) => write_message(&mut write, &ServerMsg::StartFailed { request, reason }).await?,
                 }
             }
             _ = ticker.tick(), if !watched.is_empty() => {
@@ -753,6 +850,7 @@ mod tests {
                 label: "at".into(),
                 repo: None,
                 linked_worktree: false,
+                path: None,
                 panes: vec![Pane {
                     id: PaneId("w1:p1".into()),
                     tab: 1,

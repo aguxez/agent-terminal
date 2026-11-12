@@ -1,0 +1,340 @@
+import 'package:agent_terminal/design/style.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/home.dart';
+import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/screens/workspace_menu.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _hermes = Launcher(kind: 'hermes', args: ['--tui']);
+
+Pane _pane(String id) => Pane(
+      id: id,
+      tab: 1,
+      kind: const AgentKind(
+        harness: HermesHarness(),
+        status: AgentStatus.idle,
+        completionSeq: 0,
+        stateChangeSeq: 0,
+      ),
+      title: '',
+      size: null,
+      seen: true,
+    );
+
+Workspace _workspace({String? path = '/home/aguxez/src/datfit'}) => Workspace(
+      id: 'w1',
+      label: 'datfit',
+      repo: 'datfit',
+      linkedWorktree: false,
+      path: path,
+      panes: [_pane('w1:p1')],
+    );
+
+AppState _state({
+  Connection connection = Connection.live,
+  List<Launcher> launchers = const [_hermes],
+  Workspace? workspace,
+  AgentStart? starting,
+  StartFailure? failure,
+  String? startedPane,
+}) =>
+    AppState(
+      connection: connection,
+      host: 'devbox',
+      session: 'pi',
+      workspaces: [workspace ?? _workspace()],
+      launchers: launchers,
+      starting: starting,
+      startFailure: failure,
+      startedPane: startedPane,
+    );
+
+Widget _frame(Widget child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(color: AtColors.bg, child: child),
+    );
+
+Widget _sheet(Widget child) =>
+    _frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
+
+Widget _home(AppState state, {required void Function(Workspace) onOpen}) => HomeScreen(
+      state: state,
+      settings: const Settings(),
+      onOpenAgent: (_) {},
+      onOpenWorkspace: onOpen,
+      onSettings: () {},
+      onRetry: () {},
+      onPairAgain: () {},
+    );
+
+void main() {
+  group('holding a workspace name', () {
+    testWidgets('a tap does nothing; a 450 ms hold opens the menu', (tester) async {
+      final opened = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+
+      await tester.tap(find.text('datfit'));
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty, reason: 'scrolling past a name must not open it');
+
+      final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(opened, isEmpty, reason: 'the hold is 450 ms');
+      final pressed = tester.widget<AnimatedScale>(
+        find.descendant(of: find.byType(HoldName), matching: find.byType(AnimatedScale)),
+      );
+      expect(pressed.scale, 0.97, reason: 'the name presses in while held');
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(opened, ['w1']);
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('moving the finger cancels the hold', (tester) async {
+      final opened = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+
+      final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(0, 80));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(opened, isEmpty);
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a screen reader opens it with a tap on the button', (tester) async {
+      final handle = tester.ensureSemantics();
+      final opened = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+
+      final node = tester.getSemantics(find.bySemanticsLabel('datfit, workspace menu'));
+      final data = node.getSemanticsData();
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      expect(data.hasAction(SemanticsAction.longPress), isTrue);
+
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(opened, ['w1']);
+      handle.dispose();
+    });
+  });
+
+  group('the workspace menu', () {
+    testWidgets('names the folder, then the agents the host can start', (tester) async {
+      final started = <Launcher>[];
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(),
+        workspace: _workspace(),
+        onStart: started.add,
+      )));
+      await tester.pumpAndSettle();
+
+      expect(find.text('~/src/datfit'), findsOneWidget);
+      expect(find.text('Agents'), findsOneWidget);
+      expect(find.text('1 registered'), findsOneWidget);
+
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+      expect(find.text('hermes'), findsOneWidget);
+      expect(find.text('hermes --tui'), findsOneWidget);
+      expect(find.text('start'), findsOneWidget);
+
+      await tester.tap(find.text('start'));
+      await tester.pumpAndSettle();
+      expect(started, hasLength(1));
+      expect(started.single.kind, 'hermes');
+    });
+
+    testWidgets('back returns to the menu, as system Back does', (tester) async {
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(),
+        workspace: _workspace(),
+        onStart: (_) {},
+      )));
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+      expect(find.text('hermes'), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel('Back to datfit'));
+      await tester.pumpAndSettle();
+      expect(find.text('hermes'), findsNothing);
+      expect(find.text('1 registered'), findsOneWidget);
+
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('hermes'), findsNothing);
+      expect(find.text('1 registered'), findsOneWidget);
+    });
+
+    testWidgets('while starting, every row and back are muted and inert', (tester) async {
+      final started = <Launcher>[];
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(starting: const AgentStart(request: 1, workspace: 'w1', kind: 'hermes')),
+        workspace: _workspace(),
+        onStart: started.add,
+      )));
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('starting …'), findsOneWidget);
+      expect(find.text('start'), findsNothing);
+      await tester.tap(find.text('hermes'));
+      await tester.tap(find.bySemanticsLabel('Back to datfit'));
+      await tester.pumpAndSettle();
+      expect(started, isEmpty);
+      expect(find.text('starting …'), findsOneWidget, reason: 'back does nothing mid-start');
+      expect(tester.widget<Text>(find.text('starting …')).style?.color, AtColors.mu);
+    });
+
+    testWidgets('offline mutes the rows and says nothing can start', (tester) async {
+      final started = <Launcher>[];
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(connection: Connection.offline),
+        workspace: _workspace(),
+        onStart: started.add,
+      )));
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// devbox is offline, so nothing can start'), findsOneWidget);
+      await tester.tap(find.text('hermes'));
+      await tester.pumpAndSettle();
+      expect(started, isEmpty);
+      expect(tester.widget<Text>(find.text('start')).style?.color, AtColors.mu);
+    });
+
+    testWidgets('reconnecting shows the hollow ring, and starts nothing', (tester) async {
+      final started = <Launcher>[];
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(connection: Connection.reconnecting),
+        workspace: _workspace(),
+        onStart: started.add,
+      )));
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// reconnecting to devbox'), findsOneWidget);
+      expect(tester.widget<StatusDot>(find.byType(StatusDot)).hollow, isTrue);
+      await tester.tap(find.text('hermes'));
+      expect(started, isEmpty);
+    });
+
+    testWidgets("a failure shows the host's reason and offers start again", (tester) async {
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(failure: const StartFailure(kind: 'hermes', reason: 'agent_name_taken')),
+        workspace: _workspace(),
+        onStart: (_) {},
+      )));
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+
+      expect(find.text("// hermes didn't start"), findsOneWidget);
+      expect(find.text('agent_name_taken'), findsOneWidget);
+      expect(find.text('start'), findsOneWidget);
+      expect(tester.widget<Text>(find.text('start')).style?.color, AtColors.ink);
+    });
+
+    testWidgets('a host with no launchers says so, on both levels', (tester) async {
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(launchers: const []),
+        workspace: _workspace(),
+        onStart: (_) {},
+      )));
+      await tester.pumpAndSettle();
+      expect(find.text('0 registered'), findsOneWidget);
+
+      await tester.tap(find.text('Agents'));
+      await tester.pumpAndSettle();
+      expect(find.text('// devbox offers no agents'), findsOneWidget);
+    });
+
+    testWidgets('a workspace without a folder shows none', (tester) async {
+      final workspace = _workspace(path: null);
+      await tester.pumpWidget(_sheet(WorkspaceMenu(
+        state: _state(workspace: workspace),
+        workspace: workspace,
+        onStart: (_) {},
+      )));
+      await tester.pumpAndSettle();
+      expect(find.text('~/src/datfit'), findsNothing);
+      expect(find.text('1 registered'), findsOneWidget);
+    });
+
+    testWidgets('the sheet closes on the pane the host started', (tester) async {
+      String? popped;
+      final started = ValueNotifier<String?>(null);
+      addTearDown(started.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Material(
+            color: AtColors.bg,
+            child: GestureDetector(
+              key: const ValueKey('open'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () async {
+                popped = await showModalBottomSheet<String>(
+                  context: context,
+                  backgroundColor: const Color(0x00000000),
+                  barrierColor: AtColors.scrim,
+                  isScrollControlled: true,
+                  builder: (_) => ValueListenableBuilder<String?>(
+                    valueListenable: started,
+                    builder: (_, pane, _) => WorkspaceMenu(
+                      state: _state(startedPane: pane),
+                      workspace: _workspace(),
+                      onStart: (_) {},
+                      startedPane: pane,
+                    ),
+                  ),
+                );
+              },
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.byKey(const ValueKey('open')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 registered'), findsOneWidget);
+
+      started.value = 'w1:p4';
+      await tester.pumpAndSettle();
+      expect(find.text('1 registered'), findsNothing);
+      expect(popped, 'w1:p4');
+    });
+  });
+
+  testWidgets('a just-started agent says where it runs, composer ready', (tester) async {
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: _state(),
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+      startedIn: '~/src/datfit',
+    )));
+    await tester.pumpAndSettle();
+
+    expect(find.text('// started in ~/src/datfit'), findsOneWidget);
+    expect(find.text('// no turns in this snapshot'), findsNothing);
+    expect(find.text('// fetching the conversation …'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus, isTrue);
+  });
+}

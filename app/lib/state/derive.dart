@@ -84,3 +84,6 @@ String panePath(AppState state, Pane pane) {
   final name = agent == null ? 'shell' : '${agent.harness.name} $number';
   return '${workspace?.label ?? ''} › tab ${pane.tab} › $name';
 }
+
+/// A folder as the app prints it: `/home/aguxez/workspace` is `~/workspace`.
+String shortFolder(String path) => path.replaceFirst(RegExp(r'^/home/[^/]+'), '~');

@@ -88,7 +88,18 @@ pub struct Workspace {
     /// herdr's worktree.repo_key; workspaces sharing it are one project.
     pub repo: Option<String>,
     pub linked_worktree: bool,
+    /// Absolute folder new tabs start in: the checkout for a repo, else the first pane's folder.
+    #[serde(default)]
+    pub path: Option<String>,
     pub panes: Vec<Pane>,
+}
+
+/// An agent the host can start in a workspace, as the workspace menu lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launcher {
+    /// herdr's agent kind; also the executable.
+    pub kind: String,
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +170,8 @@ pub enum ClientMsg {
     Send { pane: PaneId, text: String },
     /// The user opened this agent; clears its done check.
     Opened { pane: PaneId, completion_seq: u64 },
+    /// Start a launcher's agent in a new tab of this workspace. `request` comes back in the answer.
+    Start { request: u32, workspace: WorkspaceId, kind: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +179,14 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     /// `mirror_argv` is the osewa session argv for a pane's raw view, with
     /// the literal `{pane}` replaced by the pane id.
-    Welcome { proto: u16, host: String, session: String, mirror_argv: Vec<String> },
+    Welcome {
+        proto: u16,
+        host: String,
+        session: String,
+        mirror_argv: Vec<String>,
+        #[serde(default)]
+        launchers: Vec<Launcher>,
+    },
     Fleet(Fleet),
     Changed { revision: Revision, workspace: WorkspaceId, pane: Pane },
     Gone { revision: Revision, pane: PaneId },
@@ -176,6 +196,9 @@ pub enum ServerMsg {
     /// this batch; a batch starting at 0 replaces everything the client had.
     Turns { pane: PaneId, from: u32, turns: Vec<Turn> },
     Refused { reason: String },
+    /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
+    Started { request: u32, pane: PaneId },
+    StartFailed { request: u32, reason: String },
 }
 
 /// What the QR code carries, JSON inside base64url in `agentterminal://pair?d=`.
@@ -236,7 +259,10 @@ mod tests {
                 host: "devbox".into(),
                 session: "pi".into(),
                 mirror_argv: vec!["agent-terminal-host".into(), "mirror".into(), "{pane}".into()],
+                launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }],
             },
+            ServerMsg::Started { request: 3, pane: PaneId("w1:p4".into()) },
+            ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
             ServerMsg::Asked(Question {
                 pane: PaneId("w1:p1".into()),
                 episode: 7,
@@ -256,5 +282,17 @@ mod tests {
         }
         let a = ClientMsg::Answer { pane: PaneId("w1:p1".into()), episode: 7, answer: Answer::Pick(1) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&a).expect("encode")).expect("decode"), a);
+        let start = ClientMsg::Start { request: 3, workspace: WorkspaceId("w1".into()), kind: "hermes".into() };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&start).expect("encode")).expect("decode"), start);
+    }
+
+    #[test]
+    fn an_older_welcome_and_workspace_still_decode() {
+        let welcome = r#"{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":[]}"#;
+        let ServerMsg::Welcome { launchers, .. } = decode_line(welcome).expect("decode") else { panic!("not a welcome") };
+        assert!(launchers.is_empty());
+        let ws = r#"{"id":"w1","label":"at","repo":null,"linked_worktree":false,"panes":[]}"#;
+        let ws: Workspace = serde_json::from_str(ws).expect("decode");
+        assert_eq!(ws.path, None);
     }
 }

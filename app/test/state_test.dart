@@ -17,8 +17,8 @@ Pane _pane(String id, {AgentStatus status = AgentStatus.working, int seq = 1, in
       seen: seen,
     );
 
-Workspace _ws(String id, List<Pane> panes, {String? repo, bool linked = false}) =>
-    Workspace(id: id, label: id, repo: repo, linkedWorktree: linked, panes: panes);
+Workspace _ws(String id, List<Pane> panes, {String? repo, bool linked = false, String? path}) =>
+    Workspace(id: id, label: id, repo: repo, linkedWorktree: linked, path: path, panes: panes);
 
 FleetMsg _fleet(int revision, List<Workspace> workspaces) =>
     FleetMsg(Fleet(revision: revision, workspaces: workspaces));
@@ -418,6 +418,91 @@ void main() {
 
       state = turns(state, const []);
       expect(state.turns['p'], isEmpty);
+    });
+  });
+
+  group('starting an agent', () {
+    const launcher = Launcher(kind: 'hermes', args: ['--tui']);
+
+    test('the welcome names what the host can start; an older host names none', () {
+      final state = reduce(
+        const AppState(),
+        const ServerEvent(Welcome(
+          proto: 1,
+          host: 'devbox',
+          session: 'pi',
+          mirrorArgv: [],
+          launchers: [launcher],
+        )),
+      );
+      expect(state.launchers.single.kind, 'hermes');
+      expect(state.launchers.single.command, 'hermes --tui');
+
+      final older = reduce(
+        const AppState(),
+        const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])),
+      );
+      expect(older.launchers, isEmpty);
+    });
+
+    test('a start is in flight until the host answers that request', () {
+      var state = startRequested(
+        const AppState(connection: Connection.live),
+        const AgentStart(request: 4, workspace: 'w1', kind: 'hermes'),
+      );
+      expect(state.starting?.request, 4);
+      expect(canStart(state), isFalse, reason: 'one start at a time');
+
+      state = reduce(state, const ServerEvent(StartedMsg(request: 3, pane: 'w1:p4')));
+      expect(state.starting, isNotNull, reason: "another request's answer is not ours");
+
+      state = reduce(state, const ServerEvent(StartedMsg(request: 4, pane: 'w1:p4')));
+      expect(state.starting, isNull);
+      expect(state.startedPane, 'w1:p4');
+      expect(canStart(state), isTrue);
+      expect(startNotesCleared(state).startedPane, isNull, reason: 'the app opens it once');
+    });
+
+    test('an answer nobody asked for is ignored', () {
+      expect(reduce(const AppState(), const ServerEvent(StartedMsg(request: 1, pane: 'w1:p4')))
+          .startedPane, isNull);
+      expect(reduce(const AppState(), const ServerEvent(StartFailedMsg(request: 1, reason: 'x')))
+          .startFailure, isNull);
+    });
+
+    test('a refused start keeps the kind and the host\'s reason', () {
+      var state = startRequested(
+        const AppState(connection: Connection.live),
+        const AgentStart(request: 4, workspace: 'w1', kind: 'hermes'),
+      );
+      state = reduce(
+        state,
+        const ServerEvent(StartFailedMsg(request: 4, reason: 'agent_name_taken')),
+      );
+      expect(state.starting, isNull);
+      expect(state.startFailure?.kind, 'hermes');
+      expect(state.startFailure?.reason, 'agent_name_taken');
+      expect(canStart(state), isTrue, reason: 'the row offers start again');
+    });
+
+    test('a start dies with the connection that carried it', () {
+      var state = startRequested(
+        const AppState(connection: Connection.live),
+        const AgentStart(request: 4, workspace: 'w1', kind: 'hermes'),
+      );
+      state = reduce(state, const ConnectionEvent(Connection.reconnecting));
+      expect(state.starting, isNull);
+      expect(state.startFailure?.reason, 'the connection dropped');
+
+      state = reduce(state, const ConnectionEvent(Connection.offline));
+      expect(state.startFailure?.reason, 'the connection dropped', reason: 'kept for the menu');
+    });
+
+    test('nothing starts while the link is not live', () {
+      expect(canStart(const AppState()), isFalse);
+      expect(canStart(const AppState(connection: Connection.reconnecting)), isFalse);
+      expect(canStart(const AppState(connection: Connection.offline)), isFalse);
+      expect(canStart(const AppState(connection: Connection.live)), isTrue);
     });
   });
 }

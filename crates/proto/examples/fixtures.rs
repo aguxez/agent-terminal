@@ -17,6 +17,7 @@ fn main() -> serde_json::Result<()> {
             label: "datfit".into(),
             repo: Some("datfit".into()),
             linked_worktree: false,
+            path: Some("/home/u/src/datfit".into()),
             panes: vec![
                 pane("w1:p1", agent(AgentStatus::Blocked)),
                 pane("w1:p2", PaneKind::Agent { harness: Harness::Other("claude".into()), status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
@@ -26,7 +27,7 @@ fn main() -> serde_json::Result<()> {
     };
     let q = |kind| Question { pane: PaneId("w1:p1".into()), episode: 40, text: "Run this command?".into(), kind };
     let server = vec![
-        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/agent-terminal-host".into(), "mirror".into(), "{pane}".into()] },
+        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/agent-terminal-host".into(), "mirror".into(), "{pane}".into()], launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }] },
         ServerMsg::Fleet(fleet),
         ServerMsg::Changed { revision: Revision(4), workspace: WorkspaceId("w1".into()), pane: pane("w1:p1", agent(AgentStatus::Done)) },
         ServerMsg::Gone { revision: Revision(5), pane: PaneId("w1:p3".into()) },
@@ -44,6 +45,8 @@ fn main() -> serde_json::Result<()> {
             Turn::You { text: "then deploy".into(), at: None, answered: false, queued: true },
         ] },
         ServerMsg::Refused { reason: "question already answered".into() },
+        ServerMsg::Started { request: 1, pane: PaneId("w1:p4".into()) },
+        ServerMsg::StartFailed { request: 2, reason: "hermes did not start".into() },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());
@@ -57,6 +60,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Reply("yes".into()) },
         ClientMsg::Send { pane: p(), text: "hello".into() },
         ClientMsg::Opened { pane: p(), completion_seq: 12 },
+        ClientMsg::Start { request: 1, workspace: WorkspaceId("w1".into()), kind: "hermes".into() },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

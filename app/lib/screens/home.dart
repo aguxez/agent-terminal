@@ -1,6 +1,8 @@
 /// Home: one row per project, agent icons on the right, detail in the sheet.
 library;
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
@@ -15,6 +17,7 @@ class HomeScreen extends StatelessWidget {
     required this.state,
     required this.settings,
     required this.onOpenAgent,
+    required this.onOpenWorkspace,
     required this.onSettings,
     required this.onRetry,
     required this.onPairAgain,
@@ -24,6 +27,9 @@ class HomeScreen extends StatelessWidget {
   final AppState state;
   final Settings settings;
   final ValueChanged<Pane> onOpenAgent;
+
+  /// Holds a workspace name: the workspace menu for that row.
+  final ValueChanged<Workspace> onOpenWorkspace;
   final VoidCallback onSettings;
   final VoidCallback onRetry;
   final VoidCallback onPairAgain;
@@ -90,6 +96,7 @@ class HomeScreen extends StatelessWidget {
           stale: _stale,
           last: i == projects.length - 1,
           onOpenAgent: onOpenAgent,
+          onOpenWorkspace: onOpenWorkspace,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -157,6 +164,7 @@ class _ProjectBlock extends StatelessWidget {
     required this.stale,
     required this.last,
     required this.onOpenAgent,
+    required this.onOpenWorkspace,
   });
 
   final Project project;
@@ -166,6 +174,7 @@ class _ProjectBlock extends StatelessWidget {
   final bool stale;
   final bool last;
   final ValueChanged<Pane> onOpenAgent;
+  final ValueChanged<Workspace> onOpenWorkspace;
 
   @override
   Widget build(BuildContext context) {
@@ -189,6 +198,7 @@ class _ProjectBlock extends StatelessWidget {
               labels: labels,
               stale: stale,
               onOpenAgent: onOpenAgent,
+              onOpenWorkspace: onOpenWorkspace,
             )
           else
             SizedBox(
@@ -224,6 +234,7 @@ class _ProjectBlock extends StatelessWidget {
                       labels: labels,
                       stale: stale,
                       onOpenAgent: onOpenAgent,
+                      onOpenWorkspace: onOpenWorkspace,
                       indent: true,
                     ),
                 ],
@@ -243,6 +254,7 @@ class _WorkspaceRow extends StatelessWidget {
     required this.labels,
     required this.stale,
     required this.onOpenAgent,
+    required this.onOpenWorkspace,
     this.indent = false,
   });
 
@@ -252,6 +264,7 @@ class _WorkspaceRow extends StatelessWidget {
   final bool labels;
   final bool stale;
   final ValueChanged<Pane> onOpenAgent;
+  final ValueChanged<Workspace> onOpenWorkspace;
   final bool indent;
 
   @override
@@ -271,23 +284,27 @@ class _WorkspaceRow extends StatelessWidget {
         padding: EdgeInsets.fromLTRB(indent ? 12 : AtSpace.edgeHome, 8, AtSpace.edgeHome, 8),
         child: Row(
           children: [
-            SizedBox(
-              width: indent ? 72 : 84,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    workspace.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AtText.ui.copyWith(
-                      color: quiet || stale ? AtColors.mu : AtColors.ink,
+            HoldName(
+              label: '${workspace.label}, workspace menu',
+              onOpen: () => onOpenWorkspace(workspace),
+              child: SizedBox(
+                width: indent ? 72 : 84,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      workspace.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.ui.copyWith(
+                        color: quiet || stale ? AtColors.mu : AtColors.ink,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Lbl(meta, maxLines: 1),
-                ],
+                    const SizedBox(height: 3),
+                    Lbl(meta, maxLines: 1),
+                  ],
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -314,6 +331,72 @@ class _WorkspaceRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A workspace name that opens its menu when held, one haptic tick on open.
+///
+/// Not [Pressable]: the design's hold is 450 ms, shorter than the platform's
+/// long press, so the recognizer is given the duration outright. A tap does
+/// nothing, and moving past the slop cancels, so scrolling never opens it.
+class HoldName extends StatefulWidget {
+  const HoldName({
+    required this.label,
+    required this.onOpen,
+    required this.child,
+    super.key,
+  });
+
+  /// The accessible name of the button, `<workspace>, workspace menu`.
+  final String label;
+  final VoidCallback onOpen;
+  final Widget child;
+
+  static const hold = Duration(milliseconds: 450);
+
+  @override
+  State<HoldName> createState() => _HoldNameState();
+}
+
+class _HoldNameState extends State<HoldName> {
+  bool _down = false;
+
+  void _pressed(bool down) {
+    if (_down != down) setState(() => _down = down);
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: widget.label,
+        onTap: widget.onOpen,
+        onLongPress: widget.onOpen,
+        excludeSemantics: true,
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            LongPressGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+              () => LongPressGestureRecognizer(duration: HoldName.hold),
+              (recognizer) {
+                recognizer.onLongPressDown = (_) => _pressed(true);
+                recognizer.onLongPressCancel = () => _pressed(false);
+                recognizer.onLongPressEnd = (_) => _pressed(false);
+                recognizer.onLongPress = () {
+                  _pressed(false);
+                  HapticFeedback.lightImpact();
+                  widget.onOpen();
+                };
+              },
+            ),
+          },
+          child: AnimatedScale(
+            scale: _down ? 0.97 : 1,
+            duration: AtMotion.tPress,
+            curve: AtMotion.easeOut,
+            child: widget.child,
+          ),
+        ),
+      );
 }
 
 class _AgentTileSlot extends StatelessWidget {

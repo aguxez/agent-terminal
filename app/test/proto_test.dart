@@ -24,7 +24,8 @@ void main() {
     final types = lines.map((l) => l['type'] ?? l['v'] ?? l['result'] ?? l['token']).toSet();
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-      'hello', 'watch', 'unwatch', 'answer', 'send', 'opened',
+      'started', 'start_failed',
+      'hello', 'watch', 'unwatch', 'answer', 'send', 'opened', 'start',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -99,6 +100,69 @@ void main() {
     expect(panes[2].kind, isA<ShellKind>());
   });
 
+  test('the host names the agents it can start and the folder it starts them in', () {
+    final welcome = ServerMsg.fromJson(
+      lines.firstWhere((l) => l['type'] == 'welcome'),
+    ) as Welcome;
+    expect(welcome.launchers, hasLength(1));
+    expect(welcome.launchers.single.kind, 'hermes');
+    expect(welcome.launchers.single.command, 'hermes --tui');
+
+    final fleet = (ServerMsg.fromJson(
+      lines.firstWhere((l) => l['type'] == 'fleet'),
+    ) as FleetMsg).fleet;
+    expect(fleet.workspaces.single.path, '/home/u/src/datfit');
+  });
+
+  test('an older host without launchers or a folder still decodes', () {
+    final welcome = ServerMsg.fromJson({
+      'type': 'welcome',
+      'proto': 1,
+      'host': 'devbox',
+      'session': 'pi',
+      'mirror_argv': ['agent-terminal-host', 'mirror', '{pane}'],
+    }) as Welcome;
+    expect(welcome.launchers, isEmpty);
+
+    final workspace = Workspace.fromJson({
+      'id': 'w1',
+      'label': 'datfit',
+      'repo': null,
+      'linked_worktree': false,
+      'panes': const <Object?>[],
+    });
+    expect(workspace.path, isNull);
+  });
+
+  test('start carries a request id, and the host answers in kind', () {
+    final start = ClientMsg.fromJson({
+      'type': 'start',
+      'request': 7,
+      'workspace': 'w17',
+      'kind': 'hermes',
+    });
+    expect(start, isA<StartMsg>());
+    expect((start as StartMsg).request, 7);
+    expect(start.toJson(), {
+      'type': 'start',
+      'request': 7,
+      'workspace': 'w17',
+      'kind': 'hermes',
+    });
+
+    final started = ServerMsg.fromJson({'type': 'started', 'request': 7, 'pane': 'w17:p3V'});
+    expect(started, isA<StartedMsg>());
+    expect((started as StartedMsg).pane, 'w17:p3V');
+
+    final failed = ServerMsg.fromJson({
+      'type': 'start_failed',
+      'request': 8,
+      'reason': 'hermes did not start',
+    });
+    expect(failed, isA<StartFailedMsg>());
+    expect((failed as StartFailedMsg).reason, 'hermes did not start');
+  });
+
   test('an unknown message type is refused, not guessed', () {
     expect(() => ServerMsg.fromJson({'type': 'shrug'}), throwsFormatException);
     expect(() => ClientMsg.fromJson({'type': 'shrug'}), throwsFormatException);
@@ -135,6 +199,7 @@ void main() {
 
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
+  'started', 'start_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

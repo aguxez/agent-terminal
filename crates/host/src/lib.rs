@@ -6,6 +6,7 @@
 
 pub mod fleet;
 pub mod herdr;
+pub mod launch;
 pub mod mirror;
 pub mod pair;
 pub mod pairing;

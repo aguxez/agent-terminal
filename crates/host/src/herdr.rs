@@ -327,6 +327,37 @@ impl Client {
             .map(|_| ())
     }
 
+    /// Open a tab in a workspace without moving anyone's focus; returns (tab, root pane).
+    pub async fn create_tab(&self, workspace_id: &str, cwd: Option<&str>, label: &str) -> Result<(String, String)> {
+        let result = self
+            .request(
+                "tab.create",
+                json!({ "workspace_id": workspace_id, "cwd": cwd, "label": label, "focus": false }),
+            )
+            .await?;
+        let tab = result.pointer("/tab/tab_id").and_then(Value::as_str);
+        let pane = result.pointer("/root_pane/pane_id").and_then(Value::as_str);
+        match (tab, pane) {
+            (Some(tab), Some(pane)) => Ok((tab.to_owned(), pane.to_owned())),
+            _ => bail!("tab.create answer has no tab or root pane"),
+        }
+    }
+
+    /// Launch a supported agent in a pane at its shell prompt. herdr answers
+    /// before the agent is ready (`launch_pending`); detection follows.
+    pub async fn start_agent(&self, name: &str, kind: &str, pane_id: &str, args: &[String]) -> Result<()> {
+        self.request(
+            "agent.start",
+            json!({ "name": name, "kind": kind, "pane_id": pane_id, "args": args, "timeout_ms": 30_000 }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn close_tab(&self, tab_id: &str) -> Result<()> {
+        self.request("tab.close", json!({ "tab_id": tab_id })).await.map(|_| ())
+    }
+
     /// Subscribe to events. The returned stream carries this connection's events.
     pub async fn subscribe(&self, subscriptions: Vec<Value>) -> Result<EventStream> {
         let id = format!("at-host:{}", self.seq.fetch_add(1, Ordering::Relaxed));

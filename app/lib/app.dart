@@ -18,6 +18,8 @@ import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
+import 'screens/workspace_menu.dart';
+import 'state/derive.dart';
 import 'state/settings.dart';
 
 class AgentTerminalApp extends StatefulWidget {
@@ -157,6 +159,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     state: state,
                     settings: _controller.settings,
                     onOpenAgent: _openAgent,
+                    onOpenWorkspace: _openWorkspaceMenu,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
                     onPairAgain: () {
@@ -230,7 +233,47 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.setOpenPane(null);
   }
 
-  void _openTerminal(Pane pane, {bool replace = false}) {
+  /// Holding a workspace name: what the host can start there, and starting it.
+  Future<void> _openWorkspaceMenu(Workspace workspace) async {
+    _controller.clearStartNotes();
+    final pane = await showModalBottomSheet<String>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) {
+          final current = _controller.state.workspaceById(workspace.id);
+          if (current == null) return const SizedBox.shrink();
+          return WorkspaceMenu(
+            state: _controller.state,
+            workspace: current,
+            onStart: (launcher) => _controller.startAgent(current.id, launcher),
+            startedPane: _controller.state.startedPane,
+          );
+        },
+      ),
+    );
+    final started = _controller.takeStartedPane() ?? pane;
+    if (started != null) await _openStarted(started);
+  }
+
+  /// Opens the terminal of an agent the host just started. The fleet that
+  /// holds it comes first, but its change may still be on the way.
+  Future<void> _openStarted(String paneId) async {
+    var pane = _controller.state.paneById(paneId);
+    for (var attempt = 0; pane == null && attempt < 50; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
+      pane = _controller.state.paneById(paneId);
+    }
+    if (pane == null) return;
+    final path = _controller.state.workspaceOf(paneId)?.path;
+    _openTerminal(pane, startedIn: path == null ? null : shortFolder(path));
+  }
+
+  void _openTerminal(Pane pane, {bool replace = false, String? startedIn}) {
     final agent = pane.agent;
     final view = agent == null
         ? TerminalView.raw
@@ -259,6 +302,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             _controller.noteOpened(next);
             _openTerminal(next, replace: true);
           },
+          startedIn: startedIn,
         ),
       ),
       replace: replace,

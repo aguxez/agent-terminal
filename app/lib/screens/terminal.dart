@@ -35,6 +35,7 @@ class TerminalScreen extends StatefulWidget {
     required this.onRetry,
     required this.onSwitch,
     this.hasRawPath = true,
+    this.startedIn,
     super.key,
   });
 
@@ -58,6 +59,10 @@ class TerminalScreen extends StatefulWidget {
   /// False until the host has said how to start a mirror session.
   final bool hasRawPath;
 
+  /// The folder this agent was just started in; its chat has no turns yet, so
+  /// the zen view says where it runs and the composer takes the first prompt.
+  final String? startedIn;
+
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
@@ -69,6 +74,7 @@ final Map<String, double?> _scrollMemory = {};
 class _TerminalScreenState extends State<TerminalScreen> {
   final _log = ScrollController();
   final _composer = TextEditingController();
+  final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
   final _history = <String>[];
   late TerminalView _view;
@@ -98,7 +104,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _view = widget.initialView;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
     _log.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _restore();
+      if (widget.startedIn != null && _view == TerminalView.zen) {
+        _composerFocus.requestFocus();
+      }
+    });
   }
 
   @override
@@ -206,6 +217,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void dispose() {
     _log.dispose();
     _composer.dispose();
+    _composerFocus.dispose();
     _rawInput.dispose();
     _session?.close();
     super.dispose();
@@ -489,6 +501,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _zen(Pane pane) {
     final turns = _turns(widget.state);
     final pending = _pending(widget.state);
+    if (turns.isEmpty && pending.isEmpty && widget.startedIn != null) {
+      // Just started, so it has nothing to say yet: say where it runs instead.
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 24, AtSpace.edgeSheet, 20),
+        child: Lbl('// started in ${widget.startedIn}'),
+      );
+    }
     if (turns.isEmpty && pending.isEmpty && isSyncing(widget.state, pane.id)) {
       // Not "no conversation": its turns just haven't arrived yet.
       return const Padding(
@@ -649,6 +668,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
               child: TextField(
                 controller: _composer,
+                focusNode: _composerFocus,
                 minLines: 1,
                 maxLines: 4,
                 enabled: !trouble,

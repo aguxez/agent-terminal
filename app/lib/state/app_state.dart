@@ -94,6 +94,28 @@ final class PendingPrompt {
   static const clockSlack = 30;
 }
 
+/// An agent start the host has not answered yet. The host may take tens of
+/// seconds to have the agent running, so only an answer or a dropped
+/// connection ends it.
+final class AgentStart {
+  const AgentStart({required this.request, required this.workspace, required this.kind});
+
+  /// The phone's own id, echoed by the host's `started` / `start_failed`.
+  final int request;
+  final String workspace;
+  final String kind;
+}
+
+/// The start the host refused, kept until the menu that shows it goes away.
+final class StartFailure {
+  const StartFailure({required this.kind, required this.reason});
+
+  final String kind;
+
+  /// The host's own words, shown in a code tile.
+  final String reason;
+}
+
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -107,6 +129,10 @@ final class AppState {
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
+    this.launchers = const [],
+    this.starting,
+    this.startFailure,
+    this.startedPane,
     this.refused,
     this.lastSeenAt,
   });
@@ -136,6 +162,14 @@ final class AppState {
   final String host;
   final String session;
   final List<String> mirrorArgv;
+
+  /// The agents the host can start, as its `welcome` listed them.
+  final List<Launcher> launchers;
+  final AgentStart? starting;
+  final StartFailure? startFailure;
+
+  /// The pane a `started` answered, until the app has opened its terminal.
+  final String? startedPane;
   final String? refused;
 
   /// When the fleet was last applied, for `last seen …`.
@@ -157,6 +191,13 @@ final class AppState {
   Pane? paneById(String id) {
     for (final p in panes) {
       if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  Workspace? workspaceById(String id) {
+    for (final w in workspaces) {
+      if (w.id == id) return w;
     }
     return null;
   }
@@ -193,6 +234,13 @@ final class AppState {
     String? host,
     String? session,
     List<String>? mirrorArgv,
+    List<Launcher>? launchers,
+    AgentStart? starting,
+    bool clearStarting = false,
+    StartFailure? startFailure,
+    bool clearStartFailure = false,
+    String? startedPane,
+    bool clearStartedPane = false,
     String? refused,
     bool clearRefused = false,
     DateTime? lastSeenAt,
@@ -209,6 +257,10 @@ final class AppState {
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
+        launchers: launchers ?? this.launchers,
+        starting: clearStarting ? null : starting ?? this.starting,
+        startFailure: clearStartFailure ? null : startFailure ?? this.startFailure,
+        startedPane: clearStartedPane ? null : startedPane ?? this.startedPane,
         refused: clearRefused ? null : refused ?? this.refused,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       );
@@ -216,13 +268,25 @@ final class AppState {
 
 /// Applies one event. Pure: same state and event, same result.
 AppState reduce(AppState state, AppEvent event) => switch (event) {
-      ConnectionEvent() => state.copyWith(
-          connection: event.connection,
-          nextTry: event.nextTry,
-          clearNextTry: event.nextTry == null,
-        ),
+      ConnectionEvent() => _reduceConnection(state, event),
       ServerEvent() => _reduceMsg(state, event.msg),
     };
+
+/// A start in flight dies with the connection that carried it: the host cannot
+/// tell us any more, so the menu offers `start` again and says why.
+AppState _reduceConnection(AppState state, ConnectionEvent event) {
+  final next = state.copyWith(
+    connection: event.connection,
+    nextTry: event.nextTry,
+    clearNextTry: event.nextTry == null,
+  );
+  final start = state.starting;
+  if (event.connection == Connection.live || start == null) return next;
+  return next.copyWith(
+    clearStarting: true,
+    startFailure: StartFailure(kind: start.kind, reason: 'the connection dropped'),
+  );
+}
 
 AppState _reduceMsg(AppState state, ServerMsg msg) {
   switch (msg) {
@@ -232,6 +296,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         host: msg.host,
         session: msg.session,
         mirrorArgv: msg.mirrorArgv,
+        launchers: msg.launchers,
         revision: 0,
         connection: Connection.live,
         clearNextTry: true,
@@ -309,6 +374,21 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);
+    case StartedMsg():
+      // Only the answer to the start this phone asked for counts.
+      if (state.starting?.request != msg.request) return state;
+      return state.copyWith(
+        clearStarting: true,
+        clearStartFailure: true,
+        startedPane: msg.pane,
+      );
+    case StartFailedMsg():
+      final start = state.starting;
+      if (start == null || start.request != msg.request) return state;
+      return state.copyWith(
+        clearStarting: true,
+        startFailure: StartFailure(kind: start.kind, reason: msg.reason),
+      );
   }
 }
 
@@ -384,3 +464,24 @@ AppState markOpened(AppState state, String paneId) {
   ];
   return state.copyWith(workspaces: workspaces);
 }
+
+/// Starting an agent needs the link: the host starts it, not the phone.
+bool canStart(AppState state) =>
+    state.connection == Connection.live && state.starting == null;
+
+/// Records a start that left the phone, so the menu can say `starting …`.
+AppState startRequested(AppState state, AgentStart start) =>
+    state.copyWith(starting: start, clearStartFailure: true);
+
+/// A start that failed without the host answering: the menu offers `start` again.
+AppState startFailed(AppState state, String kind, String reason) => state.copyWith(
+      clearStarting: true,
+      startFailure: StartFailure(kind: kind, reason: reason),
+    );
+
+/// Drops what a previous menu left behind: its failure, and the pane it opened.
+AppState startNotesCleared(AppState state) {
+  if (state.startFailure == null && state.startedPane == null) return state;
+  return state.copyWith(clearStartFailure: true, clearStartedPane: true);
+}
+

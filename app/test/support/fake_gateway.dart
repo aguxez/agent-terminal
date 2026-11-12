@@ -34,6 +34,10 @@ final class FakeGateway {
   /// The turns line to answer a Watch with, as the host does on its next
   /// poll; null leaves the Watch unanswered, as a lost reply would.
   String? Function(Watch watch)? turnsFor;
+
+  /// The lines to answer a Start with, in order: the fleet holding the new
+  /// pane, then `started`. Null leaves it unanswered, as a slow host would.
+  List<String> Function(StartMsg start)? startFor;
   final hellos = <Hello>[];
   final received = <ClientMsg>[];
   final _sockets = <Socket>[];
@@ -70,8 +74,16 @@ final class FakeGateway {
           socket.write('$_fleet\n');
         } else {
           received.add(msg);
-          final turns = msg is Watch ? turnsFor?.call(msg) : null;
-          if (turns != null) socket.write('$turns\n');
+          List<String>? lines;
+          if (msg is Watch) {
+            final turns = turnsFor?.call(msg);
+            if (turns != null) lines = [turns];
+          } else if (msg is StartMsg) {
+            lines = startFor?.call(msg);
+          }
+          for (final line in lines ?? const <String>[]) {
+            socket.write('$line\n');
+          }
         }
       }, onDone: () {
         // The client hung up, as the host sees a dropped forward.
