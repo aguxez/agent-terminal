@@ -10,6 +10,7 @@ import 'package:agent_terminal/screens/agent_sheet.dart';
 import 'package:agent_terminal/pairing/pairing_service.dart';
 import 'package:agent_terminal/screens/connect.dart';
 import 'package:agent_terminal/screens/home.dart';
+import 'package:agent_terminal/screens/pane_switcher.dart';
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -92,6 +93,44 @@ Widget _switchable(AppState state, void Function(Pane) onSwitch) => TerminalScre
       onRetry: () {},
       onSwitch: onSwitch,
     );
+
+/// Two fingers on the conversation moving [up] together over [over].
+Future<_TwoFingers> _twoFingers(
+  WidgetTester tester, {
+  required double up,
+  Duration over = const Duration(milliseconds: 250),
+  bool lift = true,
+}) async {
+  const steps = 10;
+  final a = await tester.createGesture(pointer: 11);
+  final b = await tester.createGesture(pointer: 12);
+  await a.down(const Offset(150, 500), timeStamp: Duration.zero);
+  await b.down(const Offset(250, 500), timeStamp: Duration.zero);
+  final step = over ~/ steps;
+  var t = Duration.zero;
+  for (var i = 0; i < steps; i++) {
+    t += step;
+    await a.moveBy(Offset(0, -up / steps), timeStamp: t);
+    await b.moveBy(Offset(0, -up / steps), timeStamp: t);
+    await tester.pump(step);
+  }
+  final fingers = _TwoFingers(a, b, t);
+  if (lift) await fingers.lift();
+  return fingers;
+}
+
+class _TwoFingers {
+  _TwoFingers(this.a, this.b, this.at);
+
+  final TestGesture a;
+  final TestGesture b;
+  final Duration at;
+
+  Future<void> lift() async {
+    await a.up(timeStamp: at);
+    await b.up(timeStamp: at);
+  }
+}
 
 SavedPairing _pairing() => SavedPairing(
       host: 'devbox',
@@ -608,7 +647,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
-    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await _twoFingers(tester, up: 500);
     await tester.pumpAndSettle();
     await expectLater(
       find.byType(MaterialApp),
@@ -616,10 +655,17 @@ void main() {
     );
   });
 
-  testWidgets('the breadcrumb switches to the pane picked in the sheet', (tester) async {
+  testWidgets('tapping the breadcrumb does not open the switcher (decision Z)', (tester) async {
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('two fingers swiped up open the switcher and a pick switches', (tester) async {
     final picked = <String>[];
     await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
-    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await _twoFingers(tester, up: 500);
     await tester.pumpAndSettle();
 
     expect(find.text('Switch pane'), findsOneWidget);
@@ -632,22 +678,62 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('picking the current pane or Close only closes the sheet', (tester) async {
+  testWidgets('the switcher follows two fingers, then drops back from a slow short pull', (tester) async {
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    final gesture = await _twoFingers(tester, up: 120, over: const Duration(seconds: 1), lift: false);
+    final sheet = tester.getRect(find.byType(PaneSwitcher));
+    final screen = tester.getRect(find.byType(TerminalScreen));
+    // 1:1 with the fingers from the move that claimed the gesture (the first 12 px step).
+    expect(screen.bottom - sheet.top, closeTo(120 - 120 / 10, 1));
+
+    await gesture.lift();
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('a short two-finger flick opens the switcher', (tester) async {
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await _twoFingers(tester, up: 80, over: const Duration(milliseconds: 60));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsOneWidget);
+  });
+
+  testWidgets('one finger, or two going down, leave the switcher shut', (tester) async {
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.dragFrom(const Offset(200, 500), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+
+    await _twoFingers(tester, up: -400);
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('screen readers open it from the breadcrumb; Back and Close shut it', (tester) async {
+    final semantics = tester.ensureSemantics();
     final picked = <String>[];
     await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
 
-    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    tester.semantics.tap(find.semantics.byLabel(RegExp('^Switch pane')));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+
+    await _twoFingers(tester, up: 500);
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel(RegExp(r', current$')));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
 
-    await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
+    await _twoFingers(tester, up: 500);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
     expect(picked, isEmpty);
+    semantics.dispose();
   });
 
   testWidgets('connect, expired', (tester) async {

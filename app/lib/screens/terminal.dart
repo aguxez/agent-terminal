@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart' show CustomSemanticsAction, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +26,7 @@ import 'media_tiles.dart';
 import 'pane_switcher.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
+import 'two_finger_swipe.dart';
 
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
@@ -97,7 +99,7 @@ class TerminalScreen extends StatefulWidget {
 /// "at the latest turn", a number is the scroll offset from the top.
 final Map<String, double?> _scrollMemory = {};
 
-class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProviderStateMixin {
+class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin {
   final _log = ScrollController();
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
@@ -137,6 +139,23 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
   late final _attachCurve = CurvedAnimation(parent: _attach, curve: AtMotion.easeOut);
   bool _attachOpen = false;
   Offset? _swipeFrom;
+
+  /// Decision Z: how much of the pane switcher shows, 0 hidden to 1 open;
+  /// past 1 while two fingers pull beyond the top.
+  late final _switcher = AnimationController.unbounded(vsync: this);
+  final _switcherKey = GlobalKey();
+
+  /// Settled or settling open: Back and the scrim close it.
+  bool _switcherOpen = false;
+  bool _pulling = false;
+  double _pullFrom = 0;
+  double _pulled = 0;
+  double _dragFrom = 0;
+
+  /// A pull past this share of the sheet, or a flick, opens it.
+  static const _openAt = 0.4;
+  static const _flick = 500.0;
+  static const _elastic = 0.2;
 
   /// Shortest swipe that moves the tray, as in the design.
   static const _swipe = 24.0;
@@ -290,6 +309,7 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
     _rawFocus.dispose();
     _attachCurve.dispose();
     _attach.dispose();
+    _switcher.dispose();
     _session?.close();
     super.dispose();
   }
@@ -312,22 +332,142 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
     _settle((position) => position.maxScrollExtent);
   }
 
-  Future<void> _openSwitcher() async {
-    final picked = await showModalBottomSheet<Pane>(
-      context: context,
-      backgroundColor: const Color(0x00000000),
-      barrierColor: AtColors.scrim,
-      isScrollControlled: true,
-      builder: (sheet) => PaneSwitcher(
-        state: widget.state,
-        currentPaneId: widget.paneId,
-        onPick: (pane) => Navigator.of(sheet).pop(pane),
-        onClose: () => Navigator.of(sheet).pop(),
-      ),
-    );
-    if (!mounted || picked == null || picked.id == widget.paneId) return;
-    widget.onSwitch(picked);
+  double get _sheetHeight =>
+      _switcherKey.currentContext?.size?.height ?? MediaQuery.sizeOf(context).height * 0.6;
+
+  /// Fingers down on the switcher (two swiping up, or one on its head): from
+  /// here it follows them 1:1 and can be caught while it settles.
+  void _pullStart() {
+    _switcher.stop();
+    _pullFrom = _switcher.value.clamp(0.0, 1.0);
+    _pulled = _pullFrom;
+    // The keyboard would cover the sheet.
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _pulling = true);
   }
+
+  void _pullTo(double up) {
+    final p = _pullFrom + up / _sheetHeight;
+    _pulled = p;
+    _switcher.value = p <= 1 ? math.max(0, p) : 1 + (p - 1) * _elastic;
+  }
+
+  void _pullEnd(double velocityUp, {required bool opening}) {
+    final open = opening
+        ? _pulled >= _openAt || velocityUp >= _flick
+        : 1 - _pulled < _openAt && velocityUp > -_flick;
+    setState(() {
+      _pulling = false;
+      _switcherOpen = open;
+    });
+    _settleSwitcher(open ? 1 : 0, velocityUp / _sheetHeight);
+  }
+
+  /// Released by a gesture: a spring seeded with the fingers' speed, a little
+  /// bounce when it opens, none when it drops back.
+  void _settleSwitcher(double to, double velocity) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _switcher.value = to;
+      return;
+    }
+    final spring = to == 1
+        ? SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 0.82)
+        : SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1);
+    unawaited(
+      _switcher
+          .animateWith(SpringSimulation(spring, _switcher.value, to, velocity))
+          .then((_) => _switcher.value = to),
+    );
+  }
+
+  /// Opened without a gesture (the breadcrumb's accessibility action): no
+  /// force was applied, so no bounce.
+  void _openSwitcher() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _switcherOpen = true);
+    _moveSwitcher(1, AtMotion.tEnter, AtMotion.easeDrawer);
+  }
+
+  void _closeSwitcher() {
+    setState(() => _switcherOpen = false);
+    _moveSwitcher(0, AtMotion.tExit, AtMotion.easeOut);
+  }
+
+  void _moveSwitcher(double to, Duration duration, Curve curve) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _switcher.value = to;
+      return;
+    }
+    unawaited(_switcher.animateTo(to, duration: duration, curve: curve));
+  }
+
+  void _pick(Pane pane) {
+    if (pane.id == widget.paneId) {
+      _closeSwitcher();
+      return;
+    }
+    _switcher.value = 0;
+    setState(() => _switcherOpen = false);
+    widget.onSwitch(pane);
+  }
+
+  Widget _switcherLayer() => AnimatedBuilder(
+    animation: _switcher,
+    builder: (context, _) {
+      final v = _switcher.value;
+      if (v <= 0 && !_pulling) return const SizedBox.shrink();
+      return IgnorePointer(
+        // While it drops back, taps reach the terminal again.
+        ignoring: !_switcherOpen && !_pulling,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _closeSwitcher,
+                child: Opacity(
+                  opacity: v.clamp(0.0, 1.0),
+                  child: const ColoredBox(color: AtColors.scrim),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: FractionalTranslation(
+                translation: Offset(0, 1 - v),
+                child: GestureDetector(
+                  // One finger drags it back down from its head; the list keeps its own scroll.
+                  onVerticalDragStart: (d) {
+                    _dragFrom = d.globalPosition.dy;
+                    _pullStart();
+                  },
+                  onVerticalDragUpdate: (d) => _pullTo(_dragFrom - d.globalPosition.dy),
+                  onVerticalDragEnd: (d) => _pullEnd(-(d.primaryVelocity ?? 0), opening: false),
+                  child: DecoratedBox(
+                    // Paper below the sheet fills the gap a pull past the top opens.
+                    decoration: const BoxDecoration(
+                      boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
+                    ),
+                    child: KeyedSubtree(
+                      key: _switcherKey,
+                      child: PaneSwitcher(
+                        state: widget.state,
+                        currentPaneId: widget.paneId,
+                        onPick: _pick,
+                        onClose: _closeSwitcher,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 
   TextEditingController get _input => _view == TerminalView.raw ? _rawInput : _composer;
 
@@ -520,7 +660,7 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
     // Until the gateway is live there is nothing to send a prompt down.
     final trouble = widget.state.connection != Connection.live;
 
-    return ColoredBox(
+    final screen = ColoredBox(
       color: AtColors.bg,
       child: SafeArea(
         bottom: false,
@@ -569,6 +709,33 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
         ),
       ),
     );
+
+    return PopScope(
+      canPop: !_switcherOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeSwitcher();
+      },
+      child: RawGestureDetector(
+        gestures: {
+          if (!_switcherOpen)
+            TwoFingerSwipeUp: GestureRecognizerFactoryWithHandlers<TwoFingerSwipeUp>(
+              () => TwoFingerSwipeUp(debugOwner: this),
+              (r) => r
+                ..onStart = _pullStart
+                ..onUpdate = _pullTo
+                ..onEnd = (velocity) => _pullEnd(velocity, opening: true),
+            ),
+        },
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ExcludeSemantics(excluding: _switcherOpen, child: screen),
+            ),
+            _switcherLayer(),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _top(Pane pane, bool trouble, bool isAgent) {
@@ -606,50 +773,45 @@ class _TerminalScreenState extends State<TerminalScreen> with SingleTickerProvid
             ),
           ),
           Expanded(
+            // Decision Z: a label, not a control. Two fingers swiped up open the
+            // switcher; screen readers, whose two-finger swipe scrolls, get the action.
             child: Semantics(
               button: true,
               label: 'Switch pane. Now on ${panePath(widget.state, pane)}',
               excludeSemantics: true,
-              child: Pressable(
-                onTap: _openSwitcher,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        first,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AtText.label.copyWith(
-                          color: connection == Connection.live && !syncing
-                              ? AtColors.accText
-                              : AtColors.ink,
+              onTap: _openSwitcher,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      first,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.label.copyWith(
+                        color: connection == Connection.live && !syncing
+                            ? AtColors.accText
+                            : AtColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        dot,
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            panePath(widget.state, pane),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.mono.copyWith(fontSize: 12.5),
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 3),
-                      Row(
-                        children: [
-                          dot,
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              panePath(widget.state, pane),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AtText.mono.copyWith(fontSize: 12.5),
-                            ),
-                          ),
-                          const Glyph(
-                            GlyphShape.chevronDown,
-                            size: 14,
-                            color: AtColors.mu,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
