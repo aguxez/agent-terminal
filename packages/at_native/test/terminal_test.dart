@@ -1,7 +1,10 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show Color;
 
 import 'package:at_native/src/terminal/layout.dart';
 import 'package:at_native/src/terminal/palette.dart';
+import 'package:at_native/src/terminal/resize_request.dart';
 import 'package:at_native/src/terminal/snapshot.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -67,12 +70,10 @@ void main() {
   });
 
   group('layoutTerminal', () {
-    test('fits width when the grid is wide', () {
+    test('a wide grid spans the width', () {
       final layout = layoutTerminal(
         availableWidth: 400,
-        availableHeight: 800,
         cols: 100,
-        rows: 40,
         advancePerEm: 0.6,
         lineHeightPerEm: 1.3,
       );
@@ -80,28 +81,53 @@ void main() {
       expect(layout.fontSize, closeTo(400 / 100 / 0.6, 0.001));
     });
 
-    test('fits height when the grid is tall', () {
+    test('a tall grid still spans the width, so it scrolls', () {
       final layout = layoutTerminal(
         availableWidth: 400,
-        availableHeight: 800,
-        cols: 20,
-        rows: 60,
+        cols: 65,
         advancePerEm: 0.6,
         lineHeightPerEm: 1.3,
       );
-      expect(layout.cellHeight * 60, closeTo(800, 0.001));
+      expect(layout.cellWidth * 65, closeTo(400, 0.001));
+      // 56 rows need ~747 px; a phone shows ~620 above the input, so it scrolls.
+      expect(layout.cellHeight * 56, closeTo(400 / 65 / 0.6 * 1.3 * 56, 0.001));
     });
 
     test('never exceeds the maximum font size', () {
       final layout = layoutTerminal(
         availableWidth: 4000,
-        availableHeight: 4000,
         cols: 10,
-        rows: 5,
         advancePerEm: 0.6,
         lineHeightPerEm: 1.3,
       );
       expect(layout.fontSize, 14);
+    });
+  });
+
+  group('splitResizeRequests', () {
+    Uint8List bytes(String s) => Uint8List.fromList(utf8.encode(s));
+    String text(OutputPiece piece) =>
+        utf8.decode((piece as OutputBytes).bytes);
+
+    test('splits the bytes around a request, in order', () {
+      final pieces = splitResizeRequests(bytes('ab\x1b[8;62;92tcd'));
+      expect(pieces, hasLength(3));
+      expect(text(pieces[0]), 'ab');
+      expect(pieces[1], const ResizeRequest(cols: 92, rows: 62));
+      expect(text(pieces[2]), 'cd');
+    });
+
+    test('leaves other CSI sequences, including other t reports, alone', () {
+      final input = '\x1b[0m\x1b[38;2;1;2;3mx\x1b[18t\x1b[8;0;5t';
+      final pieces = splitResizeRequests(bytes(input));
+      expect(pieces, hasLength(1));
+      expect(text(pieces.single), input);
+    });
+
+    test('a request cut across chunks is fed as bytes', () {
+      final pieces = splitResizeRequests(bytes('x\x1b[8;62;9'));
+      expect(pieces, hasLength(1));
+      expect(text(pieces.single), 'x\x1b[8;62;9');
     });
   });
 

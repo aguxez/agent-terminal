@@ -13,30 +13,25 @@ final class TerminalLayout {
   final double fontSize;
   final double cellWidth;
   final double cellHeight;
-
-  double get contentWidth => cellWidth;
 }
 
-/// Picks the largest font size at which [cols] x [rows] cells fit in
-/// [availableWidth] x [availableHeight]; never larger than [maxFontSize].
+/// Picks the font size at which [cols] cells span [availableWidth], within
+/// [minFontSize]..[maxFontSize]. Height is not fitted: a grid taller than the
+/// view scrolls, so the text stays as large as the width allows.
 ///
 /// [advancePerEm] and [lineHeightPerEm] are the font's advance and line height
 /// divided by its size, measured once by the painter.
 TerminalLayout layoutTerminal({
   required double availableWidth,
-  required double availableHeight,
   required int cols,
-  required int rows,
   required double advancePerEm,
   required double lineHeightPerEm,
   double maxFontSize = 14,
   double minFontSize = 2,
 }) {
-  assert(cols > 0 && rows > 0);
+  assert(cols > 0);
   assert(advancePerEm > 0 && lineHeightPerEm > 0);
-  final byWidth = availableWidth / (cols * advancePerEm);
-  final byHeight = availableHeight / (rows * lineHeightPerEm);
-  final fontSize = (byWidth < byHeight ? byWidth : byHeight).clamp(
+  final fontSize = (availableWidth / (cols * advancePerEm)).clamp(
     minFontSize,
     maxFontSize,
   );

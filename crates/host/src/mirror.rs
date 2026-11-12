@@ -5,19 +5,103 @@
 //! herdr 0.9.5 has no output-change subscription (`pane.output_changed` is not a
 //! subscribable event), so the loop reads the visible screen and repaints only
 //! when it differs. `POLL` is the debounce.
+//!
+//! The pane's grid is not the PTY's: herdr reports the layout area, while a
+//! pane keeps its old grid until it is drawn again. So the mirror measures the
+//! screen it reads and asks the client for that size with XTWINOPS
+//! `CSI 8 ; rows ; cols t`, which terminals that cannot resize ignore.
 
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthChar;
 
 use crate::herdr::Client as Herdr;
 
 const POLL: Duration = Duration::from_millis(40);
+/// A request sent while the client was reconnecting is lost, so ask again.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 const CLEAR: &[u8] = b"\x1b[H\x1b[2J";
 const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
 const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
+const WRAP_OFF: &[u8] = b"\x1b[?7l";
+const WRAP_ON: &[u8] = b"\x1b[?7h";
+
+/// A terminal size in cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Grid {
+    cols: u16,
+    rows: u16,
+}
+
+/// Width in cells of one screen line, skipping escape sequences.
+fn display_width(line: &str) -> usize {
+    let mut width = 0;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            width += c.width().unwrap_or(0);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    width
+}
+
+/// The grid a screen fills: one row per line, as wide as the widest line
+/// (herdr pads each row to the pane's width).
+fn screen_grid(screen: &str) -> Option<Grid> {
+    let lines: Vec<&str> = screen.split("\r\n").collect();
+    let cols = lines.iter().map(|line| display_width(line)).max().unwrap_or(0);
+    let cols = u16::try_from(cols).ok().filter(|cols| *cols > 0)?;
+    let rows = u16::try_from(lines.len()).ok()?;
+    Some(Grid { cols, rows })
+}
+
+/// Each row at its own position: a row the client measures wider than herdr
+/// did is clipped (autowrap is off) instead of wrapping and scrolling the rest.
+fn frame(screen: &str) -> String {
+    let mut out = String::with_capacity(screen.len() + 512);
+    for (row, line) in screen.split("\r\n").enumerate() {
+        out.push_str(&format!("\x1b[{};1H", row + 1));
+        out.push_str(line);
+    }
+    out
+}
+
+fn resize_request(grid: Grid) -> String {
+    format!("\x1b[8;{};{}t", grid.rows, grid.cols)
+}
+
+fn pty_grid() -> Option<Grid> {
+    let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+    // SAFETY: TIOCGWINSZ fills the winsize it is given when fd 1 is a terminal.
+    let status = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the ioctl succeeded, so the winsize is initialised.
+    let size = unsafe { size.assume_init() };
+    Some(Grid { cols: size.ws_col, rows: size.ws_row })
+}
 
 /// Terminal raw mode, restored on drop.
 struct RawMode {
@@ -52,6 +136,7 @@ impl Drop for RawMode {
         unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.saved) };
         let mut out = std::io::stdout();
         let _ = out.write_all(SHOW_CURSOR);
+        let _ = out.write_all(WRAP_ON);
         let _ = out.flush();
     }
 }
@@ -114,11 +199,18 @@ fn spawn_stdin_relay(sender: mpsc::Sender<Vec<u8>>) {
     });
 }
 
-async fn repaint(text: &str) -> Result<()> {
+fn repaint(screen: &str) -> Result<()> {
     let mut out = std::io::stdout();
     out.write_all(CLEAR).context("clearing the terminal")?;
-    out.write_all(text.as_bytes()).context("painting the pane")?;
+    out.write_all(frame(screen).as_bytes()).context("painting the pane")?;
     out.flush().context("flushing the pane")?;
+    Ok(())
+}
+
+fn ask_for(grid: Grid) -> Result<()> {
+    let mut out = std::io::stdout();
+    out.write_all(resize_request(grid).as_bytes()).context("asking for the pane's size")?;
+    out.flush().context("flushing the size request")?;
     Ok(())
 }
 
@@ -137,9 +229,12 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
 
     let mut out = std::io::stdout();
     out.write_all(HIDE_CURSOR)?;
+    out.write_all(WRAP_OFF)?;
     out.flush()?;
 
     let mut last = String::new();
+    let mut pty = pty_grid();
+    let mut asked: Option<(Grid, Instant)> = None;
     let mut pending: Vec<u8> = Vec::new();
     let mut ticker = tokio::time::interval(POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -162,8 +257,23 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
             _ = ticker.tick() => {
                 match herdr.pane_ansi(pane_id).await {
                     Ok(screen) => {
+                        let now = pty_grid();
+                        if now != pty {
+                            // The client reflowed the old frame on resize.
+                            pty = now;
+                            last.clear();
+                        }
+                        if let Some(grid) = screen_grid(&screen).filter(|grid| Some(*grid) != pty) {
+                            let due = asked.is_none_or(|(sent, at)| {
+                                sent != grid || at.elapsed() >= ASK_AGAIN
+                            });
+                            if due {
+                                ask_for(grid)?;
+                                asked = Some((grid, Instant::now()));
+                            }
+                        }
                         if screen != last {
-                            repaint(&screen).await?;
+                            repaint(&screen)?;
                             last = screen;
                         }
                     }
@@ -206,6 +316,26 @@ mod tests {
     fn escape_sequences_are_passed_through() {
         let mut pending = b"\x1b[A".to_vec();
         assert_eq!(split_utf8(&mut pending).as_deref(), Some("\u{1b}[A"));
+    }
+
+    #[test]
+    fn width_skips_escapes_and_counts_wide_chars_twice() {
+        assert_eq!(display_width("\x1b[0m\x1b[38;2;1;2;3mab\x1b[0m"), 2);
+        assert_eq!(display_width("\x1b]8;;https://x\x1b\\link\x1b]8;;\x07"), 4);
+        assert_eq!(display_width("你⏳─"), 5);
+    }
+
+    #[test]
+    fn grid_is_the_line_count_by_the_widest_line() {
+        let screen = "\x1b[0mab   \x1b[0m\r\n\r\nabcdef";
+        assert_eq!(screen_grid(screen), Some(Grid { cols: 6, rows: 3 }));
+        assert_eq!(screen_grid(""), None);
+    }
+
+    #[test]
+    fn frame_places_every_row_without_line_feeds() {
+        assert_eq!(frame("a\r\nb"), "\x1b[1;1Ha\x1b[2;1Hb");
+        assert_eq!(resize_request(Grid { cols: 92, rows: 62 }), "\x1b[8;62;92t");
     }
 }
 

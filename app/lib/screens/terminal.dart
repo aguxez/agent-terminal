@@ -620,10 +620,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (session == null) {
       return const Center(child: Lbl('// opening the pane'));
     }
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: widget.native.terminalView(session.terminal),
-    );
+    return widget.native.terminalView(session.terminal);
   }
 
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
