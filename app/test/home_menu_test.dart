@@ -1,0 +1,359 @@
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/home.dart';
+import 'package:agent_terminal/screens/home_menu.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/derive.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+Pane _pane(String id) => Pane(
+      id: id,
+      tab: 1,
+      kind: const AgentKind(
+        harness: HermesHarness(),
+        status: AgentStatus.idle,
+        completionSeq: 0,
+        stateChangeSeq: 0,
+      ),
+      title: '',
+      size: null,
+      seen: true,
+    );
+
+Workspace _ws(String id, String label, String path, {bool linked = false}) => Workspace(
+      id: id,
+      label: label,
+      repo: label,
+      linkedWorktree: linked,
+      path: path,
+      panes: [_pane('$id:p1')],
+    );
+
+final _workspaces = [
+  _ws('w1', 'datfit', '/home/aguxez/src/datfit'),
+  _ws('w2', 'screens', '/home/aguxez/src/datfit/.worktrees/screens', linked: true),
+  _ws('w3', 'nails', '/home/aguxez/workspace/nails-development'),
+];
+
+AppState _state({
+  Connection connection = Connection.live,
+  Creation? creation,
+  List<Workspace>? workspaces,
+}) =>
+    AppState(
+      connection: connection,
+      host: 'devbox',
+      session: 'pi',
+      workspaces: workspaces ?? _workspaces,
+      creation: creation,
+    );
+
+Widget _frame(Widget child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(color: AtColors.bg, child: child),
+    );
+
+Widget _home(AppState state, {VoidCallback? onHome, void Function(Workspace)? onWorkspace, String? fresh}) =>
+    HomeScreen(
+      state: state,
+      settings: const Settings(),
+      onOpenAgent: (_) {},
+      onOpenWorkspace: onWorkspace ?? (_) {},
+      onAgentMenu: (_) {},
+      onHomeMenu: onHome ?? () {},
+      onSettings: () {},
+      onRetry: () {},
+      onPairAgain: () {},
+      freshWorkspace: fresh,
+    );
+
+Widget _menu(AppState state, {int startAt = 1, void Function(String, String?)? onCreate}) => _frame(
+      Align(
+        alignment: Alignment.bottomCenter,
+        child: SizedBox(
+          width: 412,
+          child: HomeMenu(
+            state: state,
+            folders: recentFolders(state),
+            onCreate: onCreate ?? (_, _) {},
+            startAt: startAt,
+          ),
+        ),
+      ),
+    );
+
+Offset _emptySpace(WidgetTester tester) {
+  final screen = tester.getRect(find.byType(HomeScreen));
+  return Offset(screen.center.dx, screen.bottom - 60);
+}
+
+Finder get _ring => find.byWidgetPredicate((w) => w is CustomPaint && w.size == const Size(44, 44));
+
+void main() {
+  group('holding empty space on Home', () {
+    testWidgets('a tap does nothing; a 450 ms hold opens the Home menu', (tester) async {
+      var opened = 0;
+      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+
+      await tester.tapAt(_emptySpace(tester));
+      await tester.pumpAndSettle();
+      expect(opened, 0);
+
+      final gesture = await tester.startGesture(_emptySpace(tester));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_ring, findsNothing, reason: 'the ring waits 120 ms, so taps and scrolls never show it');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(_ring, findsOneWidget, reason: 'the ring fills under the finger while held');
+      expect(opened, 0);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(opened, 1);
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('moving the finger cancels the hold', (tester) async {
+      var opened = 0;
+      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+      final gesture = await tester.startGesture(_emptySpace(tester));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(0, -80));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(opened, 0);
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a held workspace name opens its own menu, without the ring', (tester) async {
+      var home = 0;
+      final workspaces = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
+      final gesture = await tester.startGesture(tester.getCenter(find.text('nails')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_ring, findsNothing);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(workspaces, ['w3']);
+      expect(home, 0);
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('screen readers get a Home menu action', (tester) async {
+      final handle = tester.ensureSemantics();
+      var opened = 0;
+      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+      final node = tester.getSemantics(find.byType(HoldSpace));
+      final action = node.getSemanticsData().customSemanticsActionIds!.single;
+      node.owner!.performAction(
+        node.id,
+        SemanticsAction.customAction,
+        action,
+      );
+      expect(opened, 1);
+      handle.dispose();
+    });
+
+    testWidgets('with no session to reach, holding does nothing', (tester) async {
+      var opened = 0;
+      await tester.pumpWidget(_frame(_home(
+        _state(connection: Connection.offline, workspaces: const []),
+        onHome: () => opened++,
+      )));
+      final gesture = await tester.startGesture(_emptySpace(tester));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(opened, 0);
+      await gesture.up();
+    });
+
+    testWidgets('the new row starts on the tile colour and settles', (tester) async {
+      await tester.pumpWidget(_frame(_home(_state(), fresh: 'w3')));
+      await tester.pump();
+      ColoredBox box() => tester.widget<ColoredBox>(
+            find.descendant(of: find.byType(FreshRow), matching: find.byType(ColoredBox)).first,
+          );
+      expect(box().color.a, greaterThan(0.9));
+      await tester.pumpAndSettle();
+      expect(box().color.a, 0);
+    });
+  });
+
+  group('the Home menu', () {
+    testWidgets('one row, New workspace, leads to the form with the folder focused', (tester) async {
+      await tester.pumpWidget(_menu(_state()));
+      await tester.pumpAndSettle();
+      expect(find.text('// devbox [ pi ]'), findsOneWidget);
+      await tester.tap(find.text('New workspace'));
+      await tester.pumpAndSettle();
+
+      final folder = tester.widget<TextField>(find.byType(TextField).first);
+      expect(folder.controller!.text, '~/');
+      expect(folder.focusNode!.hasFocus, isTrue);
+      expect(find.text('// herdr workspace create --cwd ~/ --no-focus'), findsOneWidget);
+    });
+
+    testWidgets('recent folders are main checkouts, as chips that fill the folder', (tester) async {
+      await tester.pumpWidget(_menu(_state(), startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('datfit'), findsOneWidget);
+      expect(find.text('nails-development'), findsOneWidget);
+      expect(find.text('screens'), findsNothing, reason: 'linked worktrees are not offered');
+
+      await tester.tap(find.text('nails-development'));
+      await tester.pump();
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '~/workspace/nails-development');
+      expect(
+        find.text('// herdr workspace create --cwd ~/workspace/nails-development --no-focus'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('Create sends the folder and the name; an empty name is herdr\'s own', (tester) async {
+      final sent = <(String, String?)>[];
+      await tester.pumpWidget(_menu(_state(), startAt: 2, onCreate: (c, l) => sent.add((c, l))));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '~/workspace/agent-lab');
+      await tester.pump();
+      expect(tester.widget<TextField>(find.byType(TextField).last).decoration!.hintText, 'agent-lab');
+      await tester.tap(find.text('Create workspace'));
+      await tester.enterText(find.byType(TextField).last, 'lab');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await tester.pump();
+      expect(sent, [('~/workspace/agent-lab', null), ('~/workspace/agent-lab', 'lab')]);
+      expect(find.text('// herdr workspace create --cwd ~/workspace/agent-lab --label lab --no-focus'), findsOneWidget);
+    });
+
+    testWidgets('an empty folder cannot be sent', (tester) async {
+      var sent = 0;
+      await tester.pumpWidget(_menu(_state(), startAt: 2, onCreate: (_, _) => sent++));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '  ');
+      await tester.pump();
+      await tester.tap(find.text('Create workspace'));
+      expect(sent, 0);
+    });
+
+    testWidgets('while the host works the form is locked and says so', (tester) async {
+      await tester.pumpWidget(_menu(_state(creation: const CreateSent(request: 1)), startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Creating …'), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField).first).enabled, isFalse);
+    });
+
+    testWidgets("a refusal shows the host's reason", (tester) async {
+      await tester.pumpWidget(_menu(
+        _state(creation: const CreateRefused(reason: 'no folder ~/workspace/nail-development on devbox')),
+        startAt: 2,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text("// the workspace wasn't created"), findsOneWidget);
+      expect(find.text('no folder ~/workspace/nail-development on devbox'), findsOneWidget);
+      expect(find.text('Create workspace'), findsOneWidget, reason: 'it can be tried again');
+    });
+
+    testWidgets('offline, the form is disabled and says why', (tester) async {
+      await tester.pumpWidget(_menu(_state(connection: Connection.offline), startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('// devbox is offline, so nothing can start'), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField).first).enabled, isFalse);
+    });
+
+    testWidgets('done closes the sheet with the new workspace', (tester) async {
+      final creation = ValueNotifier<Creation?>(null);
+      addTearDown(creation.dispose);
+      String? result;
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Material(
+            color: AtColors.bg,
+            child: GestureDetector(
+              key: const ValueKey('open'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () async {
+                result = await showModalBottomSheet<String>(
+                  context: context,
+                  backgroundColor: const Color(0x00000000),
+                  isScrollControlled: true,
+                  builder: (_) => ValueListenableBuilder<Creation?>(
+                    valueListenable: creation,
+                    builder: (_, value, _) => HomeMenu(
+                      state: _state(creation: value),
+                      folders: const [],
+                      onCreate: (_, _) {},
+                      startAt: 2,
+                    ),
+                  ),
+                );
+              },
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.byKey(const ValueKey('open')));
+      await tester.pumpAndSettle();
+      creation.value = const CreateSent(request: 1);
+      await tester.pump();
+      creation.value = const CreateDone(workspace: 'w9');
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeMenu), findsNothing);
+      expect(result, 'w9');
+    });
+  });
+
+  group('create state', () {
+    const sent = CreateSent(request: 3);
+
+    test('only the answer to this request counts', () {
+      final state = _state(creation: sent);
+      expect(reduce(state, const ServerEvent(WorkspaceCreatedMsg(request: 2, workspace: 'w9'))).creation, same(sent));
+      expect(
+        reduce(state, const ServerEvent(WorkspaceCreatedMsg(request: 3, workspace: 'w9'))).creation,
+        isA<CreateDone>().having((d) => d.workspace, 'workspace', 'w9'),
+      );
+      expect(
+        reduce(state, const ServerEvent(CreateWorkspaceFailedMsg(request: 3, reason: 'nope'))).creation,
+        isA<CreateRefused>().having((r) => r.reason, 'reason', 'nope'),
+      );
+    });
+
+    test('a dropped connection ends a create in flight', () {
+      final next = reduce(_state(creation: sent), const ConnectionEvent(Connection.reconnecting));
+      expect(next.creation, isA<CreateRefused>().having((r) => r.reason, 'reason', 'the connection dropped'));
+      expect(canCreateWorkspace(next), isFalse);
+    });
+
+    test('one at a time, and only live', () {
+      expect(canCreateWorkspace(_state()), isTrue);
+      expect(canCreateWorkspace(_state(creation: sent)), isFalse);
+      expect(canCreateWorkspace(_state(connection: Connection.offline)), isFalse);
+    });
+
+    test('the command line quotes what a shell would split', () {
+      expect(createCommand('~/a b', ''), "herdr workspace create --cwd '~/a b' --no-focus");
+      expect(createCommand('', 'x'), 'herdr workspace create --cwd <folder> --label x --no-focus');
+      expect(folderName('~/workspace/agent-lab/'), 'agent-lab');
+    });
+  });
+
+  group('review screenshots', () {
+    Future<void> shot(WidgetTester tester, Widget child, String path) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(child);
+      await tester.pumpAndSettle();
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
+    }
+
+    testWidgets('menu', (tester) => shot(tester, _menu(_state()), '../docs/screens/home-menu.png'));
+    testWidgets('form', (tester) => shot(tester, _menu(_state(), startAt: 2), '../docs/screens/home-new-workspace.png'));
+    testWidgets('refused', (tester) => shot(
+          tester,
+          _menu(_state(creation: const CreateRefused(reason: 'no folder ~/workspace/nail-development on devbox')), startAt: 2),
+          '../docs/screens/home-new-workspace-failed.png',
+        ));
+  });
+}

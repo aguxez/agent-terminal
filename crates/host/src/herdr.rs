@@ -362,6 +362,20 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Open a workspace at `cwd` without moving anyone's focus; returns its id.
+    /// herdr falls back to its own folder for a path that is not a directory,
+    /// so callers check the folder first.
+    pub async fn create_workspace(&self, cwd: &str, label: Option<&str>) -> Result<String> {
+        let result = self
+            .request("workspace.create", json!({ "cwd": cwd, "label": label, "focus": false }))
+            .await?;
+        result
+            .pointer("/workspace/workspace_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("workspace.create answer has no workspace"))
+    }
+
     pub async fn close_tab(&self, tab_id: &str) -> Result<()> {
         self.request("tab.close", json!({ "tab_id": tab_id })).await.map(|_| ())
     }

@@ -208,6 +208,28 @@ final class AppController extends ChangeNotifier {
     return pane;
   }
 
+  int _createRequest = 0;
+
+  /// Asks the host for a new workspace at [cwd], named [label] when given.
+  /// False when the link cannot carry it, and the form says why.
+  bool createWorkspace(String cwd, String? label) {
+    if (!canCreateWorkspace(_state)) return false;
+    final request = ++_createRequest;
+    final sent =
+        _gateway?.send(CreateWorkspaceMsg(request: request, cwd: cwd, label: label)) ?? false;
+    _update(_state.copyWith(
+      creation: sent
+          ? CreateSent(request: request)
+          : CreateRefused(reason: 'the link to ${_state.host} is not open'),
+    ));
+    return sent;
+  }
+
+  /// Drops what the last Home menu left, before the next one opens.
+  void clearCreation() {
+    if (_state.creation != null) _update(_state.copyWith(clearCreation: true));
+  }
+
   int _terminateRequest = 0;
 
   /// Asks the host to close [paneId]'s agent; [name] is how the menu calls it.

@@ -687,6 +687,12 @@ sealed class ClientMsg {
         return StopMsg(jsonStr(m, 'pane'));
       case 'terminate':
         return TerminateMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
+      case 'create_workspace':
+        return CreateWorkspaceMsg(
+          request: jsonInt(m, 'request'),
+          cwd: jsonStr(m, 'cwd'),
+          label: m['label'] == null ? null : jsonStr(m, 'label'),
+        );
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -818,6 +824,25 @@ final class TerminateMsg extends ClientMsg {
   Map<String, Object?> toJson() => {'type': 'terminate', 'request': request, 'pane': pane};
 }
 
+/// Open a workspace at [cwd] (`~/…` or absolute, on the host), named [label]
+/// or, without one, as herdr names it. [request] comes back in the host's
+/// `workspace_created` or `create_workspace_failed`.
+final class CreateWorkspaceMsg extends ClientMsg {
+  const CreateWorkspaceMsg({required this.request, required this.cwd, this.label});
+
+  final int request;
+  final String cwd;
+  final String? label;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'create_workspace',
+        'request': request,
+        'cwd': cwd,
+        if (label != null) 'label': label,
+      };
+}
+
 sealed class ServerMsg {
   const ServerMsg();
 
@@ -874,6 +899,10 @@ sealed class ServerMsg {
         return TerminatedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'terminate_failed':
         return TerminateFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'workspace_created':
+        return WorkspaceCreatedMsg(request: jsonInt(m, 'request'), workspace: jsonStr(m, 'workspace'));
+      case 'create_workspace_failed':
+        return CreateWorkspaceFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'commands':
         return CommandsMsg(
           harness: Harness.fromJson(jsonMap(m, 'harness')),
@@ -1083,6 +1112,31 @@ final class TerminateFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'terminate_failed', 'request': request, 'reason': reason};
+}
+
+/// The workspace of a `CreateWorkspace` exists; the `Fleet` holding it came first.
+final class WorkspaceCreatedMsg extends ServerMsg {
+  const WorkspaceCreatedMsg({required this.request, required this.workspace});
+
+  final int request;
+  final String workspace;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'workspace_created', 'request': request, 'workspace': workspace};
+}
+
+final class CreateWorkspaceFailedMsg extends ServerMsg {
+  const CreateWorkspaceFailedMsg({required this.request, required this.reason});
+
+  final int request;
+
+  /// The host's own words, shown under the form as a code tile.
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'create_workspace_failed', 'request': request, 'reason': reason};
 }
 
 /// Everything a harness accepts after a `/`, built-in commands first.

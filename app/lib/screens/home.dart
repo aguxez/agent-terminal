@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -19,9 +20,11 @@ class HomeScreen extends StatelessWidget {
     required this.onOpenAgent,
     required this.onOpenWorkspace,
     required this.onAgentMenu,
+    required this.onHomeMenu,
     required this.onSettings,
     required this.onRetry,
     required this.onPairAgain,
+    this.freshWorkspace,
     super.key,
   });
 
@@ -34,9 +37,15 @@ class HomeScreen extends StatelessWidget {
 
   /// Holds an agent icon: that agent's options.
   final ValueChanged<Pane> onAgentMenu;
+
+  /// Holds empty space: the Home menu (decision AA).
+  final VoidCallback onHomeMenu;
   final VoidCallback onSettings;
   final VoidCallback onRetry;
   final VoidCallback onPairAgain;
+
+  /// A workspace the Home menu just made; its row settles from the tile colour once.
+  final String? freshWorkspace;
 
   bool get _stale =>
       state.connection == Connection.offline || state.connection == Connection.reconnecting;
@@ -53,9 +62,14 @@ class HomeScreen extends StatelessWidget {
           children: [
             _Rail(state: state, onSettings: onSettings),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(top: 18, bottom: 24),
-                child: _body(),
+              child: HoldSpace(
+                // herdr not reachable at all: there is no session to add a workspace to
+                enabled: state.hasFleet || state.connection == Connection.live,
+                onOpen: onHomeMenu,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(top: 18, bottom: 24),
+                  child: _body(),
+                ),
               ),
             ),
             if (showFoot)
@@ -102,6 +116,7 @@ class HomeScreen extends StatelessWidget {
           onOpenAgent: onOpenAgent,
           onOpenWorkspace: onOpenWorkspace,
           onAgentMenu: onAgentMenu,
+          fresh: freshWorkspace,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -171,9 +186,11 @@ class _ProjectBlock extends StatelessWidget {
     required this.onOpenAgent,
     required this.onOpenWorkspace,
     required this.onAgentMenu,
+    this.fresh,
   });
 
   final Project project;
+  final String? fresh;
   final AppState state;
   final Map<String, String> numbers;
   final bool labels;
@@ -199,6 +216,7 @@ class _ProjectBlock extends StatelessWidget {
         children: [
           if (main != null)
             _WorkspaceRow(
+              fresh: main.id == fresh,
               workspace: main,
               state: state,
               numbers: numbers,
@@ -236,6 +254,7 @@ class _ProjectBlock extends StatelessWidget {
                 children: [
                   for (final tree in trees)
                     _WorkspaceRow(
+                      fresh: tree.id == fresh,
                       workspace: tree,
                       state: state,
                       numbers: numbers,
@@ -266,6 +285,7 @@ class _WorkspaceRow extends StatelessWidget {
     required this.onOpenWorkspace,
     required this.onAgentMenu,
     this.indent = false,
+    this.fresh = false,
   });
 
   final Workspace workspace;
@@ -277,9 +297,15 @@ class _WorkspaceRow extends StatelessWidget {
   final ValueChanged<Workspace> onOpenWorkspace;
   final ValueChanged<Pane> onAgentMenu;
   final bool indent;
+  final bool fresh;
 
   @override
   Widget build(BuildContext context) {
+    final row = _row();
+    return fresh ? FreshRow(key: ValueKey('fresh-${workspace.id}'), child: row) : row;
+  }
+
+  Widget _row() {
     final agents = agentsOf(workspace);
     final shells = shellCount(workspace);
     final quiet = agents.isEmpty ||
@@ -354,7 +380,9 @@ class _Tiles extends StatelessWidget {
   static const _shown = 3;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => HoldClaim(child: _tiles());
+
+  Widget _tiles() {
     if (children.length <= _shown) {
       return Wrap(alignment: WrapAlignment.end, spacing: _gap, runSpacing: _gap, children: children);
     }
@@ -420,7 +448,8 @@ class _HoldNameState extends State<HoldName> {
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
+  Widget build(BuildContext context) => HoldClaim(
+        child: Semantics(
         button: true,
         label: widget.label,
         onTap: widget.onTap ?? widget.onOpen,
@@ -455,6 +484,7 @@ class _HoldNameState extends State<HoldName> {
             curve: AtMotion.easeOut,
             child: widget.child,
           ),
+        ),
         ),
       );
 }
@@ -714,5 +744,206 @@ class _Unreachable extends StatelessWidget {
             CodeTile('herdr --session $session server'),
           ],
         ),
+      );
+}
+
+/// The new row says where the workspace went: it starts on the tile colour,
+/// settles to the ground over 900 ms, and is scrolled into view.
+class FreshRow extends StatefulWidget {
+  const FreshRow({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  State<FreshRow> createState() => _FreshRowState();
+}
+
+class _FreshRowState extends State<FreshRow> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final reduce = MediaQuery.disableAnimationsOf(context);
+      Scrollable.ensureVisible(
+        context,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        duration: reduce ? Duration.zero : AtMotion.tEnter,
+        curve: AtMotion.easeOut,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 1, end: 0),
+      duration: reduce ? const Duration(milliseconds: 300) : const Duration(milliseconds: 900),
+      curve: reduce ? Curves.linear : AtMotion.easeOut,
+      builder: (context, t, child) =>
+          ColoredBox(color: AtColors.tile.withValues(alpha: t), child: child),
+      child: widget.child,
+    );
+  }
+}
+
+/// Holding empty space on Home for 450 ms opens the Home menu (decision AA).
+///
+/// Names and agent icons hold for their own menus; they sit deeper and their
+/// timers start first, so they win. Empty space has nothing to press in, so a
+/// ring at the finger shows the hold: it waits 120 ms (a tap or the start of a
+/// scroll never shows it), then fills linearly, because time passes linearly.
+/// Letting go early, or moving past the touch slop, snaps it back in 120 ms.
+class HoldSpace extends StatefulWidget {
+  const HoldSpace({
+    required this.child,
+    required this.onOpen,
+    this.enabled = true,
+    super.key,
+  });
+
+  final Widget child;
+  final VoidCallback onOpen;
+  final bool enabled;
+
+  static const wait = Duration(milliseconds: 120);
+
+  @override
+  State<HoldSpace> createState() => _HoldSpaceState();
+}
+
+class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
+  late final _hold = AnimationController(vsync: this, duration: HoldName.hold);
+  late final _fade = AnimationController(vsync: this, duration: AtMotion.tExit);
+  Offset? _at;
+
+  /// The finger came down on something that holds for its own menu.
+  bool _claimed = false;
+
+  @override
+  void dispose() {
+    _hold.dispose();
+    _fade.dispose();
+    super.dispose();
+  }
+
+  void _down(Offset at) {
+    _fade.value = 0;
+    setState(() => _at = at);
+    _hold.duration = HoldName.hold;
+    _hold.forward(from: 0);
+  }
+
+  void _cancel() {
+    if (_at == null || _fade.isAnimating) return;
+    _hold.animateBack(0, duration: AtMotion.tPress, curve: AtMotion.easeOut);
+  }
+
+  void _fire() {
+    if (_claimed) return;
+    _fade.forward(from: 0);
+    HapticFeedback.lightImpact();
+    widget.onOpen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final at = _at;
+    return Semantics(
+      customSemanticsActions: {const CustomSemanticsAction(label: 'Home menu'): widget.onOpen},
+      // Listeners run deepest first, so a claim below is already made when this one reads it.
+      child: Listener(
+        onPointerDown: (event) => _claimed = HoldClaim.claimed(event.pointer),
+        child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: <Type, GestureRecognizerFactory>{
+          LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+            () => LongPressGestureRecognizer(duration: HoldName.hold),
+            (recognizer) {
+              recognizer.onLongPressDown = (details) => _down(details.localPosition);
+              recognizer.onLongPressCancel = _cancel;
+              recognizer.onLongPress = _fire;
+            },
+          ),
+        },
+        child: Stack(
+          children: [
+            Positioned.fill(child: widget.child),
+            if (at != null)
+              Positioned(
+                left: at.dx - 22,
+                top: at.dy - 22,
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: AnimatedBuilder(
+                      animation: Listenable.merge([_hold, _fade]),
+                      builder: (context, _) => _ring(context),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      ),
+    );
+  }
+
+  Widget _ring(BuildContext context) {
+    final total = HoldName.hold.inMilliseconds;
+    final wait = HoldSpace.wait.inMilliseconds;
+    final ms = _hold.value * total;
+    final shown = AtMotion.easeOut.transform(((ms - wait) / AtMotion.tPress.inMilliseconds).clamp(0.0, 1.0));
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final fill = _fade.value > 0 ? 1.0 : (reduce ? 1.0 : ((ms - wait) / (total - wait)).clamp(0.0, 1.0));
+    final opacity = _claimed ? 0.0 : shown * (1 - _fade.value);
+    if (opacity <= 0) return const SizedBox(width: 44, height: 44);
+    return Opacity(
+      opacity: opacity,
+      child: Transform.scale(
+        scale: reduce || _fade.value > 0 ? 1 : 0.9 + 0.1 * shown,
+        child: CustomPaint(size: const Size(44, 44), painter: _RingPainter(fill)),
+      ),
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.fill);
+
+  final double fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: 19);
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawOval(rect, stroke..color = AtColors.line);
+    if (fill > 0) canvas.drawArc(rect, -1.5707963, 6.2831853 * fill, false, stroke..color = AtColors.ink);
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.fill != fill;
+}
+
+/// Marks a press as taken by something that holds for its own menu (a name,
+/// an agent icon) or scrolls sideways (the tile strip), so [HoldSpace] around
+/// it neither shows its ring nor opens the Home menu.
+class HoldClaim extends StatelessWidget {
+  const HoldClaim({required this.child, super.key});
+
+  final Widget child;
+
+  static int? _pointer;
+
+  static bool claimed(int pointer) => _pointer == pointer;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (event) => _pointer = event.pointer,
+        child: child,
       );
 }

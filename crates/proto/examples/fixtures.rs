@@ -58,6 +58,8 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::StartFailed { request: 2, reason: "hermes did not start".into() },
         ServerMsg::Terminated { request: 3, pane: PaneId("w1:p4".into()) },
         ServerMsg::TerminateFailed { request: 4, reason: "w1:p2 is a shell, not an agent".into() },
+        ServerMsg::WorkspaceCreated { request: 5, workspace: WorkspaceId("w9".into()) },
+        ServerMsg::CreateWorkspaceFailed { request: 6, reason: "no folder ~/workspace/nope on devbox".into() },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
@@ -88,6 +90,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Start { request: 1, workspace: WorkspaceId("w1".into()), kind: "hermes".into() },
         ClientMsg::Stop { pane: p() },
         ClientMsg::Terminate { request: 3, pane: PaneId("w1:p4".into()) },
+        ClientMsg::CreateWorkspace { request: 5, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

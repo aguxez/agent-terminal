@@ -70,6 +70,7 @@ Widget _home(AppState state, {required void Function(Workspace) onOpen}) => Home
       onOpenAgent: (_) {},
       onOpenWorkspace: onOpen,
       onAgentMenu: (_) {},
+      onHomeMenu: () {},
       onSettings: () {},
       onRetry: () {},
       onPairAgain: () {},

@@ -72,6 +72,7 @@ Widget _home(AppState state, {void Function(Pane)? onOpen, void Function(Pane)? 
       onOpenAgent: onOpen ?? (_) {},
       onOpenWorkspace: (_) {},
       onAgentMenu: onHold ?? (_) {},
+      onHomeMenu: () {},
       onSettings: () {},
       onRetry: () {},
       onPairAgain: () {},

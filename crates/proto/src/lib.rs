@@ -294,6 +294,14 @@ pub enum ClientMsg {
     Stop { pane: PaneId },
     /// Stop an agent for good: herdr closes its pane, and a tab or workspace it empties.
     Terminate { request: u32, pane: PaneId },
+    /// Open a new workspace at `cwd` (absolute, or `~/…` on the host), named `label`
+    /// or, without one, the way herdr names it. Nobody's focus moves.
+    CreateWorkspace {
+        request: u32,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +336,9 @@ pub enum ServerMsg {
     /// The pane of `Terminate` is closed. Its `Gone` (or a `Fleet` without it) comes first.
     Terminated { request: u32, pane: PaneId },
     TerminateFailed { request: u32, reason: String },
+    /// The workspace of `CreateWorkspace` exists. A `Fleet` that already holds it comes first.
+    WorkspaceCreated { request: u32, workspace: WorkspaceId },
+    CreateWorkspaceFailed { request: u32, reason: String },
     /// `bytes` of upload `name` are on the host: the phone keeps a few chunks in flight, no more.
     Received { name: String, bytes: u64 },
     /// Upload `name` was dropped; a `Send` naming it would be refused.
@@ -426,6 +437,8 @@ mod tests {
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
             ServerMsg::Terminated { request: 5, pane: PaneId("w1:p4".into()) },
             ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
+            ServerMsg::WorkspaceCreated { request: 7, workspace: WorkspaceId("w9".into()) },
+            ServerMsg::CreateWorkspaceFailed { request: 8, reason: "no folder ~/workspace/nope on devbox".into() },
             ServerMsg::Commands {
                 harness: Harness::Hermes,
                 commands: vec![
@@ -458,6 +471,14 @@ mod tests {
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&stop).expect("encode")).expect("decode"), stop);
         let terminate = ClientMsg::Terminate { request: 5, pane: PaneId("w1:p4".into()) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&terminate).expect("encode")).expect("decode"), terminate);
+        for create in [
+            ClientMsg::CreateWorkspace { request: 6, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
+            ClientMsg::CreateWorkspace { request: 7, cwd: "/srv/x".into(), label: None },
+        ] {
+            assert_eq!(decode_line::<ClientMsg>(&encode_line(&create).expect("encode")).expect("decode"), create);
+        }
+        let bare: ClientMsg = decode_line(r#"{"type":"create_workspace","request":1,"cwd":"~/a"}"#).expect("decode");
+        assert_eq!(bare, ClientMsg::CreateWorkspace { request: 1, cwd: "~/a".into(), label: None });
         let name = format!("{}.jpg", "ab".repeat(32));
         let upload = ClientMsg::Upload { name: name.clone(), offset: 0, data: "AAEC".into(), last: true };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&upload).expect("encode")).expect("decode"), upload);

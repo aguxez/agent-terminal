@@ -25,8 +25,9 @@ void main() {
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
       'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
-      'received', 'upload_failed',
+      'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
+      'create_workspace',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -212,7 +213,7 @@ void main() {
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
   'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
-  'received', 'upload_failed',
+  'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

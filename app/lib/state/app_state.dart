@@ -169,6 +169,33 @@ final class TerminateRefused extends Termination {
   final String reason;
 }
 
+/// One New workspace from the Home menu, until the next one starts.
+sealed class Creation {
+  const Creation();
+}
+
+/// Sent; the host has not answered yet.
+final class CreateSent extends Creation {
+  const CreateSent({required this.request});
+
+  /// The phone's own id, echoed by `workspace_created` / `create_workspace_failed`.
+  final int request;
+}
+
+/// The host made [workspace]; Home marks its row once.
+final class CreateDone extends Creation {
+  const CreateDone({required this.workspace});
+
+  final String workspace;
+}
+
+final class CreateRefused extends Creation {
+  const CreateRefused({required this.reason});
+
+  /// The host's own words, shown in a code tile.
+  final String reason;
+}
+
 /// A pane's status bar and when the phone read it, so the clock can count on.
 final class Working {
   const Working({required this.busy, required this.readAt});
@@ -205,6 +232,7 @@ final class AppState {
     this.startFailure,
     this.startedPane,
     this.termination,
+    this.creation,
     this.refused,
     this.lastSeenAt,
   });
@@ -254,6 +282,9 @@ final class AppState {
 
   /// The agent menu's terminate, until the next menu opens.
   final Termination? termination;
+
+  /// The Home menu's New workspace, until the next one starts.
+  final Creation? creation;
   final String? refused;
 
   /// When the fleet was last applied, for `last seen …`.
@@ -330,6 +361,8 @@ final class AppState {
     bool clearStartedPane = false,
     Termination? termination,
     bool clearTermination = false,
+    Creation? creation,
+    bool clearCreation = false,
     String? refused,
     bool clearRefused = false,
     DateTime? lastSeenAt,
@@ -354,6 +387,7 @@ final class AppState {
         startFailure: clearStartFailure ? null : startFailure ?? this.startFailure,
         startedPane: clearStartedPane ? null : startedPane ?? this.startedPane,
         termination: clearTermination ? null : termination ?? this.termination,
+        creation: clearCreation ? null : creation ?? this.creation,
         refused: clearRefused ? null : refused ?? this.refused,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       );
@@ -380,6 +414,9 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
       clearStarting: true,
       startFailure: StartFailure(kind: start.kind, reason: 'the connection dropped'),
     );
+  }
+  if (state.creation is CreateSent) {
+    next = next.copyWith(creation: const CreateRefused(reason: 'the connection dropped'));
   }
   final termination = state.termination;
   if (termination is TerminateSent) {
@@ -522,6 +559,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final sent = state.termination;
       if (sent is! TerminateSent || sent.request != msg.request) return state;
       return state.copyWith(termination: TerminateDone(pane: sent.pane, name: sent.name));
+    case WorkspaceCreatedMsg():
+      final sent = state.creation;
+      if (sent is! CreateSent || sent.request != msg.request) return state;
+      return state.copyWith(creation: CreateDone(workspace: msg.workspace));
+    case CreateWorkspaceFailedMsg():
+      final sent = state.creation;
+      if (sent is! CreateSent || sent.request != msg.request) return state;
+      return state.copyWith(creation: CreateRefused(reason: msg.reason));
     case TerminateFailedMsg():
       final sent = state.termination;
       if (sent is! TerminateSent || sent.request != msg.request) return state;
@@ -645,3 +690,7 @@ AppState startNotesCleared(AppState state) {
 /// Terminating needs the link, and one at a time.
 bool canTerminate(AppState state) =>
     state.connection == Connection.live && state.termination is! TerminateSent;
+
+/// Creating a workspace needs the link, and one at a time.
+bool canCreateWorkspace(AppState state) =>
+    state.connection == Connection.live && state.creation is! CreateSent;

@@ -17,6 +17,7 @@ import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
 import 'screens/connect.dart';
 import 'screens/home.dart';
+import 'screens/home_menu.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
 import 'screens/workspace_menu.dart';
@@ -163,6 +164,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onOpenAgent: _openAgent,
                     onOpenWorkspace: _openWorkspaceMenu,
                     onAgentMenu: _openAgentMenu,
+                    onHomeMenu: _openHomeMenu,
+                    freshWorkspace: _freshWorkspace,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
                     onPairAgain: () {
@@ -260,6 +263,34 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
     final started = _controller.takeStartedPane() ?? pane;
     if (started != null) await _openStarted(started);
+  }
+
+  /// The workspace the Home menu just made, until its row has settled.
+  String? _freshWorkspace;
+
+  /// Holding empty space on Home: the session's own options, for now only
+  /// New workspace. It closes onto Home, not into the new shell (decision AA).
+  Future<void> _openHomeMenu() async {
+    _controller.clearCreation();
+    final made = await showModalBottomSheet<String>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => HomeMenu(
+          state: _controller.state,
+          folders: recentFolders(_controller.state),
+          onCreate: _controller.createWorkspace,
+        ),
+      ),
+    );
+    if (_controller.state.creation is! CreateSent) _controller.clearCreation();
+    if (made == null || !mounted) return;
+    setState(() => _freshWorkspace = made);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    if (mounted && _freshWorkspace == made) setState(() => _freshWorkspace = null);
   }
 
   /// Holding an agent icon: its options, for now only Terminate.

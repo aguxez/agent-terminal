@@ -488,6 +488,23 @@ impl Host {
         Ok(())
     }
 
+    /// Open a workspace at a folder the phone typed. The folder must exist here:
+    /// herdr would quietly open anything else in its own folder.
+    async fn create_workspace(&self, cwd: &str, label: Option<&str>) -> Result<WorkspaceId, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let folder = workspace_folder(cwd, home.as_deref(), &self.host_name)?;
+        let label = label.map(str::trim).filter(|label| !label.is_empty());
+        let id = self
+            .herdr
+            .create_workspace(&folder.to_string_lossy(), label)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a workspace create failed: {error:#}");
+        }
+        Ok(WorkspaceId(id))
+    }
+
     async fn commands(&self) -> Vec<ServerMsg> {
         self.commands
             .read()
@@ -594,6 +611,27 @@ fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
             .find(|pane| &pane.id == pane_id)
             .map(|pane| (pane.clone(), workspace.id.clone()))
     })
+}
+
+/// `~/x` and absolute paths, as long as they name a directory on this host.
+fn workspace_folder(typed: &str, home: Option<&std::path::Path>, host: &str) -> Result<PathBuf, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err("no folder given".into());
+    }
+    let path = match (typed.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        (Some(_), _) => return Err(format!("{typed} can't be read on {host}")),
+        (None, _) => PathBuf::from(typed),
+    };
+    if !path.is_absolute() {
+        return Err(format!("{typed} is not a full path; start it with ~/ or /"));
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(path),
+        Ok(_) => Err(format!("{typed} is a file, not a folder")),
+        Err(_) => Err(format!("no folder {typed} on {host}")),
+    }
 }
 
 fn terminable(kind: Option<&PaneKind>, pane: &PaneId) -> Result<(), String> {
@@ -985,6 +1023,18 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         }
                         Err(reason) => write_message(&mut write, &ServerMsg::TerminateFailed { request, reason }).await?,
                     },
+                    ClientMsg::CreateWorkspace { request, cwd, label } => {
+                        match host.create_workspace(&cwd, label.as_deref()).await {
+                            Ok(workspace) => {
+                                // the fleet goes first, so the phone already holds the row it shows
+                                write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                                write_message(&mut write, &ServerMsg::WorkspaceCreated { request, workspace }).await?;
+                            }
+                            Err(reason) => {
+                                write_message(&mut write, &ServerMsg::CreateWorkspaceFailed { request, reason }).await?;
+                            }
+                        }
+                    }
                     ClientMsg::Answer { pane, episode, answer } => {
                         if let Err(reason) = host.answer(&pane, episode, &answer).await {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
@@ -1075,6 +1125,24 @@ mod tests {
             .collect();
         assert_eq!(status.len(), 2);
         assert_eq!(status[0]["pane_id"], json!("w1:p1"));
+    }
+
+    #[test]
+    fn a_new_workspace_needs_a_folder_that_exists_here() {
+        let dir = std::env::temp_dir().join(format!("at-wsfolder-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("proj")).expect("mkdir");
+        std::fs::write(dir.join("note"), b"x").expect("write");
+        let home = Some(dir.as_path());
+        assert_eq!(workspace_folder("~/proj", home, "devbox"), Ok(dir.join("proj")));
+        assert_eq!(workspace_folder("~", home, "devbox"), Ok(dir.clone()));
+        let absolute = dir.join("proj").to_string_lossy().into_owned();
+        assert_eq!(workspace_folder(&absolute, home, "devbox"), Ok(dir.join("proj")));
+        assert_eq!(workspace_folder("~/nope", home, "devbox"), Err("no folder ~/nope on devbox".into()));
+        assert_eq!(workspace_folder("~/note", home, "devbox"), Err("~/note is a file, not a folder".into()));
+        assert_eq!(workspace_folder("proj", home, "devbox"), Err("proj is not a full path; start it with ~/ or /".into()));
+        assert_eq!(workspace_folder("~bob/x", home, "devbox"), Err("~bob/x can't be read on devbox".into()));
+        assert_eq!(workspace_folder("  ", home, "devbox"), Err("no folder given".into()));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
