@@ -1,0 +1,95 @@
+//! The contract between the host and a harness adapter.
+//!
+//! herdr only tells the host which agent runs in a pane and whether it is
+//! working, blocked or idle. Everything else (how it asks, how it is answered,
+//! how a turn is stopped, what its status bar and subagents look like) is the
+//! harness's own screen and keys, and an [`Adapter`] is the one place that
+//! knows them. Adapters are pure: the host reads the pane, hands the adapter a
+//! [`PaneView`], and sends whatever [`KeyAction`]s come back. `docs/HARNESSES.md`
+//! records what each harness draws for every one of these.
+
+use std::time::Duration;
+
+use at_proto::{Answer, Busy, Harness, Question, Turn};
+
+/// What the host read about one pane.
+pub struct PaneView<'a> {
+    pub pane_id: &'a str,
+    pub cwd: &'a str,
+    /// herdr's agent name, e.g. `hermes-93150`.
+    pub agent_name: Option<&'a str>,
+    pub title: &'a str,
+    /// `pane.read` of the visible screen, plain text.
+    pub screen: &'a str,
+}
+
+/// One step of input for herdr: literal text (`pane.send_text`), named keys
+/// (`pane.send_keys`), or a pause for the harness to redraw before the next
+/// step (a field a key just opened drops text that arrives before it mounts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAction {
+    Text(String),
+    Keys(Vec<String>),
+    Wait(Duration),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerError {
+    /// The screen shows no question this adapter can answer.
+    NoQuestion,
+    /// The answer does not fit the question's kind (e.g. Pick on an Approve).
+    Mismatch,
+}
+
+/// The keys that interrupt a running turn, and how the stop line names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interrupt {
+    pub keys: Vec<KeyAction>,
+    pub label: &'static str,
+}
+
+/// One subagent the harness shows on screen while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subagent {
+    /// The task it was given, as the harness clipped it.
+    pub goal: String,
+    pub elapsed: Option<u32>,
+    /// What it is doing now (its last tool or note).
+    pub activity: Option<String>,
+}
+
+/// The subagents a pane shows. `live` counts them even when the harness
+/// collapsed its list and `shown` is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Subagents {
+    pub live: u32,
+    pub shown: Vec<Subagent>,
+}
+
+/// Everything the host does to an agent pane, for one harness.
+pub trait Adapter: Sync {
+    fn harness(&self) -> Harness;
+    /// herdr's agent kind; also the executable the host launches.
+    fn agent(&self) -> &'static str;
+    fn launch_args(&self) -> &'static [&'static str];
+
+    /// The question a waiting pane asks. A prompt the phone must not answer (a
+    /// password, a secret) comes back as `QuestionKind::Unreadable` with its
+    /// lines, so the phone sends the user to the raw view.
+    fn question(&self, view: &PaneView, episode: u64) -> Option<Question>;
+    /// The keys that give `answer` to the question on screen.
+    fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError>;
+    /// Composer text sent as a prompt.
+    fn prompt(&self, text: &str) -> Vec<KeyAction>;
+    /// None when the host knows no safe interrupt for this harness.
+    fn interrupt(&self) -> Option<Interrupt>;
+
+    /// The status bar while a turn runs; None when it shows no running turn.
+    fn working(&self, view: &PaneView) -> Option<Busy>;
+    /// The zen transcript. None when it could not be read, so a passing lock
+    /// is not mistaken for an emptied chat.
+    fn turns(&self, view: &PaneView) -> Option<Vec<Turn>>;
+    /// How many entries at the end of [`Adapter::turns`] are queued prompts.
+    fn queued(&self, view: &PaneView) -> usize;
+    fn subagents(&self, view: &PaneView) -> Subagents;
+}

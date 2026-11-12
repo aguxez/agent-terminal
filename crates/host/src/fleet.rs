@@ -6,9 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use at_proto::{
-    AgentStatus, Fleet, GridSize, Harness, Pane, PaneId, PaneKind, Revision, Workspace, WorkspaceId,
+    AgentStatus, Fleet, GridSize, Pane, PaneId, PaneKind, Revision, Workspace, WorkspaceId,
 };
 
+use crate::adapters;
 use crate::herdr::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
 
 /// herdr's per-pane agent state for `pane_id`, when herdr recognised an agent there.
@@ -27,13 +28,6 @@ pub fn status_of(raw: &str) -> AgentStatus {
         "blocked" => AgentStatus::Blocked,
         "done" => AgentStatus::Done,
         _ => AgentStatus::Idle,
-    }
-}
-
-pub fn harness_of(agent: &str) -> Harness {
-    match agent {
-        "hermes" => Harness::Hermes,
-        other => Harness::Other(other.to_owned()),
     }
 }
 
@@ -152,7 +146,7 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
                     Some(agent) => {
                         let completion_seq = agent.completion_seq.unwrap_or(0);
                         PaneKind::Agent {
-                            harness: harness_of(agent.agent.as_deref().unwrap_or("")),
+                            harness: adapters::harness_of(agent.agent.as_deref().unwrap_or("")),
                             status: status_of(&agent.agent_status),
                             completion_seq,
                             state_change_seq: agent.state_change_seq,
@@ -272,6 +266,7 @@ pub fn changed_workspaces(old: &Fleet, new: &Fleet) -> Vec<WorkspaceId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use at_proto::Harness;
     use serde_json::Value;
 
     fn pi_snapshot() -> Snapshot {

@@ -16,7 +16,9 @@ use std::time::Duration;
 use at_proto::Turn;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::{screen, turns, PaneView};
+use at_harness::PaneView;
+
+use crate::{screen, turns};
 
 /// How many transcript rows the zen view carries.
 const WINDOW: u32 = 200;

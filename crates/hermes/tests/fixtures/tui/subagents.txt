@@ -1,0 +1,18 @@
+                                                                                                                      ┃
+ ├─ ▸ Thinking  ~10 tokens                                                                                            ┃
+ ├─ ▾ Tool calls (1)  ~24 tokens                                                                                      ┃
+ │ └─ ● Delegate Task("2 tasks  (/agents to monitor)                                                                  ┃
+ │   └─ Run the shell command 'sleep 45 && ec... | Run the she…") (0.1s)                                              ┃
+ └─ Σ ~34 total                                                                                                       ┃
+                                                                                                                      ┃
+ │  Both tasks are running in the background (A: sleep 45 && echo A, B: sleep 50 && echo B). I'll report their        ┃
+    output when they finish.                                                                                          ┃
+
+ ▾ 2 live agents · Ctrl+T expand · Ctrl+R collapse
+ ● Run the shell command 'sleep 45 && echo A' using the terminal tool and report its exact output. 27s
+   ↳ terminal
+ ● Run the shell command 'sleep 50 && echo B' using the terminal tool and report its exact output. 27s
+   ↳ terminal
+
+ ─ ready │ opus 5.5 │ 33.1k/1M │ [░░░░░░░░░░] 3% │ 43s │ ✓ 24s │ ◎ 77% │ ⛓ 1      1  ─  Run parallel sleep echo tasks
+ ❯

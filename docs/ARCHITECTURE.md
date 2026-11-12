@@ -35,7 +35,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 ## Host: `agent-terminal-host`
 
-- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server, Hermes adapter (`at-hermes`) for questions, answers, zen turns, the status rule while a turn runs, and the interrupt keys.
+- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server. Everything harness-specific (questions, answers, prompts, the interrupt keys, the status rule, zen turns, subagents, launchers) goes through the pane's `at_harness::Adapter`, looked up in `adapters.rs`; `docs/HARNESSES.md` records what each harness draws. Hermes (`at-hermes`) is the only adapter so far.
 - `pair`: asks the running `serve` for a one-time token (2 minutes) and prints the QR code and the link as text.
 - `mirror <pane>`: runs inside an osewa session; repaints the herdr pane into its own PTY on `pane_output_changed` and relays stdin to the pane.
 - Runs as a systemd user unit, deployed from `pi-remote-infra`.

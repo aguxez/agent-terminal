@@ -1,16 +1,14 @@
-//! Starting an agent from the phone: which agents the host offers, and the
-//! name herdr gets for a new one. herdr refuses a name already used in the
-//! session (`agent_name_taken`), so a second hermes becomes `hermes-2`.
+//! Starting an agent from the phone: which agents the host offers (one per
+//! adapter), and the name herdr gets for a new one. herdr refuses a name
+//! already used in the session (`agent_name_taken`), so a second hermes
+//! becomes `hermes-2`.
 
 use at_proto::Launcher;
 
-/// The workspace menu's "Agents" list, in order.
-pub fn launchers() -> Vec<Launcher> {
-    vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }]
-}
+use crate::adapters;
 
 pub fn find(kind: &str) -> Option<Launcher> {
-    launchers().into_iter().find(|launcher| launcher.kind == kind)
+    adapters::launchers().into_iter().find(|launcher| launcher.kind == kind)
 }
 
 /// `kind` when it is free, else `kind-N` with the smallest free N from 2.

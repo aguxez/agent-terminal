@@ -1,0 +1,12 @@
+                                                                                                                    ║ ┃
+ └─ ▾ Tool calls (1)                                                                                                  ┃
+   └─ ● ⣿ Clarify("Which colour do you prefer?") (43s)                                                                ┃
+
+ ask 1 question
+ ▸ Which colour do you prefer?
+   >
+ 0/1 answered · Enter confirm and continue · Esc back
+
+
+                                                                                  1
+ ─ (⊙_⊙) pondering…     · 45s │ opus 5.5 │ 35.2k/1M │ [░░░░░░░░░░] 4%                ─  Run parallel sleep echo tasks

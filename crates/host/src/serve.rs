@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_hermes::{KeyAction, PaneView};
+use at_harness::{Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
     Revision, ServerMsg, SlashCommand, Turn, WorkspaceId, PROTO_VERSION,
@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock};
 
+use crate::adapters;
 use crate::fleet::{self, Seen};
 use crate::launch;
 use crate::herdr::{Client as Herdr, Snapshot};
@@ -34,8 +35,6 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
-/// what the stop line says Hermes was sent; see `at_hermes::stop_actions`
-const HERMES_STOP_KEYS: &str = "Esc Esc";
 /// A skill installed meanwhile shows up in the phone's slash list within this long.
 const COMMANDS_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -149,7 +148,7 @@ impl Host {
         }
     }
 
-    /// Read a pane into something the Hermes adapter can look at.
+    /// Read a pane into something an adapter can look at.
     async fn screen(&self, pane_id: &str) -> Result<Screen> {
         let pane = self.herdr.pane(pane_id).await?;
         let text = self.herdr.pane_text(pane_id).await?;
@@ -202,9 +201,9 @@ impl Host {
             let deltas = fleet::diff(&previous, &built, revision);
             let renamed = fleet::changed_workspaces(&previous, &built);
             let resolved = resolved_questions(&state.asked, &built);
-            let blocked = blocked_hermes_panes(&built)
+            let blocked = blocked_panes(&built)
                 .into_iter()
-                .filter(|(pane, episode)| state.asked.get(pane).is_none_or(|asked| asked != episode))
+                .filter(|(pane, episode, _)| state.asked.get(pane).is_none_or(|asked| asked != episode))
                 .collect::<Vec<_>>();
             let asked_by_fallback = fallback
                 .into_iter()
@@ -250,9 +249,9 @@ impl Host {
         for (_, _, question) in asked_by_fallback {
             self.publish(ServerMsg::Asked(question));
         }
-        for (pane, episode) in blocked {
+        for (pane, episode, adapter) in blocked {
             let Ok(screen) = self.screen(&pane.0).await else { continue };
-            let Some(question) = at_hermes::read_question(&screen.view(), episode) else { continue };
+            let Some(question) = adapter.question(&screen.view(), episode) else { continue };
             self.publish(ServerMsg::Asked(question));
             self.state.write().await.asked.insert(pane, episode);
         }
@@ -273,8 +272,11 @@ impl Host {
         };
         let mut asked = Vec::new();
         for (pane, episode) in due {
+            let Some(adapter) = find_pane(fleet, &pane).and_then(|(found, _)| adapters::for_pane(&found.kind)) else {
+                continue;
+            };
             let question = match self.screen(&pane.0).await {
-                Ok(screen) => at_hermes::read_question(&screen.view(), episode),
+                Ok(screen) => adapter.question(&screen.view(), episode),
                 Err(error) => {
                     eprintln!("hermes waiting: could not read {}: {error:#}", pane.0);
                     continue;
@@ -305,12 +307,12 @@ impl Host {
     async fn current_questions(&self) -> Vec<Question> {
         let blocked = {
             let state = self.state.read().await;
-            blocked_hermes_panes(&state.fleet)
+            blocked_panes(&state.fleet)
         };
         let mut questions = Vec::new();
-        for (pane, episode) in blocked {
+        for (pane, episode, adapter) in blocked {
             let Ok(screen) = self.screen(&pane.0).await else { continue };
-            if let Some(question) = at_hermes::read_question(&screen.view(), episode) {
+            if let Some(question) = adapter.question(&screen.view(), episode) {
                 questions.push(question);
             }
         }
@@ -322,6 +324,7 @@ impl Host {
             match action {
                 KeyAction::Text(text) => self.herdr.send_text(&pane.0, &text).await?,
                 KeyAction::Keys(keys) => self.herdr.send_keys(&pane.0, &keys).await?,
+                KeyAction::Wait(pause) => tokio::time::sleep(pause).await,
             }
         }
         Ok(())
@@ -335,14 +338,15 @@ impl Host {
         if !is_blocked_episode(&current.kind, episode) {
             return Err(format!("{} is not blocked in episode {episode} any more", pane.0));
         }
+        let adapter = adapters::for_pane(&current.kind).ok_or_else(|| format!("{} has no adapter to answer it", pane.0))?;
         let screen = self
             .screen(&pane.0)
             .await
             .map_err(|error| format!("could not read {}: {error}", pane.0))?;
-        let Some(question) = at_hermes::read_question(&screen.view(), episode) else {
-            return Err(format!("no question readable on {} in episode {episode}", pane.0));
-        };
-        let actions = at_hermes::answer_actions(&question, answer).map_err(|error| format!("{error:?}"))?;
+        let actions = adapter.answer(&screen.view(), answer).map_err(|error| match error {
+            AnswerError::NoQuestion => format!("no question readable on {} in episode {episode}", pane.0),
+            AnswerError::Mismatch => format!("that answer does not fit the question on {}", pane.0),
+        })?;
         self.run_actions(pane, actions)
             .await
             .map_err(|error| format!("sending the answer failed: {error}"))?;
@@ -357,10 +361,10 @@ impl Host {
     async fn send(&self, pane: &PaneId, text: &str) -> Result<()> {
         let kind = self.pane(pane).await.map(|(pane, _)| pane.kind);
         match kind {
-            Some(PaneKind::Agent { harness: Harness::Hermes, .. }) => {
-                self.run_actions(pane, at_hermes::prompt_actions(text)).await
-            }
-            Some(PaneKind::Agent { .. }) => self.herdr.prompt_agent(&pane.0, text).await,
+            Some(kind @ PaneKind::Agent { .. }) => match adapters::for_pane(&kind) {
+                Some(adapter) => self.run_actions(pane, adapter.prompt(text)).await,
+                None => self.herdr.prompt_agent(&pane.0, text).await,
+            },
             Some(PaneKind::Shell) | None => {
                 self.herdr.send_text(&pane.0, text).await?;
                 self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await
@@ -372,31 +376,37 @@ impl Host {
         self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The zen turns and the status rule, from one read of the pane.
+    /// The zen turns and the status rule, from one read of the pane. Live
+    /// subagents join the bar's extras.
     async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>)> {
+        let adapter = adapters::for_pane(&self.pane(pane).await?.0.kind)?;
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
-        let turns = at_hermes::turns(&view)?;
-        let busy = at_hermes::working(&view);
-        let turns = self.lock_stops().apply(pane, turns, at_hermes::queued_count(&view), busy.as_ref());
+        let turns = adapter.turns(&view)?;
+        let busy = adapter.working(&view).map(|mut busy| {
+            busy.extras.extend(subagents_extra(adapter.subagents(&view).live));
+            busy
+        });
+        let turns = self.lock_stops().apply(pane, turns, adapter.queued(&view), busy.as_ref());
         Some((turns, busy))
     }
 
-    /// Interrupt a running Hermes turn. Anything else is refused: the keys
-    /// mean something else to an idle agent or a shell.
+    /// Interrupt a running turn with its adapter's keys. Anything else is
+    /// refused: the keys mean something else to an idle agent or a shell.
     async fn stop(&self, pane: &PaneId, elapsed: Option<u32>) -> Result<(), String> {
-        match self.pane(pane).await.map(|(pane, _)| pane.kind) {
-            Some(PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Working, .. }) => {}
-            Some(PaneKind::Agent { harness: Harness::Hermes, .. }) => {
-                return Err(format!("{} is not running a turn", pane.0));
-            }
-            Some(_) => return Err(format!("{} has no stop the host knows", pane.0)),
-            None => return Err(format!("{} is not in this session", pane.0)),
+        let Some((found, _)) = self.pane(pane).await else {
+            return Err(format!("{} is not in this session", pane.0));
+        };
+        let Some(interrupt) = adapters::for_pane(&found.kind).and_then(|adapter| adapter.interrupt()) else {
+            return Err(format!("{} has no stop the host knows", pane.0));
+        };
+        if !matches!(found.kind, PaneKind::Agent { status: AgentStatus::Working, .. }) {
+            return Err(format!("{} is not running a turn", pane.0));
         }
-        self.run_actions(pane, at_hermes::stop_actions())
+        self.run_actions(pane, interrupt.keys)
             .await
             .map_err(|error| format!("stopping {} failed: {error}", pane.0))?;
-        self.lock_stops().sent(pane, HERMES_STOP_KEYS, elapsed);
+        self.lock_stops().sent(pane, interrupt.label, elapsed);
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a stop failed: {error:#}");
         }
@@ -428,7 +438,7 @@ impl Host {
             host: self.host_name.clone(),
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
-            launchers: launch::launchers(),
+            launchers: adapters::launchers(),
         }
     }
 
@@ -525,27 +535,32 @@ fn terminable(kind: Option<&PaneKind>, pane: &PaneId) -> Result<(), String> {
 fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
     matches!(
         kind,
-        PaneKind::Agent {
-            harness: Harness::Hermes,
-            status: AgentStatus::Blocked,
-            state_change_seq,
-            ..
-        } if *state_change_seq == episode
+        PaneKind::Agent { status: AgentStatus::Blocked, state_change_seq, .. } if *state_change_seq == episode
     )
 }
 
-fn blocked_hermes_panes(state: &Fleet) -> Vec<(PaneId, u64)> {
+/// Blocked agents whose adapter can read their question, with the episode.
+fn blocked_panes(state: &Fleet) -> Vec<(PaneId, u64, &'static dyn Adapter)> {
     state
         .workspaces
         .iter()
         .flat_map(|workspace| workspace.panes.iter())
         .filter_map(|pane| match &pane.kind {
-            PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Blocked, state_change_seq, .. } => {
-                Some((pane.id.clone(), *state_change_seq))
+            PaneKind::Agent { status: AgentStatus::Blocked, state_change_seq, .. } => {
+                Some((pane.id.clone(), *state_change_seq, adapters::for_pane(&pane.kind)?))
             }
             _ => None,
         })
         .collect()
+}
+
+/// `2 subagents` for the working bar; nothing when none run.
+fn subagents_extra(live: u32) -> Option<String> {
+    match live {
+        0 => None,
+        1 => Some("1 subagent".to_owned()),
+        many => Some(format!("{many} subagents")),
+    }
 }
 
 /// Published questions whose pane left that blocked episode, or left the session.

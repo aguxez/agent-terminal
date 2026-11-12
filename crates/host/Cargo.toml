@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = "1"
+at-harness.workspace = true
 at-hermes.workspace = true
 at-proto.workspace = true
 base64 = "0.22"

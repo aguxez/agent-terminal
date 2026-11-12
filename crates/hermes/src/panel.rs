@@ -1,6 +1,6 @@
-//! Reading a Hermes panel out of the bottom of a pane.
+//! Reading a classic-CLI Hermes panel out of the bottom of a pane.
 //!
-//! Hermes draws a boxed overlay while it waits: the dangerous-command approval
+//! The classic CLI draws a boxed overlay while it waits: the dangerous-command approval
 //! (title row inside an all-dash box, then the command, then numbered choices)
 //! and the clarify panel (title inlined in the top rule, `▸` question, numbered
 //! choices plus an `Other` row). Both are repainted under a live prompt whose
@@ -8,6 +8,8 @@
 //! history from an answered prompt, not a question.
 
 use at_proto::QuestionKind;
+
+use crate::{Asked, Front};
 
 /// Icon Hermes puts on the prompt line while it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub(crate) enum Hint {
     ClarifyText,
 }
 
-pub(crate) struct Panel {
+struct Panel {
     /// Box rows, left padding kept, right padding trimmed.
     rows: Vec<String>,
     /// Title inlined in the top rule; only the clarify panel has one.
@@ -34,13 +36,12 @@ pub(crate) struct Panel {
     hint: Option<Hint>,
 }
 
-pub(crate) struct Asked {
-    pub text: String,
-    pub kind: QuestionKind,
+/// The question of the last live panel on the screen, if any.
+pub(crate) fn read(lines: &[String]) -> Option<Asked> {
+    question(&find(lines)?)
 }
 
-/// The last live panel on the screen, if any.
-pub(crate) fn find(lines: &[String]) -> Option<Panel> {
+fn find(lines: &[String]) -> Option<Panel> {
     let bottom = lines.iter().rposition(|line| line.trim_start().starts_with('╰'))?;
     let top = lines[..bottom].iter().rposition(|line| line.trim_start().starts_with('╭'))?;
     let rows: Vec<String> = lines[top + 1..bottom].iter().map(|line| cell(line).trim_end().to_owned()).collect();
@@ -65,7 +66,7 @@ pub(crate) fn find(lines: &[String]) -> Option<Panel> {
     })
 }
 
-pub(crate) fn question(panel: &Panel) -> Option<Asked> {
+fn question(panel: &Panel) -> Option<Asked> {
     match panel.title {
         Some(_) => clarify(panel),
         None => approval(panel),
@@ -87,7 +88,7 @@ fn approval(panel: &Panel) -> Option<Asked> {
     } else {
         QuestionKind::Choose { options }
     };
-    Some(Asked { text, kind })
+    Some(Asked { text, kind, front: Front::Cli })
 }
 
 fn clarify(panel: &Panel) -> Option<Asked> {
@@ -101,11 +102,11 @@ fn clarify(panel: &Panel) -> Option<Asked> {
     } else {
         QuestionKind::Choose { options }
     };
-    Some(Asked { text, kind })
+    Some(Asked { text, kind, front: Front::Cli })
 }
 
 /// A bare yes/no: exactly `Allow once` and `Deny`, in that order.
-fn is_plain_approval(options: &[String]) -> bool {
+pub(crate) fn is_plain_approval(options: &[String]) -> bool {
     options.len() == 2
         && choice_kind(&options[0]) == Some(ChoiceKind::AllowOnce)
         && choice_kind(&options[1]) == Some(ChoiceKind::Deny)
@@ -151,7 +152,7 @@ fn is_other_typing(label: &str) -> bool {
 }
 
 /// The numbered rows, with wrapped continuations folded back onto their label.
-fn choices(rows: &[String]) -> Vec<String> {
+pub(crate) fn choices(rows: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut open = false;
     for row in rows {
@@ -196,7 +197,7 @@ fn command(panel: &Panel) -> Option<String> {
 /// Where a row broke is lost after the panel pads it, so this reads the break
 /// from the text: a row ending on a hyphen or slash was cut inside a path or
 /// flag (`hermes-` + `capture/appr/t`), anything else broke at a space.
-fn join(rows: &[&str]) -> String {
+pub(crate) fn join(rows: &[&str]) -> String {
     let mut out = String::new();
     for (index, row) in rows.iter().enumerate() {
         if index > 0 {
@@ -241,10 +242,10 @@ fn question_marker(row: &str) -> Option<char> {
     ['▸', '✓', '·'].into_iter().find(|marker| row.starts_with(*marker))
 }
 
-/// The label of a numbered row: `❯ 1. Allow once`, `[2] Yes`, `  3. Other`.
-fn option_start(row: &str) -> Option<&str> {
+/// The label of a numbered row: `❯ 1. Allow once`, `▸ 1. red`, `[2] Yes`, `  3. Other`.
+pub(crate) fn option_start(row: &str) -> Option<&str> {
     let mut text = row.trim_start();
-    if let Some(rest) = text.strip_prefix('❯') {
+    if let Some(rest) = text.strip_prefix('❯').or_else(|| text.strip_prefix('▸')) {
         text = rest.trim_start();
     }
     for checkbox in ["[x] ", "[ ] "] {

@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use at_hermes::{turns_from_messages, PaneView, Store};
+use at_harness::PaneView;
+use at_hermes::{turns_from_messages, Store};
 use at_proto::Turn;
 use rusqlite::Connection;
 

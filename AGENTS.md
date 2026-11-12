@@ -7,7 +7,8 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 | Path | Owner | What |
 | --- | --- | --- |
 | `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
-| `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter. Its public API (`PaneView`, `KeyAction`, `read_question`, `answer_actions`, `prompt_actions`, `turns`) is fixed; fill in the bodies. |
+| `crates/harness` (`at-harness`) | orchestrator | The adapter contract: `Adapter`, `PaneView`, `KeyAction`. Every harness action the host performs is a method here; `docs/HARNESSES.md` records what each harness draws for it. |
+| `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter (`Hermes: Adapter`), classic CLI and TUI. New screen shapes come with a captured fixture. |
 | `crates/host` | host work | `agent-terminal-host`: `serve`, `pair`, `mirror`. |
 | `app/` | flutter app work | The Flutter app (Android first). |
 | `packages/at_native/` | native work | `dart:ffi` bindings to `libosewa.so` and `libghostty-vt.so`, the terminal painter, and the scripts that build `libghostty-vt.so` for Android. |

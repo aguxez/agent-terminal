@@ -1,0 +1,8 @@
+[package]
+name = "at-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+at-proto.workspace = true

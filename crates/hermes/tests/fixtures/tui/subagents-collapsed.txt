@@ -1,0 +1,6 @@
+    output when they finish.                                                                                          ┃
+
+ ▸ 2 live agents · terminal · Ctrl+T expand · Ctrl+R restore
+
+ ─ ready │ opus 5.5 │ 33.1k/1M │ [░░░░░░░░░░] 3% │ 51s │ ✓ 32s │ ◎ 77% │ ⛓ 1      1  ─  Run parallel sleep echo tasks
+ ❯

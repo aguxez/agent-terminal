@@ -5,13 +5,14 @@
 //! cargo run -q -p at-hermes --example zen -- /tmp/screen.txt
 //! ```
 //!
-//! Prints the question (if any) with the keys each answer would send, the session
-//! the pane maps to, the zen turns, and how long the store read took. Text is cut
-//! to 40 characters.
+//! Prints the question (if any) with the keys each answer would send, the
+//! status bar, the subagent dock, the session the pane maps to, the zen turns,
+//! and how long the store read took. Text is cut to 40 characters.
 
 use std::time::Instant;
 
-use at_hermes::{answer_actions, read_question, PaneView, Store};
+use at_harness::{Adapter, PaneView};
+use at_hermes::{Hermes, Store};
 use at_proto::{Answer, Question, QuestionKind, Turn};
 
 fn main() {
@@ -39,14 +40,14 @@ fn run(path: &str) -> Result<(), String> {
         screen: &screen,
     };
 
-    match read_question(&view, 1) {
+    match Hermes.question(&view, 1) {
         Some(question) => {
             println!("question: {}", describe(&question));
             for answer in answers(&question) {
                 println!(
                     "  {:?}: {}",
                     answer,
-                    match answer_actions(&question, &answer) {
+                    match Hermes.answer(&view, &answer) {
                         Ok(actions) => format!("{actions:?}"),
                         Err(error) => format!("{error:?}"),
                     }
@@ -54,6 +55,12 @@ fn run(path: &str) -> Result<(), String> {
             }
         }
         None => println!("question: none"),
+    }
+    println!("working: {:?}", Hermes.working(&view));
+    let subagents = Hermes.subagents(&view);
+    println!("subagents: {} live", subagents.live);
+    for subagent in &subagents.shown {
+        println!("  {} {:?} {:?}", redact(&subagent.goal, 40), subagent.elapsed, subagent.activity);
     }
 
     let store = Store::open_default().ok_or("no ~/.hermes/state.db")?;

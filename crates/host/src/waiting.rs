@@ -3,8 +3,8 @@
 //!
 //! A running herdr server keeps the manifest it started with, so a Hermes pane
 //! waiting on an approval or clarification panel still reports `working`. While
-//! that is true the host asks the Hermes adapter about every working Hermes pane
-//! and shows the pane as blocked when the adapter reads a question from it.
+//! that is true the host asks the adapter about every working pane that has
+//! one and shows the pane as blocked when the adapter reads a question from it.
 //!
 //! The reads are the fallback's only source of truth, so they are rate-limited
 //! (`POLL_INTERVAL`) and only panes herdr calls `working` are read.
@@ -12,9 +12,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use at_proto::{AgentStatus, Fleet, Harness, Pane, PaneId, PaneKind, Question};
+use at_proto::{AgentStatus, Fleet, Pane, PaneId, PaneKind, Question};
 
-/// How often one working Hermes pane may be read.
+use crate::adapters;
+
+/// How often one working pane may be read.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
 /// Panes herdr calls `working` on a Hermes agent can still be waiting on a panel.
@@ -41,10 +43,8 @@ fn panes(fleet: &Fleet) -> impl Iterator<Item = &Pane> {
 
 fn candidates(fleet: &Fleet) -> impl Iterator<Item = &Pane> {
     panes(fleet).filter(|pane| {
-        matches!(
-            pane.kind,
-            PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Working, .. }
-        )
+        matches!(pane.kind, PaneKind::Agent { status: AgentStatus::Working, .. })
+            && adapters::for_pane(&pane.kind).is_some()
     })
 }
 
@@ -60,7 +60,7 @@ impl Waiting {
         &self.overridden
     }
 
-    /// Panes due for an adapter read: working Hermes panes nobody read recently.
+    /// Panes due for an adapter read: working panes with an adapter nobody read recently.
     /// Marks them read, so a caller that loops cannot outrun `POLL_INTERVAL`.
     pub fn due(&mut self, fleet: &Fleet, now: Instant) -> Vec<(PaneId, u64)> {
         let mut due = Vec::new();
@@ -112,13 +112,7 @@ impl Waiting {
 pub fn apply(fleet: &mut Fleet, overridden: &HashMap<PaneId, u64>) {
     for pane in fleet.workspaces.iter_mut().flat_map(|workspace| workspace.panes.iter_mut()) {
         let Some(episode) = overridden.get(&pane.id).copied() else { continue };
-        if let PaneKind::Agent {
-            harness: Harness::Hermes,
-            status,
-            state_change_seq,
-            ..
-        } = &mut pane.kind
-        {
+        if let PaneKind::Agent { status, state_change_seq, .. } = &mut pane.kind {
             if *status == AgentStatus::Working {
                 *status = AgentStatus::Blocked;
                 *state_change_seq = episode;
@@ -130,7 +124,7 @@ pub fn apply(fleet: &mut Fleet, overridden: &HashMap<PaneId, u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use at_proto::{QuestionKind, Revision, Workspace, WorkspaceId};
+    use at_proto::{Harness, QuestionKind, Revision, Workspace, WorkspaceId};
 
     fn agent(pane: &str, status: AgentStatus, seq: u64) -> Pane {
         Pane {
