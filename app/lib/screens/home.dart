@@ -430,6 +430,7 @@ class HoldName extends StatefulWidget {
     required this.onOpen,
     required this.child,
     this.onTap,
+    this.selected,
     super.key,
   });
 
@@ -439,6 +440,9 @@ class HoldName extends StatefulWidget {
 
   /// A plain tap, for targets that do something else when tapped (agent icons).
   final VoidCallback? onTap;
+
+  /// Whether this is the pane switcher's current row; null elsewhere.
+  final bool? selected;
   final Widget child;
 
   static const hold = Duration(milliseconds: 450);
@@ -458,6 +462,7 @@ class _HoldNameState extends State<HoldName> {
   Widget build(BuildContext context) => HoldClaim(
         child: Semantics(
         button: true,
+        selected: widget.selected,
         label: widget.label,
         onTap: widget.onTap ?? widget.onOpen,
         onLongPress: widget.onOpen,

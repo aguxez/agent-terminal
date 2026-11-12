@@ -240,7 +240,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   /// Holding a workspace name: what the host can start there, and starting it.
-  Future<void> _openWorkspaceMenu(Workspace workspace) async {
+  /// Held from the pane switcher of [from]'s terminal, the new agent's
+  /// terminal takes that one's place.
+  Future<void> _openWorkspaceMenu(Workspace workspace, {String? from}) async {
     _controller.clearStartNotes();
     final pane = await showModalBottomSheet<String>(
       context: _navigator.currentContext!,
@@ -262,7 +264,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ),
     );
     final started = _controller.takeStartedPane() ?? pane;
-    if (started != null) await _openStarted(started);
+    if (started != null) await _openStarted(started, from: from);
   }
 
   /// The workspace the Home menu just made, until its row has settled.
@@ -323,7 +325,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
 
   /// Opens the terminal of an agent the host just started. The fleet that
   /// holds it comes first, but its change may still be on the way.
-  Future<void> _openStarted(String paneId) async {
+  Future<void> _openStarted(String paneId, {String? from}) async {
     var pane = _controller.state.paneById(paneId);
     for (var attempt = 0; pane == null && attempt < 50; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -332,7 +334,14 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     }
     if (pane == null) return;
     final path = _controller.state.workspaceOf(paneId)?.path;
-    _openTerminal(pane, startedIn: path == null ? null : shortFolder(path));
+    // Left that terminal while waiting: replacing would replace Home instead.
+    var replace = false;
+    if (from != null && _controller.watches(from)) {
+      replace = true;
+      _controller.unwatch(from);
+      _controller.noteOpened(pane);
+    }
+    _openTerminal(pane, replace: replace, startedIn: path == null ? null : shortFolder(path));
   }
 
   void _openTerminal(Pane pane, {bool replace = false, String? startedIn}) {
@@ -375,6 +384,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             _controller.noteOpened(next);
             _openTerminal(next, replace: true);
           },
+          onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
+          onAgentMenu: _openAgentMenu,
           startedIn: startedIn,
         ),
       ),

@@ -48,6 +48,8 @@ class TerminalScreen extends StatefulWidget {
     this.hasRawPath = true,
     this.startedIn,
     this.onSendMedia,
+    this.onWorkspaceMenu,
+    this.onAgentMenu,
     super.key,
   });
 
@@ -74,6 +76,11 @@ class TerminalScreen extends StatefulWidget {
 
   /// Opens another pane in place of this one.
   final void Function(Pane) onSwitch;
+
+  /// Held in the pane switcher: a workspace heading opens its menu, an agent
+  /// row opens that agent's menu, as on Home. Without them nothing holds.
+  final ValueChanged<Workspace>? onWorkspaceMenu;
+  final ValueChanged<Pane>? onAgentMenu;
 
   /// What this agent's harness accepts after a `/`; empty for shells and unknown harnesses.
   final List<SlashCommand> commands;
@@ -457,6 +464,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         currentPaneId: widget.paneId,
                         onPick: _pick,
                         onClose: _closeSwitcher,
+                        onWorkspaceMenu: widget.onWorkspaceMenu,
+                        onAgentMenu: widget.onAgentMenu,
                       ),
                     ),
                   ),

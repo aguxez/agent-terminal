@@ -80,7 +80,13 @@ Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
   await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
 }
 
-Widget _switchable(AppState state, void Function(Pane) onSwitch) => TerminalScreen(
+Widget _switchable(
+  AppState state,
+  void Function(Pane) onSwitch, {
+  ValueChanged<Workspace>? onWorkspaceMenu,
+  ValueChanged<Pane>? onAgentMenu,
+}) =>
+    TerminalScreen(
       state: state,
       paneId: 'w1:p1',
       native: FakeAtNative(),
@@ -93,6 +99,8 @@ Widget _switchable(AppState state, void Function(Pane) onSwitch) => TerminalScre
       onBack: () {},
       onRetry: () {},
       onSwitch: onSwitch,
+      onWorkspaceMenu: onWorkspaceMenu,
+      onAgentMenu: onAgentMenu,
     );
 
 /// Two fingers on the conversation moving [up] together over [over].
@@ -765,6 +773,45 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
     expect(picked, isEmpty);
     semantics.dispose();
+  });
+
+  testWidgets('holding in the switcher opens the same menus as Home', (tester) async {
+    final picked = <String>[];
+    final workspaces = <String>[];
+    final agents = <String>[];
+    await tester.pumpWidget(_frame(_switchable(
+      _state(),
+      (pane) => picked.add(pane.id),
+      onWorkspaceMenu: (w) => workspaces.add(w.id),
+      onAgentMenu: (p) => agents.add(p.id),
+    )));
+    await _twoFingers(tester, up: 500);
+    await tester.pumpAndSettle();
+
+    Future<void> hold(Finder target) async {
+      final gesture = await tester.startGesture(tester.getCenter(target));
+      await tester.pump(const Duration(milliseconds: 500));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    await hold(find.text('screens'));
+    await hold(find.text('datfit'));
+    expect(workspaces, ['w2', 'w1']);
+
+    await hold(find.bySemanticsLabel(RegExp('^codex 01, screens worktree of datfit')));
+    expect(agents, ['w2:p1']);
+    expect(picked, isEmpty, reason: 'holding an agent never switches');
+    expect(find.text('Switch pane'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^codex 01, screens worktree of datfit')));
+    await tester.pumpAndSettle();
+    expect(picked, ['w2:p1']);
+
+    await _twoFingers(tester, up: 500);
+    await tester.pumpAndSettle();
+    await hold(find.bySemanticsLabel(RegExp('^shell, ')));
+    expect(agents, ['w2:p1'], reason: 'a shell has no agent menu');
   });
 
   testWidgets('connect, expired', (tester) async {

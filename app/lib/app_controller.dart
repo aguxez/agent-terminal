@@ -285,6 +285,9 @@ final class AppController extends ChangeNotifier {
     _askedAgain({paneId});
   }
 
+  /// Whether a terminal shows [paneId] now.
+  bool watches(String paneId) => _watched.contains(paneId);
+
   void unwatch(String paneId) {
     _watched.remove(paneId);
     _syncAsked.remove(paneId);

@@ -9,6 +9,7 @@ import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart';
+import 'home.dart' show HoldName;
 
 class PaneSwitcher extends StatelessWidget {
   const PaneSwitcher({
@@ -16,6 +17,8 @@ class PaneSwitcher extends StatelessWidget {
     required this.currentPaneId,
     required this.onPick,
     required this.onClose,
+    this.onWorkspaceMenu,
+    this.onAgentMenu,
     super.key,
   });
 
@@ -23,6 +26,12 @@ class PaneSwitcher extends StatelessWidget {
   final String currentPaneId;
   final ValueChanged<Pane> onPick;
   final VoidCallback onClose;
+
+  /// Holds a workspace's heading: the same workspace menu as on Home.
+  final ValueChanged<Workspace>? onWorkspaceMenu;
+
+  /// Holds an agent's row: the same agent menu as on Home.
+  final ValueChanged<Pane>? onAgentMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -75,6 +84,7 @@ class PaneSwitcher extends StatelessWidget {
                     _ProjectGroup(
                       project: project,
                       number: number,
+                      onMenu: onWorkspaceMenu,
                       rows: (workspace, where) => [
                         for (final pane in workspace.panes)
                           _PaneRow(
@@ -83,6 +93,7 @@ class PaneSwitcher extends StatelessWidget {
                             where: where,
                             current: pane.id == currentPaneId,
                             onTap: () => onPick(pane),
+                            onHold: onAgentMenu == null ? null : () => onAgentMenu!(pane),
                           ),
                       ],
                     ),
@@ -101,11 +112,23 @@ class _ProjectGroup extends StatelessWidget {
     required this.project,
     required this.number,
     required this.rows,
+    this.onMenu,
   });
 
   final Project project;
   final String Function(Workspace) number;
   final List<Widget> Function(Workspace workspace, String where) rows;
+  final ValueChanged<Workspace>? onMenu;
+
+  Widget _heading(Workspace? workspace, Widget child) {
+    final open = onMenu;
+    if (workspace == null || open == null) return child;
+    return HoldName(
+      label: '${workspace.label}, workspace menu',
+      onOpen: () => open(workspace),
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -118,20 +141,23 @@ class _ProjectGroup extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AtSpace.edgeSheet,
-              0,
-              AtSpace.edgeSheet,
-              4,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Expanded(child: Text(project.head, style: AtText.ui)),
-                if (main != null) Lbl(number(main)),
-              ],
+          _heading(
+            main,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AtSpace.edgeSheet,
+                0,
+                AtSpace.edgeSheet,
+                4,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Expanded(child: Text(project.head, style: AtText.ui)),
+                  if (main != null) Lbl(number(main)),
+                ],
+              ),
             ),
           ),
           if (main != null) ...rows(main, '${project.head}, main checkout'),
@@ -146,28 +172,31 @@ class _ProjectGroup extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      12,
-                      8,
-                      AtSpace.edgeSheet,
-                      2,
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            tree.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AtText.ui,
+                  _heading(
+                    tree,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        12,
+                        8,
+                        AtSpace.edgeSheet,
+                        2,
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              tree.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AtText.ui,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Lbl('worktree · ${number(tree)}'),
-                      ],
+                          const SizedBox(width: 8),
+                          Lbl('worktree · ${number(tree)}'),
+                        ],
+                      ),
                     ),
                   ),
                   ...rows(tree, '${tree.label} worktree of ${project.head}'),
@@ -187,6 +216,7 @@ class _PaneRow extends StatelessWidget {
     required this.where,
     required this.current,
     required this.onTap,
+    this.onHold,
   });
 
   final Pane pane;
@@ -195,74 +225,82 @@ class _PaneRow extends StatelessWidget {
   final bool current;
   final VoidCallback onTap;
 
+  /// Opens the agent menu; shells have none.
+  final VoidCallback? onHold;
+
   @override
   Widget build(BuildContext context) {
     final agent = pane.agent;
     final name = agent == null ? 'shell' : '${agent.harness.name} $number';
     final word = agent?.status.word ?? 'shell';
     final sub = pane.title.trim();
+    final label = '$name, $where, tab ${pane.tab}, $word${current ? ', current' : ''}';
+    final hold = onHold;
+    final row = _row(agent, name, sub);
+    if (agent != null && hold != null) {
+      return HoldName(label: label, selected: current, onTap: onTap, onOpen: hold, child: row);
+    }
     return Semantics(
       button: true,
       selected: current,
-      label: '$name, $where, tab ${pane.tab}, $word${current ? ', current' : ''}',
+      label: label,
       excludeSemantics: true,
-      child: Pressable(
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: AtSizes.paneRowH),
-          // The ink edge takes its width out of the padding so nothing shifts.
-          padding: EdgeInsets.fromLTRB(
-            AtSpace.edgeSheet - (current ? 2 : 0),
-            6,
-            AtSpace.edgeSheet,
-            6,
-          ),
-          decoration: BoxDecoration(
-            color: current ? AtColors.tile : null,
-            border: current
-                ? const Border(left: BorderSide(color: AtColors.ink, width: 2))
-                : null,
-          ),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 24,
-                child: Center(
-                  child: agent == null
-                      ? const Glyph(GlyphShape.shell, size: 22)
-                      : AgentLogo(agent.harness.name, size: 22),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(name, style: AtText.ui),
-                    const SizedBox(height: 2),
-                    Text(
-                      sub.isEmpty ? 'tab ${pane.tab}' : 'tab ${pane.tab} · $sub',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AtText.label.copyWith(color: AtColors.mu),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              StatusDot(
-                blocked: agent?.status == AgentStatus.blocked,
-                color: switch (agent?.status) {
-                  AgentStatus.working => AtColors.stWorking,
-                  AgentStatus.done => AtColors.stDone,
-                  _ => AtColors.stIdle,
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
+      child: Pressable(onTap: onTap, child: row),
     );
   }
+
+  Widget _row(AgentKind? agent, String name, String sub) => Container(
+        constraints: const BoxConstraints(minHeight: AtSizes.paneRowH),
+        // The ink edge takes its width out of the padding so nothing shifts.
+        padding: EdgeInsets.fromLTRB(
+          AtSpace.edgeSheet - (current ? 2 : 0),
+          6,
+          AtSpace.edgeSheet,
+          6,
+        ),
+        decoration: BoxDecoration(
+          color: current ? AtColors.tile : null,
+          border: current
+              ? const Border(left: BorderSide(color: AtColors.ink, width: 2))
+              : null,
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 24,
+              child: Center(
+                child: agent == null
+                    ? const Glyph(GlyphShape.shell, size: 22)
+                    : AgentLogo(agent.harness.name, size: 22),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(name, style: AtText.ui),
+                  const SizedBox(height: 2),
+                  Text(
+                    sub.isEmpty ? 'tab ${pane.tab}' : 'tab ${pane.tab} · $sub',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.label.copyWith(color: AtColors.mu),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            StatusDot(
+              blocked: agent?.status == AgentStatus.blocked,
+              color: switch (agent?.status) {
+                AgentStatus.working => AtColors.stWorking,
+                AgentStatus.done => AtColors.stDone,
+                _ => AtColors.stIdle,
+              },
+            ),
+          ],
+        ),
+      );
 }
