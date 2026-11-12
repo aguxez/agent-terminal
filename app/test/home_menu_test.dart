@@ -57,13 +57,19 @@ Widget _frame(Widget child) => MaterialApp(
       home: Material(color: AtColors.bg, child: child),
     );
 
-Widget _home(AppState state, {VoidCallback? onHome, void Function(Workspace)? onWorkspace, String? fresh}) =>
+Widget _home(
+  AppState state, {
+  VoidCallback? onHome,
+  void Function(Workspace)? onWorkspace,
+  void Function(Pane)? onAgent,
+  String? fresh,
+}) =>
     HomeScreen(
       state: state,
       settings: const Settings(),
       onOpenAgent: (_) {},
       onOpenWorkspace: onWorkspace ?? (_) {},
-      onAgentMenu: (_) {},
+      onAgentMenu: onAgent ?? (_) {},
       onHomeMenu: onHome ?? () {},
       onSettings: () {},
       onRetry: () {},
@@ -139,6 +145,52 @@ void main() {
       expect(home, 0);
       await gesture.up();
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('the rest of a workspace row holds for its menu too, not the Home menu', (tester) async {
+      var home = 0;
+      final workspaces = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
+      final row = tester.getRect(find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)));
+      for (final at in [Offset(row.center.dx, tester.getCenter(find.text('nails')).dy), row.topLeft + const Offset(3, 3)]) {
+        final gesture = await tester.startGesture(at);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_ring, findsNothing);
+        final pressed = tester.widget<AnimatedScale>(
+          find.descendant(of: find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)), matching: find.byType(AnimatedScale)).first,
+        );
+        expect(pressed.scale, 0.97, reason: 'the row presses in while held');
+        await tester.pump(const Duration(milliseconds: 200));
+        await gesture.up();
+        await tester.pumpAndSettle();
+      }
+      expect(workspaces, ['w3', 'w3']);
+      expect(home, 0);
+    });
+
+    testWidgets('a held agent icon opens its own menu, not the workspace menu', (tester) async {
+      final agents = <String>[];
+      final workspaces = <String>[];
+      await tester.pumpWidget(_frame(_home(
+        _state(),
+        onWorkspace: (w) => workspaces.add(w.id),
+        onAgent: (p) => agents.add(p.id),
+      )));
+      final tile = find.descendant(
+        of: find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)),
+        matching: find.byType(AgentTile),
+      );
+      final gesture = await tester.startGesture(tester.getCenter(tile));
+      await tester.pump(const Duration(milliseconds: 300));
+      final row = tester.widget<AnimatedScale>(
+        find.descendant(of: find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)), matching: find.byType(AnimatedScale)).first,
+      );
+      expect(row.scale, 1, reason: 'the icon presses in, not the row');
+      await tester.pump(const Duration(milliseconds: 200));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(agents, ['w3:p1']);
+      expect(workspaces, isEmpty);
     });
 
     testWidgets('screen readers get a Home menu action', (tester) async {

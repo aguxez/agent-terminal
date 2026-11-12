@@ -315,7 +315,9 @@ class _WorkspaceRow extends StatelessWidget {
       if (shells > 0) '$shells shell${shells == 1 ? '' : 's'}',
     ].join(' · ');
 
-    return SizedBox(
+    return HoldRow(
+      onOpen: () => onOpenWorkspace(workspace),
+      child: SizedBox(
       height: indent ? 56 : AtSizes.rowMin,
       child: Padding(
         padding: EdgeInsets.fromLTRB(indent ? 12 : AtSpace.edgeHome, 8, AtSpace.edgeHome, 8),
@@ -364,6 +366,7 @@ class _WorkspaceRow extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 }
@@ -485,6 +488,65 @@ class _HoldNameState extends State<HoldName> {
             child: widget.child,
           ),
         ),
+        ),
+      );
+}
+
+/// The rest of a workspace row holds for the same menu as its name, so the
+/// finger need not find the name. Agent icons and the tile strip claim their
+/// own presses and the name presses itself in; holding anywhere else in the
+/// row presses the whole row in.
+class HoldRow extends StatefulWidget {
+  const HoldRow({required this.onOpen, required this.child, super.key});
+
+  final VoidCallback onOpen;
+  final Widget child;
+
+  @override
+  State<HoldRow> createState() => _HoldRowState();
+}
+
+class _HoldRowState extends State<HoldRow> {
+  bool _down = false;
+
+  /// The finger came down on something in the row that holds for itself.
+  bool _claimed = false;
+
+  void _pressed(bool down) {
+    if (_down != down) setState(() => _down = down);
+  }
+
+  @override
+  Widget build(BuildContext context) => HoldClaim(
+        // Listeners run deepest first, so a claim inside the row is made before this reads it.
+        child: Listener(
+          onPointerDown: (event) => _claimed = HoldClaim.claimed(event.pointer),
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            gestures: <Type, GestureRecognizerFactory>{
+              LongPressGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                () => LongPressGestureRecognizer(duration: HoldName.hold),
+                (recognizer) {
+                  recognizer.onLongPressDown = (_) => _pressed(!_claimed);
+                  recognizer.onLongPressCancel = () => _pressed(false);
+                  recognizer.onLongPressEnd = (_) => _pressed(false);
+                  recognizer.onLongPress = () {
+                    _pressed(false);
+                    if (_claimed) return;
+                    HapticFeedback.lightImpact();
+                    widget.onOpen();
+                  };
+                },
+              ),
+            },
+            child: AnimatedScale(
+              scale: _down ? 0.97 : 1,
+              duration: AtMotion.tPress,
+              curve: AtMotion.easeOut,
+              child: widget.child,
+            ),
+          ),
         ),
       );
 }
@@ -790,7 +852,7 @@ class _FreshRowState extends State<FreshRow> {
 
 /// Holding empty space on Home for 450 ms opens the Home menu (decision AA).
 ///
-/// Names and agent icons hold for their own menus; they sit deeper and their
+/// Workspace rows and agent icons hold for their own menus; they sit deeper and their
 /// timers start first, so they win. Empty space has nothing to press in, so a
 /// ring at the finger shows the hold: it waits 120 ms (a tap or the start of a
 /// scroll never shows it), then fills linearly, because time passes linearly.

@@ -90,9 +90,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(opened, isEmpty, reason: 'the hold is 450 ms');
       final pressed = tester.widget<AnimatedScale>(
-        find.ancestor(of: find.text('datfit'), matching: find.byType(AnimatedScale)),
+        find.ancestor(of: find.text('datfit'), matching: find.byType(AnimatedScale)).first,
       );
       expect(pressed.scale, 0.97, reason: 'the name presses in while held');
+      final row = tester.widget<AnimatedScale>(find.descendant(of: find.byType(HoldRow), matching: find.byType(AnimatedScale)).first);
+      expect(row.scale, 1, reason: 'the name presses in, not the row around it');
 
       await tester.pump(const Duration(milliseconds: 100));
       expect(opened, ['w1']);
