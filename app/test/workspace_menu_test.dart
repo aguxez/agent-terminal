@@ -325,6 +325,7 @@ void main() {
       onSend: (_) => true,
       onResend: (_) {},
       onAnswer: (_) {},
+      onStop: () {},
       onBack: () {},
       onRetry: () {},
       onSwitch: (_) {},

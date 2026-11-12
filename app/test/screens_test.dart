@@ -34,6 +34,12 @@ const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w3","label":"workspace","repo":null,"linked_worktree":false,"panes":[
    {"id":"w3:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"other","raw":"opencode"},"status":"done","completion_seq":7,"state_change_seq":11},"title":"Nails","size":{"cols":100,"rows":32},"seen":false}]}]}''';
 
+const _hermesWorking = r'''{"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":12,"state_change_seq":41},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}''';
+
+const _hermesIdle = r'''{"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":41},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}''';
+
+const _workingBar = r'''{"type":"working","pane":"w1:p1","busy":{"verb":"contemplating…","elapsed":601,"extras":["opus 5.5","22% context"]}}''';
+
 const _askedApprove = r'''{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push origin main"}}''';
 
 const _askedChoose = r'''{"type":"asked","pane":"w1:p2","episode":2,"text":"The workout screen has no log-set button. How should I continue?","kind":{"kind":"choose","options":["Rebuild the debug APK and rerun the suite","Skip the workout session test for now","Stop here and wait for me"]}}''';
@@ -74,6 +80,7 @@ Widget _switchable(AppState state, void Function(Pane) onSwitch) => TerminalScre
       onSend: (_) => true,
       onResend: (_) {},
       onAnswer: (_) {},
+      onStop: () {},
       onBack: () {},
       onRetry: () {},
       onSwitch: onSwitch,
@@ -212,6 +219,7 @@ void main() {
         onSend: (_) => true,
         onResend: (_) {},
         onAnswer: (_) {},
+        onStop: () {},
         onBack: () {},
         onRetry: () {},
         onSwitch: (_) {},
@@ -234,6 +242,57 @@ void main() {
     await tester.pumpWidget(_frame(_switchable(synced, (_) {})));
     expect(find.text('// syncing …'), findsNothing);
     expect(find.text('// devbox [ pi ]'), findsOneWidget);
+  });
+
+  testWidgets('zen while working: the bar, and stop until you type', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var stops = 0;
+    final state = _state(extra: const [_turns, _hermesWorking, _workingBar]);
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: state,
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) {},
+      onStop: () => stops++,
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-working.png'));
+    expect(find.text('contemplating…'), findsOneWidget);
+    expect(find.text('10m 1s'), findsOneWidget);
+    expect(find.text('opus 5.5 · 22% context'), findsOneWidget);
+    expect(find.text('↵'), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('Stop hermes 01'));
+    expect(stops, 1);
+
+    await tester.enterText(find.byType(TextField), 'also export a 15 s cut');
+    await tester.pump();
+    expect(find.text('↵'), findsOneWidget);
+    expect(find.bySemanticsLabel('Stop hermes 01'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(find.bySemanticsLabel('Stop hermes 01'), findsOneWidget);
+  });
+
+  testWidgets('zen with nothing running has no bar and no stop', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final state = _state(extra: const [_turns, _hermesIdle, _workingBar]);
+    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    expect(find.text('contemplating…'), findsNothing);
+    expect(find.bySemanticsLabel('Stop hermes 01'), findsNothing);
+    expect(find.text('↵'), findsOneWidget);
   });
 
   testWidgets('terminal zen, compacted and queued', (tester) async {
@@ -261,6 +320,7 @@ void main() {
         onSend: (_) => true,
         onResend: (_) {},
         onAnswer: (_) {},
+        onStop: () {},
         onBack: () {},
         onRetry: () {},
         onSwitch: (_) {},
@@ -291,6 +351,7 @@ void main() {
         onSend: (_) => true,
         onResend: (_) {},
         onAnswer: (_) {},
+        onStop: () {},
         onBack: () {},
         onRetry: () {},
         onSwitch: (_) {},

@@ -292,6 +292,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onSend: (text) => _controller.sendPrompt(pane.id, text),
           onResend: (prompt) => _controller.resendPrompt(pane.id, prompt),
           onAnswer: (answer) => _controller.answer(pane.id, answer),
+          onStop: () => _controller.stop(pane.id),
           onBack: () {
             _controller.unwatch(pane.id);
             _navigator.currentState?.maybePop();

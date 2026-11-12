@@ -31,6 +31,7 @@ class TerminalScreen extends StatefulWidget {
     required this.onSend,
     required this.onResend,
     required this.onAnswer,
+    required this.onStop,
     required this.onBack,
     required this.onRetry,
     required this.onSwitch,
@@ -50,6 +51,9 @@ class TerminalScreen extends StatefulWidget {
   final bool Function(String text) onSend;
   final void Function(PendingPrompt) onResend;
   final void Function(Answer) onAnswer;
+
+  /// Interrupts the agent's running turn.
+  final VoidCallback onStop;
   final VoidCallback onBack;
   final VoidCallback onRetry;
 
@@ -86,6 +90,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// geometry: the keyboard or a lazy-list estimate moves the end on its own.
   bool _follow = true;
   bool _unsent = false;
+
+  /// The composer holds text: Enter's slot shows ↵, not stop.
+  bool _typed = false;
   bool _ctrl = false;
   bool _tray = false;
   bool _hinted = false;
@@ -104,6 +111,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _view = widget.initialView;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
     _log.addListener(_onScroll);
+    _composer.addListener(_onComposer);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _restore();
       if (widget.startedIn != null && _view == TerminalView.zen) {
@@ -141,6 +149,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
         setState(() => _newBelow = true);
       }
     });
+  }
+
+  void _onComposer() {
+    final typed = _composer.text.trim().isNotEmpty;
+    if (typed != _typed) setState(() => _typed = typed);
+  }
+
+  void _stop() {
+    widget.onStop();
+    _composerFocus.requestFocus();
   }
 
   // Saved on every move: by dispose the list has already let go of its position.
@@ -654,8 +672,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
 
-    return _FootShell(
-      child: _withUnsentNote(Row(
+    // Decision U: the bar and stop only where the host reads the harness (Hermes).
+    final working = !trouble &&
+        agent?.status == AgentStatus.working &&
+        hasTurns(widget.state, pane.id);
+    final name = '${agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
+    final composer = _withUnsentNote(Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
@@ -686,15 +708,30 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           ),
           const SizedBox(width: AtSpace.space2),
-          AtButton(
-            label: '↵',
-            small: true,
-            expand: false,
-            look: ButtonLook.ghost,
-            onPressed: trouble ? null : _sendComposer,
-          ),
+          if (working && !_typed)
+            _StopButton(name: name, onTap: _stop)
+          else
+            AtButton(
+              label: '↵',
+              small: true,
+              expand: false,
+              look: ButtonLook.ghost,
+              onPressed: trouble ? null : _sendComposer,
+            ),
         ],
-      )),
+      ));
+    return _FootShell(
+      child: working
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _WorkingLine(name: name, working: widget.state.working[pane.id]),
+                const SizedBox(height: 6),
+                composer,
+              ],
+            )
+          : composer,
     );
   }
 
@@ -850,6 +887,100 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ),
     );
   }
+}
+
+/// The harness's status bar, calmed: its word, the turn's clock counting each
+/// second on the phone, and its extras. No spinner; only the seconds change.
+class _WorkingLine extends StatefulWidget {
+  const _WorkingLine({required this.name, required this.working});
+
+  final String name;
+
+  /// Null until the host's first read of the bar: the line still says working.
+  final Working? working;
+
+  @override
+  State<_WorkingLine> createState() => _WorkingLineState();
+}
+
+class _WorkingLineState extends State<_WorkingLine> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (widget.working?.busy.elapsed != null) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final working = widget.working;
+    final elapsed = working?.elapsedAt(DateTime.now());
+    final extras = working?.busy.extras ?? const <String>[];
+    return Semantics(
+      label: '${widget.name} is working',
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Row(
+          children: [
+            const StatusDot(color: AtColors.stWorking),
+            const SizedBox(width: 8),
+            Lbl(working?.busy.verb ?? 'working', color: AtColors.ink),
+            if (elapsed != null) ...[
+              const SizedBox(width: 8),
+              const Lbl('·'),
+              const SizedBox(width: 8),
+              Lbl(workingClock(elapsed)),
+            ],
+            const SizedBox(width: 12),
+            Expanded(child: Lbl(extras.join(' · '), align: TextAlign.right)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hermes's own clock shape: `14s`, `10m 3s`, `1h 2m`.
+String workingClock(int seconds) {
+  if (seconds < 60) return '${seconds}s';
+  if (seconds < 3600) return '${seconds ~/ 60}m ${seconds % 60}s';
+  return '${seconds ~/ 3600}h ${seconds ~/ 60 % 60}m';
+}
+
+/// Enter's slot while the agent works and the box is empty. Ink outline, not
+/// orange: stopping is not the app's main action.
+class _StopButton extends StatelessWidget {
+  const _StopButton({required this.name, required this.onTap});
+
+  final String name;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Stop $name',
+    excludeSemantics: true,
+    child: Pressable(
+      onTap: onTap,
+      child: Container(
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5)),
+        child: const SizedBox(width: 12, height: 12, child: ColoredBox(color: AtColors.ink)),
+      ),
+    ),
+  );
 }
 
 class _FootShell extends StatelessWidget {

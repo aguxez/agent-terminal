@@ -158,6 +158,17 @@ pub enum Turn {
     Compacted { at: Option<i64> },
 }
 
+/// The harness's own status bar while a turn runs, as its adapter read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Busy {
+    /// The harness's word for what it is doing (`contemplating…`); None when its bar shows no word.
+    pub verb: Option<String>,
+    /// Seconds into this turn when the bar was read; None when the bar shows no clock.
+    pub elapsed: Option<u32>,
+    /// What else the bar says, in its order: model, context (`opus 5.5`, `22% context`).
+    pub extras: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ClientMsg {
@@ -172,6 +183,8 @@ pub enum ClientMsg {
     Opened { pane: PaneId, completion_seq: u64 },
     /// Start a launcher's agent in a new tab of this workspace. `request` comes back in the answer.
     Start { request: u32, workspace: WorkspaceId, kind: String },
+    /// Interrupt the agent's running turn with the harness's own interrupt keys.
+    Stop { pane: PaneId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +208,8 @@ pub enum ServerMsg {
     /// Zen turns for a watched pane. `from` is the index of the first turn in
     /// this batch; a batch starting at 0 replaces everything the client had.
     Turns { pane: PaneId, from: u32, turns: Vec<Turn> },
+    /// A watched pane's status bar while it works; `busy` None once the bar shows no running turn.
+    Working { pane: PaneId, busy: Option<Busy> },
     Refused { reason: String },
     /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
     Started { request: u32, pane: PaneId },
@@ -262,6 +277,15 @@ mod tests {
                 launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }],
             },
             ServerMsg::Started { request: 3, pane: PaneId("w1:p4".into()) },
+            ServerMsg::Working {
+                pane: PaneId("w1:p1".into()),
+                busy: Some(Busy {
+                    verb: Some("musing…".into()),
+                    elapsed: Some(28),
+                    extras: vec!["opus 5.5".into(), "22% context".into()],
+                }),
+            },
+            ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
             ServerMsg::Asked(Question {
                 pane: PaneId("w1:p1".into()),
@@ -284,6 +308,8 @@ mod tests {
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&a).expect("encode")).expect("decode"), a);
         let start = ClientMsg::Start { request: 3, workspace: WorkspaceId("w1".into()), kind: "hermes".into() };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&start).expect("encode")).expect("decode"), start);
+        let stop = ClientMsg::Stop { pane: PaneId("w1:p1".into()) };
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&stop).expect("encode")).expect("decode"), stop);
     }
 
     #[test]

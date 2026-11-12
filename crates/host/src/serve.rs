@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use at_hermes::{KeyAction, PaneView};
 use at_proto::{
-    encode_line, AgentStatus, Answer, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
-    Revision, ServerMsg, WorkspaceId, PROTO_VERSION,
+    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
+    Revision, ServerMsg, Turn, WorkspaceId, PROTO_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -21,6 +21,7 @@ use crate::fleet::{self, Seen};
 use crate::launch;
 use crate::herdr::{Client as Herdr, Snapshot};
 use crate::pairing::{HostIdentity, Pairing};
+use crate::stops::{self, Stops};
 use crate::waiting::{self, Waiting};
 
 /// how long a burst of herdr events is folded into one snapshot refresh
@@ -33,6 +34,8 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// what the stop line says Hermes was sent; see `at_hermes::stop_actions`
+const HERMES_STOP_KEYS: &str = "Esc Esc";
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -100,6 +103,7 @@ pub struct Host {
     /// one refresh at a time, so two pumps cannot read or publish the same change twice
     refreshing: tokio::sync::Mutex<()>,
     events: broadcast::Sender<ServerMsg>,
+    stops: Mutex<Stops>,
 }
 
 impl Host {
@@ -116,6 +120,7 @@ impl Host {
             waiting: Mutex::new(Waiting::default()),
             refreshing: tokio::sync::Mutex::new(()),
             events,
+            stops: Mutex::new(Stops::default()),
         }
     }
 
@@ -356,9 +361,39 @@ impl Host {
         }
     }
 
-    async fn turns(&self, pane: &PaneId) -> Option<Vec<at_proto::Turn>> {
+    fn lock_stops(&self) -> std::sync::MutexGuard<'_, Stops> {
+        self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The zen turns and the status rule, from one read of the pane.
+    async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>)> {
         let screen = self.screen(&pane.0).await.ok()?;
-        at_hermes::turns(&screen.view())
+        let view = screen.view();
+        let turns = at_hermes::turns(&view)?;
+        let busy = at_hermes::working(&view);
+        let turns = self.lock_stops().apply(pane, turns, at_hermes::queued_count(&view), busy.as_ref());
+        Some((turns, busy))
+    }
+
+    /// Interrupt a running Hermes turn. Anything else is refused: the keys
+    /// mean something else to an idle agent or a shell.
+    async fn stop(&self, pane: &PaneId, elapsed: Option<u32>) -> Result<(), String> {
+        match self.pane(pane).await.map(|(pane, _)| pane.kind) {
+            Some(PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Working, .. }) => {}
+            Some(PaneKind::Agent { harness: Harness::Hermes, .. }) => {
+                return Err(format!("{} is not running a turn", pane.0));
+            }
+            Some(_) => return Err(format!("{} has no stop the host knows", pane.0)),
+            None => return Err(format!("{} is not in this session", pane.0)),
+        }
+        self.run_actions(pane, at_hermes::stop_actions())
+            .await
+            .map_err(|error| format!("stopping {} failed: {error}", pane.0))?;
+        self.lock_stops().sent(pane, HERMES_STOP_KEYS, elapsed);
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a stop failed: {error:#}");
+        }
+        Ok(())
     }
 
     fn welcome(&self) -> ServerMsg {
@@ -693,6 +728,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<PaneId, String>)>();
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
+    let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -725,6 +761,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         // A Watch asks for the whole conversation, even one
                         // already watched: the phone can't tell what it missed.
                         last_turns.remove(&pane);
+                        last_working.remove(&pane);
                         if !watched.contains(&pane) {
                             watched.push(pane);
                         }
@@ -732,6 +769,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                     ClientMsg::Unwatch { pane } => {
                         watched.retain(|candidate| candidate != &pane);
                         last_turns.remove(&pane);
+                        last_working.remove(&pane);
                     }
                     ClientMsg::Opened { pane, completion_seq } => {
                         host.mark_opened(&pane, completion_seq);
@@ -754,6 +792,12 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             let _ = started_tx.send((request, result));
                         });
                     }
+                    ClientMsg::Stop { pane } => {
+                        let elapsed = stops::elapsed_now(last_working.get(&pane), Instant::now());
+                        if let Err(reason) = host.stop(&pane, elapsed).await {
+                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
+                        }
+                    }
                     ClientMsg::Answer { pane, episode, answer } => {
                         if let Err(reason) = host.answer(&pane, episode, &answer).await {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
@@ -773,7 +817,12 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
             }
             _ = ticker.tick(), if !watched.is_empty() => {
                 for pane in watched.clone() {
-                    let Some(turns) = host.turns(&pane).await else { continue };
+                    let Some((turns, busy)) = host.read_zen(&pane).await else { continue };
+                    let now = Instant::now();
+                    if stops::working_changed(last_working.get(&pane), &busy, now) {
+                        write_message(&mut write, &ServerMsg::Working { pane: pane.clone(), busy: busy.clone() }).await?;
+                        last_working.insert(pane.clone(), (busy, now));
+                    }
                     // An empty list goes out too: `/clear` starts a session with nothing in it.
                     if last_turns.get(&pane) != Some(&turns) {
                         write_message(&mut write, &ServerMsg::Turns {

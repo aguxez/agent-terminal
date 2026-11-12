@@ -54,6 +54,7 @@ Widget _screen(
       onSend: onSend ?? (_) => true,
       onResend: onResend ?? (_) {},
       onAnswer: (_) {},
+      onStop: () {},
       onBack: () {},
       onRetry: () {},
       onSwitch: (_) {},
@@ -251,6 +252,7 @@ void main() {
       _screen(_state({'w1:p1': _conversation(3)}), onSend: (_) => false),
     );
     await tester.enterText(find.byType(TextField), 'ship it');
+    await tester.pump();
     await tester.tap(find.text('↵'));
     await tester.pumpAndSettle();
     expect(find.text('// not sent: no connection, your text is kept'), findsOneWidget);

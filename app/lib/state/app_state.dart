@@ -4,6 +4,8 @@
 /// [ServerEvent]s and this turns them into the state the screens draw.
 library;
 
+import 'dart:math' as math;
+
 import '../proto/messages.dart';
 
 /// How the link to the host is doing, in the words the design uses.
@@ -116,6 +118,21 @@ final class StartFailure {
   final String reason;
 }
 
+/// A pane's status bar and when the phone read it, so the clock can count on.
+final class Working {
+  const Working({required this.busy, required this.readAt});
+
+  final Busy busy;
+  final DateTime readAt;
+
+  /// Seconds into the turn at [now]; null when the bar shows no clock.
+  int? elapsedAt(DateTime now) {
+    final elapsed = busy.elapsed;
+    if (elapsed == null) return null;
+    return elapsed + math.max(0, now.difference(readAt).inSeconds);
+  }
+}
+
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -126,6 +143,7 @@ final class AppState {
     this.turns = const {},
     this.pending = const {},
     this.synced = const {},
+    this.working = const {},
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
@@ -158,6 +176,9 @@ final class AppState {
   /// Panes whose turns arrived on the current connection since they were last
   /// asked for. A watched pane outside it is syncing: what it shows may be stale.
   final Set<String> synced;
+
+  /// The status bar of each watched pane with a turn running.
+  final Map<String, Working> working;
 
   final String host;
   final String session;
@@ -231,6 +252,7 @@ final class AppState {
     Map<String, List<Turn>>? turns,
     Map<String, List<PendingPrompt>>? pending,
     Set<String>? synced,
+    Map<String, Working>? working,
     String? host,
     String? session,
     List<String>? mirrorArgv,
@@ -254,6 +276,7 @@ final class AppState {
         turns: turns ?? this.turns,
         pending: pending ?? this.pending,
         synced: synced ?? this.synced,
+        working: working ?? this.working,
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
@@ -302,6 +325,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         clearNextTry: true,
         // The host knows nothing of this phone's watches until it resends them.
         synced: const {},
+        working: const {},
         // Anything sent before the drop may or may not have reached the host.
         pending: {
           for (final MapEntry(:key, :value) in state.pending.entries)
@@ -351,6 +375,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         turns: turns,
         pending: pending,
         synced: {...state.synced}..remove(msg.pane),
+        working: {...state.working}..remove(msg.pane),
       );
     case AskedMsg():
       final existing = state.questions[msg.question.pane];
@@ -371,6 +396,13 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
           msg.pane: _stillPending(state.pending[msg.pane] ?? const [], next),
         },
         synced: {...state.synced, msg.pane},
+      );
+    case WorkingMsg():
+      final busy = msg.busy;
+      return state.copyWith(
+        working: busy == null
+            ? ({...state.working}..remove(msg.pane))
+            : {...state.working, msg.pane: Working(busy: busy, readAt: DateTime.now())},
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);

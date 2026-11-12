@@ -24,8 +24,8 @@ void main() {
     final types = lines.map((l) => l['type'] ?? l['v'] ?? l['result'] ?? l['token']).toSet();
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-      'started', 'start_failed',
-      'hello', 'watch', 'unwatch', 'answer', 'send', 'opened', 'start',
+      'started', 'start_failed', 'working',
+      'hello', 'watch', 'unwatch', 'answer', 'send', 'opened', 'start', 'stop',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -199,7 +199,7 @@ void main() {
 
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-  'started', 'start_failed',
+  'started', 'start_failed', 'working',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

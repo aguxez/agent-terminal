@@ -239,6 +239,28 @@ final class Workspace {
 }
 
 /// An agent the host can start in a workspace, as the workspace menu lists it.
+/// The harness's own status bar while a turn runs, as the host's adapter read it.
+final class Busy {
+  const Busy({this.verb, this.elapsed, this.extras = const []});
+
+  factory Busy.fromJson(Map<String, Object?> m) => Busy(
+        verb: jsonOptStr(m, 'verb'),
+        elapsed: jsonOptInt(m, 'elapsed'),
+        extras: jsonStrList(m, 'extras'),
+      );
+
+  /// The harness's word (`contemplating…`); null when its bar shows none.
+  final String? verb;
+
+  /// Seconds into the turn when the bar was read; null when it shows no clock.
+  final int? elapsed;
+
+  /// Model, context and the like, in the bar's order.
+  final List<String> extras;
+
+  Map<String, Object?> toJson() => {'verb': verb, 'elapsed': elapsed, 'extras': extras};
+}
+
 final class Launcher {
   const Launcher({required this.kind, required this.args});
 
@@ -504,6 +526,8 @@ sealed class ClientMsg {
           workspace: jsonStr(m, 'workspace'),
           kind: jsonStr(m, 'kind'),
         );
+      case 'stop':
+        return StopMsg(jsonStr(m, 'pane'));
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -595,6 +619,16 @@ final class StartMsg extends ClientMsg {
       {'type': 'start', 'request': request, 'workspace': workspace, 'kind': kind};
 }
 
+/// Interrupt the agent's running turn with the harness's own interrupt keys.
+final class StopMsg extends ClientMsg {
+  const StopMsg(this.pane);
+
+  final String pane;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'stop', 'pane': pane};
+}
+
 sealed class ServerMsg {
   const ServerMsg();
 
@@ -634,6 +668,9 @@ sealed class ServerMsg {
         );
       case 'refused':
         return RefusedMsg(jsonStr(m, 'reason'));
+      case 'working':
+        final busy = jsonOptMap(m, 'busy');
+        return WorkingMsg(pane: jsonStr(m, 'pane'), busy: busy == null ? null : Busy.fromJson(busy));
       case 'started':
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
@@ -742,6 +779,17 @@ final class TurnsMsg extends ServerMsg {
         'from': from,
         'turns': turns.map((t) => t.toJson()).toList(growable: false),
       };
+}
+
+/// A watched pane's status bar while it works; [busy] null once no turn runs.
+final class WorkingMsg extends ServerMsg {
+  const WorkingMsg({required this.pane, this.busy});
+
+  final String pane;
+  final Busy? busy;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'working', 'pane': pane, 'busy': busy?.toJson()};
 }
 
 final class RefusedMsg extends ServerMsg {

@@ -47,6 +47,9 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Refused { reason: "question already answered".into() },
         ServerMsg::Started { request: 1, pane: PaneId("w1:p4".into()) },
         ServerMsg::StartFailed { request: 2, reason: "hermes did not start".into() },
+        ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
+        ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
+        ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());
@@ -61,6 +64,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Send { pane: p(), text: "hello".into() },
         ClientMsg::Opened { pane: p(), completion_seq: 12 },
         ClientMsg::Start { request: 1, workspace: WorkspaceId("w1".into()), kind: "hermes".into() },
+        ClientMsg::Stop { pane: p() },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

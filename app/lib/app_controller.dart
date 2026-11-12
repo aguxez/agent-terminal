@@ -295,6 +295,10 @@ final class AppController extends ChangeNotifier {
     _gateway?.send(msg);
   }
 
+  void stop(String paneId) {
+    _gateway?.send(StopMsg(paneId));
+  }
+
   /// False when the prompt never left the phone, so the composer can keep it.
   bool sendPrompt(String paneId, String text) {
     if (text.trim().isEmpty) return false;

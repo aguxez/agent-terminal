@@ -23,7 +23,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 ## Traffic
 
-1. **Gateway stream.** Fleet, questions, answers, zen turns, prompts. One TCP connection from the phone's local forward port to the host's `127.0.0.1:7461`, carried by `osewa_link_forward`. Messages are `at-proto` types, one JSON object per line. Forwards end with the osewa connection; the app reconnects with `Hello` and gets a full `Fleet`.
+1. **Gateway stream.** Fleet, questions, answers, zen turns, the working bar, prompts, stops. One TCP connection from the phone's local forward port to the host's `127.0.0.1:7461`, carried by `osewa_link_forward`. Messages are `at-proto` types, one JSON object per line. Forwards end with the osewa connection; the app reconnects with `Hello` and gets a full `Fleet`.
 2. **Raw sessions.** One osewa session per opened pane, `argv = ["agent-terminal-host","mirror","<pane>"]`, tagged `pane:<pane>` so a second open reuses it. Osewa gives snapshot on attach, exactly-once input and resume. The app feeds osewa's VT bytes into its own libghostty-vt terminal and paints the grid.
 
 ## Rules that keep it safe
@@ -34,7 +34,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 ## Host: `agent-terminal-host`
 
-- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server, Hermes adapter (`at-hermes`) for questions, answers and zen turns.
+- `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server, Hermes adapter (`at-hermes`) for questions, answers, zen turns, the status rule while a turn runs, and the interrupt keys.
 - `pair`: asks the running `serve` for a one-time token (2 minutes) and prints the QR code and the link as text.
 - `mirror <pane>`: runs inside an osewa session; repaints the herdr pane into its own PTY on `pane_output_changed` and relays stdin to the pane.
 - Runs as a systemd user unit, deployed from `pi-remote-infra`.

@@ -505,4 +505,28 @@ void main() {
       expect(canStart(const AppState(connection: Connection.live)), isTrue);
     });
   });
+
+  group('working', () {
+    const busy = Busy(verb: 'musing…', elapsed: 28, extras: ['opus 5.5']);
+
+    test('the bar arrives, counts on and clears when the turn ends', () {
+      var state = reduce(const AppState(), const ServerEvent(WorkingMsg(pane: 'w1:p1', busy: busy)));
+      final working = state.working['w1:p1']!;
+      expect(working.busy.verb, 'musing…');
+      expect(working.elapsedAt(working.readAt.add(const Duration(seconds: 5))), 33);
+      state = reduce(state, const ServerEvent(WorkingMsg(pane: 'w1:p1')));
+      expect(state.working, isEmpty);
+    });
+
+    test('a bar without a clock has no elapsed time', () {
+      final state = reduce(const AppState(), const ServerEvent(WorkingMsg(pane: 'w1:p1', busy: Busy())));
+      expect(state.working['w1:p1']!.elapsedAt(DateTime.now()), isNull);
+    });
+
+    test('a new connection forgets every bar until the watches are answered again', () {
+      var state = reduce(const AppState(), const ServerEvent(WorkingMsg(pane: 'w1:p1', busy: busy)));
+      state = reduce(state, const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])));
+      expect(state.working, isEmpty);
+    });
+  });
 }

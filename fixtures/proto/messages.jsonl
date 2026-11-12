@@ -11,6 +11,9 @@
 {"type":"refused","reason":"question already answered"}
 {"type":"started","request":1,"pane":"w1:p4"}
 {"type":"start_failed","request":2,"reason":"hermes did not start"}
+{"type":"working","pane":"w1:p1","busy":{"verb":"contemplating…","elapsed":601,"extras":["opus 5.5","22% context"]}}
+{"type":"working","pane":"w1:p1","busy":{"verb":null,"elapsed":null,"extras":[]}}
+{"type":"working","pane":"w1:p1","busy":null}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"watch","pane":"w1:p1"}
 {"type":"unwatch","pane":"w1:p1"}
@@ -21,6 +24,7 @@
 {"type":"send","pane":"w1:p1","text":"hello"}
 {"type":"opened","pane":"w1:p1","completion_seq":12}
 {"type":"start","request":1,"workspace":"w1","kind":"hermes"}
+{"type":"stop","pane":"w1:p1"}
 {"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}

@@ -2,7 +2,7 @@
 //! turns, and turns an answer back into herdr input. Pure: the host does all
 //! I/O (herdr calls) and hands this crate what it read.
 
-use at_proto::{Answer, PaneId, Question, Turn};
+use at_proto::{Answer, Busy, PaneId, Question, Turn};
 
 mod answer;
 mod panel;
@@ -10,6 +10,7 @@ mod queue;
 mod screen;
 mod store;
 mod turns;
+mod working;
 
 pub use store::Store;
 pub use turns::StoredMessage;
@@ -58,6 +59,23 @@ pub fn answer_actions(question: &Question, answer: &Answer) -> Result<Vec<KeyAct
 /// Composer text sent as a prompt.
 pub fn prompt_actions(text: &str) -> Vec<KeyAction> {
     answer::prompt(text)
+}
+
+/// The interrupt for a running turn. Not Ctrl+C: on an idle Hermes that exits
+/// the TUI, and with a draft in its composer it only clears the draft. A double
+/// Esc interrupts a running turn and does nothing when none runs.
+pub fn stop_actions() -> Vec<KeyAction> {
+    vec![KeyAction::Keys(vec!["esc".to_owned(), "esc".to_owned()])]
+}
+
+/// Hermes's status rule while a turn runs; None when the rule shows no running turn.
+pub fn working(view: &PaneView) -> Option<Busy> {
+    working::read(view.screen)
+}
+
+/// How many entries at the end of [`turns`] are the queue dock, not the store.
+pub fn queued_count(view: &PaneView) -> usize {
+    queue::turns(view.screen).len()
 }
 
 /// The zen view of the pane: your messages, agent replies, tool titles, then
