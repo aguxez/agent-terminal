@@ -4,14 +4,16 @@ library;
 import 'package:flutter/foundation.dart' show ValueChanged, VoidCallback;
 import 'package:flutter/gestures.dart';
 
-/// Claims a two-finger upward swipe and reports it until the first finger
-/// lifts. Anything else (one finger, two fingers going down or sideways, a
-/// third finger before it starts) is left to the scroll and drag recognizers.
+/// Owns any two fingers on the terminal and reports an upward swipe until the
+/// first finger lifts. One finger is left to the scroll and drag recognizers.
+///
+/// It claims the fingers as soon as the second one lands: the scroll counts
+/// both fingers against a phone's 8 dp slop, so waiting for movement lost
+/// every race on a device. The app has no other two-finger gesture.
 class TwoFingerSwipeUp extends OneSequenceGestureRecognizer {
   TwoFingerSwipeUp({super.debugOwner});
 
-  /// Midpoint travel that claims the gesture. A drag's slop adds up both
-  /// fingers' movement (18 px), so this must stay under half of it to win.
+  /// Midpoint travel upward that starts the swipe.
   static const slop = 8.0;
 
   VoidCallback? onStart;
@@ -47,7 +49,10 @@ class TwoFingerSwipeUp extends OneSequenceGestureRecognizer {
     _at[event.pointer] = event.position;
     _trackers[event.pointer] = VelocityTracker.withKind(event.kind)
       ..addPosition(event.timeStamp, event.position);
-    if (_at.length == 2) _from = _mid;
+    if (_at.length == 2) {
+      _from = _mid;
+      resolve(GestureDisposition.accepted);
+    }
   }
 
   @override
@@ -85,12 +90,12 @@ class TwoFingerSwipeUp extends OneSequenceGestureRecognizer {
     }
     if (d.distance < slop) return;
     if (-d.dy <= d.dx.abs()) {
-      _sitOut();
+      // Down or sideways: not a switch, and the fingers stay ours.
+      _out = true;
       return;
     }
     _engaged = true;
     _from = _mid;
-    resolve(GestureDisposition.accepted);
     onStart?.call();
   }
 

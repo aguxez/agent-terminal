@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
@@ -689,6 +690,30 @@ void main() {
     await gesture.lift();
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('two fingers win over the scroll at a phone\'s touch slop', (tester) async {
+    // Android reports an 8 dp slop and moves arrive a few px at a time; the
+    // scroll counts both fingers, so it used to claim them first.
+    tester.view.devicePixelRatio = 1;
+    tester.view.gestureSettings = const ui.GestureSettings(physicalTouchSlop: 8);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    final a = await tester.createGesture(pointer: 21);
+    final b = await tester.createGesture(pointer: 22);
+    var t = Duration.zero;
+    await a.down(const Offset(150, 500), timeStamp: t);
+    await b.down(const Offset(250, 500), timeStamp: t);
+    for (var i = 0; i < 60; i++) {
+      t += const Duration(milliseconds: 4);
+      await a.moveBy(const Offset(0, -3), timeStamp: t);
+      await b.moveBy(const Offset(0, -3), timeStamp: t);
+      await tester.pump(const Duration(milliseconds: 4));
+    }
+    await a.up(timeStamp: t);
+    await b.up(timeStamp: t);
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsOneWidget);
   });
 
   testWidgets('a short two-finger flick opens the switcher', (tester) async {
