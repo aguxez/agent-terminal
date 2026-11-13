@@ -1,0 +1,40 @@
+  question exactly: '¿Qué opción prefieres para el
+  despliegue «rápido» del servicio, con un presupuesto de
+  1.200 € al mes y soporte en castellano?' Options:
+  'Servidor propio en Madrid', 'Nube europea con réplica en
+  Lisboa', 'Servicio gestionado en Fráncfort'. Then stop;
+  do not act on the answer.
+
+● User declined to answer questions
+  ⎿  · ¿Qué opción prefieres para el despliegue «rápido» del
+     servicio, con un presupuesto de 1.200 € al mes y
+     soporte en castellano? (Servidor propio en Madrid /
+     Nube europea con réplica en Lisboa / Servicio
+     gestionado en Fráncfort)
+
+✻ Worked for 1s · done 4:23 PM
+
+❯ Use the AskUserQuestion tool once, header 'Checks',
+  question exactly: 'Which checks should run before the
+  release is tagged?' with multiSelect true. Options: 'Lint
+  and type check', 'Integration tests against staging',
+  'Smoke test on a canary'. Then stop; do not act on the
+  answer.
+────────────────────────────────────────────────────────────
+←  ☐ Checks  ✔ Submit  →
+
+Which checks should run before the release is tagged?
+
+❯ 1. [ ] Lint and type check
+         Run the linter and type checker over the codebase
+  2. [ ] Integration tests against staging
+         Run the integration test suite against the staging
+         environment
+  3. [ ] Smoke test on a canary
+         Run a smoke test against a canary deployment
+  4. [ ] Type something
+     Submit
+────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

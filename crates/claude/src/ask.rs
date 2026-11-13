@@ -21,19 +21,112 @@ const CHAT_ROW: &str = "Chat about this";
 
 pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     let lines = crate::subagents::without_dock(screen::lines(screen_text));
-    let footer = lines.iter().rposition(|line| !line.trim().is_empty())?;
-    if !lines[footer].contains("Esc to cancel") {
-        return None;
-    }
+    let footer = footer(&lines)?;
     let rules: Vec<usize> = (0..footer).filter(|&at| is_rule(&lines[at], '─')).collect();
     let tops = rules.iter().rev().map(|rule| rule + 1).chain(std::iter::once(0));
     let Some((top, list)) = tops.into_iter().find_map(|top| Some((top, list::read(&lines, top, footer, &CURSOR)?))) else {
         return Some(unreadable(&lines, footer));
     };
+    // A multi-select ticks rows and confirms on a `Submit` row; the phone
+    // cannot drive that, so the user answers it in raw.
+    if list.rows.iter().any(|row| is_checkbox(row)) {
+        return Some(unreadable(&lines, footer));
+    }
+    let mut list = list;
+    if !is_numbered(&lines[list.first_line]) {
+        list = unwrapped(list);
+    }
+    // Approval choices have no descriptions under them, so their wrapped rows
+    // are the label's own; a question's description rows sit at the same
+    // column and cannot be told apart, so its labels keep their first row.
+    if !paragraph(&lines, footer).contains("Enter to select") {
+        list.rows = wrapped_labels(&lines[list.first_line..footer], &list.rows);
+    }
     let options: Vec<String> = list.rows.iter().filter(|row| row.as_str() != CHAT_ROW).cloned().collect();
     let (text, command) = heading(&lines[top..list.first_line], text::width(&lines));
     let kind = if is_yes_no(&options) { QuestionKind::Approve { command } } else { QuestionKind::Choose { options } };
     Some(Asked { text, kind, list })
+}
+
+/// The first row of the footer, the screen's last paragraph, which names
+/// `Esc to cancel`: below ~48 columns Ink wraps it over two or three rows.
+fn footer(lines: &[String]) -> Option<usize> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
+    (last - first < 4 && paragraph(lines, first).contains("Esc to cancel")).then_some(first)
+}
+
+/// The paragraph that starts at `first`, its rows joined by spaces.
+fn paragraph(lines: &[String], first: usize) -> String {
+    lines[first..].iter().take_while(|line| !line.trim().is_empty()).map(|line| line.trim()).collect::<Vec<_>>().join(" ")
+}
+
+fn is_checkbox(label: &str) -> bool {
+    ["[ ] ", "[✔] ", "[x] ", "[X] "].iter().any(|box_| label.starts_with(box_))
+}
+
+/// Each numbered row's label with the rows it wrapped onto.
+fn wrapped_labels(lines: &[String], rows: &[String]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for line in lines {
+        let text = line.trim_start().trim_start_matches(CURSOR).trim();
+        if text.is_empty() {
+            continue;
+        }
+        match rows.get(labels.len()) {
+            Some(row) if is_number_prefix(text, row) => labels.push(row.clone()),
+            _ => match labels.last_mut() {
+                Some(label) => {
+                    // A path cut at the last column carries on without a space.
+                    if !label.ends_with('/') {
+                        label.push(' ');
+                    }
+                    label.push_str(text);
+                }
+                None => return rows.to_vec(),
+            },
+        }
+    }
+    if labels.len() == rows.len() {
+        labels
+    } else {
+        rows.to_vec()
+    }
+}
+
+/// Whether `text` is `N. <row>`.
+fn is_number_prefix(text: &str, row: &str) -> bool {
+    text.strip_suffix(row)
+        .and_then(|prefix| prefix.trim_end().strip_suffix('.'))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn is_numbered(line: &str) -> bool {
+    let text = line.trim_start().trim_start_matches(CURSOR).trim_start();
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && text[digits..].starts_with(". ")
+}
+
+/// An unnumbered list (the trust prompt) wraps a label onto a row at the same
+/// column, which reads as one more choice. Claude's labels there start with a
+/// capital, so a row that starts in lower case continues the one above; the
+/// cursor counts choices, not rows.
+fn unwrapped(list: CursorList) -> CursorList {
+    let mut rows: Vec<String> = Vec::new();
+    let mut cursor = list.cursor;
+    for (index, row) in list.rows.into_iter().enumerate() {
+        match rows.last_mut() {
+            Some(label) if row.chars().next().is_some_and(char::is_lowercase) => {
+                label.push(' ');
+                label.push_str(&row);
+                if index < list.cursor {
+                    cursor -= 1;
+                }
+            }
+            _ => rows.push(row),
+        }
+    }
+    CursorList { rows, cursor, first_line: list.first_line }
 }
 
 /// A footer with no list above it this reader knows: the user answers in raw.
@@ -44,7 +137,10 @@ fn unreadable(lines: &[String], footer: usize) -> Asked {
 }
 
 /// The lines above the list as the question, and the command between `╌` rules.
+/// A question that wraps carries a `│ ` gutter on each row, and so does a
+/// multi-line command; both are dropped with it.
 fn heading(lines: &[String], width: usize) -> (String, Option<String>) {
+    let lines: Vec<String> = lines.iter().map(|line| without_gutter(line)).collect();
     let dashed: Vec<usize> = (0..lines.len()).filter(|&at| is_rule(&lines[at], '╌')).collect();
     let command = match dashed.as_slice() {
         [open, close, ..] => {
@@ -53,15 +149,45 @@ fn heading(lines: &[String], width: usize) -> (String, Option<String>) {
         }
         _ => None,
     };
+    let tip = tip_rows(&lines);
     let kept: Vec<&str> = lines
         .iter()
-        .map(String::as_str)
-        .filter(|line| {
+        .enumerate()
+        .filter(|(at, line)| {
             let text = line.trim();
-            !is_rule(line, '╌') && !text.starts_with("Tip:") && !text.starts_with('☐') && !text.starts_with('☒')
+            !tip.contains(at) && !is_rule(line, '╌') && !text.starts_with('☐') && !text.starts_with('☒') && !is_tab_bar(text)
         })
+        .map(|(_, line)| line.as_str())
         .collect();
     (text::prose(&kept, width, 12), command)
+}
+
+fn without_gutter(line: &str) -> String {
+    let text = line.trim_start();
+    match text.strip_prefix('│') {
+        Some(rest) => format!(" {}", rest.strip_prefix(' ').unwrap_or(rest)),
+        None => line.to_owned(),
+    }
+}
+
+/// A batch's question tabs: `←  ☐ Branch  ☐ Checks  ✔ Submit  →`.
+fn is_tab_bar(text: &str) -> bool {
+    text.starts_with('←') && text.ends_with('→')
+}
+
+/// The rows of the `Tip:` paragraph, which wraps on narrow panes and ends on
+/// `below` (`… choose "switch to auto mode" below`).
+fn tip_rows(lines: &[String]) -> Vec<usize> {
+    let Some(start) = lines.iter().position(|line| line.trim().starts_with("Tip:")) else { return Vec::new() };
+    let mut joined = String::new();
+    for (offset, line) in lines[start..].iter().take(4).enumerate() {
+        joined.push_str(line.trim());
+        if joined.ends_with("below") {
+            return (start..=start + offset).collect();
+        }
+        joined.push(' ');
+    }
+    vec![start]
 }
 
 fn is_rule(line: &str, glyph: char) -> bool {
@@ -194,5 +320,30 @@ mod tests {
     fn multi_line_prompts_go_as_one_paste() {
         assert_eq!(prompt("a\nb")[0], KeyAction::Paste("a\nb".into()));
         assert_eq!(prompt("ab")[0], KeyAction::Text("ab".into()));
+    }
+
+    /// Claude at 40 columns: the footer wraps to `… · Esc` / `to cancel`, and
+    /// the question carries a `│ ` gutter on every row.
+    #[test]
+    fn a_question_on_a_phone_wide_pane_reads_whole() {
+        let asked = read(&fixture("ask-narrow")).expect("a question");
+        assert_eq!(
+            asked.text,
+            "Which database should the checkout service use for the new orders table in staging, given the 40 ms p99 budget?"
+        );
+        let QuestionKind::Choose { options } = &asked.kind else { panic!("{:?}", asked.kind) };
+        assert_eq!(options.len(), 5);
+        assert_eq!(options[4], TYPE_ROW);
+        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+    }
+
+    /// Enter on a multi-select row only ticks it; answering means ticking rows
+    /// and walking to `Submit`, so the ask goes to raw rather than taking a
+    /// pick that would leave it open.
+    #[test]
+    fn a_multi_select_question_goes_to_raw() {
+        let asked = read(&fixture("ask-multi")).expect("an ask");
+        assert!(matches!(asked.kind, QuestionKind::Unreadable { .. }), "{:?}", asked.kind);
+        assert_eq!(actions(&asked, &Answer::Pick(0)), Err(AnswerError::Mismatch));
     }
 }

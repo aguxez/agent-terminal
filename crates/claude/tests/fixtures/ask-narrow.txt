@@ -1,0 +1,40 @@
+  with header 'Storage', to ask exactly
+  this question and nothing else:
+  'Which database should the checkout
+  service use for the new orders table
+  in staging, given the 40 ms p99
+  budget?' The four option labels are
+  'PostgreSQL 16 with pgbouncer and a
+  read replica', 'MySQL 8.0 with
+  asynchronous replicas', 'SQLite on a
+  single writer node' and 'CockroachDB
+  across three regions'. Then stop; do
+  not act on the answer.
+────────────────────────────────────────
+ ☐ Storage
+
+│ Which database should the checkout
+│ service use for the new orders table
+│ in staging, given the 40 ms p99
+│ budget?
+
+❯ 1. PostgreSQL 16 with pgbouncer and a
+     read replica
+     Single primary with connection
+     pooling and a read replica
+  2. MySQL 8.0 with asynchronous
+     replicas
+     Primary with asynchronous read
+     replicas
+  3. SQLite on a single writer node
+     Embedded database with one writer
+     node
+  4. CockroachDB across three regions
+     Distributed SQL spanning three
+     regions
+  5. Type something.
+────────────────────────────────────────
+  6. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc
+to cancel
