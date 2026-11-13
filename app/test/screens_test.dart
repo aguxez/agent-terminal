@@ -505,9 +505,6 @@ void main() {
         sheet: WorkspaceDrawer(
           state: state,
           workspace: state.workspaceById('w1')!,
-          onPick: (_) {},
-          onLeave: () {},
-          onAnswer: (_, _) {},
           onOpenTerminal: (_) {},
         ),
       ),

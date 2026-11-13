@@ -242,8 +242,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.setOpenPane(null);
   }
 
-  /// Tapping a workspace row: its agents and shells by name. An agent's sheet
-  /// opens in the drawer's place; a terminal opens once the drawer is gone.
+  /// Tapping a workspace row: its agents and shells by name. A row's
+  /// terminal opens once the drawer is gone.
   Future<void> _openWorkspaceDrawer(Workspace workspace) async {
     final context = _navigator.currentContext!;
     final terminal = await showModalBottomSheet<Pane>(
@@ -265,20 +265,16 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           return WorkspaceDrawer(
             state: _controller.state,
             workspace: current ?? workspace,
-            onPick: (pane) {
-              _controller.setOpenPane(pane.id);
-              _controller.noteOpened(pane);
-            },
-            onLeave: () => _controller.setOpenPane(null),
-            onAnswer: (pane, answer) => _controller.answer(pane.id, answer),
             onOpenTerminal: (pane) => Navigator.of(sheet).pop(pane),
+            onAgentMenu: _openAgentMenu,
           );
         },
       ),
     );
-    _controller.setOpenPane(null);
     if (terminal == null || !mounted) return;
-    _openTerminal(_controller.state.paneById(terminal.id) ?? terminal);
+    final pane = _controller.state.paneById(terminal.id) ?? terminal;
+    _controller.noteOpened(pane);
+    _openTerminal(pane);
   }
 
   /// Holding a workspace name: what the host can start there, and starting it.

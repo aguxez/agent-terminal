@@ -1,11 +1,8 @@
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_sheet.dart';
-import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/workspace_drawer.dart';
 import 'package:agent_terminal/state/app_state.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,20 +28,10 @@ AppState _state({Connection connection = Connection.live}) {
   return reduce(state, ConnectionEvent(connection));
 }
 
-final class _Calls {
-  final picked = <String>[];
-  var left = 0;
-  final answered = <(String, Answer)>[];
-  final opened = <String>[];
-}
-
-WorkspaceDrawer _drawer(AppState state, _Calls calls) => WorkspaceDrawer(
+WorkspaceDrawer _drawer(AppState state, List<String> opened) => WorkspaceDrawer(
       state: state,
       workspace: state.workspaceById('w1')!,
-      onPick: (p) => calls.picked.add(p.id),
-      onLeave: () => calls.left++,
-      onAnswer: (p, a) => calls.answered.add((p.id, a)),
-      onOpenTerminal: (p) => calls.opened.add(p.id),
+      onOpenTerminal: (p) => opened.add(p.id),
     );
 
 Widget _frame(Widget child) => MaterialApp(
@@ -57,7 +44,7 @@ Widget _frame(Widget child) => MaterialApp(
     );
 
 /// The drawer as the app opens it: a modal sheet over a page, so Back is real.
-Widget _modal(AppState state, _Calls calls) => MaterialApp(
+Widget _modal(AppState state, List<String> opened) => MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
       home: Builder(
@@ -69,7 +56,7 @@ Widget _modal(AppState state, _Calls calls) => MaterialApp(
                 context: context,
                 isScrollControlled: true,
                 backgroundColor: const Color(0x00000000),
-                builder: (_) => _drawer(state, calls),
+                builder: (_) => _drawer(state, opened),
               ),
               child: const Text('open'),
             ),
@@ -84,7 +71,7 @@ void main() {
   setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
 
   testWidgets('names every agent, needs-you first, then the shells', (tester) async {
-    await tester.pumpWidget(_frame(_drawer(_state(), _Calls())));
+    await tester.pumpWidget(_frame(_drawer(_state(), [])));
     await tester.pumpAndSettle();
 
     expect(find.text('~/workspace/nails'), findsNWidgets(2), reason: 'over the list, and as the shell\'s folder');
@@ -101,136 +88,72 @@ void main() {
     expect(_row('shell, tab 3, ~/workspace/nails'), findsOneWidget);
   });
 
-  testWidgets('a row opens its agent in place; ‹ comes back to the drawer', (tester) async {
-    final calls = _Calls();
-    await tester.pumpWidget(_frame(_drawer(_state(), calls)));
+  testWidgets('a row opens its terminal straight away, agent or shell', (tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(_frame(_drawer(_state(), opened)));
     await tester.pumpAndSettle();
-    final list = tester.getSize(find.byType(WorkspaceDrawer)).height;
 
     await tester.tap(find.text('hermes 03'));
-    await tester.pump();
-    expect(calls.picked, ['w1:p3']);
-    expect(find.byType(AgentSheetBody), findsOneWidget);
-    expect(find.text('Run this command?'), findsOneWidget);
-    expect(find.byType(BlurIn), findsOneWidget, reason: 'the sheet comes in from a blur');
-    await tester.pump(const Duration(milliseconds: 80));
-    final mid = tester.getSize(find.byType(WorkspaceDrawer)).height;
     await tester.pumpAndSettle();
-    final sheet = tester.getSize(find.byType(WorkspaceDrawer)).height;
-    expect(sheet, isNot(list));
-    expect((mid - list).abs() < (sheet - list).abs() && mid != list, isTrue,
-        reason: 'the top edge settles to the new height instead of jumping: $list → $mid → $sheet');
+    expect(opened, ['w1:p3'], reason: 'even when it needs you: the terminal shows the question');
+    expect(find.text('Open terminal'), findsNothing, reason: 'no agent sheet in between');
 
-    await tester.tap(find.bySemanticsLabel('Back to nails'));
-    await tester.pumpAndSettle();
-    expect(calls.left, 1);
-    expect(find.byType(AgentSheetBody), findsNothing);
-    expect(find.text('3 agents · 1 shell'), findsOneWidget);
-  });
-
-  testWidgets('answering from the sheet returns to the drawer', (tester) async {
-    final calls = _Calls();
-    await tester.pumpWidget(_frame(_drawer(_state(), calls)));
-    await tester.tap(find.text('hermes 03'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Allow'));
-    await tester.pumpAndSettle();
-    expect(calls.answered.map((c) => c.$1), ['w1:p3']);
-    expect(calls.left, 1);
-    expect(find.byType(AgentSheetBody), findsNothing);
-  });
-
-  testWidgets('Open terminal, and a shell row, hand the pane to the app', (tester) async {
-    final calls = _Calls();
-    await tester.pumpWidget(_frame(_drawer(_state(), calls)));
+    await tester.tap(find.text('hermes 01'));
     await tester.tap(find.text('shell'));
-    await tester.pumpAndSettle();
-    expect(calls.opened, ['w1:p4']);
-    expect(calls.picked, isEmpty, reason: 'a shell has no sheet; it opens raw');
-
-    await tester.tap(find.text('hermes 02'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Open terminal'));
-    expect(calls.opened, ['w1:p4', 'w1:p2']);
+    expect(opened, ['w1:p3', 'w1:p1', 'w1:p4']);
   });
 
-  testWidgets('Back on an agent returns to the drawer; Back on the drawer closes it', (tester) async {
-    final calls = _Calls();
-    await tester.pumpWidget(_modal(_state(), calls));
+  testWidgets('holding an agent row opens its options, as holding its tile on Home does', (tester) async {
+    final opened = <String>[], held = <String>[];
+    await tester.pumpWidget(_frame(WorkspaceDrawer(
+      state: _state(),
+      workspace: _state().workspaceById('w1')!,
+      onOpenTerminal: (p) => opened.add(p.id),
+      onAgentMenu: (p) => held.add(p.id),
+    )));
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('hermes 02'));
+    await tester.pumpAndSettle();
+    expect(held, ['w1:p2']);
+    expect(opened, isEmpty, reason: 'the release that ends a hold is not a tap');
+
+    await tester.longPress(find.text('shell'));
+    await tester.pumpAndSettle();
+    expect(held, ['w1:p2'], reason: 'a shell has no options');
+  });
+
+  testWidgets('Back closes the drawer', (tester) async {
+    await tester.pumpWidget(_modal(_state(), []));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('hermes 01'));
-    await tester.pumpAndSettle();
-    expect(find.byType(AgentSheetBody), findsOneWidget);
-
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     expect(find.byType(WorkspaceDrawer), findsOneWidget);
-    expect(find.byType(AgentSheetBody), findsNothing);
-    expect(calls.left, 1);
-
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(WorkspaceDrawer), findsNothing);
   });
 
-  testWidgets('Escape steps back like Back', (tester) async {
-    await tester.pumpWidget(_modal(_state(), _Calls()));
+  testWidgets('a tap outside closes the drawer', (tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(_modal(_state(), opened));
     await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('hermes 01'));
-    await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(find.byType(WorkspaceDrawer), findsOneWidget);
-    expect(find.byType(AgentSheetBody), findsNothing);
-  });
-
-  testWidgets('a tap outside closes the drawer from its agent sheet too', (tester) async {
-    await tester.pumpWidget(_modal(_state(), _Calls()));
-    await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('hermes 01'));
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(200, 40));
     await tester.pumpAndSettle();
     expect(find.byType(WorkspaceDrawer), findsNothing);
-  });
-
-  testWidgets('dragging the sheet down closes everything, not just the agent', (tester) async {
-    await tester.pumpWidget(_modal(_state(), _Calls()));
-    await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('hermes 01'));
-    await tester.pumpAndSettle();
-    await tester.fling(find.text('Open terminal'), const Offset(0, 300), 1500);
-    await tester.pumpAndSettle();
-    expect(find.byType(WorkspaceDrawer), findsNothing);
+    expect(opened, isEmpty);
   });
 
   testWidgets('offline: last seen per agent, hollow dots, and one line under the list', (tester) async {
-    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.offline), _Calls())));
+    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.offline), [])));
     await tester.pumpAndSettle();
     expect(find.text('last seen needs you'), findsOneWidget);
     expect(find.text('last seen resting'), findsOneWidget);
     expect(find.text('2 subagents'), findsNothing, reason: 'nothing may claim to be running');
     expect(find.text('// devbox is offline, so this is the last snapshot'), findsOneWidget);
 
-    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.reconnecting), _Calls())));
+    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.reconnecting), [])));
     await tester.pumpAndSettle();
     expect(find.text('// reconnecting to devbox'), findsOneWidget);
-  });
-
-  testWidgets('reduced motion swaps without the blur or the settle', (tester) async {
-    await tester.pumpWidget(MediaQuery(
-      data: const MediaQueryData(disableAnimations: true),
-      child: _frame(_drawer(_state(), _Calls())),
-    ));
-    await tester.tap(find.text('hermes 03'));
-    await tester.pump();
-    expect(find.byType(ImageFiltered), findsNothing);
-    final now = tester.getSize(find.byType(WorkspaceDrawer)).height;
-    await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(WorkspaceDrawer)).height, now);
   });
 }

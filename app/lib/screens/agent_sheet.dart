@@ -27,29 +27,22 @@ class AgentSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SheetSurface(
         padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
-        child: AgentSheetBody(state: state, pane: pane, onAnswer: onAnswer, onOpenTerminal: onOpenTerminal),
+        child: _AgentSheetBody(state: state, pane: pane, onAnswer: onAnswer, onOpenTerminal: onOpenTerminal),
       );
 }
 
-/// What the agent sheet holds, without the paper: the workspace drawer swaps
-/// it in on its own paper.
-class AgentSheetBody extends StatelessWidget {
-  const AgentSheetBody({
+class _AgentSheetBody extends StatelessWidget {
+  const _AgentSheetBody({
     required this.state,
     required this.pane,
     required this.onAnswer,
     required this.onOpenTerminal,
-    this.onBack,
-    super.key,
   });
 
   final AppState state;
   final Pane pane;
   final void Function(Answer) onAnswer;
   final VoidCallback onOpenTerminal;
-
-  /// Opened from a workspace drawer: `‹` before the path returns to it.
-  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -64,28 +57,12 @@ class AgentSheetBody extends StatelessWidget {
         ? 'LAST SEEN · ${(agent?.status ?? AgentStatus.idle).word.toUpperCase()}'
         : '${agent?.status.word ?? 'shell'}$running'.toUpperCase();
 
-    final back = onBack;
-    final workspace = state.workspaceOf(pane.id)?.label ?? 'workspace';
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            if (back != null)
-              Semantics(
-                button: true,
-                label: 'Back to $workspace',
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: back,
-                  child: const SizedBox(
-                    width: AtSizes.hit,
-                    height: AtSizes.hit,
-                    child: Center(child: Glyph(GlyphShape.back, size: 18, color: AtColors.ink)),
-                  ),
-                ),
-              ),
             AgentLogo(agent?.harness.name ?? 'shell', size: 26),
             const SizedBox(width: 10),
             Expanded(
