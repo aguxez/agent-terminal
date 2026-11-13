@@ -6,8 +6,8 @@
 //! ```
 //!
 //! Prints the question (if any) with the keys each answer would send, the
-//! status bar, the subagent dock, the session the pane maps to, the zen turns,
-//! and how long the store read took. Text is cut to 40 characters.
+//! status bar, a failed turn, the subagent dock, the session the pane maps
+//! to, the zen turns, and how long the store read took. Text is cut to 40 characters.
 
 use std::time::Instant;
 
@@ -59,6 +59,10 @@ fn run(path: &str) -> Result<(), String> {
     }
     println!("working: {:?}", Hermes.working(&view));
     let subagents = Hermes.subagents(&view);
+    match Hermes.failure(&view) {
+        Some(failure) => println!("failure: {} -> {}", redact(&failure.prompt, 40), redact(&failure.text, 40)),
+        None => println!("failure: none"),
+    }
     println!("subagents: {} live", subagents.live);
     for subagent in &subagents.shown {
         println!("  {} {:?} {:?}", redact(&subagent.goal, 40), subagent.elapsed, subagent.activity);

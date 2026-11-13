@@ -17,6 +17,7 @@ Shared pieces live in `at-harness`: `screen::lines` (escapes stripped), `list` (
 | Interrupt | `interrupt()` | `Stop`, and the stop line's label |
 | Working bar | `working(view)` | `Working` |
 | Zen transcript, queue | `turns(view)`, `queued(view)` | `Turns` |
+| Failed turn | `failure(view)`, `session_id(view)` | Laid into `Turns` from host memory per pane and session (`crates/host/src/failures.rs`, DECISIONS 23) |
 | Slash list | none: `crates/host/src/commands.rs` runs each harness's catalog every 5 min | `Commands`, one per harness |
 | Subagents | `subagents(view)` | `Pane.subagents` (every agent pane, polled every 3 s: no herdr event announces them) for Home and the sheet; `Subagents` (watched panes) for the zen strip |
 
@@ -38,6 +39,7 @@ Two front ends draw the same asks differently. The host starts `hermes --tui`; p
 | Queue | Dock above the input: `Queue · N queued`, `1. text`, `+N more`. | Not read. |
 | Subagents | `delegate_task` runs children in the background, so the parent can sit `ready` while they work. A dock above the status rule: `▾ 2 live agents · Ctrl+T expand · Ctrl+R collapse`, then per child `● <goal> 27s` and `↳ <last tool>`; collapsed it is one line `▸ 2 live agents · <activity> · …`. The status rule also shows `⛓ N` (background delegation batches, not children). Glyphs: `●` running, `○` queued, `◐` finalizing. `/agents` (Ctrl+T) opens a full overlay with each child's transcript; not read. The dock vanishes when every child reports, and the report arrives as a `Note` turn. | A different dock (` ● <goal> · Ns · <activity>`); not read. |
 | Transcript | `~/.hermes/state.db` (the store), not the screen. | Same store. |
+| Failed turn | Under the prompt echo `❯ <prompt>` (wrapped lines three columns in): a gutter line `┊  <reason>` in the provider's or resolver's own words (`⚠️ No usable credentials found for provider 'zai'. …`, `⚠️ Something went wrong …`), then the gateway's notice as its own paragraph: `Your request was not processed. …` or `This turn did not complete. …`. The notice is the same for every provider, so it marks the failure (`failure.rs`). A failure before the turn starts (no key, no endpoint) stores nothing; a later one stores your row and the bare notice. A dead endpoint retries for minutes under the working bar instead of failing. Fixtures: `tui/failed-*.txt`. | Bare text between rules with no notice; not read. |
 
 herdr's detection (`roles/user_tools/files/herdr-agent-detection/hermes.toml` in pi-remote-infra) reports blocked from the CLI's prompt state icon; for the TUI it reported `blocked` on the captured approval and sudo prompts.
 

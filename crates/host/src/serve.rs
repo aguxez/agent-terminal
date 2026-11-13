@@ -23,6 +23,7 @@ use crate::launch;
 use crate::herdr::{AgentInfo, Client as Herdr, Snapshot};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::sent_media::SentMedia;
+use crate::failures::{Failures, Read};
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
 use crate::waiting::{self, Waiting};
@@ -113,6 +114,7 @@ pub struct Host {
     refreshing: tokio::sync::Mutex<()>,
     events: broadcast::Sender<ServerMsg>,
     stops: Mutex<Stops>,
+    failures: Mutex<Failures>,
     sent_media: Mutex<SentMedia>,
     /// Hermes's slash list, once it has been read.
     /// The last slash list read per harness.
@@ -137,6 +139,7 @@ impl Host {
             refreshing: tokio::sync::Mutex::new(()),
             events,
             stops: Mutex::new(Stops::default()),
+            failures: Mutex::new(Failures::default()),
             sent_media: Mutex::new(SentMedia::default()),
             commands: RwLock::new(Vec::new()),
             uploads,
@@ -406,6 +409,10 @@ impl Host {
         self.sent_media.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn lock_failures(&self) -> std::sync::MutexGuard<'_, Failures> {
+        self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn lock_stops(&self) -> std::sync::MutexGuard<'_, Stops> {
         self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -446,9 +453,12 @@ impl Host {
         let adapter = adapters::for_pane(&self.pane(pane).await?.0.kind)?;
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
-        let turns = self.lock_sent_media().apply(pane, adapter.turns(&view)?);
+        let queued = adapter.queued(&view);
+        let read = Read { session: adapter.session_id(&view), failure: adapter.failure(&view), at: crate::pairing::now_secs() };
+        let turns = self.lock_failures().apply(pane, adapter.turns(&view)?, queued, read);
+        let turns = self.lock_sent_media().apply(pane, turns);
         let busy = adapter.working(&view);
-        let turns = self.lock_stops().apply(pane, turns, adapter.queued(&view), busy.as_ref());
+        let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
         Some((turns, busy, adapter.subagents(&view)))
     }
 

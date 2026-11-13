@@ -1,0 +1,40 @@
+ ☤ Hermes Agent                                          │
+ ☤ Messenger of the Digital Gods                         ┃
+                                                         ┃
+ ╭────────────────────────────────────────────────────╮  ┃
+ │                                                    │  ┃
+ │  glm-4.6 · Nous Research                           │  ┃
+ │  /home/aguxez/.hermes/cache/scratch/tf/work        │  ┃
+ │  Session: 0a917eac                                 │  ┃
+ │                                                    │  ┃
+ │                                                    │  ┃
+ │  ▾ Available Tools                                 │  ┃
+ │  browser-use: browser_exec                         │  ┃
+ │  clarify: clarify                                  │  ┃
+ │  code_execution: execute_code                      │  ┃
+ │  connections: manage_connections                   │  ┃
+ │  delegation: delegate_task                         │  ┃
+ │  file: patch, read_file, search_files, …+1         │  ┃
+ │  memory: memory                                    │  ┃
+ │  other: tool_call, tool_describe, …+1              │  ┃
+ │  (and 4 more toolsets…)                            │  ┃
+ │                                                    │  ┃
+ │  ▸ Available Skills (1) in 1 category              │  ┃
+ │  20 tools · 1 skills · /help for commands          │  ┃
+ │                                                    │  ┃
+ ╰────────────────────────────────────────────────────╯  ┃
+                                                         ┃
+                                                         ┃
+ ❯ ok, if thats safe lets change the role and also       ┃
+   check that the guard still records all four devices   ┃
+   as the baseline afterwards                            ┃
+                                                         ┃
+ ┊  ⚠️ No usable credentials found for provider 'zai'.   ┃
+    Set GLM_API_KEY, ZAI_API_KEY, Z_AI_API_KEY.          ┃
+                                                         ┃
+    Your request was not processed. Send it again if     ┃
+    you still want me to carry it out.                   ┃
+
+
+ ─ ready │ glm 4.6         ─ …ermes/cache/scratch/tf/work
+ attf ❯

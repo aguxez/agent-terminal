@@ -90,6 +90,29 @@ pub trait Adapter: Sync {
     /// How many entries at the end of [`Adapter::turns`] are queued prompts.
     fn queued(&self, view: &PaneView) -> usize;
     fn subagents(&self, view: &PaneView) -> Subagents;
+    /// The last turn on screen when the harness gave up on it and nothing came
+    /// after. Its store may keep only a generic notice, or nothing at all.
+    fn failure(&self, _view: &PaneView) -> Option<Failure> {
+        None
+    }
+    /// The harness session the pane runs, so what the host remembers about a
+    /// pane's chat ends with it. None when it cannot tell.
+    fn session_id(&self, view: &PaneView) -> Option<String> {
+        view.session.map(str::to_owned)
+    }
+}
+
+/// A turn the harness gave up on, as its screen draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// The message as the screen echoes it, without its photo tokens.
+    pub prompt: String,
+    /// How many photos the echo names.
+    pub photos: usize,
+    /// The harness's reason in its own words, then its closing notice.
+    pub text: String,
+    /// The closing notice alone: what the store keeps when it keeps the turn.
+    pub notice: String,
 }
 
 /// The text with one `[Image attached at: <path>]` or `[Video attached at:

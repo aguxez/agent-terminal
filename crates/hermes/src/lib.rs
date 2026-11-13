@@ -4,11 +4,12 @@
 //! zone). The adapter reads both and answers each with its own keys. Pure: the
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
-use at_harness::{Adapter, AnswerError, Interrupt, KeyAction, PaneView};
+use at_harness::{Adapter, AnswerError, Failure, Interrupt, KeyAction, PaneView};
 use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Subagents, Turn};
 
 mod answer;
 mod commands;
+mod failure;
 mod masked;
 mod media;
 mod panel;
@@ -111,6 +112,14 @@ impl Adapter for Hermes {
 
     fn subagents(&self, view: &PaneView) -> Subagents {
         subagents::read(view.screen)
+    }
+
+    fn failure(&self, view: &PaneView) -> Option<Failure> {
+        failure::read(view.screen)
+    }
+
+    fn session_id(&self, view: &PaneView) -> Option<String> {
+        Store::open_default()?.session_id(view)
     }
 }
 

@@ -72,7 +72,7 @@ pub struct Pairing {
     grants: Mutex<Vec<Grant>>,
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)

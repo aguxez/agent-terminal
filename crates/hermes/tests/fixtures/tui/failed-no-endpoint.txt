@@ -1,0 +1,40 @@
+ ☤ Messenger of the Digital Gods                         │
+                                                         │
+ ╭────────────────────────────────────────────────────╮  ┃
+ │                                                    │  ┃
+ │  llama3 · Nous Research                            │  ┃
+ │  /home/aguxez/.hermes/cache/scratch/tf/work        │  ┃
+ │  Session: 54a95a07                                 │  ┃
+ │                                                    │  ┃
+ │                                                    │  ┃
+ │  ▾ Available Tools                                 │  ┃
+ │  browser-use: browser_exec                         │  ┃
+ │  clarify: clarify                                  │  ┃
+ │  code_execution: execute_code                      │  ┃
+ │  connections: manage_connections                   │  ┃
+ │  delegation: delegate_task                         │  ┃
+ │  file: patch, read_file, search_files, …+1         │  ┃
+ │  memory: memory                                    │  ┃
+ │  other: tool_call, tool_describe, …+1              │  ┃
+ │  (and 4 more toolsets…)                            │  ┃
+ │                                                    │  ┃
+ │  ▸ Available Skills (1) in 1 category              │  ┃
+ │  20 tools · 1 skills · /help for commands          │  ┃
+ │                                                    │  ┃
+ ╰────────────────────────────────────────────────────╯  ┃
+                                                         ┃
+                                                         ┃
+ ❯ say hi                                                ┃
+                                                         ┃
+ ┊  ⚠️ provider 'ollama' has no endpoint configured, so  ┃
+    the request is not sent anywhere (it would           ┃
+    otherwise fall back to OpenRouter). Set              ┃
+    providers.ollama.base_url or model.base_url in       ┃
+    config.yaml.                                         ┃
+                                                         ┃
+    Your request was not processed. Send it again if     ┃
+    you still want me to carry it out.                   ┃
+
+
+ ─ ready │ llama3          ─ …ermes/cache/scratch/tf/work
+ attf ❯
