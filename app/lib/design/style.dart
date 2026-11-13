@@ -469,6 +469,17 @@ class CodeTile extends StatelessWidget {
 }
 
 /// A sheet surface on `--paper`, above a light scrim, with no shadow.
+/// How a sheet comes and goes: in on the design's enter, out on the drawer
+/// curve; nothing moves when the system asks for less motion.
+AnimationStyle sheetMotion(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+    ? AnimationStyle.noAnimation
+    : const AnimationStyle(
+        duration: AtMotion.tEnter,
+        reverseDuration: AtMotion.tExit,
+        curve: AtMotion.easeOut,
+        reverseCurve: AtMotion.easeDrawer,
+      );
+
 class SheetSurface extends StatelessWidget {
   const SheetSurface({required this.child, this.padding, super.key});
 

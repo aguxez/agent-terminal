@@ -9,6 +9,7 @@ import 'package:at_native/at_native.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_controller.dart';
+import 'design/style.dart';
 import 'design/tokens.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
@@ -20,6 +21,7 @@ import 'screens/home.dart';
 import 'screens/home_menu.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
+import 'screens/workspace_drawer.dart';
 import 'screens/workspace_menu.dart';
 import 'state/app_state.dart';
 import 'state/derive.dart';
@@ -163,6 +165,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     settings: _controller.settings,
                     onOpenAgent: _openAgent,
                     onOpenWorkspace: _openWorkspaceMenu,
+                    onOpenDrawer: _openWorkspaceDrawer,
                     onAgentMenu: _openAgentMenu,
                     onHomeMenu: _openHomeMenu,
                     freshWorkspace: _freshWorkspace,
@@ -237,6 +240,45 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ),
     );
     _controller.setOpenPane(null);
+  }
+
+  /// Tapping a workspace row: its agents and shells by name. An agent's sheet
+  /// opens in the drawer's place; a terminal opens once the drawer is gone.
+  Future<void> _openWorkspaceDrawer(Workspace workspace) async {
+    final context = _navigator.currentContext!;
+    final terminal = await showModalBottomSheet<Pane>(
+      context: context,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(context),
+      builder: (sheet) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) {
+          final current = _controller.state.workspaceById(workspace.id);
+          if (current == null) {
+            // Closed while open, on the desk or from another phone.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (sheet.mounted && (ModalRoute.of(sheet)?.isCurrent ?? false)) Navigator.of(sheet).pop();
+            });
+          }
+          return WorkspaceDrawer(
+            state: _controller.state,
+            workspace: current ?? workspace,
+            onPick: (pane) {
+              _controller.setOpenPane(pane.id);
+              _controller.noteOpened(pane);
+            },
+            onLeave: () => _controller.setOpenPane(null),
+            onAnswer: (pane, answer) => _controller.answer(pane.id, answer),
+            onOpenTerminal: (pane) => Navigator.of(sheet).pop(pane),
+          );
+        },
+      ),
+    );
+    _controller.setOpenPane(null);
+    if (terminal == null || !mounted) return;
+    _openTerminal(_controller.state.paneById(terminal.id) ?? terminal);
   }
 
   /// Holding a workspace name: what the host can start there, and starting it.

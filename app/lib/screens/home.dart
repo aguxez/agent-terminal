@@ -24,6 +24,7 @@ class HomeScreen extends StatelessWidget {
     required this.onSettings,
     required this.onRetry,
     required this.onPairAgain,
+    this.onOpenDrawer,
     this.freshWorkspace,
     super.key,
   });
@@ -32,8 +33,11 @@ class HomeScreen extends StatelessWidget {
   final Settings settings;
   final ValueChanged<Pane> onOpenAgent;
 
-  /// Holds a workspace name: the workspace menu for that row.
+  /// Holds a workspace row: the workspace menu for that row.
   final ValueChanged<Workspace> onOpenWorkspace;
+
+  /// Taps a workspace row: its drawer; null leaves the tap with nothing to do.
+  final ValueChanged<Workspace>? onOpenDrawer;
 
   /// Holds an agent icon: that agent's options.
   final ValueChanged<Pane> onAgentMenu;
@@ -119,6 +123,7 @@ class HomeScreen extends StatelessWidget {
           last: i == projects.length - 1,
           onOpenAgent: onOpenAgent,
           onOpenWorkspace: onOpenWorkspace,
+          onOpenDrawer: onOpenDrawer,
           onAgentMenu: onAgentMenu,
           fresh: freshWorkspace,
         ),
@@ -190,6 +195,7 @@ class _ProjectBlock extends StatelessWidget {
     required this.onOpenAgent,
     required this.onOpenWorkspace,
     required this.onAgentMenu,
+    this.onOpenDrawer,
     this.fresh,
   });
 
@@ -202,6 +208,7 @@ class _ProjectBlock extends StatelessWidget {
   final bool last;
   final ValueChanged<Pane> onOpenAgent;
   final ValueChanged<Workspace> onOpenWorkspace;
+  final ValueChanged<Workspace>? onOpenDrawer;
   final ValueChanged<Pane> onAgentMenu;
 
   @override
@@ -228,6 +235,7 @@ class _ProjectBlock extends StatelessWidget {
               stale: stale,
               onOpenAgent: onOpenAgent,
               onOpenWorkspace: onOpenWorkspace,
+              onOpenDrawer: onOpenDrawer,
               onAgentMenu: onAgentMenu,
             )
           else
@@ -266,6 +274,7 @@ class _ProjectBlock extends StatelessWidget {
                       stale: stale,
                       onOpenAgent: onOpenAgent,
                       onOpenWorkspace: onOpenWorkspace,
+                      onOpenDrawer: onOpenDrawer,
                       onAgentMenu: onAgentMenu,
                       indent: true,
                     ),
@@ -288,6 +297,7 @@ class _WorkspaceRow extends StatelessWidget {
     required this.onOpenAgent,
     required this.onOpenWorkspace,
     required this.onAgentMenu,
+    this.onOpenDrawer,
     this.indent = false,
     this.fresh = false,
   });
@@ -299,6 +309,7 @@ class _WorkspaceRow extends StatelessWidget {
   final bool stale;
   final ValueChanged<Pane> onOpenAgent;
   final ValueChanged<Workspace> onOpenWorkspace;
+  final ValueChanged<Workspace>? onOpenDrawer;
   final ValueChanged<Pane> onAgentMenu;
   final bool indent;
   final bool fresh;
@@ -318,9 +329,15 @@ class _WorkspaceRow extends StatelessWidget {
       if (agents.isNotEmpty) '${agents.length} agent${agents.length == 1 ? '' : 's'}',
       if (shells > 0) '$shells shell${shells == 1 ? '' : 's'}',
     ].join(' · ');
+    final drawer = onOpenDrawer;
+    final open = drawer == null ? null : () => drawer(workspace);
+    // Past three tiles the row keeps two and counts the rest; needs-you sorts first, so it never folds.
+    final fold = agents.length + (shells > 0 ? 1 : 0) > _foldPast;
+    final shown = fold ? agents.take(_foldPast - 1) : agents;
 
     return HoldRow(
       onOpen: () => onOpenWorkspace(workspace),
+      onTap: open,
       // a minimum, not a height: labels under the tiles grow the row instead of spilling into the next
       child: ConstrainedBox(
       constraints: BoxConstraints(minHeight: indent ? 56 : AtSizes.rowMin),
@@ -331,8 +348,10 @@ class _WorkspaceRow extends StatelessWidget {
         child: Row(
           children: [
             HoldName(
-              label: '${workspace.label}, workspace menu',
+              label: meta.isEmpty ? workspace.label : '${workspace.label}, $meta',
               onOpen: () => onOpenWorkspace(workspace),
+              onTap: open,
+              pressWithRow: true,
               child: SizedBox(
                 width: indent ? 72 : 84,
                 child: Column(
@@ -357,7 +376,7 @@ class _WorkspaceRow extends StatelessWidget {
             Expanded(
               child: _Tiles(
                 children: [
-                  for (final pane in agents)
+                  for (final pane in shown)
                     _AgentTileSlot(
                       pane: pane,
                       number: numbers[pane.id] ?? '01',
@@ -366,7 +385,16 @@ class _WorkspaceRow extends StatelessWidget {
                       onTap: () => onOpenAgent(pane),
                       onHold: () => onAgentMenu(pane),
                     ),
-                  if (shells > 0) _ShellTile(count: shells, labels: labels),
+                  if (fold)
+                    _MoreTile(
+                      count: agents.length - shown.length + shells,
+                      workspace: workspace.label,
+                      labels: labels,
+                      onTap: open,
+                      onHold: () => onOpenWorkspace(workspace),
+                    )
+                  else if (shells > 0)
+                    _ShellTile(count: shells, labels: labels),
                 ],
               ),
             ),
@@ -376,53 +404,72 @@ class _WorkspaceRow extends StatelessWidget {
     ),
     );
   }
+
+  static const _foldPast = 3;
 }
 
-/// Up to three tiles sit right-aligned. More become one strip that scrolls
-/// sideways, cut at three and a half tiles so the cut-off one says there is
-/// more; needs-you sorts first, so it is never the hidden one.
+/// At most three tiles, right-aligned; the row folds the rest into `+N`.
 class _Tiles extends StatelessWidget {
   const _Tiles({required this.children});
 
   final List<Widget> children;
 
-  static const _gap = 6.0;
-  static const _shown = 3;
-
   @override
-  Widget build(BuildContext context) => HoldClaim(child: _tiles());
-
-  Widget _tiles() {
-    if (children.length <= _shown) {
-      return Wrap(alignment: WrapAlignment.end, spacing: _gap, runSpacing: _gap, children: children);
-    }
-    return Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: (_shown + 0.5) * AtSizes.tileSize + _shown * _gap),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          physics: const ClampingScrollPhysics(),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < children.length; i++) ...[
-                if (i > 0) const SizedBox(width: _gap),
-                children[i],
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      Wrap(alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: children);
 }
 
-/// A workspace name that opens its menu when held, one haptic tick on open.
+/// The agents and shells a row has no room for, as one hairline tile. It
+/// opens the drawer like the rest of the row, but presses itself in.
+class _MoreTile extends StatelessWidget {
+  const _MoreTile({
+    required this.count,
+    required this.workspace,
+    required this.labels,
+    required this.onTap,
+    required this.onHold,
+  });
+
+  final int count;
+  final String workspace;
+  final bool labels;
+  final VoidCallback? onTap;
+  final VoidCallback onHold;
+
+  @override
+  Widget build(BuildContext context) => HoldName(
+        label: '$count more in $workspace',
+        onOpen: onHold,
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: AtSizes.tileSize,
+              height: AtSizes.tileSize,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+              child: Text('+$count', style: AtText.mono.copyWith(fontSize: 13, color: AtColors.ink, height: 1)),
+            ),
+            if (labels)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: SizedBox(
+                  width: AtSizes.tileSize,
+                  child: Text('more', textAlign: TextAlign.center, style: AtText.micro),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+/// A target that opens its menu when held, one haptic tick on open.
 ///
 /// Not [Pressable]: the design's hold is 450 ms, shorter than the platform's
-/// long press, so the recognizer is given the duration outright. A tap does
-/// nothing, and moving past the slop cancels, so scrolling never opens it.
+/// long press, so the recognizer is given the duration outright. Without
+/// [onTap] a tap does nothing; moving past the slop cancels, so scrolling
+/// never opens it.
 class HoldName extends StatefulWidget {
   const HoldName({
     required this.label,
@@ -430,15 +477,20 @@ class HoldName extends StatefulWidget {
     required this.child,
     this.onTap,
     this.selected,
+    this.pressWithRow = false,
     super.key,
   });
 
-  /// The accessible name of the button, `<workspace>, workspace menu`.
+  /// The accessible name of the button.
   final String label;
   final VoidCallback onOpen;
 
-  /// A plain tap, for targets that do something else when tapped (agent icons).
+  /// A plain tap: an agent icon's sheet, a workspace's drawer.
   final VoidCallback? onTap;
+
+  /// Presses in, too, while the finger is on the rest of its [HoldRow]: the
+  /// row's name stands for the row.
+  final bool pressWithRow;
 
   /// Whether this is the pane switcher's current row; null elsewhere.
   final bool? selected;
@@ -458,7 +510,9 @@ class _HoldNameState extends State<HoldName> {
   }
 
   @override
-  Widget build(BuildContext context) => HoldClaim(
+  Widget build(BuildContext context) {
+    final row = widget.pressWithRow && _RowPress.of(context);
+    return HoldClaim(
         child: Semantics(
         button: true,
         selected: widget.selected,
@@ -490,7 +544,7 @@ class _HoldNameState extends State<HoldName> {
             ),
           },
           child: AnimatedScale(
-            scale: _down ? 0.97 : 1,
+            scale: _down || row ? 0.97 : 1,
             duration: AtMotion.tPress,
             curve: AtMotion.easeOut,
             child: widget.child,
@@ -498,16 +552,17 @@ class _HoldNameState extends State<HoldName> {
         ),
         ),
       );
+  }
 }
 
-/// The rest of a workspace row holds for the same menu as its name, so the
-/// finger need not find the name. Agent icons and the tile strip claim their
-/// own presses and the name presses itself in; holding anywhere else in the
-/// row presses the whole row in.
+/// The rest of a workspace row taps and holds like its name, so the finger
+/// need not find the name: a tap opens the drawer, a hold the menu. Tiles
+/// claim their own presses; anywhere else, the name presses in.
 class HoldRow extends StatefulWidget {
-  const HoldRow({required this.onOpen, required this.child, super.key});
+  const HoldRow({required this.onOpen, required this.child, this.onTap, super.key});
 
   final VoidCallback onOpen;
+  final VoidCallback? onTap;
   final Widget child;
 
   @override
@@ -515,14 +570,18 @@ class HoldRow extends StatefulWidget {
 }
 
 class _HoldRowState extends State<HoldRow> {
-  bool _down = false;
+  final _down = ValueNotifier<bool>(false);
 
   /// The finger came down on something in the row that holds for itself.
   bool _claimed = false;
 
-  void _pressed(bool down) {
-    if (_down != down) setState(() => _down = down);
+  @override
+  void dispose() {
+    _down.dispose();
+    super.dispose();
   }
+
+  void _pressed(bool down) => _down.value = down;
 
   @override
   Widget build(BuildContext context) => HoldClaim(
@@ -532,6 +591,13 @@ class _HoldRowState extends State<HoldRow> {
           child: RawGestureDetector(
             behavior: HitTestBehavior.opaque,
             gestures: <Type, GestureRecognizerFactory>{
+              if (widget.onTap != null)
+                TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  TapGestureRecognizer.new,
+                  (recognizer) => recognizer.onTap = () {
+                    if (!_claimed) widget.onTap?.call();
+                  },
+                ),
               LongPressGestureRecognizer:
                   GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
                 () => LongPressGestureRecognizer(duration: HoldName.hold),
@@ -548,15 +614,17 @@ class _HoldRowState extends State<HoldRow> {
                 },
               ),
             },
-            child: AnimatedScale(
-              scale: _down ? 0.97 : 1,
-              duration: AtMotion.tPress,
-              curve: AtMotion.easeOut,
-              child: widget.child,
-            ),
+            child: _RowPress(notifier: _down, child: widget.child),
           ),
         ),
       );
+}
+
+class _RowPress extends InheritedNotifier<ValueNotifier<bool>> {
+  const _RowPress({required super.notifier, required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_RowPress>()?.notifier?.value ?? false;
 }
 
 class _AgentTileSlot extends StatelessWidget {
@@ -615,10 +683,16 @@ class AgentTile extends StatelessWidget {
     required this.pane,
     this.stale = false,
     this.expanded = false,
+    this.size = AtSizes.tileSize,
+    this.glyph = AtSizes.glyphSize,
     super.key,
   });
 
   final Pane pane;
+
+  /// The workspace drawer draws its tiles at 40 with a 20 logo.
+  final double size;
+  final double glyph;
 
   /// Without a live connection nothing may claim to be working, finished or waiting.
   final bool stale;
@@ -636,8 +710,8 @@ class AgentTile extends StatelessWidget {
         : (blocked ? 1.0 : (expanded ? 1.5 : 0.0));
 
     return SizedBox(
-      width: AtSizes.tileSize,
-      height: AtSizes.tileSize,
+      width: size,
+      height: size,
       child: Stack(
         children: [
           Positioned.fill(
@@ -651,7 +725,7 @@ class AgentTile extends StatelessWidget {
               child: Center(
                 child: AgentLogo(
                   agent?.harness.name ?? 'shell',
-                  size: AtSizes.glyphSize,
+                  size: glyph,
                   color: blocked
                       ? AtColors.needInk
                       : (stale || status == AgentStatus.idle ? AtColors.mu : AtColors.ink),

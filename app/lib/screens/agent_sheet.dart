@@ -25,6 +25,33 @@ class AgentSheet extends StatelessWidget {
   final VoidCallback onOpenTerminal;
 
   @override
+  Widget build(BuildContext context) => SheetSurface(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
+        child: AgentSheetBody(state: state, pane: pane, onAnswer: onAnswer, onOpenTerminal: onOpenTerminal),
+      );
+}
+
+/// What the agent sheet holds, without the paper: the workspace drawer swaps
+/// it in on its own paper.
+class AgentSheetBody extends StatelessWidget {
+  const AgentSheetBody({
+    required this.state,
+    required this.pane,
+    required this.onAnswer,
+    required this.onOpenTerminal,
+    this.onBack,
+    super.key,
+  });
+
+  final AppState state;
+  final Pane pane;
+  final void Function(Answer) onAnswer;
+  final VoidCallback onOpenTerminal;
+
+  /// Opened from a workspace drawer: `‹` before the path returns to it.
+  final VoidCallback? onBack;
+
+  @override
   Widget build(BuildContext context) {
     final agent = pane.agent;
     final stale = state.connection == Connection.offline ||
@@ -37,70 +64,83 @@ class AgentSheet extends StatelessWidget {
         ? 'LAST SEEN · ${(agent?.status ?? AgentStatus.idle).word.toUpperCase()}'
         : '${agent?.status.word ?? 'shell'}$running'.toUpperCase();
 
-    return SheetSurface(
-      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              AgentLogo(agent?.harness.name ?? 'shell', size: 26),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  panePath(state, pane),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AtText.label.copyWith(color: AtColors.mu, fontSize: 12.5),
+    final back = onBack;
+    final workspace = state.workspaceOf(pane.id)?.label ?? 'workspace';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            if (back != null)
+              Semantics(
+                button: true,
+                label: 'Back to $workspace',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: back,
+                  child: const SizedBox(
+                    width: AtSizes.hit,
+                    height: AtSizes.hit,
+                    child: Center(child: Glyph(GlyphShape.back, size: 18, color: AtColors.ink)),
+                  ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(pane.displayTitle, style: AtText.display),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              StatusDot(
-                blocked: !stale && agent?.status == AgentStatus.blocked,
-                hollow: stale,
-                hollowColor: AtColors.mu,
-                color: switch (agent?.status) {
-                  AgentStatus.working => AtColors.stWorking,
-                  AgentStatus.done => AtColors.stDone,
-                  _ => AtColors.stIdle,
-                },
+            AgentLogo(agent?.harness.name ?? 'shell', size: 26),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                panePath(state, pane),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AtText.label.copyWith(color: AtColors.mu, fontSize: 12.5),
               ),
-              const SizedBox(width: 6),
-              Text(
-                word,
-                style: AtText.label.copyWith(
-                  color: stale ? AtColors.mu : AtColors.ink,
-                  letterSpacing: 0.21,
-                ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(pane.displayTitle, style: AtText.display),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            StatusDot(
+              blocked: !stale && agent?.status == AgentStatus.blocked,
+              hollow: stale,
+              hollowColor: AtColors.mu,
+              color: switch (agent?.status) {
+                AgentStatus.working => AtColors.stWorking,
+                AgentStatus.done => AtColors.stDone,
+                _ => AtColors.stIdle,
+              },
+            ),
+            const SizedBox(width: 6),
+            Text(
+              word,
+              style: AtText.label.copyWith(
+                color: stale ? AtColors.mu : AtColors.ink,
+                letterSpacing: 0.21,
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (blocked)
-            QuestionControls(
-              question: question,
-              agent: agent?.harness.name ?? 'the agent',
-              onAnswer: onAnswer,
-              typeSecret: false,
-            )
-          else
-            const SizedBox(height: 12),
-          const SizedBox(height: AtSpace.space4),
-          // Decision Y: a secret is typed in the terminal, so opening it is the answer.
-          AtButton(
-            label: secret ? 'Type it' : 'Open terminal',
-            look: blocked && !secret ? ButtonLook.ghost : ButtonLook.primary,
-            onPressed: stale ? null : onOpenTerminal,
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (blocked)
+          QuestionControls(
+            question: question,
+            agent: agent?.harness.name ?? 'the agent',
+            onAnswer: onAnswer,
+            typeSecret: false,
+          )
+        else
+          const SizedBox(height: 12),
+        const SizedBox(height: AtSpace.space4),
+        // Decision Y: a secret is typed in the terminal, so opening it is the answer.
+        AtButton(
+          label: secret ? 'Type it' : 'Open terminal',
+          look: blocked && !secret ? ButtonLook.ghost : ButtonLook.primary,
+          onPressed: stale ? null : onOpenTerminal,
+        ),
+      ],
     );
   }
 }

@@ -14,6 +14,7 @@ import 'package:agent_terminal/screens/home.dart';
 import 'package:agent_terminal/screens/pane_switcher.dart';
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/screens/workspace_drawer.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:at_native/at_native.dart';
@@ -193,8 +194,8 @@ void main() {
     );
   });
 
-  testWidgets('labels stay inside their own row, wrapped or in a strip', (tester) async {
-    // three more agents in the screens worktree make its tiles a sideways strip
+  testWidgets('labels stay inside their own row, folded or not', (tester) async {
+    // three more agents in the screens worktree fold its tiles into +N
     final crowd = [
       for (final n in [2, 3, 4])
         '{"type":"changed","revision":${3 + n},"workspace":"w2","pane":{"id":"w2:p$n","tab":$n,'
@@ -219,9 +220,9 @@ void main() {
 
     final rows = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_WorkspaceRow');
     final labels = find.byWidgetPredicate(
-      (w) => w is Text && (w.data == 'hermes' || w.data == 'codex' || w.data == 'claude' || w.data == '1 sh'),
+      (w) => w is Text && (w.data == 'hermes' || w.data == 'codex' || w.data == 'claude' || w.data == '1 sh' || w.data == 'more'),
     );
-    expect(labels, findsAtLeastNWidgets(7));
+    expect(labels, findsNWidgets(6));
     for (final label in labels.evaluate()) {
       final row = find.ancestor(of: find.byWidget(label.widget), matching: rows).first;
       final inner = tester.getRect(find.byWidget(label.widget));
@@ -493,6 +494,25 @@ void main() {
     );
     expect(find.bySemanticsLabel('hermes 01, resting, 2 subagents'), findsOneWidget);
     expect(find.text('RESTING · 2 SUBAGENTS RUNNING'), findsOneWidget);
+  });
+
+  testWidgets('workspace drawer', (tester) async {
+    final state = _state(extra: const [_askedApprove]);
+    await _screenshot(
+      tester,
+      AgentSheetScaffold(
+        background: homeBehind(state),
+        sheet: WorkspaceDrawer(
+          state: state,
+          workspace: state.workspaceById('w1')!,
+          onPick: (_) {},
+          onLeave: () {},
+          onAnswer: (_, _) {},
+          onOpenTerminal: (_) {},
+        ),
+      ),
+      '../docs/screens/workspace-drawer.png',
+    );
   });
 
   testWidgets('home with more than three tiles in a row', (tester) async {

@@ -120,20 +120,27 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('up to three tiles wrap in place; more become one strip that scrolls', (tester) async {
+    testWidgets('up to three tiles sit in place; past three the row keeps two and counts the rest', (tester) async {
       await tester.pumpWidget(_frame(SizedBox(
         width: 412,
         child: _home(_state(panes: [_pane('w1:p1'), _pane('w1:p2'), _shell])),
       )));
-      expect(find.byType(SingleChildScrollView), findsOneWidget, reason: 'only the page scrolls');
+      expect(find.byType(AgentTile), findsNWidgets(2));
+      expect(find.bySemanticsLabel('1 shell'), findsOneWidget);
+      expect(find.textContaining('+'), findsNothing);
 
-      final many = [for (var i = 1; i <= 5; i++) _pane('w1:p$i')];
+      final many = [
+        for (var i = 1; i <= 4; i++) _pane('w1:p$i'),
+        _pane('w1:p5', status: AgentStatus.blocked),
+        _shell,
+      ];
       await tester.pumpWidget(_frame(SizedBox(width: 412, child: _home(_state(panes: many)))));
-      final strip = find.byWidgetPredicate(
-        (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
-      );
-      expect(strip, findsOneWidget);
-      expect(tester.getSize(strip).width, 3.5 * AtSizes.tileSize + 3 * 6);
+      expect(find.byWidgetPredicate((w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal),
+          findsNothing, reason: 'the sideways strip is gone');
+      expect(find.byType(AgentTile), findsNWidgets(2));
+      expect(find.bySemanticsLabel(RegExp('needs you')), findsOneWidget, reason: 'needs-you sorts first, so it never folds');
+      expect(find.text('+4'), findsOneWidget, reason: 'three agents and a shell folded');
+      expect(find.bySemanticsLabel('4 more in datfit'), findsOneWidget);
       expect(tester.getSize(find.bySemanticsLabel('hermes 01, resting')).height, AtSizes.tileSize,
           reason: 'the row keeps its height instead of wrapping');
     });

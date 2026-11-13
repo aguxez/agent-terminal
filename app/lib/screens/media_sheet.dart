@@ -25,20 +25,12 @@ Future<List<Attachment>?> openMediaSheet(
   required String agentName,
   required String caption,
 }) {
-  final still = MediaQuery.disableAnimationsOf(context);
   return showModalBottomSheet<List<Attachment>>(
     context: context,
     isScrollControlled: true,
     backgroundColor: const Color(0x00000000),
     barrierColor: AtColors.scrim,
-    sheetAnimationStyle: still
-        ? AnimationStyle.noAnimation
-        : const AnimationStyle(
-            duration: AtMotion.tEnter,
-            reverseDuration: AtMotion.tExit,
-            curve: AtMotion.easeOut,
-            reverseCurve: AtMotion.easeDrawer,
-          ),
+    sheetAnimationStyle: sheetMotion(context),
     builder: (_) => MediaSheet(agentName: agentName, caption: caption),
   );
 }

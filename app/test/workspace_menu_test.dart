@@ -64,11 +64,18 @@ Widget _frame(Widget child) => MaterialApp(
 Widget _sheet(Widget child) =>
     _frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
 
-Widget _home(AppState state, {required void Function(Workspace) onOpen}) => HomeScreen(
+Widget _home(
+  AppState state, {
+  required void Function(Workspace) onOpen,
+  void Function(Workspace)? onDrawer,
+  void Function(Pane)? onAgent,
+}) =>
+    HomeScreen(
       state: state,
       settings: const Settings(),
-      onOpenAgent: (_) {},
+      onOpenAgent: onAgent ?? (_) {},
       onOpenWorkspace: onOpen,
+      onOpenDrawer: onDrawer,
       onAgentMenu: (_) {},
       onHomeMenu: () {},
       onSettings: () {},
@@ -132,13 +139,15 @@ void main() {
   });
 
   group('holding a workspace name', () {
-    testWidgets('a tap does nothing; a 450 ms hold opens the menu', (tester) async {
+    testWidgets('a tap opens the drawer, not the menu; a 450 ms hold opens the menu', (tester) async {
       final opened = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+      final drawers = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
 
       await tester.tap(find.text('datfit'));
       await tester.pumpAndSettle();
-      expect(opened, isEmpty, reason: 'scrolling past a name must not open it');
+      expect(opened, isEmpty);
+      expect(drawers, ['w1']);
 
       final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
       await tester.pump(const Duration(milliseconds: 400));
@@ -147,13 +156,46 @@ void main() {
         find.ancestor(of: find.text('datfit'), matching: find.byType(AnimatedScale)).first,
       );
       expect(pressed.scale, 0.97, reason: 'the name presses in while held');
-      final row = tester.widget<AnimatedScale>(find.descendant(of: find.byType(HoldRow), matching: find.byType(AnimatedScale)).first);
-      expect(row.scale, 1, reason: 'the name presses in, not the row around it');
+      final tile = tester.widget<AnimatedScale>(
+        find.ancestor(of: find.byType(AgentTile), matching: find.byType(AnimatedScale)).first,
+      );
+      expect(tile.scale, 1, reason: 'the name presses in, not the tiles beside it');
 
       await tester.pump(const Duration(milliseconds: 100));
       expect(opened, ['w1']);
       await gesture.up();
       await tester.pumpAndSettle();
+      expect(drawers, ['w1'], reason: 'the release that ends a hold is not a tap');
+    });
+
+    testWidgets('a tap anywhere on the row opens the drawer and presses the name in; a tile keeps its tap', (tester) async {
+      final drawers = <String>[];
+      final agents = <String>[];
+      await tester.pumpWidget(_frame(_home(
+        _state(),
+        onOpen: (_) {},
+        onDrawer: (w) => drawers.add(w.id),
+        onAgent: (p) => agents.add(p.id),
+      )));
+      final row = tester.getRect(find.byType(HoldRow));
+      final tile = tester.getRect(find.byType(AgentTile));
+      final gap = Offset(tile.left - 30, tile.center.dy);
+      expect(row.contains(gap), isTrue);
+
+      final gesture = await tester.startGesture(gap);
+      await tester.pump(const Duration(milliseconds: 60));
+      final name = tester.widget<AnimatedScale>(
+        find.ancestor(of: find.text('datfit'), matching: find.byType(AnimatedScale)).first,
+      );
+      expect(name.scale, 0.97, reason: 'the name stands for the row it heads');
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(drawers, ['w1']);
+
+      await tester.tap(find.byType(AgentTile));
+      await tester.pumpAndSettle();
+      expect(agents, ['w1:p1']);
+      expect(drawers, ['w1'], reason: 'a tile opens its agent, not the drawer');
     });
 
     testWidgets('moving the finger cancels the hold', (tester) async {
@@ -169,17 +211,22 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('a screen reader opens it with a tap on the button', (tester) async {
+    testWidgets('a screen reader taps the name for the drawer and long-presses it for the menu', (tester) async {
       final handle = tester.ensureSemantics();
       final opened = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+      final drawers = <String>[];
+      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
 
-      final node = tester.getSemantics(find.bySemanticsLabel('datfit, workspace menu'));
+      final node = tester.getSemantics(find.bySemanticsLabel('datfit, 1 agent'));
       final data = node.getSemanticsData();
       expect(data.hasAction(SemanticsAction.tap), isTrue);
       expect(data.hasAction(SemanticsAction.longPress), isTrue);
 
       node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(drawers, ['w1']);
+      expect(opened, isEmpty);
+      node.owner!.performAction(node.id, SemanticsAction.longPress);
       await tester.pumpAndSettle();
       expect(opened, ['w1']);
       handle.dispose();
