@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:math' as math;
 import 'dart:ui' show Color;
 
 import 'package:ffi/ffi.dart';
@@ -7,8 +8,14 @@ import 'package:flutter/foundation.dart';
 
 import '../../at_native.dart';
 import '../terminal/palette.dart' as palette;
+import '../terminal/scroll_window.dart';
 import '../terminal/snapshot.dart';
 import 'ghostty_bindings.dart';
+
+/// How much history the raw view keeps. The mirror re-pushes at most a
+/// thousand lines when herdr's history is rewritten, so this holds several
+/// rewrites plus everything a pane prints while it is open.
+const int _maxScrollback = 10000;
 
 /// The grid behind [RawTerminal]: one libghostty-vt terminal plus a render
 /// state that is read on demand and cached until the next write.
@@ -29,6 +36,11 @@ final class RawTerminalImpl extends ChangeNotifier
     _buffer = calloc<GhosttyBuffer>();
     _writeBuf = calloc<Uint8>(_writeCapacity);
     _written = calloc<Size>();
+    _scratch = calloc<Size>();
+    _flag = calloc<Bool>();
+    _cell = calloc<Uint16>();
+    _scrollbar = calloc<GhosttyTerminalScrollbar>();
+    _viewport = calloc<GhosttyTerminalScrollViewport>();
     _outBuf = calloc<Uint8>(128);
   }
 
@@ -44,26 +56,48 @@ final class RawTerminalImpl extends ChangeNotifier
   late final Pointer<GhosttyBuffer> _buffer;
   late Pointer<Uint8> _writeBuf;
   late final Pointer<Size> _written;
+  late final Pointer<Size> _scratch;
+  late final Pointer<Bool> _flag;
+  late final Pointer<Uint16> _cell;
+  late final Pointer<GhosttyTerminalScrollbar> _scrollbar;
+  late final Pointer<GhosttyTerminalScrollViewport> _viewport;
   late final Pointer<Uint8> _outBuf;
   int _utf8Capacity = 64;
   int _writeCapacity = 4096;
 
   int _cols;
   int _rows;
-  TerminalSnapshot? _cache;
   bool _disposed = false;
   final Map<(int, int, int), CellStyle> _styles = <(int, int, int), CellStyle>{};
+
+  /// Bumped on every write and resize: a window read before it is stale.
+  int _version = 0;
+  TerminalSnapshot? _window;
+  int _windowFirstRow = -1;
+  int _windowRows = -1;
 
   static const CellStyle _defaultStyle = CellStyle(
     fg: Color(palette.terminalForeground),
     bg: Color(palette.terminalBackground),
   );
 
+  static const Color _background = Color(palette.terminalBackground);
+  static const Color _foreground = Color(palette.terminalForeground);
+
   @override
   int get cols => _cols;
 
   @override
   int get rows => _rows;
+
+  @override
+  int get scrollbackRows => _terminalSize(terminalDataScrollbackRows);
+
+  @override
+  int get totalRows => _terminalSize(terminalDataTotalRows);
+
+  @override
+  bool get mouseTracking => _terminalBool(terminalDataMouseTracking);
 
   TerminalHandle _newTerminal(int cols, int rows) {
     final out = calloc<Pointer<Void>>();
@@ -73,7 +107,7 @@ final class RawTerminalImpl extends ChangeNotifier
         options.ref
           ..cols = cols
           ..rows = rows
-          ..maxScrollback = 0;
+          ..maxScrollback = _maxScrollback;
         final result = _lib.terminalNew(nullptr, out, options.ref);
         if (result != ghosttySuccess) {
           throw StateError('ghostty_terminal_new failed: $result');
@@ -109,7 +143,7 @@ final class RawTerminalImpl extends ChangeNotifier
     _ensureWriteCapacity(bytes.length);
     _writeBuf.asTypedList(bytes.length).setAll(0, bytes);
     _lib.terminalVtWrite(_handle, _writeBuf, bytes.length);
-    _cache = null;
+    _changed();
     notifyListeners();
   }
 
@@ -132,8 +166,15 @@ final class RawTerminalImpl extends ChangeNotifier
     if (result != ghosttySuccess) {
       debugPrint('at_native: ghostty_terminal_resize failed: $result');
     }
-    _cache = null;
+    _changed();
     notifyListeners();
+  }
+
+  void _changed() {
+    _version++;
+    _window = null;
+    _windowFirstRow = -1;
+    _windowRows = -1;
   }
 
   @override
@@ -228,109 +269,134 @@ final class RawTerminalImpl extends ChangeNotifier
         RawKey.delete => 68,
       };
 
-  /// The visible grid, rebuilt after each write and reused between paints.
+  /// Rows [firstRow, firstRow + rows) of the scrollback plus the live screen,
+  /// read by parking the terminal's viewport at each one and restoring it to
+  /// the bottom, where the mirror's output expects it.
   @override
-  TerminalSnapshot captureSnapshot() {
-    final cached = _cache;
-    if (cached != null) return cached;
-
-    final result = _lib.renderStateUpdate(_renderState, _handle);
-    if (result != ghosttySuccess) {
-      throw StateError('ghostty_render_state_update failed: $result');
+  TerminalSnapshot captureWindow({required int firstRow, required int rows}) {
+    final cached = _window;
+    if (cached != null && _windowFirstRow == firstRow && _windowRows == rows) {
+      return cached;
     }
+    final window = planRowWindow(
+      firstRow: firstRow,
+      rowCount: rows,
+      screenRows: _rows,
+      maxFirstRow: _maxFirstRow(),
+    );
+    final data = List<List<CellRun>?>.filled(window.count, null);
+    for (final capture in window.captures) {
+      _parkViewport(scrollViewportRow, capture);
+      final result = _lib.renderStateUpdate(_renderState, _handle);
+      if (result != ghosttySuccess) {
+        throw StateError('ghostty_render_state_update failed: $result');
+      }
+      final read = _readViewportRows(_rows);
+      for (var i = 0; i < read.length; i++) {
+        final index = capture + i - window.topRow;
+        if (index < 0 || index >= data.length) continue;
+        data[index] ??= read[i];
+      }
+    }
+    _parkViewport(scrollViewportBottom, 0);
 
-    final ints = calloc<Uint16>();
+    final snapshot = TerminalSnapshot(
+      cols: _cols,
+      topRow: window.topRow,
+      version: _version,
+      rowsData: <List<CellRun>>[
+        for (final row in data) row ?? const <CellRun>[],
+      ],
+      cursorCol: _terminalUint16(terminalDataCursorX),
+      cursorRow: _terminalUint16(terminalDataCursorY) + math.max(scrollbackRows, 0),
+      cursorVisible: _terminalBool(terminalDataCursorVisible),
+      background: _background,
+      foreground: _foreground,
+    );
+    _window = snapshot;
+    _windowFirstRow = firstRow;
+    _windowRows = rows;
+    return snapshot;
+  }
+
+  /// Where the terminal stops scrolling back: its scrollback depth. Read from
+  /// the scrollbar, whose offset shares this row space.
+  int _maxFirstRow() {
+    if (_lib.terminalGet(_handle, terminalDataScrollbar, _scrollbar.cast()) ==
+            ghosttySuccess &&
+        _scrollbar.ref.total >= _scrollbar.ref.len) {
+      return _scrollbar.ref.total - _scrollbar.ref.len;
+    }
+    return math.max(scrollbackRows, 0);
+  }
+
+  void _parkViewport(int tag, int row) {
+    _viewport.ref.tag = tag;
+    _viewport.ref.value.row = row;
+    _lib.terminalScrollViewport(_handle, _viewport.ref);
+  }
+
+  /// The viewport's rows as runs, freshly merged from the parked position.
+  List<List<CellRun>> _readViewportRows(int limit) {
+    final iteratorPtr = calloc<Pointer<Void>>();
+    final cellsPtr = calloc<Pointer<Void>>();
+    final rowsData = <List<CellRun>>[];
     try {
-      _lib.renderStateGet(_renderState, dataCols, ints.cast());
-      final cols = ints.value;
-      _lib.renderStateGet(_renderState, dataRows, ints.cast());
-      final rows = ints.value;
-
-      final iteratorPtr = calloc<Pointer<Void>>();
-      final cellsPtr = calloc<Pointer<Void>>();
-      final rowsData = <List<CellRun>>[];
-      try {
-        // ghostty populates the handles it is given; an empty slot is a null handle.
-        iteratorPtr.value = _rowIterator;
-        cellsPtr.value = _cells;
-        _lib.renderStateGet(_renderState, dataRowIterator, iteratorPtr.cast());
-        final iter = iteratorPtr.value;
-        var rowIndex = 0;
-        while (_lib.rowIteratorNext(iter)) {
-          _lib.rowGet(iter, rowDataCells, cellsPtr.cast());
-          final cells = cellsPtr.value;
-          final list = <Cell>[];
-          var col = 0;
-          var wideTailCol = -1;
-          var previousWidth = 1;
-          while (_lib.rowCellsNext(cells)) {
-            final text = _readCellText(cells);
-            if (text.isEmpty && col == wideTailCol && previousWidth == 2) {
-              col += previousWidth;
-              previousWidth = 1;
-              wideTailCol = -1;
-              continue;
-            }
-            final style = _readCellStyle(cells);
-            final width = text.isEmpty ? 1 : cellWidth(text.runes.first);
-            list.add(Cell(col: col, text: text.isEmpty ? ' ' : text, style: style, width: width));
-            previousWidth = width;
-            wideTailCol = width == 2 ? col + 1 : -1;
-            col += width;
+      // ghostty populates the handles it is given; an empty slot is a null handle.
+      iteratorPtr.value = _rowIterator;
+      cellsPtr.value = _cells;
+      _lib.renderStateGet(_renderState, dataRowIterator, iteratorPtr.cast());
+      final iter = iteratorPtr.value;
+      var rowIndex = 0;
+      while (_lib.rowIteratorNext(iter)) {
+        _lib.rowGet(iter, rowDataCells, cellsPtr.cast());
+        final cells = cellsPtr.value;
+        final list = <Cell>[];
+        var col = 0;
+        var wideTailCol = -1;
+        var previousWidth = 1;
+        while (_lib.rowCellsNext(cells)) {
+          final text = _readCellText(cells);
+          if (text.isEmpty && col == wideTailCol && previousWidth == 2) {
+            col += previousWidth;
+            previousWidth = 1;
+            wideTailCol = -1;
+            continue;
           }
-          rowsData.add(buildRuns(list));
-          rowIndex++;
-          if (rowIndex >= rows) break;
+          final style = _readCellStyle(cells);
+          final width = text.isEmpty ? 1 : cellWidth(text.runes.first);
+          list.add(Cell(col: col, text: text.isEmpty ? ' ' : text, style: style, width: width));
+          previousWidth = width;
+          wideTailCol = width == 2 ? col + 1 : -1;
+          col += width;
         }
-      } finally {
-        calloc.free(iteratorPtr);
-        calloc.free(cellsPtr);
+        rowsData.add(buildRuns(list));
+        rowIndex++;
+        if (rowIndex >= limit) break;
       }
-
-      final cursorVisible = _readBool(dataCursorVisible);
-      final cursorInViewport = _readBool(dataCursorViewportHasValue);
-      int? cursorCol;
-      int? cursorRow;
-      if (cursorInViewport) {
-        cursorCol = _readUint16(dataCursorViewportX);
-        cursorRow = _readUint16(dataCursorViewportY);
-      }
-
-      final snapshot = TerminalSnapshot(
-        cols: cols,
-        rows: rows,
-        rowsData: rowsData,
-        cursorCol: cursorCol,
-        cursorRow: cursorRow,
-        cursorVisible: cursorVisible,
-        background: const Color(palette.terminalBackground),
-        foreground: const Color(palette.terminalForeground),
-      );
-      _cache = snapshot;
-      return snapshot;
     } finally {
-      calloc.free(ints);
+      calloc.free(iteratorPtr);
+      calloc.free(cellsPtr);
     }
+    return rowsData;
   }
 
-  bool _readBool(int kind) {
-    final out = calloc<Bool>();
-    try {
-      _lib.renderStateGet(_renderState, kind, out.cast());
-      return out.value;
-    } finally {
-      calloc.free(out);
-    }
+  int _terminalSize(int kind) {
+    _scratch.value = 0;
+    final result = _lib.terminalGet(_handle, kind, _scratch.cast());
+    return result == ghosttySuccess ? _scratch.value : 0;
   }
 
-  int _readUint16(int kind) {
-    final out = calloc<Uint16>();
-    try {
-      _lib.renderStateGet(_renderState, kind, out.cast());
-      return out.value;
-    } finally {
-      calloc.free(out);
-    }
+  bool _terminalBool(int kind) {
+    _flag.value = false;
+    final result = _lib.terminalGet(_handle, kind, _flag.cast());
+    return result == ghosttySuccess && _flag.value;
+  }
+
+  int _terminalUint16(int kind) {
+    _cell.value = 0;
+    final result = _lib.terminalGet(_handle, kind, _cell.cast());
+    return result == ghosttySuccess ? _cell.value : 0;
   }
 
   String _readCellText(RowCellsHandle cells) {
@@ -404,7 +470,7 @@ final class RawTerminalImpl extends ChangeNotifier
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _cache = null;
+    _window = null;
     _lib.rowCellsFree(_cells);
     _lib.rowIteratorFree(_rowIterator);
     _lib.renderStateFree(_renderState);
@@ -416,6 +482,11 @@ final class RawTerminalImpl extends ChangeNotifier
     calloc.free(_buffer);
     calloc.free(_writeBuf);
     calloc.free(_written);
+    calloc.free(_scratch);
+    calloc.free(_flag);
+    calloc.free(_cell);
+    calloc.free(_scrollbar);
+    calloc.free(_viewport);
     calloc.free(_outBuf);
     super.dispose();
   }

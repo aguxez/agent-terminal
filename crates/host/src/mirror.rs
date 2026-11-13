@@ -10,7 +10,14 @@
 //! pane keeps its old grid until it is drawn again. So the mirror measures the
 //! screen it reads and asks the client for that size with XTWINOPS
 //! `CSI 8 ; rows ; cols t`, which terminals that cannot resize ignore.
+//!
+//! History reaches the client's own scrollback, so it scrolls like any
+//! terminal: lines herdr moved into its host scrollback are scrolled off the
+//! client's top row too. Programs on the alternate screen keep their history
+//! to themselves; for those the client is put in SGR mouse mode, and its
+//! wheel goes to the program as it would from herdr's own client.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
@@ -18,7 +25,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthChar;
 
-use crate::herdr::Client as Herdr;
+use crate::herdr::{Client as Herdr, PaneInfo, RECENT_LINES};
 
 const POLL: Duration = Duration::from_millis(40);
 /// A request sent while the client was reconnecting is lost, so ask again.
@@ -28,6 +35,15 @@ const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
 const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 const WRAP_OFF: &[u8] = b"\x1b[?7l";
 const WRAP_ON: &[u8] = b"\x1b[?7h";
+/// Clears the screen and the client's scrollback before history is pushed again.
+const RESEED: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
+/// Mouse reports in SGR form, so the client sends its wheel as
+/// `ESC [ < 64|65 ; col ; row M`, which the relay hands to the pane unchanged.
+const WHEEL_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
+const WHEEL_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
+/// Re-read history this often while output changes the screen, even when
+/// herdr's scrollback count holds still.
+const HISTORY_EVERY: Duration = Duration::from_secs(1);
 
 /// A terminal size in cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +153,7 @@ impl Drop for RawMode {
         let mut out = std::io::stdout();
         let _ = out.write_all(SHOW_CURSOR);
         let _ = out.write_all(WRAP_ON);
+        let _ = out.write_all(WHEEL_OFF);
         let _ = out.flush();
     }
 }
@@ -199,11 +216,9 @@ fn spawn_stdin_relay(sender: mpsc::Sender<Vec<u8>>) {
     });
 }
 
-fn repaint(screen: &str) -> Result<()> {
-    let mut out = std::io::stdout();
+fn repaint(out: &mut impl Write, screen: &str) -> Result<()> {
     out.write_all(CLEAR).context("clearing the terminal")?;
     out.write_all(frame(screen).as_bytes()).context("painting the pane")?;
-    out.flush().context("flushing the pane")?;
     Ok(())
 }
 
@@ -212,6 +227,112 @@ fn ask_for(grid: Grid) -> Result<()> {
     out.write_all(resize_request(grid).as_bytes()).context("asking for the pane's size")?;
     out.flush().context("flushing the size request")?;
     Ok(())
+}
+
+/// A recognised agent with no host scrollback draws on the alternate screen
+/// (Hermes TUI, Claude Code, Codex): its history is its own, reached with the
+/// mouse wheel, which is what herdr's own history reads assume of them.
+fn takes_wheel(pane: &PaneInfo) -> bool {
+    pane.agent.is_some() && pane.scroll.as_ref().is_none_or(|scroll| scroll.max_offset_from_bottom == 0)
+}
+
+/// How many leading lines of a `recent` read are host scrollback. herdr
+/// trims blank rows off the bottom of the screen, so below the cap the
+/// count it reported decides; at the cap the screen is full.
+fn history_len(total: usize, count: u64, screen_rows: usize) -> usize {
+    if total < RECENT_LINES as usize {
+        usize::try_from(count).map_or(total, |count| count.min(total))
+    } else {
+        total.saturating_sub(screen_rows)
+    }
+}
+
+/// What the client's scrollback needs for herdr's history to show.
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryStep {
+    /// Push the lines from this index on.
+    Append(usize),
+    /// The history was rewritten (cleared, reflowed): start the scrollback over.
+    Reseed,
+}
+
+/// `fresh` is herdr's history window now; `delivered` is what the client got.
+/// The window slides once herdr's cap is reached, so the delivered lines may
+/// start anywhere in it; the longest overlap wins.
+fn history_step(delivered: &VecDeque<String>, fresh: &[&str]) -> HistoryStep {
+    if delivered.is_empty() {
+        return HistoryStep::Append(0);
+    }
+    for skip in 0..delivered.len() {
+        let overlap = delivered.len() - skip;
+        if overlap <= fresh.len() && delivered.iter().skip(skip).zip(fresh).all(|(old, new)| old == new) {
+            return HistoryStep::Append(overlap);
+        }
+    }
+    HistoryStep::Reseed
+}
+
+/// Each line is painted on the top row, then a line feed on the bottom row
+/// scrolls it into the client's scrollback.
+fn push_lines(lines: &[&str]) -> String {
+    let mut out = String::with_capacity(lines.iter().map(|line| line.len() + 24).sum());
+    for line in lines {
+        out.push_str("\x1b[1;1H\x1b[2K");
+        out.push_str(line);
+        out.push_str("\x1b[0m\x1b[999;1H\n");
+    }
+    out
+}
+
+/// The client's copy of herdr's history.
+struct History {
+    delivered: VecDeque<String>,
+    /// The widest line herdr's history has held, in cells.
+    widest: u16,
+    /// herdr's scrollback count at the last sync.
+    count: Option<u64>,
+    synced: Instant,
+}
+
+impl History {
+    fn new() -> Self {
+        Self { delivered: VecDeque::new(), widest: 0, count: None, synced: Instant::now() }
+    }
+
+    fn widen(&mut self, recent: &str) {
+        let widest = recent.split("\r\n").map(display_width).max().unwrap_or(0);
+        self.widest = self.widest.max(u16::try_from(widest).unwrap_or(u16::MAX));
+    }
+
+    /// herdr's count is the cheap signal; it stops growing once its byte cap
+    /// is reached, so output that changes the screen also syncs now and then.
+    fn due(&self, count: u64, screen_changed: bool) -> bool {
+        self.count != Some(count) || (screen_changed && self.synced.elapsed() >= HISTORY_EVERY)
+    }
+
+    /// Writes what brings the client up to `recent`; true when it started over.
+    fn sync(&mut self, out: &mut impl Write, recent: &str, count: u64, screen_rows: usize) -> Result<bool> {
+        let lines: Vec<&str> = if recent.is_empty() { Vec::new() } else { recent.split("\r\n").collect() };
+        let fresh = &lines[..history_len(lines.len(), count, screen_rows)];
+        let reseed = match history_step(&self.delivered, fresh) {
+            HistoryStep::Append(from) => {
+                out.write_all(push_lines(&fresh[from..]).as_bytes()).context("pushing history")?;
+                self.delivered.extend(fresh[from..].iter().map(|line| (*line).to_owned()));
+                false
+            }
+            HistoryStep::Reseed => {
+                out.write_all(RESEED).context("clearing the scrollback")?;
+                out.write_all(push_lines(fresh).as_bytes()).context("pushing history")?;
+                self.delivered = fresh.iter().map(|line| (*line).to_owned()).collect();
+                true
+            }
+        };
+        let excess = self.delivered.len().saturating_sub(RECENT_LINES as usize);
+        self.delivered.drain(..excess);
+        self.count = Some(count);
+        self.synced = Instant::now();
+        Ok(reseed)
+    }
 }
 
 /// Mirror one pane until it closes or stdin ends.
@@ -230,11 +351,14 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
     let mut out = std::io::stdout();
     out.write_all(HIDE_CURSOR)?;
     out.write_all(WRAP_OFF)?;
+    out.write_all(RESEED)?;
     out.flush()?;
 
     let mut last = String::new();
     let mut pty = pty_grid();
     let mut asked: Option<(Grid, Instant)> = None;
+    let mut wheel: Option<bool> = None;
+    let mut history = History::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut ticker = tokio::time::interval(POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -255,36 +379,69 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                 }
             }
             _ = ticker.tick() => {
-                match herdr.pane_ansi(pane_id).await {
-                    Ok(screen) => {
-                        let now = pty_grid();
-                        if now != pty {
-                            // The client reflowed the old frame on resize.
-                            pty = now;
-                            last.clear();
-                        }
-                        if let Some(grid) = screen_grid(&screen).filter(|grid| Some(*grid) != pty) {
-                            let due = asked.is_none_or(|(sent, at)| {
-                                sent != grid || at.elapsed() >= ASK_AGAIN
-                            });
-                            if due {
-                                ask_for(grid)?;
-                                asked = Some((grid, Instant::now()));
-                            }
-                        }
-                        if screen != last {
-                            repaint(&screen)?;
-                            last = screen;
-                        }
-                    }
+                let read = async {
+                    let pane = herdr.pane(pane_id).await?;
+                    let screen = herdr.pane_ansi(pane_id).await?;
+                    anyhow::Ok((pane, screen))
+                };
+                let (pane, screen) = match read.await {
+                    Ok(read) => read,
                     Err(error) => {
                         eprintln!("mirror: {pane_id} is gone ({error:#})");
-                        let mut out = std::io::stdout();
                         let _ = out.write_all(CLEAR);
                         let _ = out.flush();
                         return Ok(());
                     }
+                };
+                let wants_wheel = takes_wheel(&pane);
+                if wheel != Some(wants_wheel) {
+                    out.write_all(if wants_wheel { WHEEL_ON } else { WHEEL_OFF })?;
+                    wheel = Some(wants_wheel);
                 }
+                let now = pty_grid();
+                if now != pty {
+                    // The client reflowed the old frame on resize.
+                    pty = now;
+                    last.clear();
+                }
+                let count = pane.scroll.as_ref().map_or(0, |scroll| scroll.max_offset_from_bottom);
+                // A failed history read leaves the history to the next tick.
+                let recent = if history.due(count, screen != last) {
+                    herdr.pane_recent_ansi(pane_id).await.ok()
+                } else {
+                    None
+                };
+                if let Some(recent) = &recent {
+                    history.widen(recent);
+                }
+                let screen_grid = screen_grid(&screen);
+                // herdr trims a shell's blank rows and doesn't pad its lines,
+                // so the screen alone can read smaller than the pane. A pushed
+                // line that is clipped stays clipped in the client's scrollback,
+                // and a client that loses rows scrolls its screen into it.
+                let viewport = pane.scroll.as_ref().and_then(|scroll| scroll.viewport_rows);
+                let grid = screen_grid.map(|grid| Grid {
+                    cols: grid.cols.max(history.widest),
+                    rows: viewport.and_then(|rows| u16::try_from(rows).ok()).map_or(grid.rows, |rows| grid.rows.max(rows)),
+                });
+                if let Some(grid) = grid.filter(|grid| Some(*grid) != pty) {
+                    let due = asked.is_none_or(|(sent, at)| sent != grid || at.elapsed() >= ASK_AGAIN);
+                    if due {
+                        ask_for(grid)?;
+                        asked = Some((grid, Instant::now()));
+                    }
+                }
+                if let Some(recent) = &recent {
+                    let rows = screen_grid.map_or(0, |grid| usize::from(grid.rows));
+                    if history.sync(&mut out, recent, count, rows)? {
+                        last.clear();
+                    }
+                }
+                if screen != last {
+                    repaint(&mut out, &screen)?;
+                    last = screen;
+                }
+                out.flush().context("flushing the pane")?;
             }
         }
     }
@@ -332,6 +489,73 @@ mod tests {
         assert_eq!(screen_grid(""), None);
     }
 
+    fn delivered(lines: &[&str]) -> VecDeque<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn new_history_is_what_follows_the_delivered_lines() {
+        assert_eq!(history_step(&delivered(&[]), &["a", "b"]), HistoryStep::Append(0));
+        assert_eq!(history_step(&delivered(&["a", "b"]), &["a", "b", "c"]), HistoryStep::Append(2));
+        assert_eq!(history_step(&delivered(&["a", "b"]), &["a", "b"]), HistoryStep::Append(2));
+    }
+
+    #[test]
+    fn a_window_that_slid_past_the_cap_still_lines_up() {
+        assert_eq!(history_step(&delivered(&["a", "b", "c"]), &["b", "c", "d", "e"]), HistoryStep::Append(2));
+        assert_eq!(history_step(&delivered(&["a", "b", "c"]), &["c", "d"]), HistoryStep::Append(1));
+    }
+
+    #[test]
+    fn rewritten_or_cleared_history_starts_over() {
+        assert_eq!(history_step(&delivered(&["a", "b"]), &[]), HistoryStep::Reseed);
+        assert_eq!(history_step(&delivered(&["a", "b"]), &["x", "y", "z"]), HistoryStep::Reseed);
+    }
+
+    #[test]
+    fn history_length_trusts_the_count_below_the_cap_and_the_screen_at_it() {
+        assert_eq!(history_len(30, 2, 28), 2);
+        assert_eq!(history_len(30, 40, 28), 30);
+        assert_eq!(history_len(1000, 4962, 40), 960);
+    }
+
+    #[test]
+    fn sync_pushes_only_new_lines_and_reseeds_on_a_rewrite() {
+        let mut history = History::new();
+        let mut out = Vec::new();
+        assert!(!history.sync(&mut out, "h1\r\nh2\r\nscreen", 2, 1).expect("sync"));
+        assert_eq!(String::from_utf8_lossy(&out), push_lines(&["h1", "h2"]));
+
+        out.clear();
+        assert!(!history.sync(&mut out, "h1\r\nh2\r\nh3\r\nscreen", 3, 1).expect("sync"));
+        assert_eq!(String::from_utf8_lossy(&out), push_lines(&["h3"]));
+
+        out.clear();
+        assert!(history.sync(&mut out, "screen", 0, 1).expect("sync"));
+        assert_eq!(out, RESEED);
+    }
+
+    fn pane(agent: Option<&str>, scrollback: u64) -> PaneInfo {
+        serde_json::from_value(serde_json::json!({
+            "pane_id": "w1:p1",
+            "agent": agent,
+            "scroll": { "max_offset_from_bottom": scrollback, "offset_from_bottom": 0 },
+        }))
+        .expect("pane")
+    }
+
+    #[test]
+    fn only_agents_without_host_scrollback_take_the_wheel() {
+        assert!(takes_wheel(&pane(Some("hermes"), 0)));
+        assert!(!takes_wheel(&pane(Some("hermes"), 1071)));
+        assert!(!takes_wheel(&pane(None, 0)));
+    }
+
+    #[test]
+    fn a_pushed_line_scrolls_off_the_top_row() {
+        assert_eq!(push_lines(&["one"]), "\x1b[1;1H\x1b[2Kone\x1b[0m\x1b[999;1H\n");
+    }
+
     #[test]
     fn frame_places_every_row_without_line_feeds() {
         assert_eq!(frame("a\r\nb"), "\x1b[1;1Ha\x1b[2;1Hb");
@@ -340,11 +564,16 @@ mod tests {
 }
 
 /// Programs that negotiate a keyboard protocol (Hermes does) read a literal CR
-/// as text, so each Enter goes through herdr's key encoder instead.
+/// as text, so each Enter goes through herdr's key encoder instead. herdr
+/// wraps `send_input` in a bracketed paste when the program asked for one
+/// (Hermes TUI does), which turns an arrow or a wheel report into typed text,
+/// so control bytes and escape sequences go through `send_text`, which
+/// writes them as they are.
 async fn relay(herdr: &Herdr, pane_id: &str, text: &str) -> anyhow::Result<()> {
     for piece in enter_split(text) {
         match piece {
             Piece::Text(t) => herdr.send_input(pane_id, t).await?,
+            Piece::Keys(k) => herdr.send_text(pane_id, k).await?,
             Piece::Enter => herdr.send_keys(pane_id, &["enter".to_owned()]).await?,
         }
     }
@@ -354,7 +583,16 @@ async fn relay(herdr: &Herdr, pane_id: &str, text: &str) -> anyhow::Result<()> {
 #[derive(Debug, PartialEq)]
 enum Piece<'a> {
     Text(&'a str),
+    Keys(&'a str),
     Enter,
+}
+
+fn typed(text: &str) -> Piece<'_> {
+    if text.chars().any(char::is_control) {
+        Piece::Keys(text)
+    } else {
+        Piece::Text(text)
+    }
 }
 
 fn enter_split(text: &str) -> Vec<Piece<'_>> {
@@ -362,14 +600,14 @@ fn enter_split(text: &str) -> Vec<Piece<'_>> {
     let mut rest = text;
     while let Some(at) = rest.find(['\r', '\n']) {
         if at > 0 {
-            out.push(Piece::Text(&rest[..at]));
+            out.push(typed(&rest[..at]));
         }
         out.push(Piece::Enter);
         let skip = if rest[at..].starts_with("\r\n") { 2 } else { 1 };
         rest = &rest[at + skip..];
     }
     if !rest.is_empty() {
-        out.push(Piece::Text(rest));
+        out.push(typed(rest));
     }
     out
 }
@@ -383,6 +621,13 @@ mod enter_tests {
         assert_eq!(enter_split("ls\r"), vec![Piece::Text("ls"), Piece::Enter]);
         assert_eq!(enter_split("\r"), vec![Piece::Enter]);
         assert_eq!(enter_split("a\r\nb"), vec![Piece::Text("a"), Piece::Enter, Piece::Text("b")]);
-        assert_eq!(enter_split("\x1b[A"), vec![Piece::Text("\x1b[A")]);
+    }
+
+    #[test]
+    fn key_and_wheel_sequences_are_kept_apart_from_text() {
+        assert_eq!(enter_split("\x1b[A"), vec![Piece::Keys("\x1b[A")]);
+        assert_eq!(enter_split("\x1b[<64;10;5M"), vec![Piece::Keys("\x1b[<64;10;5M")]);
+        assert_eq!(enter_split("\x03"), vec![Piece::Keys("\x03")]);
+        assert_eq!(enter_split("hi\r\x1b"), vec![Piece::Text("hi"), Piece::Enter, Piece::Keys("\x1b")]);
     }
 }

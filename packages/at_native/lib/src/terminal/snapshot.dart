@@ -6,10 +6,13 @@ import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart' show Listenable;
 
-/// A terminal that can hand out its visible grid; implemented by the native
-/// terminal behind [AtNative.openLink].
+/// A terminal that can hand out a window of its grid; implemented by the
+/// native terminal behind [AtNative.terminalView].
 abstract interface class SnapshotSource implements Listenable {
-  TerminalSnapshot captureSnapshot();
+  /// Rows [firstRow, firstRow + rows) counted from the top of the scrollback,
+  /// the last one being the live screen's. The terminal's own viewport is left
+  /// on the live screen afterwards, so new output keeps landing there.
+  TerminalSnapshot captureWindow({required int firstRow, required int rows});
 }
 
 /// Display width of [codepoint] in cells: 2 for East Asian wide and fullwidth
@@ -136,11 +139,12 @@ List<CellRun> buildRuns(Iterable<Cell> cells) {
   return runs;
 }
 
-/// The visible screen at one instant.
+/// A window of the grid at one instant.
 final class TerminalSnapshot {
   const TerminalSnapshot({
     required this.cols,
-    required this.rows,
+    required this.topRow,
+    required this.version,
     required this.rowsData,
     required this.cursorCol,
     required this.cursorRow,
@@ -150,10 +154,17 @@ final class TerminalSnapshot {
   });
 
   final int cols;
-  final int rows;
+
+  /// Absolute row of [rowsData]'s first row: 0 is the top of the scrollback.
+  final int topRow;
+
+  /// The terminal's change counter when these rows were read, so a painter can
+  /// tell a stale layout from a current one.
+  final int version;
+
   final List<List<CellRun>> rowsData;
 
-  /// Cursor position, or null when the cursor is outside the viewport.
+  /// Cursor cell, its row counted like [topRow], or null without a cursor.
   final int? cursorCol;
   final int? cursorRow;
   final bool cursorVisible;

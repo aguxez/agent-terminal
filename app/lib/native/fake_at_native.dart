@@ -49,7 +49,11 @@ final class FakeAtNative implements AtNative {
       FakeOsewaLink._(this, connectDelay, _rawText);
 
   @override
-  Widget terminalView(RawTerminal terminal, {Key? key}) =>
+  Widget terminalView(
+    RawTerminal terminal, {
+    Key? key,
+    ValueChanged<Uint8List>? onSend,
+  }) =>
       FakeTerminalView(terminal: terminal, key: key);
 
   void dispose() {
@@ -196,6 +200,16 @@ final class FakeRawTerminal extends ChangeNotifier implements RawTerminal {
   final int rows;
 
   final List<String> _lines;
+
+  /// The fake keeps no history; its text is whatever it was built with.
+  @override
+  int get scrollbackRows => 0;
+
+  @override
+  int get totalRows => rows;
+
+  @override
+  bool get mouseTracking => false;
 
   @override
   String visibleText() => _lines.join('\n');

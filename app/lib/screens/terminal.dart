@@ -979,7 +979,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (session == null) {
       return const Center(child: Lbl('// opening the pane'));
     }
-    return widget.native.terminalView(session.terminal);
+    return widget.native.terminalView(session.terminal, onSend: session.send);
   }
 
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {

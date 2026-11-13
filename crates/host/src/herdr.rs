@@ -18,6 +18,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
+/// herdr 0.9.5 answers a `recent` read with at most this many lines.
+pub const RECENT_LINES: u32 = 1000;
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
@@ -128,6 +131,9 @@ pub struct PaneInfo {
 pub struct PaneScroll {
     #[serde(default)]
     pub offset_from_bottom: u64,
+    /// Lines in herdr's host scrollback; alternate-screen rows never enter it.
+    #[serde(default)]
+    pub max_offset_from_bottom: u64,
     #[serde(default)]
     pub viewport_rows: Option<u32>,
 }
@@ -282,25 +288,31 @@ impl Client {
     }
 
     pub async fn pane_text(&self, pane_id: &str) -> Result<String> {
-        self.read_text(pane_id, "text").await
+        self.read_text(pane_id, "visible", "text", None).await
     }
 
     pub async fn pane_ansi(&self, pane_id: &str) -> Result<String> {
-        self.read_text(pane_id, "ansi").await
+        self.read_text(pane_id, "visible", "ansi", None).await
     }
 
-    async fn read_text(&self, pane_id: &str, format: &str) -> Result<String> {
-        let result = self
-            .request(
-                "pane.read",
-                json!({
-                    "pane_id": pane_id,
-                    "source": "visible",
-                    "format": format,
-                    "strip_ansi": format == "text",
-                }),
-            )
-            .await?;
+    /// Host scrollback and screen, oldest first, up to [`RECENT_LINES`].
+    /// Always ANSI: herdr keeps ANSI reads passive, while a long text read of
+    /// an idle alternate-screen agent scrolls the agent with the mouse wheel.
+    pub async fn pane_recent_ansi(&self, pane_id: &str) -> Result<String> {
+        self.read_text(pane_id, "recent", "ansi", Some(RECENT_LINES)).await
+    }
+
+    async fn read_text(&self, pane_id: &str, source: &str, format: &str, lines: Option<u32>) -> Result<String> {
+        let mut params = json!({
+            "pane_id": pane_id,
+            "source": source,
+            "format": format,
+            "strip_ansi": format == "text",
+        });
+        if let Some(lines) = lines {
+            params["lines"] = json!(lines);
+        }
+        let result = self.request("pane.read", params).await?;
         result
             .get("read")
             .and_then(|read| read.get("text"))

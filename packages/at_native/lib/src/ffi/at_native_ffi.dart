@@ -2,7 +2,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/widgets.dart' show Key, Widget;
+import 'package:flutter/widgets.dart' show Key, ValueChanged, Widget;
 
 import '../../at_native.dart';
 import '../terminal/terminal_view.dart';
@@ -80,6 +80,10 @@ final class AtNativeFfi implements AtNative {
   String buildInfo() => _buildInfo;
 
   @override
-  Widget terminalView(RawTerminal terminal, {Key? key}) =>
-      TerminalView(key: key, terminal: terminal);
+  Widget terminalView(
+    RawTerminal terminal, {
+    Key? key,
+    ValueChanged<Uint8List>? onSend,
+  }) =>
+      TerminalView(key: key, terminal: terminal, onSend: onSend);
 }

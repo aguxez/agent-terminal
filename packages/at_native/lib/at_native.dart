@@ -81,6 +81,17 @@ abstract interface class RawTerminal implements Listenable {
   int get cols;
   int get rows;
 
+  /// Lines the terminal keeps above the screen; 0 while a program owns the
+  /// whole screen (the alternate screen has no history).
+  int get scrollbackRows;
+
+  /// [scrollbackRows] plus [rows]: every row the raw view has to draw.
+  int get totalRows;
+
+  /// The running program asked for mouse reports, so it scrolls its own
+  /// history and a drag has to become a wheel event.
+  bool get mouseTracking;
+
   /// Plain text of the visible screen, for tests and accessibility.
   String visibleText();
 
@@ -100,6 +111,12 @@ abstract interface class AtNative {
   /// osewa's build string, e.g. for Settings.
   String buildInfo();
 
-  /// The raw view: paints [terminal] in Geist Mono, scaled to fit the width.
-  Widget terminalView(RawTerminal terminal, {Key? key});
+  /// The raw view: paints [terminal] in Geist Mono, its history scrolling like
+  /// a native terminal. [onSend] takes the wheel events of a pane that asked
+  /// for mouse reports.
+  Widget terminalView(
+    RawTerminal terminal, {
+    Key? key,
+    ValueChanged<Uint8List>? onSend,
+  });
 }

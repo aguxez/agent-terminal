@@ -82,6 +82,35 @@ final class GhosttyTerminalOptions extends Struct {
   external int maxScrollback;
 }
 
+/// The value side of [GhosttyTerminalScrollViewport]: a row offset or a delta,
+/// in a union the header pads to 16 bytes. The padding has to be one 16-byte
+/// member: at 8 bytes the struct is small enough to travel in registers, while
+/// the library reads its 24 bytes from the stack.
+final class GhosttyScrollViewportValue extends Union {
+  @IntPtr()
+  external int delta;
+  @Size()
+  external int row;
+  @Array(2)
+  external Array<Uint64> padding;
+}
+
+/// `GhosttyTerminalScrollViewport` from terminal.h: a tag and its value.
+final class GhosttyTerminalScrollViewport extends Struct {
+  @Int32()
+  external int tag;
+  external GhosttyScrollViewportValue value;
+}
+
+final class GhosttyTerminalScrollbar extends Struct {
+  @Uint64()
+  external int total;
+  @Uint64()
+  external int offset;
+  @Uint64()
+  external int len;
+}
+
 final class GhosttyBuffer extends Struct {
   external Pointer<Uint8> ptr;
   @Size()
@@ -145,11 +174,21 @@ const int dataCols = 1;
 const int dataRows = 2;
 const int dataDirty = 3;
 const int dataRowIterator = 4;
-const int dataCursorVisible = 11;
-const int dataCursorViewportHasValue = 14;
-const int dataCursorViewportX = 15;
-const int dataCursorViewportY = 16;
 const int rowDataCells = 3;
+
+// Terminal data kinds (GhosttyTerminalData in terminal.h, not the render
+// state's kinds above).
+const int terminalDataCursorX = 3;
+const int terminalDataCursorY = 4;
+const int terminalDataCursorVisible = 7;
+const int terminalDataScrollbar = 9;
+const int terminalDataMouseTracking = 11;
+const int terminalDataTotalRows = 14;
+const int terminalDataScrollbackRows = 15;
+
+// GhosttyTerminalScrollViewportTag: top, bottom, delta, row.
+const int scrollViewportBottom = 1;
+const int scrollViewportRow = 3;
 
 // Cell data kinds.
 const int cellStyle = 2;
@@ -176,6 +215,13 @@ class GhosttyLibrary {
         terminalVtWrite = lib.lookupFunction<
             Void Function(Pointer<Void>, Pointer<Uint8>, Size),
             void Function(Pointer<Void>, Pointer<Uint8>, int)>('ghostty_terminal_vt_write'),
+        terminalGet = lib.lookupFunction<
+            Int32 Function(Pointer<Void>, Int32, Pointer<Void>),
+            int Function(Pointer<Void>, int, Pointer<Void>)>('ghostty_terminal_get'),
+        terminalScrollViewport = lib.lookupFunction<
+            Void Function(Pointer<Void>, GhosttyTerminalScrollViewport),
+            void Function(Pointer<Void>,
+                GhosttyTerminalScrollViewport)>('ghostty_terminal_scroll_viewport'),
         renderStateNew = lib.lookupFunction<
             Int32 Function(Pointer<Void>, Pointer<Pointer<Void>>),
             int Function(Pointer<Void>, Pointer<Pointer<Void>>)>('ghostty_render_state_new'),
@@ -251,6 +297,9 @@ class GhosttyLibrary {
   final void Function(Pointer<Void>) terminalFree;
   final int Function(Pointer<Void>, int, int, int, int) terminalResize;
   final void Function(Pointer<Void>, Pointer<Uint8>, int) terminalVtWrite;
+  final int Function(Pointer<Void>, int, Pointer<Void>) terminalGet;
+  final void Function(Pointer<Void>, GhosttyTerminalScrollViewport)
+      terminalScrollViewport;
   final int Function(Pointer<Void>, Pointer<Pointer<Void>>) renderStateNew;
   final void Function(Pointer<Void>) renderStateFree;
   final int Function(Pointer<Void>, Pointer<Void>) renderStateUpdate;
