@@ -1,0 +1,47 @@
+  amount and a line that
+  starts with "1. ".
+
+
+• I’ll run the script
+  unchanged and request
+  network access if the
+  sandbox blocks it.
+
+• Exited (status 6) for i in …
+  └ «línea 1» — coste 3€
+    «línea 2» — coste 3€
+    «línea 3» — coste 3€
+    + Show details
+
+• Running for i in 1 2 3; do …
+    + Show details
+
+
+  Would you like to run the
+  following command?
+
+  Environment: local
+
+  Reason: ¿Permites ejecutar
+  «este script» fuera del
+  sandbox con acceso a la
+  red? El intento falló con
+  el código 6 de curl.1. El
+  texto «coste 3€» se
+  imprime tal como aparece
+  en el script.
+
+  $ for i in 1 2 3; do
+    echo «línea $i» — coste
+  3€
+    curl -sI
+  https://example.com/$i
+  done
+
+
+› 1. Yes, proceed (y)
+  2. No, and tell Codex what
+     to do differently (esc)
+
+  Press enter to confirm or
+  esc to cancel

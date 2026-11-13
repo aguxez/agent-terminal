@@ -17,24 +17,109 @@ const CURSOR: [char; 1] = ['›'];
 
 pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     let lines = screen::lines(screen_text);
-    let footer = lines.iter().rposition(|line| !line.trim().is_empty())?;
-    // `Press enter to confirm or esc to cancel`, `enter continue · esc quit`, `enter continue · esc skip`.
-    let hint = lines[footer].to_lowercase();
-    if !(hint.contains("enter") && hint.contains("esc ")) {
-        return None;
-    }
-    let Some(first) = list::read(&lines, 0, footer, &CURSOR) else {
+    let footer = footer(&lines)?;
+    let Some(list) = list::read(&lines, 0, footer, &CURSOR) else {
         return Some(unreadable(&lines, footer));
     };
-    // Transcript entries start at the left edge (`• Ran …`, `› your prompt`); the ask starts below the last one.
-    let top = (0..first.first_line).rev().find(|&at| starts_entry(&lines[at])).map_or(0, |at| at + 1);
-    let list = list::read(&lines, top, footer, &CURSOR)?;
+    let top = heading_top(&lines, list.first_line);
+    let list = CursorList { rows: labels(&lines[list.first_line..footer], &list.rows), ..list };
     let options: Vec<String> = list.rows.iter().map(|row| without_shortcut(row).to_owned()).collect();
     let heading: Vec<&str> = lines[top..list.first_line].iter().map(String::as_str).collect();
-    let command = heading.iter().find_map(|line| line.trim().strip_prefix("$ ")).map(str::to_owned);
+    let command = command(&heading);
     let text = text::prose(&heading, text::width(&lines), 12);
     let kind = if is_yes_no(&options) { QuestionKind::Approve { command } } else { QuestionKind::Choose { options } };
     Some(Asked { text, kind, list })
+}
+
+/// The first row of the footer, the screen's last paragraph, which names
+/// Enter and Esc (`Press enter to confirm or esc to cancel`, `enter continue ·
+/// esc quit`); on a narrow pane it wraps over two or three rows.
+fn footer(lines: &[String]) -> Option<usize> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
+    let hint = lines[first..=last].iter().map(|line| line.trim().to_lowercase()).collect::<Vec<_>>().join(" ");
+    (last - first < 4 && hint.contains("enter") && hint.contains("esc ")).then_some(first)
+}
+
+/// Where the ask's heading starts: walking up from the list, past the blank
+/// rows over it, until two blank rows (Codex's gap between the transcript and
+/// its bottom pane) or a row at the left edge (a transcript entry: `• Ran …`,
+/// `› your prompt`, `■ Conversation interrupted`).
+fn heading_top(lines: &[String], first_row: usize) -> usize {
+    let mut at = first_row;
+    while at > 0 && lines[at - 1].trim().is_empty() {
+        at -= 1;
+    }
+    while at > 0 {
+        let above = &lines[at - 1];
+        let gap = above.trim().is_empty() && at >= 2 && lines[at - 2].trim().is_empty();
+        if gap || starts_entry(above) {
+            break;
+        }
+        at -= 1;
+    }
+    while at < first_row && lines[at].trim().is_empty() {
+        at += 1;
+    }
+    at
+}
+
+/// Each numbered row's label with the rows it wrapped onto. A label wraps
+/// back to its own column; a picker's description sits two spaces after the
+/// label and wraps to its own, deeper column, and is left out.
+fn labels(lines: &[String], rows: &[String]) -> Vec<String> {
+    let mut labels: Vec<(String, usize)> = Vec::new();
+    for line in lines {
+        let text = line.trim_start().trim_start_matches(CURSOR).trim_start();
+        if text.is_empty() {
+            continue;
+        }
+        if rows.get(labels.len()).is_some_and(|row| starts_row(text, row)) {
+            let label = text.split_once(". ").map_or(text, |(_, label)| label);
+            let column = line.chars().count() - label.chars().count();
+            let label = label.split_once("  ").map_or(label, |(label, _)| label);
+            labels.push((label.trim().to_owned(), column));
+            continue;
+        }
+        match labels.last_mut() {
+            Some((label, column)) if line.chars().take_while(|c| *c == ' ').count() == *column => {
+                label.push(' ');
+                label.push_str(text);
+            }
+            Some(_) => {}
+            None => return rows.to_vec(),
+        }
+    }
+    if labels.len() == rows.len() {
+        labels.into_iter().map(|(label, _)| label).collect()
+    } else {
+        rows.to_vec()
+    }
+}
+
+/// Whether `text` is `N. <row>`, the first row of that choice.
+fn starts_row(text: &str, row: &str) -> bool {
+    text.split_once(". ").is_some_and(|(number, label)| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && label.trim() == row.trim()
+    })
+}
+
+/// The command after `$ `, with every row it runs over: a long one wraps
+/// (mid-word when it must) and a script has a row per line. The approval is
+/// for all of it, so the phone must show all of it.
+fn command(heading: &[&str]) -> Option<String> {
+    let start = heading.iter().position(|line| line.trim_start().starts_with("$ "))?;
+    let indent = heading[start].chars().take_while(|c| *c == ' ').count();
+    let rows: Vec<String> = heading[start..]
+        .iter()
+        .take_while(|line| !line.trim().is_empty())
+        .enumerate()
+        .map(|(index, line)| {
+            let row: String = line.chars().skip(indent).collect();
+            if index == 0 { row.strip_prefix("$ ").unwrap_or(&row).to_owned() } else { row.trim_end().to_owned() }
+        })
+        .collect();
+    Some(rows.join("\n"))
 }
 
 fn unreadable(lines: &[String], footer: usize) -> Asked {
@@ -164,6 +249,18 @@ mod tests {
         for name in ["idle", "working", "working-streaming", "queued", "interrupted"] {
             assert!(read(&fixture(name)).is_none(), "{name}");
         }
+    }
+
+    /// Codex at 30 columns: the script wraps over six rows. The old reader
+    /// kept only `for i in 1 2 3; do`, so the phone asked to allow a script
+    /// it showed one line of.
+    #[test]
+    fn a_wrapped_script_approval_carries_every_row_of_the_script() {
+        let asked = read(&fixture("approval-script-narrow")).expect("an approval");
+        let QuestionKind::Approve { command: Some(command) } = &asked.kind else { panic!("{:?}", asked.kind) };
+        let squashed: String = command.split_whitespace().collect();
+        assert_eq!(squashed, "foriin123;doecho«línea$i»—coste3€curl-sIhttps://example.com/$idone");
+        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 
     #[test]

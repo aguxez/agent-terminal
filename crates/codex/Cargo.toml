@@ -9,3 +9,6 @@ at-harness.workspace = true
 at-proto.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
