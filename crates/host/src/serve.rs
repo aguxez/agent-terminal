@@ -15,12 +15,12 @@ use at_proto::{
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::adapters;
 use crate::fleet::{self, Seen};
 use crate::launch;
-use crate::herdr::{AgentInfo, Client as Herdr, Snapshot};
+use crate::herdr::{code_of, AgentInfo, Client as Herdr, Snapshot, AGENT_NAME_TAKEN, AGENT_PANE_BUSY};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::sent_media::SentMedia;
 use crate::failures::{Failures, Read};
@@ -38,10 +38,33 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
-/// A skill installed meanwhile shows up in the phone's slash list within this long.
-const COMMANDS_INTERVAL: Duration = Duration::from_secs(300);
+/// A slash list older than this is re-read while a phone is connected, so a skill
+/// installed meanwhile shows up without the host reading one on a timer.
+const COMMANDS_STALE: Duration = Duration::from_secs(300);
+/// How often the harness binaries and skill folders are checked for a change.
+const COMMANDS_CHECK: Duration = Duration::from_secs(30);
+/// herdr's unit can start after this one, so a missing socket is retried with a
+/// backoff up to this gap; an outage is reported this often, not per attempt.
+const HERDR_RETRY_MAX: Duration = Duration::from_secs(15);
+const HERDR_REPORT: Duration = Duration::from_secs(30);
 /// How often every agent pane is read for its subagents, which no herdr event announces.
 const SUBAGENTS_INTERVAL: Duration = Duration::from_secs(3);
+/// A gateway line is one message, and the largest message the contract has is
+/// an `Upload` carrying a whole `UPLOAD_CHUNK` as base64 (4 bytes per 3) plus
+/// its JSON. Anything longer is not a message and is never buffered.
+const MAX_LINE: usize = at_proto::UPLOAD_CHUNK / 3 * 4 + 64 * 1024;
+/// Before `Hello` the only legal line is a two-word JSON object, so a bigger
+/// one is a scanner or a broken client, not a phone.
+const MAX_HELLO_LINE: usize = 4 * 1024;
+/// Panes one connection may watch: the zen ticker re-reads each of them every
+/// `TURNS_INTERVAL`, and a phone opens a handful of terminals, not dozens.
+const MAX_WATCHED: usize = 64;
+/// Gateway clients served at once; each one holds a socket and its fd.
+const MAX_CLIENTS: usize = 64;
+
+/// A start's name is unique per session; after this many collisions the next
+/// start is left for the phone to retry rather than renamed forever.
+const NAME_ATTEMPTS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -114,6 +137,8 @@ pub struct Host {
     waiting: Mutex<Waiting>,
     /// one refresh at a time, so two pumps cannot read or publish the same change twice
     refreshing: tokio::sync::Mutex<()>,
+    /// one start at a time until herdr took a name, so two cannot pick the same one
+    starting: tokio::sync::Mutex<()>,
     events: broadcast::Sender<ServerMsg>,
     stops: Mutex<Stops>,
     failures: Mutex<Failures>,
@@ -139,6 +164,7 @@ impl Host {
             state: RwLock::new(State::default()),
             waiting: Mutex::new(Waiting::default()),
             refreshing: tokio::sync::Mutex::new(()),
+            starting: tokio::sync::Mutex::new(()),
             events,
             stops: Mutex::new(Stops::default()),
             failures: Mutex::new(Failures::default()),
@@ -351,14 +377,15 @@ impl Host {
     }
 
     /// Answer a blocked agent, but only if it is still blocked in that episode.
+    /// herdr is asked again rather than trusted from the last snapshot: a
+    /// question the phone answered from a stale fleet would otherwise take the
+    /// keys of an agent that has moved on.
     async fn answer(&self, pane: &PaneId, episode: u64, answer: &Answer) -> Result<(), String> {
-        let Some((current, _)) = self.pane(pane).await else {
-            return Err(format!("{} is not in this session", pane.0));
-        };
-        if !is_blocked_episode(&current.kind, episode) {
+        let kind = self.live_kind(pane).await?;
+        if !is_blocked_episode(&kind, episode) {
             return Err(format!("{} is not blocked in episode {episode} any more", pane.0));
         }
-        let adapter = adapters::for_pane(&current.kind).ok_or_else(|| format!("{} has no adapter to answer it", pane.0))?;
+        let adapter = adapters::for_pane(&kind).ok_or_else(|| format!("{} has no adapter to answer it", pane.0))?;
         let screen = self
             .screen(&pane.0)
             .await
@@ -378,32 +405,47 @@ impl Host {
         Ok(())
     }
 
+    /// Type a message into an agent. A shell, a pane this session no longer
+    /// has, or an agent waiting on a question is refused: the phone opens
+    /// shells raw and answers questions with `Answer`, so any of those here is
+    /// a stale picture, and typing into it would run a chat message as shell
+    /// commands or press Enter on the ask.
     async fn send(&self, pane: &PaneId, text: &str, media: &[String]) -> Result<()> {
         let files = media
             .iter()
             .map(|name| self.uploads.resolve(name))
             .collect::<Result<Vec<_>, String>>()
             .map_err(|reason| anyhow!(reason))?;
-        let kind = self.pane(pane).await.map(|(pane, _)| pane.kind);
-        match kind {
-            Some(kind @ PaneKind::Agent { .. }) => match adapters::for_pane(&kind) {
-                Some(adapter) if files.is_empty() => self.run_actions(pane, adapter.prompt(text)).await,
-                Some(adapter) => {
-                    self.run_actions(pane, adapter.prompt_with_media(text, &files)).await?;
-                    let sent: Vec<Media> = media
-                        .iter()
-                        .zip(&files)
-                        .filter_map(|(name, (_, kind))| Some(Media { id: name.split_once('.')?.0.to_owned(), kind: *kind }))
-                        .collect();
-                    self.lock_sent_media().sent(pane, text, &sent);
-                    Ok(())
-                }
-                None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
-            },
-            Some(PaneKind::Shell) | None => {
-                self.herdr.send_text(&pane.0, &with_hints(text, &files)).await?;
-                self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await
+        let kind = self.live_kind(pane).await.map_err(|reason| anyhow!(reason))?;
+        if let PaneKind::Agent { status: AgentStatus::Blocked, .. } = kind {
+            bail!("{} is waiting on a question; answer it instead of sending", pane.0);
+        }
+        match adapters::for_pane(&kind) {
+            Some(adapter) if files.is_empty() => self.run_actions(pane, adapter.prompt(text)).await,
+            Some(adapter) => {
+                self.run_actions(pane, adapter.prompt_with_media(text, &files)).await?;
+                let sent: Vec<Media> = media
+                    .iter()
+                    .zip(&files)
+                    .filter_map(|(name, (_, kind))| Some(Media { id: name.split_once('.')?.0.to_owned(), kind: *kind }))
+                    .collect();
+                self.lock_sent_media().sent(pane, text, &sent);
+                Ok(())
             }
+            None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
+        }
+    }
+
+    /// The pane's kind as herdr reports it now, not as the last snapshot did.
+    /// Refusals name what herdr has instead, because the phone shows the reason.
+    async fn live_kind(&self, pane: &PaneId) -> Result<PaneKind, String> {
+        match self.herdr.agent(&pane.0).await {
+            Ok(Some(agent)) => Ok(fleet::kind_of(&agent)),
+            Ok(None) => Err(match self.herdr.pane(&pane.0).await {
+                Ok(_) => format!("{} is a shell, not an agent; shells open raw", pane.0),
+                Err(_) => format!("{} is not in this session", pane.0),
+            }),
+            Err(error) => Err(format!("could not read {}: {error:#}", pane.0)),
         }
     }
 
@@ -456,8 +498,28 @@ impl Host {
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
         let queued = adapter.queued(&view);
-        let read = Read { session: adapter.session_id(&view), failure: adapter.failure(&view), at: crate::pairing::now_secs() };
-        let turns = self.lock_failures().apply(pane, adapter.turns(&view)?, queued, read);
+        // Both store reads are SQLite over a file the user's Hermes is writing,
+        // and a big transcript takes hundreds of milliseconds: keep them off
+        // this task's worker, and read the pane's process once for both.
+        let (screen_text, herdr_session, pane_id, cwd, title) =
+            (view.screen.to_owned(), view.herdr_session.to_owned(), view.pane_id.to_owned(), view.cwd.to_owned(), view.title.to_owned());
+        let (agent_name, session) = (view.agent_name.map(str::to_owned), view.session.map(str::to_owned));
+        let (session, turns) = tokio::task::spawn_blocking(move || {
+            let view = PaneView {
+                herdr_session: &herdr_session,
+                pane_id: &pane_id,
+                cwd: &cwd,
+                agent_name: agent_name.as_deref(),
+                session: session.as_deref(),
+                title: &title,
+                screen: &screen_text,
+            };
+            (adapter.session_id(&view), adapter.turns(&view))
+        })
+        .await
+        .ok()?;
+        let read = Read { session, failure: adapter.failure(&view), at: crate::pairing::now_secs() };
+        let turns = self.lock_failures().apply(pane, turns?, queued, read);
         let turns = self.lock_sent_media().apply(pane, turns);
         let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
@@ -546,47 +608,87 @@ impl Host {
     /// Start a launcher's agent in a new tab at the workspace's folder; returns its pane.
     async fn start(&self, workspace: &WorkspaceId, kind: &str) -> Result<PaneId, String> {
         let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
-        let (path, taken) = {
+        let path = {
             let state = self.state.read().await;
-            let found = state
+            state
                 .fleet
                 .workspaces
                 .iter()
                 .find(|candidate| &candidate.id == workspace)
-                .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?;
-            let taken: Vec<String> = state.snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect();
-            (found.path.clone(), taken)
+                .map(|found| found.path.clone())
+                .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?
         };
-        let name = launch::free_name(kind, taken.iter().map(String::as_str));
-        let (tab, pane) = self
-            .herdr
-            .create_tab(&workspace.0, path.as_deref(), kind)
-            .await
-            .map_err(|error| format!("could not open a tab: {error:#}"))?;
-        if let Err(error) = self.start_when_shell_ready(&name, kind, &pane, &launcher.args).await {
-            // an empty tab left behind would read as a stray shell on Home
-            if let Err(close) = self.herdr.close_tab(&tab).await {
-                eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+        // Agent names are unique per session and two phones can start at once:
+        // hold the serial until herdr took a name, which is also when the name
+        // stops being free. Readiness is waited for outside it, so two starts
+        // in different workspaces still come up together.
+        let pane = {
+            let _serial = self.starting.lock().await;
+            let taken = self.taken_names().await;
+            let (tab, pane) = self
+                .herdr
+                .create_tab(&workspace.0, path.as_deref(), kind)
+                .await
+                .map_err(|error| format!("could not open a tab: {error:#}"))?;
+            if let Err(error) = self.start_when_shell_ready(kind, &pane, &launcher.args, taken).await {
+                // an empty tab left behind would read as a stray shell on Home
+                if let Err(close) = self.herdr.close_tab(&tab).await {
+                    eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+                }
+                return Err(format!("{kind} did not start: {error:#}"));
             }
-            return Err(format!("{kind} did not start: {error:#}"));
+            pane
+        };
+        if let Err(error) = self.wait_ready(&pane, kind).await {
+            // The tab stays: herdr may only be slow, and closing it would end an
+            // agent that is starting. The refresh puts it in this client's fleet,
+            // so the phone holds the pane the answer says it left open.
+            if let Err(refresh) = self.refresh().await {
+                eprintln!("refresh after a slow start failed: {refresh:#}");
+            }
+            return Err(error);
         }
-        self.wait_ready(&pane, kind).await?;
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a start failed: {error:#}");
         }
         Ok(PaneId(pane))
     }
 
-    /// A new tab's shell needs a moment to reach its prompt; until then herdr
-    /// answers `agent_pane_busy`, so only that error is retried.
-    async fn start_when_shell_ready(&self, name: &str, kind: &str, pane: &str, args: &[String]) -> Result<()> {
+    /// Every agent name in the session, as herdr has them now.
+    async fn taken_names(&self) -> Vec<String> {
+        self.herdr
+            .snapshot()
+            .await
+            .map(|snapshot| snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// A new tab's shell needs a moment to reach its prompt, so herdr answers
+    /// `agent_pane_busy` for a while, and a name another start took meanwhile
+    /// comes back as `agent_name_taken`: only those two are retried, the second
+    /// with the next free name.
+    async fn start_when_shell_ready(
+        &self,
+        kind: &str,
+        pane: &str,
+        args: &[String],
+        mut taken: Vec<String>,
+    ) -> Result<String> {
         let deadline = Instant::now() + SHELL_READY_TIMEOUT;
+        let mut collisions = 0;
         loop {
-            match self.herdr.start_agent(name, kind, pane, args).await {
-                Err(error) if format!("{error:#}").contains("agent_pane_busy") && Instant::now() < deadline => {
+            let name = launch::free_name(kind, taken.iter().map(String::as_str));
+            match self.herdr.start_agent(&name, kind, pane, args).await {
+                Ok(()) => return Ok(name),
+                Err(error) if code_of(&error) == Some(AGENT_PANE_BUSY) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
                 }
-                result => return result,
+                Err(error) if code_of(&error) == Some(AGENT_NAME_TAKEN) && collisions < NAME_ATTEMPTS => {
+                    collisions += 1;
+                    taken.push(name);
+                    taken.extend(self.taken_names().await);
+                }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -739,8 +841,52 @@ pub fn subscription_set(pane_ids: &[String]) -> Vec<Value> {
     subscriptions
 }
 
+/// Reconnect pacing for the event stream. A herdr that stops answering must
+/// cost one attempt and at most one log line every half minute, not two of
+/// each per second.
+struct Reconnect {
+    delay: Duration,
+    failures: u32,
+    logged_at: Option<Instant>,
+}
+
+impl Reconnect {
+    const FIRST: Duration = Duration::from_millis(500);
+    const LONGEST: Duration = Duration::from_secs(4);
+    const LOG_EVERY: Duration = Duration::from_secs(30);
+
+    fn new() -> Self {
+        Self { delay: Self::FIRST, failures: 0, logged_at: None }
+    }
+
+    /// Count a failed attempt: the pause before the next one, and how many
+    /// failures there have been when this one is worth a line.
+    fn failed(&mut self, at: Instant) -> (Duration, Option<u32>) {
+        self.failures += 1;
+        let due = self.logged_at.is_none_or(|logged| at.saturating_duration_since(logged) >= Self::LOG_EVERY);
+        let note = if due {
+            self.logged_at = Some(at);
+            Some(self.failures)
+        } else {
+            None
+        };
+        let delay = self.delay;
+        self.delay = (self.delay * 2).min(Self::LONGEST);
+        (delay, note)
+    }
+
+    /// A subscription that came up: how many failures it ends, if any.
+    fn recovered(&mut self) -> Option<u32> {
+        let failures = std::mem::take(&mut self.failures);
+        self.delay = Self::FIRST;
+        self.logged_at = None;
+        (failures > 0).then_some(failures)
+    }
+}
+
 /// Keep one event subscription alive and resync when the pane set changes.
 async fn pump_events(host: Arc<Host>) {
+    let mut reconnect = Reconnect::new();
     loop {
         let subscribed: HashSet<String> = {
             let state = host.state.read().await;
@@ -750,11 +896,24 @@ async fn pump_events(host: Arc<Host>) {
         let stream = match host.herdr.subscribe(subscriptions).await {
             Ok(stream) => stream,
             Err(error) => {
-                eprintln!("herdr subscribe failed: {error:#}");
-                tokio::time::sleep(RECONNECT_DELAY).await;
+                // The set came from the last snapshot: a pane that closed
+                // meanwhile makes herdr refuse the whole set, and retrying that
+                // same set forever would freeze the fleet (no changed, no
+                // resolved, ghost panes), so the snapshot is read again first.
+                if let Err(refresh) = host.refresh().await {
+                    eprintln!("herdr resync after a refused subscribe failed: {refresh:#}");
+                }
+                let (delay, note) = reconnect.failed(Instant::now());
+                if let Some(failures) = note {
+                    eprintln!("herdr subscribe failed ({failures} in a row): {error:#}");
+                }
+                tokio::time::sleep(delay).await;
                 continue;
             }
         };
+        if let Some(failures) = reconnect.recovered() {
+            eprintln!("herdr events are back after {failures} failed subscribe(s)");
+        }
         if let Err(error) = host.refresh().await {
             eprintln!("herdr resync failed: {error:#}");
         }
@@ -814,31 +973,51 @@ async fn pump_subagents(host: Arc<Host>) {
     }
 }
 
-/// Rereads every harness's slash list now and then and tells every client
-/// about each one that changed.
+/// Reads every harness's slash list and tells every client about each one that
+/// changed. A read costs a `claude -p` (about 270 MB) and two Hermes imports, so
+/// it runs once at startup and then only when it could say something new: a
+/// harness binary or skill folder moved, or the cached lists are old and a phone
+/// is connected. An idle host reads nothing.
 async fn pump_commands(host: Arc<Host>) {
-    let mut ticker = tokio::time::interval(COMMANDS_INTERVAL);
+    let mut catalog = read_commands(&host).await;
+    let mut ticker = tokio::time::interval(COMMANDS_CHECK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        for (harness, read) in crate::commands::all().await {
-            let commands = match read {
-                Ok(commands) => commands,
-                Err(error) => {
-                    eprintln!("{harness:?} slash list unavailable: {error:#}");
-                    continue;
-                }
-            };
-            let mut known = host.commands.write().await;
-            match known.iter_mut().find(|(known_harness, _)| known_harness == &harness) {
-                Some((_, current)) if *current == commands => continue,
-                Some((_, current)) => *current = commands.clone(),
-                None => known.push((harness.clone(), commands.clone())),
-            }
-            drop(known);
-            host.publish(ServerMsg::Commands { harness, commands });
+        let dated = catalog.at.elapsed() >= COMMANDS_STALE && host.events.receiver_count() > 0;
+        if !dated && crate::commands::inputs() == catalog.inputs {
+            continue;
         }
+        catalog = read_commands(&host).await;
     }
+}
+
+/// The slash lists as last read, with the inputs they were read from.
+struct Catalog {
+    at: Instant,
+    inputs: Vec<crate::commands::Input>,
+}
+
+async fn read_commands(host: &Host) -> Catalog {
+    let inputs = crate::commands::inputs();
+    for (harness, read) in crate::commands::all().await {
+        let commands = match read {
+            Ok(commands) => commands,
+            Err(error) => {
+                eprintln!("{harness:?} slash list unavailable: {error:#}");
+                continue;
+            }
+        };
+        let mut known = host.commands.write().await;
+        match known.iter_mut().find(|(known_harness, _)| known_harness == &harness) {
+            Some((_, current)) if *current == commands => continue,
+            Some((_, current)) => *current = commands.clone(),
+            None => known.push((harness.clone(), commands.clone())),
+        }
+        drop(known);
+        host.publish(ServerMsg::Commands { harness, commands });
+    }
+    Catalog { at: Instant::now(), inputs }
 }
 
 /// Run the gateway and pairing servers against one herdr session.
@@ -847,10 +1026,20 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         Some(socket) => Herdr::new(socket.clone()),
         None => Herdr::for_session(&options.session)?,
     };
+    // osewa writes its key on the first enrollment or on its own start, so a
+    // host that starts before either runs has none yet: the pairing code then
+    // carries an empty key and the phone takes the one the enroll answer names.
+    let key_path = crate::pairing::osewa_key_path()?;
     let server_key = match options.server_key.clone() {
-        Some(key) => key,
-        None => crate::pairing::server_key(&crate::pairing::osewa_key_path()?)?,
+        Some(key) => Some(key),
+        None => crate::pairing::optional_server_key(&key_path)?,
     };
+    if server_key.is_none() {
+        eprintln!(
+            "osewa has no server key at {} yet; pairing codes carry an empty key until osewa writes one",
+            key_path.display()
+        );
+    }
     let osewa_bin = options
         .osewa_bin
         .clone()
@@ -867,17 +1056,20 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         pair_url: options.pair_url.clone(),
         gateway_port: options.gateway_port,
         server_key,
+        key_path,
         osewa_bin,
         device_prefix: options.device_prefix.clone(),
     };
     let pairing = Arc::new(Pairing::new(identity));
 
     let uploads = Uploads::new(Uploads::default_dir()?);
+    tokio::spawn(uploads.clone().prune_forever());
     let host = Arc::new(Host::new(herdr, options.session.clone(), options.host_name.clone(), uploads));
-    host.refresh()
-        .await
-        .with_context(|| format!("reading herdr session {}", options.session))?;
 
+    // Bind before reading herdr. herdr is its own unit and may still be coming up,
+    // and a start that exited because its socket was a second late would restart
+    // this host under Restart=on-failure until systemd gave up. A port another
+    // process holds is still fatal, because no amount of waiting frees it.
     let listener = TcpListener::bind(("127.0.0.1", options.gateway_port))
         .await
         .with_context(|| format!("binding 127.0.0.1:{} for the gateway", options.gateway_port))?;
@@ -895,35 +1087,261 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         mint_socket.display()
     );
 
+    let (signalled, mut stopping) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = signalled.send(true);
+    });
+
+    // Gateway clients are held in the listen backlog until herdr answers: proto has
+    // no "fleet unknown" message, so an accepted client would be told an empty
+    // Fleet and the app would read that as a session with no workspaces.
+    if !wait_for_herdr(&host, &options.session, &mut stopping).await? {
+        return stop_serving(&mint_socket).await;
+    }
+
     tokio::spawn(pump_events(host.clone()));
     tokio::spawn(pump_waiting(host.clone()));
     tokio::spawn(pump_commands(host.clone()));
     tokio::spawn(pump_subagents(host.clone()));
 
+    let clients = Arc::new(Semaphore::new(MAX_CLIENTS));
+    let mut backoff = crate::accept::AcceptBackoff::new("gateway");
+    let mut dropped = DroppedClients::new();
     loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let host = host.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = handle_client(stream, host).await {
-                        eprintln!("gateway client ended: {error:#}");
-                    }
-                });
-            }
-            Err(error) => eprintln!("gateway accept failed: {error}"),
+        tokio::select! {
+            _ = stopping.changed() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    backoff.accepted();
+                    let Ok(permit) = clients.clone().try_acquire_owned() else {
+                        // One socket over the cap, dropped without a task of its
+                        // own: otherwise a flood of connections holds every fd the
+                        // process has and the pair server cannot bind or write.
+                        drop(stream);
+                        if let Some(line) = dropped.note(Instant::now()) {
+                            eprintln!("{line}");
+                        }
+                        continue;
+                    };
+                    let host = host.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = handle_client(stream, host).await {
+                            eprintln!("gateway client ended: {error:#}");
+                        }
+                        drop(permit);
+                    });
+                }
+                Err(error) => backoff.pause(&error).await,
+            },
         }
+    }
+    stop_serving(&mint_socket).await
+}
+
+/// SIGTERM (`systemctl stop`) or SIGINT ends the host.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = terminate.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return;
+            }
+            Err(error) => eprintln!("agent-terminal-host: cannot listen for SIGTERM: {error}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Reads the session until herdr answers, retrying with a capped backoff and
+/// reporting an outage every [`HERDR_REPORT`] instead of per attempt. Answers
+/// whether herdr is known, so a signal during the wait still stops the host.
+async fn wait_for_herdr(
+    host: &Host,
+    session: &str,
+    stopping: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<bool> {
+    let started = Instant::now();
+    let mut delay = Duration::from_millis(250);
+    let mut attempts = 0u32;
+    let mut reported: Option<Instant> = None;
+    loop {
+        attempts += 1;
+        match host.refresh().await {
+            Ok(()) => {
+                if attempts > 1 {
+                    eprintln!(
+                        "agent-terminal-host: herdr session {session} answered after {}s",
+                        started.elapsed().as_secs()
+                    );
+                }
+                return Ok(true);
+            }
+            Err(error) => {
+                let now = Instant::now();
+                if reported.is_none_or(|last| now.duration_since(last) >= HERDR_REPORT) {
+                    eprintln!(
+                        "agent-terminal-host: herdr session {session} is not answering yet, serving and \
+                         waiting for it: {error:#}"
+                    );
+                    reported = Some(now);
+                }
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = stopping.changed() => return Ok(false),
+        }
+        delay = (delay * 2).min(HERDR_RETRY_MAX);
+    }
+}
+
+/// Removes the mint socket this host bound. A file left behind is worse than no
+/// file: `pair` would connect to nothing, and the next start would have to guess
+/// whether the path is live.
+async fn stop_serving(mint_socket: &std::path::Path) -> Result<()> {
+    match tokio::fs::remove_file(mint_socket).await {
+        Ok(()) => eprintln!("agent-terminal-host: stopped; removed {}", mint_socket.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("agent-terminal-host: stopped; {} was already gone", mint_socket.display())
+        }
+        Err(error) => {
+            eprintln!("agent-terminal-host: stopped; could not remove {}: {error}", mint_socket.display())
+        }
+    }
+    Ok(())
+}
+
+/// Counts the connections the client cap turned away, one line per window.
+struct DroppedClients {
+    count: u64,
+    logged_at: Option<Instant>,
+}
+
+impl DroppedClients {
+    fn new() -> Self {
+        Self { count: 0, logged_at: None }
+    }
+
+    fn note(&mut self, now: Instant) -> Option<String> {
+        self.count += 1;
+        if !crate::accept::log_window_due(&mut self.logged_at, now) {
+            return None;
+        }
+        let line = format!("gateway is serving {MAX_CLIENTS} clients; dropped {} connections", self.count);
+        self.count = 0;
+        Some(line)
+    }
+}
+
+/// A line long enough that the connection is dropped instead of buffering it.
+#[derive(Debug, Clone, Copy)]
+struct LineTooLong;
+
+impl std::fmt::Display for LineTooLong {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "a gateway line is one message, and this one is longer than any message")
+    }
+}
+
+impl std::error::Error for LineTooLong {}
+
+/// Reads one `\n`-terminated message at a time, refusing a line longer than the
+/// caller's cap: `BufReader::lines()` buffers a newline-free flood whole, which
+/// is 2.9 GB of RSS for a client that sends 2.8 GB before its first newline.
+struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> Lines<R> {
+    fn new(reader: R) -> Self {
+        Self { reader: BufReader::new(reader), line: Vec::new() }
+    }
+
+    async fn next(&mut self, max: usize) -> Result<Option<String>> {
+        self.line.clear();
+        loop {
+            let available = self.reader.fill_buf().await.context("reading a gateway line")?;
+            if available.is_empty() {
+                return match self.line.is_empty() {
+                    true => Ok(None),
+                    false => Ok(Some(take_utf8(std::mem::take(&mut self.line))?)),
+                };
+            }
+            let Some(end) = available.iter().position(|byte| *byte == b'\n') else {
+                if self.line.len() + available.len() > max {
+                    return Err(anyhow::Error::new(LineTooLong));
+                }
+                let taken = available.len();
+                self.line.extend_from_slice(available);
+                self.reader.consume(taken);
+                continue;
+            };
+            if self.line.len() + end > max {
+                return Err(anyhow::Error::new(LineTooLong));
+            }
+            self.line.extend_from_slice(&available[..end]);
+            self.reader.consume(end + 1);
+            return Ok(Some(take_utf8(std::mem::take(&mut self.line))?));
+        }
+    }
+}
+
+fn take_utf8(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).context("a gateway line arrived as something other than UTF-8")
+}
+
+/// Panes one connection watches, in the order they were asked for.
+///
+/// A repeat `Watch` only keeps its place: the caller clears `last_turns`
+/// either way, so the pane is resent whole, which is the app's resync (`Unwatch`
+/// then `Watch`). The set stops at `MAX_WATCHED` so one connection cannot make
+/// the ticker pay an unbounded read every `TURNS_INTERVAL`.
+fn watch_pane(watched: &mut Vec<PaneId>, pane: &PaneId) -> std::result::Result<(), String> {
+    if watched.contains(pane) {
+        return Ok(());
+    }
+    if watched.len() >= MAX_WATCHED {
+        return Err(format!("this connection already watches {MAX_WATCHED} panes"));
+    }
+    watched.push(pane.clone());
+    Ok(())
+}
+
+/// A socket nobody writes to or closes keeps its fd until TCP gives up, which
+/// on this box is over an hour; keepalive reaps a phone that dropped off the
+/// network in about a minute, without an app-level timeout that would also
+/// close a phone that is simply quiet.
+fn keepalive(stream: &TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10));
+    if let Err(error) = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive) {
+        eprintln!("gateway keepalive: {error}");
     }
 }
 
 async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     stream.set_nodelay(true).ok();
+    keepalive(&stream);
     let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = Lines::new(read);
 
-    let hello = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+    let hello = tokio::time::timeout(Duration::from_secs(15), lines.next(MAX_HELLO_LINE))
         .await
-        .map_err(|_| anyhow!("no Hello within 15s"))?
-        .context("reading Hello")?;
+        .map_err(|_| anyhow!("no Hello within 15s"))?;
+    let hello = match hello {
+        Ok(line) => line,
+        // a port scan that never ends a line is not a client to answer
+        Err(error) if error.downcast_ref::<LineTooLong>().is_some() => return Ok(()),
+        Err(error) => return Err(error),
+    };
     let Some(hello) = hello else { return Ok(()) };
     let message: ClientMsg = match at_proto::decode_line(&hello) {
         Ok(message) => message,
@@ -933,7 +1351,16 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     };
     match message {
         ClientMsg::Hello { proto, .. } if proto != PROTO_VERSION => {
-            bail!("client speaks proto {proto}, this host speaks {PROTO_VERSION}");
+            // Answering names the mismatch, so the phone can say which end is
+            // old instead of redialling a version this host will never speak.
+            write_message(
+                &mut write,
+                &ServerMsg::Refused {
+                    reason: format!("this host speaks proto {PROTO_VERSION}, the client speaks proto {proto}"),
+                },
+            )
+            .await?;
+            return Ok(());
         }
         ClientMsg::Hello { .. } => {}
         // not `{other:?}`: an Answer can carry a secret, and this goes to the journal
@@ -971,8 +1398,20 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 }
             }
-            line = lines.next_line() => {
-                let Some(line) = line.context("reading a client message")? else { return Ok(()) };
+            line = lines.next(MAX_LINE) => {
+                let line = match line {
+                    Ok(line) => line,
+                    // The cap is what keeps a flood out of memory; a real client
+                    // that hits it hears why before the socket closes.
+                    Err(error) if error.downcast_ref::<LineTooLong>().is_some() => {
+                        write_message(&mut write, &ServerMsg::Refused {
+                            reason: format!("a gateway message is at most {MAX_LINE} bytes, one per line"),
+                        }).await?;
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error.context("reading a client message")),
+                };
+                let Some(line) = line else { return Ok(()) };
                 let message: ClientMsg = match at_proto::decode_line(&line) {
                     Ok(message) => message,
                     Err(error) => {
@@ -985,13 +1424,22 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                 match message {
                     ClientMsg::Hello { .. } => {}
                     ClientMsg::Watch { pane } => {
+                        // A pane the fleet does not hold would be watched
+                        // forever: the ticker would pay a read for it every
+                        // TURNS_INTERVAL and never have anything to send.
+                        if host.pane(&pane).await.is_none() {
+                            write_message(&mut write, &ServerMsg::Refused {
+                                reason: format!("{} is not in this session", pane.0),
+                            }).await?;
+                            continue;
+                        }
                         // A Watch asks for the whole conversation, even one
                         // already watched: the phone can't tell what it missed.
                         last_turns.remove(&pane);
                         last_working.remove(&pane);
                         last_subagents.remove(&pane);
-                        if !watched.contains(&pane) {
-                            watched.push(pane);
+                        if let Err(reason) = watch_pane(&mut watched, &pane) {
+                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
                         }
                     }
                     ClientMsg::Unwatch { pane } => {
@@ -1116,6 +1564,290 @@ async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &Se
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_herdr::{FakeHerdr, Reply};
+    use crate::herdr::AGENT_NOT_FOUND;
+    use std::sync::atomic::AtomicBool;
+
+    fn host_with(fake: &FakeHerdr) -> Host {
+        Host::new(
+            fake.client(),
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+        )
+    }
+
+    /// One workspace, one pane, and the agent herdr reports in it.
+    fn snapshot_with(agent: Option<Value>) -> Value {
+        json!({ "snapshot": {
+            "protocol": 22,
+            "workspaces": [{ "workspace_id": "w1", "label": "ws", "number": 1 }],
+            "tabs": [{ "tab_id": "w1:t1", "workspace_id": "w1", "number": 1 }],
+            "panes": [{ "pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1" }],
+            "agents": agent.into_iter().collect::<Vec<Value>>(),
+        }})
+    }
+
+    fn hermes_agent(status: &str, episode: u64) -> Value {
+        json!({
+            "pane_id": "w1:p1",
+            "agent": "hermes",
+            "agent_status": status,
+            "completion_seq": episode,
+            "state_change_seq": episode,
+        })
+    }
+
+    fn pane() -> PaneId {
+        PaneId("w1:p1".into())
+    }
+
+    #[tokio::test]
+    async fn a_message_is_never_typed_into_a_shell() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "agent.get" => Reply::Refused { code: AGENT_NOT_FOUND, message: "agent target w1:p1 not found" },
+            "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        let error = host
+            .send(&pane(), "touch PWNED\nwhoami\nls", &[])
+            .await
+            .expect_err("a chat message must not become shell input");
+        assert!(format!("{error}").contains("is a shell"), "{error}");
+        assert!(fake.typed().is_empty(), "nothing may reach the pane: {:?}", fake.typed());
+    }
+
+    #[tokio::test]
+    async fn a_message_is_never_typed_onto_an_open_question() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("blocked", 9) })),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        let error = host
+            .send(&pane(), "yes", &[])
+            .await
+            .expect_err("Enter on an ask's cursor answers it");
+        assert!(format!("{error}").contains("waiting on a question"), "{error}");
+        assert!(fake.typed().is_empty(), "nothing may reach the pane: {:?}", fake.typed());
+    }
+
+    #[tokio::test]
+    async fn a_message_is_refused_when_herdr_no_longer_has_the_agent_the_fleet_shows() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "session.snapshot" => Reply::Result(snapshot_with(Some(hermes_agent("idle", 4)))),
+            "agent.get" => Reply::Refused { code: AGENT_NOT_FOUND, message: "agent target w1:p1 not found" },
+            "pane.get" => Reply::Refused { code: "pane_not_found", message: "pane w1:p1 not found" },
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        host.refresh().await.expect("the fleet shows the agent");
+        let error = host.send(&pane(), "hi", &[]).await.expect_err("the live herdr has no agent there");
+        assert!(format!("{error}").contains("is not in this session"), "{error}");
+        assert!(fake.typed().is_empty(), "nothing may reach the pane: {:?}", fake.typed());
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_live_agent_is_typed_and_entered() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("idle", 4) })),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        host.send(&pane(), "explain the diff", &[]).await.expect("a live agent takes the prompt");
+        let typed = fake.typed();
+        assert!(
+            typed.iter().any(|(method, params)| method == "pane.send_text" && params["text"] == json!("explain the diff")),
+            "{typed:?}"
+        );
+        assert!(
+            typed.iter().any(|(method, params)| method == "pane.send_keys" && params["keys"] == json!(["enter"])),
+            "{typed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_refused_once_herdr_left_that_episode() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("blocked", 8) })),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        let error = host
+            .answer(&pane(), 5, &Answer::Pick(0))
+            .await
+            .expect_err("the pane is blocked in another episode now");
+        assert!(error.contains("not blocked in episode 5"), "{error}");
+        assert!(fake.typed().is_empty(), "no key may reach the pane: {:?}", fake.typed());
+    }
+
+    #[tokio::test]
+    async fn a_start_takes_the_next_name_when_herdr_says_the_first_is_taken() {
+        let started = Arc::new(AtomicBool::new(false));
+        let names: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeHerdr::start({
+            let started = Arc::clone(&started);
+            let names = Arc::clone(&names);
+            Arc::new(move |method, params| match method {
+                "session.snapshot" => {
+                    let agent = started.load(Ordering::SeqCst).then(|| json!({
+                        "pane_id": "w1:p2",
+                        "agent": "hermes",
+                        "agent_status": "idle",
+                        "name": "hermes-2",
+                        "interactive_ready": true,
+                        "completion_seq": 1,
+                        "state_change_seq": 1,
+                    }));
+                    Reply::Result(snapshot_with(agent))
+                }
+                "tab.create" => Reply::Result(json!({
+                    "tab": { "tab_id": "w1:t2" },
+                    "root_pane": { "pane_id": "w1:p2" },
+                })),
+                "agent.start" => {
+                    let name = params["name"].as_str().unwrap_or_default().to_owned();
+                    if let Ok(mut names) = names.lock() {
+                        names.push(name.clone());
+                    }
+                    if name == "hermes" {
+                        Reply::Refused { code: AGENT_NAME_TAKEN, message: "agent name hermes is taken" }
+                    } else {
+                        started.store(true, Ordering::SeqCst);
+                        Reply::Result(json!({ "type": "agent_started" }))
+                    }
+                }
+                _ => Reply::Result(json!({})),
+            })
+        });
+        let host = host_with(&fake);
+        host.refresh().await.expect("the workspace is in the fleet");
+        let pane = host.start(&WorkspaceId("w1".into()), "hermes").await.expect("the second name starts");
+        assert_eq!(pane, PaneId("w1:p2".into()));
+        let names = names.lock().map(|names| names.clone()).unwrap_or_default();
+        assert_eq!(names, vec!["hermes".to_owned(), "hermes-2".to_owned()], "a taken name is retried, not returned");
+    }
+
+    #[tokio::test]
+    async fn a_refused_subscribe_reads_the_pane_set_again_before_retrying() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "events.subscribe" => Reply::Refused { code: "pane_not_found", message: "pane w1:pA not found" },
+            "session.snapshot" => Reply::Result(snapshot_with(None)),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = Arc::new(host_with(&fake));
+        let pump = tokio::spawn(pump_events(Arc::clone(&host)));
+        assert!(
+            fake.await_method("session.snapshot", Duration::from_secs(2)).await,
+            "the stale pane set must be rebuilt from live herdr: {:?}",
+            fake.requests()
+        );
+        pump.abort();
+    }
+
+    #[test]
+    fn a_herdr_that_stays_down_is_retried_less_often_and_logged_at_most_every_half_minute() {
+        let start = Instant::now();
+        let mut reconnect = Reconnect::new();
+        assert_eq!(reconnect.failed(start), (Reconnect::FIRST, Some(1)));
+        assert_eq!(reconnect.failed(start), (Reconnect::FIRST * 2, None), "the same failure is not logged twice");
+        assert_eq!(reconnect.failed(start), (Reconnect::FIRST * 4, None));
+        assert_eq!(reconnect.failed(start), (Reconnect::LONGEST, None), "the wait is capped");
+        assert_eq!(reconnect.failed(start + Reconnect::LOG_EVERY), (Reconnect::LONGEST, Some(5)));
+        assert_eq!(reconnect.recovered(), Some(5));
+        assert_eq!(reconnect.recovered(), None, "a healthy stream says nothing");
+        assert_eq!(reconnect.failed(start), (Reconnect::FIRST, Some(1)), "a new streak starts over");
+    }
+
+    use base64::Engine as _;
+
+    fn too_long<T>(result: Result<T>) -> bool {
+        match result {
+            Ok(_) => false,
+            Err(error) => error.downcast_ref::<LineTooLong>().is_some(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_line_without_a_newline_stops_at_the_cap() {
+        let flood = vec![b'x'; 8 * 1024];
+        let mut lines = Lines::new(&flood[..]);
+        let error = lines.next(1024).await.expect_err("8 KiB without a newline over a 1 KiB cap");
+        assert!(error.downcast_ref::<LineTooLong>().is_some(), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_capped_flood_never_waits_for_the_newline() {
+        // A flood that a bounded reader can still serve: the read returns as
+        // soon as the cap is passed, not when the client finally ends a line.
+        let mut flood = vec![b'x'; 64 * 1024];
+        flood.push(b'\n');
+        let mut lines = Lines::new(&flood[..]);
+        let started = Instant::now();
+        assert!(too_long(lines.next(1024).await), "the whole line is over the cap");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn lines_at_or_below_the_cap_read_one_at_a_time() {
+        let input = b"first\nsecond\n";
+        let mut lines = Lines::new(&input[..]);
+        assert_eq!(lines.next(1024).await.expect("read"), Some("first".to_string()));
+        assert_eq!(lines.next(1024).await.expect("read"), Some("second".to_string()));
+        assert_eq!(lines.next(1024).await.expect("eof"), None);
+
+        let exact = [vec![b'y'; 64], vec![b'\n']].concat();
+        let mut lines = Lines::new(&exact[..]);
+        assert_eq!(lines.next(64).await.expect("read"), Some("y".repeat(64)));
+
+        // a client that dies mid-line still had its last message
+        let mut lines = Lines::new(&b"last"[..]);
+        assert_eq!(lines.next(64).await.expect("read"), Some("last".to_string()));
+        assert_eq!(lines.next(64).await.expect("eof"), None);
+    }
+
+    #[test]
+    fn a_full_upload_chunk_still_fits_one_line() {
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![7_u8; at_proto::UPLOAD_CHUNK]);
+        let upload = ClientMsg::Upload { name: format!("{}.jpg", "a".repeat(64)), offset: 0, data, last: false };
+        let line = encode_line(&upload).expect("encode");
+        assert!(line.len() <= MAX_LINE, "a full chunk is {} bytes, the cap is {MAX_LINE}", line.len());
+        assert!(line.len() < 1024 * 1024, "a full chunk line stays under a megabyte: {}", line.len());
+    }
+
+    #[test]
+    fn a_connection_watches_sixty_four_panes_and_a_repeat_keeps_its_place() {
+        let mut watched = Vec::new();
+        for index in 0..MAX_WATCHED {
+            watch_pane(&mut watched, &PaneId(format!("w1:p{index}"))).expect("under the cap");
+        }
+        watch_pane(&mut watched, &PaneId("w1:p0".into())).expect("a repeat is a resync, not a new entry");
+        assert_eq!(watched.len(), MAX_WATCHED);
+        assert_eq!(watched[0], PaneId("w1:p0".into()), "a repeat does not reorder the set");
+        let refused = watch_pane(&mut watched, &PaneId("w1:p999".into())).expect_err("over the cap");
+        assert!(refused.contains("64"), "{refused}");
+
+        watched.retain(|pane| pane != &PaneId("w1:p0".into()));
+        watch_pane(&mut watched, &PaneId("w1:p999".into())).expect("a freed slot takes a new pane");
+    }
+
+    #[test]
+    fn the_client_cap_logs_one_line_per_window() {
+        let mut dropped = DroppedClients::new();
+        let start = Instant::now();
+        let first = dropped.note(start).expect("the first drop is logged");
+        assert!(first.contains("dropped 1 connections"), "{first}");
+        let mut logged = 0;
+        for step in 1..=500_u64 {
+            if dropped.note(start + Duration::from_millis(step)).is_some() {
+                logged += 1;
+            }
+        }
+        assert_eq!(logged, 0, "500 drops inside one window write no lines");
+        let line = dropped.note(start + crate::accept::LOG_EVERY).expect("the next window is logged");
+        assert!(line.contains("dropped 501 connections"), "{line}");
+    }
 
     #[test]
     fn a_start_is_done_once_the_agent_takes_input_or_asks_first() {

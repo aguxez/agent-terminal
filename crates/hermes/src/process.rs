@@ -7,13 +7,23 @@
 //! resolved and `HERMES_TUI_ACTIVE_SESSION_FILE`, where the TUI writes the
 //! session it is on whenever that changes. The classic CLI has neither, so its
 //! profile is resolved from its argv the way Hermes does.
+//!
+//! Finding the process means reading every `/proc/<pid>/environ` on the box,
+//! and the zen view asks per pane four times a second, so the answer is cached
+//! per pane and revalidated against the process's starttime (a reused pid
+//! starts later than the one that was cached).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Linux reports `/proc/<pid>/stat` starttime in clock ticks; devbox is 100 Hz.
 const TICKS_PER_SECOND: f64 = 100.0;
 const ACTIVE_SESSION_FILE: &str = "HERMES_TUI_ACTIVE_SESSION_FILE";
+/// A pane with no Hermes in it yet is rescanned at most this often, so a pane
+/// that never gets one still costs one scan a second instead of four.
+const MISS_RESCAN: Duration = Duration::from_secs(1);
 
 /// What the pane's Hermes says about itself.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +35,25 @@ pub(crate) struct Agent {
     pub cwd: Option<String>,
     /// The session the TUI is on now, when it still has its active-session file.
     pub session: Option<String>,
+    /// Which process said so, and when it started, so the cache can tell it
+    /// apart from a later process that reused the pid.
+    pub(crate) pid: u32,
+    pub(crate) start_ticks: u64,
+    /// The file the TUI rewrites when it moves session; read on every lookup.
+    pub(crate) active_file: Option<PathBuf>,
+}
+
+impl Agent {
+    /// The same process is still there: a reused pid has a later starttime.
+    fn running(&self) -> bool {
+        start_ticks(self.pid) == Some(self.start_ticks)
+    }
+
+    /// `/new` and a rollover both change the file, not the process.
+    fn reread_session(&mut self) {
+        let Some(file) = &self.active_file else { return };
+        self.session = std::fs::read_to_string(file).ok().and_then(|text| active_session(&text));
+    }
 }
 
 /// One process in the pane, read from `/proc`.
@@ -37,15 +66,62 @@ pub(crate) struct Process {
     pub env: HashMap<String, String>,
 }
 
+#[derive(Clone)]
+struct Cached {
+    agent: Option<Agent>,
+    seen: Instant,
+}
+
+/// Per-pane answers from the last `/proc` scan, keyed by herdr session and pane:
+/// pane ids repeat across sessions.
+static PANES: LazyLock<Mutex<HashMap<(String, String), Cached>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn panes() -> MutexGuard<'static, HashMap<(String, String), Cached>> {
+    PANES.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+enum Lookup {
+    Running(Agent),
+    Missing,
+    Stale,
+}
+
+fn lookup(key: &(String, String)) -> Lookup {
+    let cached = panes().get(key).cloned();
+    match cached {
+        Some(Cached { agent: Some(mut agent), .. }) if agent.running() => {
+            agent.reread_session();
+            Lookup::Running(agent)
+        }
+        Some(Cached { agent: None, seen }) if seen.elapsed() < MISS_RESCAN => Lookup::Missing,
+        _ => Lookup::Stale,
+    }
+}
+
 pub(crate) fn find(herdr_session: &str, pane_id: &str) -> Option<Agent> {
+    let key = (herdr_session.to_owned(), pane_id.to_owned());
+    match lookup(&key) {
+        Lookup::Running(agent) => Some(agent),
+        Lookup::Missing => None,
+        Lookup::Stale => {
+            let agent = scan(herdr_session, pane_id);
+            panes().insert(key, Cached { agent: agent.clone(), seen: Instant::now() });
+            agent
+        }
+    }
+}
+
+fn scan(herdr_session: &str, pane_id: &str) -> Option<Agent> {
+    #[cfg(test)]
+    SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root = default_root()?;
     let mut processes = in_pane(herdr_session, pane_id);
     processes.sort_by_key(|process| process.start_ticks);
     let sticky = std::fs::read_to_string(root.join("active_profile")).ok();
     let (process, home) = pick(&processes, &root, sticky.as_deref())?;
-    let session = process
-        .env
-        .get(ACTIVE_SESSION_FILE)
+    let active_file = process.env.get(ACTIVE_SESSION_FILE).map(PathBuf::from);
+    let session = active_file
+        .as_ref()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| active_session(&text));
     // The TUI's node child runs from Hermes's checkout; `HERMES_CWD` is the pane's folder.
@@ -54,7 +130,15 @@ pub(crate) fn find(herdr_session: &str, pane_id: &str) -> Option<Agent> {
             .ok()
             .map(|path| path.to_string_lossy().into_owned())
     });
-    Some(Agent { home, started: started_at(process.start_ticks), cwd, session })
+    Some(Agent {
+        home,
+        started: started_at(process.start_ticks),
+        cwd,
+        session,
+        pid: process.pid,
+        start_ticks: process.start_ticks,
+        active_file,
+    })
 }
 
 pub(crate) fn default_root() -> Option<PathBuf> {
@@ -197,6 +281,9 @@ fn started_at(ticks: u64) -> Option<f64> {
 }
 
 #[cfg(test)]
+static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -272,5 +359,84 @@ mod tests {
         assert_eq!(active_session(r#"{"session_id":"local-64a4"}"#), Some("local-64a4".to_owned()));
         assert_eq!(active_session(r#"{"session_id":""}"#), None);
         assert_eq!(active_session("not json"), None);
+    }
+
+    /// A stand-in for a TUI Hermes in a herdr pane, so the cache is exercised
+    /// against real `/proc` entries.
+    struct StandIn {
+        dir: PathBuf,
+        profile: String,
+        child: std::process::Child,
+    }
+
+    impl StandIn {
+        fn start(name: &str, profile: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("at-proc-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let home = dir.join("profiles").join(profile);
+            std::fs::create_dir_all(&home).expect("profile home");
+            let dir = dir.canonicalize().expect("canonical dir");
+            let home = dir.join("profiles").join(profile);
+            let child = std::process::Command::new("sleep")
+                .arg("30")
+                .current_dir(&home)
+                .env("HERMES_CWD", &dir)
+                .env("HERDR_SESSION", "at-proc-test")
+                .env("HERDR_PANE_ID", name)
+                .env("HERMES_HOME", &home)
+                // The TUI names its active-session file before the file exists.
+                .env("HERMES_TUI_ACTIVE_SESSION_FILE", dir.join("active.json"))
+                .spawn()
+                .expect("stand-in hermes");
+            StandIn { dir, profile: profile.to_owned(), child }
+        }
+
+        fn home(&self) -> PathBuf {
+            self.dir.join("profiles").join(&self.profile)
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The scan counter is crate-wide, so the tests that count scans run one at a time.
+    static COUNTER: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_live_pane_is_answered_from_the_cache_and_a_restart_rescans() {
+        let _one_at_a_time = COUNTER.lock().unwrap_or_else(|error| error.into_inner());
+        let mut first = StandIn::start("cached", "one");
+        let before = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        let agent = find("at-proc-test", "cached").expect("the pane's hermes");
+        assert_eq!(agent.home, first.home());
+        let scanned = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(scanned, before + 1, "the first lookup scans /proc");
+        let again = find("at-proc-test", "cached").expect("cached");
+        assert_eq!(again.home, first.home());
+        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scanned, "a live pane is not rescanned");
+        first.child.kill().expect("kill");
+        first.child.wait().expect("reap");
+        let second = StandIn::start("cached", "two");
+        assert_eq!(
+            find("at-proc-test", "cached").expect("the restarted hermes").home,
+            second.home(),
+            "a dead process invalidates the cached pane"
+        );
+    }
+
+    #[test]
+    fn a_pane_with_no_hermes_is_not_rescanned_every_lookup() {
+        let _one_at_a_time = COUNTER.lock().unwrap_or_else(|error| error.into_inner());
+        let before = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(find("at-proc-test", "empty-pane").is_none());
+        let scanned = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(scanned, before + 1);
+        assert!(find("at-proc-test", "empty-pane").is_none());
+        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scanned, "the miss is remembered");
     }
 }

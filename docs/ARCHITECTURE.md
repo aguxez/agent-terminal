@@ -38,7 +38,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server. Everything harness-specific (questions, answers, prompts, the interrupt keys, the status rule, zen turns, subagents, launchers) goes through the pane's `at_harness::Adapter`, looked up in `adapters.rs`; `docs/HARNESSES.md` records what each harness draws. Adapters: Hermes (`at-hermes`), Claude Code (`at-claude`), Codex (`at-codex`).
 - `pair`: asks the running `serve` for a one-time token (2 minutes) and prints the QR code and the link as text.
 - `mirror <pane>`: runs inside an osewa session; repaints the herdr pane into its own PTY, scrolls herdr's history into the PTY's scrollback, turns on SGR mouse reports for alternate-screen agents, and relays stdin to the pane (DECISIONS 25).
-- Runs as a systemd user unit, deployed from `pi-remote-infra`.
+- Runs as a systemd user unit, deployed from `pi-remote-infra`. It binds its ports before reading herdr and retries a session that is not answering yet (a herdr unit that starts late is not a crash loop), accepts gateway clients only once the fleet is known — proto has no "fleet unknown" message, so an early client would be told an empty session — and on SIGTERM or SIGINT stops accepting, removes the mint socket it bound and exits 0.
 
 ## App (Flutter)
 

@@ -4,6 +4,10 @@
 //! gateway plus the pairing endpoint; `pair` mints a pairing code; `mirror`
 //! repaints one pane into an osewa session's PTY.
 
+#[cfg(test)]
+mod fake_herdr;
+
+mod accept;
 pub mod adapters;
 pub mod commands;
 pub mod enroll_name;

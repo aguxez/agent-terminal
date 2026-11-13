@@ -133,12 +133,40 @@ fn fingerprint(bytes: &[u8], width: usize) -> String {
 
 /// The label as one line of printable text; the app's own label is untrusted.
 fn clean_label(label: &str) -> String {
-    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Whitespace stays long enough to collapse into single spaces; every other
+    // control character and every invisible one goes.
+    let visible: String = label
+        .chars()
+        .filter(|character| !is_invisible(*character))
+        .filter(|character| !character.is_control() || character.is_whitespace())
+        .collect();
+    let collapsed = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         FALLBACK_LABEL.to_owned()
     } else {
         collapsed
     }
+}
+
+/// Characters Unicode files under `Cf` (plus the separators beside them): they
+/// draw nothing, but they reorder or hide the text around them, and a device
+/// name is something a person reads in osewa's output to tell phones apart.
+fn is_invisible(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x00AD
+            | 0x061C
+            | 0x070F
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// Drops a fingerprint this key itself would be given, so a label that
@@ -268,6 +296,28 @@ mod tests {
     fn an_empty_or_control_only_label_falls_back_instead_of_failing() {
         let named = enrollment_name(" \t\n ", &key(3), None, &[]).expect("a name");
         assert_eq!(named, "device · 030303");
+
+        let named = enrollment_name("", &key(3), Some("at-dev-"), &[]).expect("a name");
+        assert_eq!(named, "at-dev-device · 030303", "the app sent no label at all");
+
+        let named = enrollment_name("\u{7}\u{1b}", &key(3), None, &[]).expect("a name");
+        assert_eq!(named, "device · 030303", "control characters are not a name");
+    }
+
+    #[test]
+    fn bidi_and_zero_width_characters_never_reach_the_devices_file() {
+        // U+202E reverses the text after it, U+200B draws nothing: a name
+        // carrying either reads as a different device in osewa's output.
+        let named = enrollment_name("Pixel \u{202e}8\u{200b} Pro\u{feff}", &key(3), None, &[])
+            .expect("a name");
+        assert_eq!(named, "Pixel 8 Pro · 030303");
+
+        let named = enrollment_name("\u{2066}Android\u{2069} phone\u{00ad}", &key(3), None, &[])
+            .expect("a name");
+        assert_eq!(named, "Android phone · 030303");
+
+        let named = enrollment_name("\u{202e}", &key(3), None, &[]).expect("a name");
+        assert_eq!(named, "device · 030303", "nothing visible left");
     }
 
     #[test]

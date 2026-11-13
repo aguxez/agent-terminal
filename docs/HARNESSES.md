@@ -12,8 +12,8 @@ Shared pieces live in `at-harness`: `screen::lines` (escapes stripped), `list` (
 | --- | --- | --- |
 | Start | `agent`, `launch_args` | Workspace menu launchers, herdr `agent.start` |
 | Ask (approval, choice, text, secret) | `question(view, episode)` | `Asked`; also the waiting fallback (DECISIONS 9) |
-| Answer | `answer(view, answer)` | Re-reads the screen, so the keys match the front end that asked |
-| Prompt | `prompt(text)`, `prompt_with_media(text, media)` | Composer `Send`, with uploads |
+| Answer | `answer(view, answer)` | Re-reads the screen, so the keys match the front end that asked, and re-reads herdr's episode first, so they never land on a later question |
+| Prompt | `prompt(text)`, `prompt_with_media(text, media)` | Composer `Send`, with uploads; typed only into a pane herdr says an agent runs in, and never onto an open question (DECISIONS 27) |
 | Interrupt | `interrupt()` | `Stop`, and the stop line's label |
 | Working bar | `working(view)` | `Working` |
 | Zen transcript, queue | `turns(view)`, `queued(view)` | `Turns` |

@@ -38,6 +38,7 @@ pub async fn run(options: PairOptions) -> Result<()> {
         None => pairing::mint_socket_path()?,
     };
     let reply: MintReply = pairing::mint_from(&socket).await?;
+    let key_missing = reply.server_key.trim().is_empty();
     let mut code = reply.into_pair_code(at_proto::PROTO_VERSION);
     if let Some(addr) = options.addr {
         code.addr = addr;
@@ -60,6 +61,11 @@ pub async fn run(options: PairOptions) -> Result<()> {
         code.pair_url,
         code.expires - now_secs()
     );
+    if key_missing {
+        println!(
+            "no osewa server key yet: this link still pairs, and the phone keeps the key osewa reports when it enrolls"
+        );
+    }
     Ok(())
 }
 

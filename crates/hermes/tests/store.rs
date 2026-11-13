@@ -176,6 +176,34 @@ fn tool_output_and_rewound_rows_stay_out() {
     assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });
 }
 
+/// A row of a couple of megabytes (a pasted conversation, a tool result)
+/// reaches the phone capped, with its head, its tail and a marker.
+#[test]
+fn a_huge_row_arrives_capped_with_a_marker() {
+    let scratch = Scratch::new("huge");
+    scratch.add_session(SESSION, "/tmp", 1_794_423_000.0);
+    let huge = format!("{}{}{}", "a".repeat(64 * 1024), "MIDDLE", "z".repeat(200 * 1024));
+    scratch.add_message(SESSION, "user", &huge, 1_794_423_001.0);
+    let store = Store::open(scratch.path());
+    let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
+    let [Turn::You { text, .. }] = turns.as_slice() else { panic!("one turn: {turns:?}") };
+    assert!(text.len() < 80 * 1024, "capped: {}", text.len());
+    assert!(text.contains("[message truncated]"));
+    assert!(text.starts_with("aaa"));
+    assert!(text.ends_with("zzz"), "the tail (media hints) survives");
+    assert!(!text.contains("MIDDLE"), "the middle is what went");
+}
+
+/// A truncated or corrupt store is "could not read", never an empty chat.
+#[test]
+fn a_corrupt_store_gives_no_turns_instead_of_an_empty_chat() {
+    let scratch = Scratch::new("corrupt");
+    std::fs::write(scratch.path(), b"not a sqlite store at all").expect("garbage");
+    let store = Store::open(scratch.path());
+    assert_eq!(store.turns_for(&view(&banner(), None, "/tmp")), None);
+    assert_eq!(store.turns_for(&view(&banner(), None, "/tmp")), None, "and it stays that way");
+}
+
 /// A stand-in for a TUI Hermes running a named profile in a herdr pane: a
 /// process with the environment herdr and Hermes give the TUI's node child.
 struct ProfilePane {

@@ -129,6 +129,17 @@ impl Seen {
     }
 }
 
+/// herdr's agent as the gateway's pane kind. herdr is the only source of an
+/// episode: `state_change_seq` is what an answer has to name.
+pub fn kind_of(agent: &AgentInfo) -> PaneKind {
+    PaneKind::Agent {
+        harness: adapters::harness_of(agent.agent.as_deref().unwrap_or("")),
+        status: status_of(&agent.agent_status),
+        completion_seq: agent.completion_seq.unwrap_or(0),
+        state_change_seq: agent.state_change_seq,
+    }
+}
+
 /// Build the gateway fleet for one snapshot.
 pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
     let positions = tab_positions(snapshot);
@@ -142,18 +153,7 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
             .filter(|pane| pane.workspace_id == workspace.workspace_id)
             .map(|pane| {
                 let id = PaneId(pane.pane_id.clone());
-                let kind = match agent_of(snapshot, &pane.pane_id) {
-                    Some(agent) => {
-                        let completion_seq = agent.completion_seq.unwrap_or(0);
-                        PaneKind::Agent {
-                            harness: adapters::harness_of(agent.agent.as_deref().unwrap_or("")),
-                            status: status_of(&agent.agent_status),
-                            completion_seq,
-                            state_change_seq: agent.state_change_seq,
-                        }
-                    }
-                    None => PaneKind::Shell,
-                };
+                let kind = agent_of(snapshot, &pane.pane_id).map_or(PaneKind::Shell, kind_of);
                 let seen_flag = match &kind {
                     PaneKind::Agent { completion_seq, .. } => seen.is_seen(&id, *completion_seq),
                     PaneKind::Shell => true,

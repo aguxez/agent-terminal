@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -20,6 +21,42 @@ use tokio::net::UnixStream;
 
 /// herdr 0.9.5 answers a `recent` read with at most this many lines.
 pub const RECENT_LINES: u32 = 1000;
+
+/// Every exchange is bounded: herdr answers from memory in milliseconds, so a
+/// call still silent after this long is a server that stopped serving, and the
+/// host's refresh runs behind one lock that no client can afford to lose.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `agent.start` waits for the agent to come up, and herdr is asked for a
+/// 30 s startup timeout, so its own answer can take longer than a plain read.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Refusal codes the host tells apart: a name another agent took, and a fresh
+/// tab's shell that is not at its prompt yet.
+pub const AGENT_NAME_TAKEN: &str = "agent_name_taken";
+pub const AGENT_PANE_BUSY: &str = "agent_pane_busy";
+pub const AGENT_NOT_FOUND: &str = "agent_not_found";
+
+/// A refusal herdr itself sent, kept as data so callers can act on its code.
+#[derive(Debug, Clone)]
+pub struct Refused {
+    method: String,
+    pub code: String,
+    message: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "herdr {} failed: {} {}", self.method, self.code, self.message)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The code of herdr's own refusal, when the error is one.
+pub fn code_of(error: &anyhow::Error) -> Option<&str> {
+    error.downcast_ref::<Refused>().map(|refused| refused.code.as_str())
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
@@ -246,6 +283,19 @@ impl Client {
 
     /// One request on its own connection; returns the `result` object.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        self.request_within(method, params, REQUEST_TIMEOUT).await
+    }
+
+    /// Connect, write and read, all inside one deadline: a herdr that stops
+    /// answering must fail the call instead of holding it open.
+    pub async fn request_within(&self, method: &str, params: Value, limit: Duration) -> Result<Value> {
+        match tokio::time::timeout(limit, self.exchange(method, params)).await {
+            Ok(answer) => answer,
+            Err(_) => Err(anyhow!("herdr did not answer {method} within {}s", limit.as_secs())),
+        }
+    }
+
+    async fn exchange(&self, method: &str, params: Value) -> Result<Value> {
         let id = format!("at-host:{}", self.seq.fetch_add(1, Ordering::Relaxed));
         let mut line = serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))?;
         line.push('\n');
@@ -256,14 +306,18 @@ impl Client {
         let mut response = String::new();
         let read = reader.read_line(&mut response).await?;
         if read == 0 {
-            bail!("herdr closed the connection without answering {method}");
+            return Err(anyhow!("herdr closed the connection without answering {method}"));
         }
         let value: Value = serde_json::from_str(response.trim_end())
             .with_context(|| format!("herdr sent a non-JSON answer to {method}"))?;
         if let Some(error) = value.get("error") {
             let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-            bail!("herdr {method} failed: {code} {message}");
+            return Err(anyhow::Error::new(Refused {
+                method: method.to_owned(),
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }));
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -285,6 +339,21 @@ impl Client {
         let result = self.request("pane.get", json!({ "pane_id": pane_id })).await?;
         let pane = result.get("pane").ok_or_else(|| anyhow!("pane.get answer has no pane"))?;
         serde_json::from_value(pane.clone()).with_context(|| format!("decoding pane.get for {pane_id}"))
+    }
+
+    /// The agent herdr reports in a pane right now, with its status and
+    /// episode; `None` when the pane holds a shell. Reading it live is how the
+    /// host tells a phone's picture from the session's own state.
+    pub async fn agent(&self, pane_id: &str) -> Result<Option<AgentInfo>> {
+        let result = match self.request("agent.get", json!({ "target": pane_id })).await {
+            Ok(result) => result,
+            Err(error) if code_of(&error) == Some(AGENT_NOT_FOUND) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let agent = result.get("agent").ok_or_else(|| anyhow!("agent.get answer has no agent"))?;
+        serde_json::from_value(agent.clone())
+            .with_context(|| format!("decoding agent.get for {pane_id}"))
+            .map(Some)
     }
 
     pub async fn pane_text(&self, pane_id: &str) -> Result<String> {
@@ -364,11 +433,13 @@ impl Client {
     }
 
     /// Launch a supported agent in a pane at its shell prompt. herdr answers
-    /// before the agent is ready (`launch_pending`); detection follows.
+    /// before the agent is ready (`launch_pending`); detection follows, so this
+    /// is the one call that may outlast the plain request deadline.
     pub async fn start_agent(&self, name: &str, kind: &str, pane_id: &str, args: &[String]) -> Result<()> {
-        self.request(
+        self.request_within(
             "agent.start",
             json!({ "name": name, "kind": kind, "pane_id": pane_id, "args": args, "timeout_ms": 30_000 }),
+            LAUNCH_TIMEOUT,
         )
         .await
         .map(|_| ())
@@ -408,18 +479,30 @@ impl Client {
             &json!({ "id": id, "method": "events.subscribe", "params": { "subscriptions": subscriptions } }),
         )?;
         line.push('\n');
+        match tokio::time::timeout(REQUEST_TIMEOUT, self.subscribed(line)).await {
+            Ok(stream) => stream,
+            Err(_) => Err(anyhow!("herdr did not acknowledge events.subscribe within {}s", REQUEST_TIMEOUT.as_secs())),
+        }
+    }
+
+    async fn subscribed(&self, line: String) -> Result<EventStream> {
         let stream = self.connect().await?;
         let mut reader = BufReader::new(stream);
         reader.get_mut().write_all(line.as_bytes()).await?;
         reader.get_mut().flush().await?;
         let mut ack = String::new();
         if reader.read_line(&mut ack).await? == 0 {
-            bail!("herdr closed the connection before acknowledging events.subscribe");
+            return Err(anyhow!("herdr closed the connection before acknowledging events.subscribe"));
         }
         let value: Value = serde_json::from_str(ack.trim_end()).context("decoding events.subscribe ack")?;
         if let Some(error) = value.get("error") {
+            let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-            bail!("events.subscribe refused: {message}");
+            return Err(anyhow::Error::new(Refused {
+                method: "events.subscribe".to_owned(),
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }));
         }
         Ok(EventStream { reader })
     }
@@ -449,6 +532,55 @@ impl EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_herdr::{FakeHerdr, Reply};
+
+    #[tokio::test]
+    async fn a_request_that_is_never_answered_times_out() {
+        let fake = FakeHerdr::start(std::sync::Arc::new(|_, _| Reply::Silence));
+        let error = fake
+            .client()
+            .request_within("pane.get", json!({ "pane_id": "w1:p1" }), Duration::from_millis(100))
+            .await
+            .expect_err("a herdr that never answers must fail the call");
+        assert!(format!("{error}").contains("did not answer pane.get"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_get_is_none_for_a_shell_and_carries_the_episode_for_an_agent() {
+        let shell = FakeHerdr::start(std::sync::Arc::new(|_, _| Reply::Refused {
+            code: AGENT_NOT_FOUND,
+            message: "agent target w1:p1 not found",
+        }));
+        assert!(shell.client().agent("w1:p1").await.expect("read").is_none());
+
+        let agent = FakeHerdr::start(std::sync::Arc::new(|_, _| {
+            Reply::Result(json!({ "agent": {
+                "pane_id": "w1:p2",
+                "agent": "hermes",
+                "agent_status": "blocked",
+                "state_change_seq": 41,
+                "completion_seq": 40,
+                "interactive_ready": true,
+                "name": "hermes-2",
+            }}))
+        }));
+        let found = agent.client().agent("w1:p2").await.expect("read").expect("an agent");
+        assert_eq!(found.agent.as_deref(), Some("hermes"));
+        assert_eq!(found.agent_status, "blocked");
+        assert_eq!(found.state_change_seq, 41);
+        assert_eq!(found.name.as_deref(), Some("hermes-2"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_keeps_the_code_callers_switch_on() {
+        let fake = FakeHerdr::start(std::sync::Arc::new(|_, _| Reply::Refused {
+            code: AGENT_NAME_TAKEN,
+            message: "agent name hermes is taken",
+        }));
+        let error = fake.client().start_agent("hermes", "hermes", "w1:p2", &[]).await.expect_err("refused");
+        assert_eq!(code_of(&error), Some(AGENT_NAME_TAKEN));
+        assert!(format!("{error}").contains("agent_name_taken"), "{error}");
+    }
 
     #[test]
     fn parses_the_captured_pi_snapshot() {
