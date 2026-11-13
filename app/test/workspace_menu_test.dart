@@ -77,6 +77,60 @@ Widget _home(AppState state, {required void Function(Workspace) onOpen}) => Home
     );
 
 void main() {
+  testWidgets('close requires a slide, reports refusal, and resets after a dropped link', (tester) async {
+    var commits = 0;
+    Future<void> show(AppState state) => tester.pumpWidget(_sheet(WorkspaceMenu(
+      state: state, workspace: _workspace(), onStart: (_) {}, onClose: () => commits++,
+    )));
+    await show(_state());
+    await tester.tap(find.text('Close workspace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Close datfit?'), findsOneWidget);
+    final knob = find.bySemanticsLabel('Close datfit').last;
+    await tester.tap(knob);
+    await tester.pumpAndSettle();
+    expect(commits, 0);
+    await tester.drag(knob, const Offset(320, 0));
+    await tester.pumpAndSettle();
+    expect(commits, 1);
+
+    final sent = _state().copyWith(workspaceClosure: const CloseWorkspaceSent(request: 7, workspace: 'w1', name: 'datfit'));
+    await show(sent);
+    await tester.pumpAndSettle();
+    expect(find.text('closing …'), findsOneWidget);
+    await tester.drag(find.bySemanticsLabel('Close datfit').last, const Offset(320, 0));
+    expect(commits, 1, reason: 'a close in flight cannot send twice');
+    final refused = reduce(sent, const ServerEvent(CloseWorkspaceFailedMsg(request: 7, reason: 'workspace not found')));
+    await show(refused);
+    await tester.pumpAndSettle();
+    expect(find.text('workspace not found'), findsOneWidget);
+    expect(find.text('slide to close'), findsOneWidget);
+    expect(reduce(sent, const ServerEvent(WorkspaceClosedMsg(request: 6, workspace: 'w1'))).workspaceClosure, same(sent.workspaceClosure));
+    expect(reduce(sent, const ServerEvent(WorkspaceClosedMsg(request: 7, workspace: 'w2'))).workspaceClosure, same(sent.workspaceClosure));
+    final dropped = reduce(sent, const ConnectionEvent(Connection.reconnecting));
+    await show(dropped);
+    await tester.pumpAndSettle();
+    expect(find.text('the connection dropped'), findsOneWidget);
+    await tester.drag(find.bySemanticsLabel('Close datfit').last, const Offset(320, 0));
+    expect(commits, 1);
+    await show(reduce(sent, const ServerEvent(WorkspaceClosedMsg(request: 7, workspace: 'w1'))));
+    await tester.pump();
+    expect(find.text('datfit closed'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('close is disabled while offline', (tester) async {
+    var commits = 0;
+    await tester.pumpWidget(_sheet(WorkspaceMenu(
+      state: _state(connection: Connection.offline), workspace: _workspace(),
+      onStart: (_) {}, onClose: () => commits++,
+    )));
+    await tester.tap(find.text('Close workspace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Close datfit?'), findsNothing);
+    expect(commits, 0);
+  });
+
   group('holding a workspace name', () {
     testWidgets('a tap does nothing; a 450 ms hold opens the menu', (tester) async {
       final opened = <String>[];
@@ -136,6 +190,7 @@ void main() {
     testWidgets('names the folder, then the agents the host can start', (tester) async {
       final started = <Launcher>[];
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(),
         workspace: _workspace(),
         onStart: started.add,
@@ -160,6 +215,7 @@ void main() {
 
     testWidgets('back returns to the menu, as system Back does', (tester) async {
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(),
         workspace: _workspace(),
         onStart: (_) {},
@@ -184,6 +240,7 @@ void main() {
     testWidgets('while starting, every row and back are muted and inert', (tester) async {
       final started = <Launcher>[];
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(starting: const AgentStart(request: 1, workspace: 'w1', kind: 'hermes')),
         workspace: _workspace(),
         onStart: started.add,
@@ -204,6 +261,7 @@ void main() {
     testWidgets('offline mutes the rows and says nothing can start', (tester) async {
       final started = <Launcher>[];
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(connection: Connection.offline),
         workspace: _workspace(),
         onStart: started.add,
@@ -221,6 +279,7 @@ void main() {
     testWidgets('reconnecting shows the hollow ring, and starts nothing', (tester) async {
       final started = <Launcher>[];
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(connection: Connection.reconnecting),
         workspace: _workspace(),
         onStart: started.add,
@@ -236,6 +295,7 @@ void main() {
 
     testWidgets("a failure shows the host's reason and offers start again", (tester) async {
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(failure: const StartFailure(kind: 'hermes', reason: 'agent_name_taken')),
         workspace: _workspace(),
         onStart: (_) {},
@@ -251,6 +311,7 @@ void main() {
 
     testWidgets('a host with no launchers says so, on both levels', (tester) async {
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(launchers: const []),
         workspace: _workspace(),
         onStart: (_) {},
@@ -266,6 +327,7 @@ void main() {
     testWidgets('a workspace without a folder shows none', (tester) async {
       final workspace = _workspace(path: null);
       await tester.pumpWidget(_sheet(WorkspaceMenu(
+        onClose: () {},
         state: _state(workspace: workspace),
         workspace: workspace,
         onStart: (_) {},
@@ -295,6 +357,7 @@ void main() {
                   builder: (_) => ValueListenableBuilder<String?>(
                     valueListenable: started,
                     builder: (_, pane, _) => WorkspaceMenu(
+                      onClose: () {},
                       state: _state(startedPane: pane),
                       workspace: _workspace(),
                       onStart: (_) {},

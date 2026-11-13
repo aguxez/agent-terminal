@@ -685,6 +685,8 @@ sealed class ClientMsg {
         );
       case 'stop':
         return StopMsg(jsonStr(m, 'pane'));
+      case 'close_workspace':
+        return CloseWorkspaceMsg(request: jsonInt(m, 'request'), workspace: jsonStr(m, 'workspace'));
       case 'terminate':
         return TerminateMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'create_workspace':
@@ -895,6 +897,10 @@ sealed class ServerMsg {
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
         return StartFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'workspace_closed':
+        return WorkspaceClosedMsg(request: jsonInt(m, 'request'), workspace: jsonStr(m, 'workspace'));
+      case 'close_workspace_failed':
+        return CloseWorkspaceFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'terminated':
         return TerminatedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'terminate_failed':
@@ -1152,4 +1158,37 @@ final class CommandsMsg extends ServerMsg {
         'harness': harness.toJson(),
         'commands': commands.map((c) => c.toJson()).toList(growable: false),
       };
+}
+
+final class CloseWorkspaceMsg extends ClientMsg {
+  const CloseWorkspaceMsg({required this.request, required this.workspace});
+
+  final int request;
+  final String workspace;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'close_workspace', 'request': request, 'workspace': workspace};
+}
+
+final class WorkspaceClosedMsg extends ServerMsg {
+  const WorkspaceClosedMsg({required this.request, required this.workspace});
+
+  final int request;
+  final String workspace;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'workspace_closed', 'request': request, 'workspace': workspace};
+}
+
+final class CloseWorkspaceFailedMsg extends ServerMsg {
+  const CloseWorkspaceFailedMsg({required this.request, required this.reason});
+
+  final int request;
+
+  /// The host's own words, shown in the workspace menu as a code tile.
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'close_workspace_failed', 'request': request, 'reason': reason};
 }

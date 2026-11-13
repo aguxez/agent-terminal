@@ -294,6 +294,7 @@ pub enum ClientMsg {
     Stop { pane: PaneId },
     /// Stop an agent for good: herdr closes its pane, and a tab or workspace it empties.
     Terminate { request: u32, pane: PaneId },
+    CloseWorkspace { request: u32, workspace: WorkspaceId },
     /// Open a new workspace at `cwd` (absolute, or `~/…` on the host), named `label`
     /// or, without one, the way herdr names it. Nobody's focus moves.
     CreateWorkspace {
@@ -336,6 +337,9 @@ pub enum ServerMsg {
     /// The pane of `Terminate` is closed. Its `Gone` (or a `Fleet` without it) comes first.
     Terminated { request: u32, pane: PaneId },
     TerminateFailed { request: u32, reason: String },
+    /// The workspace is closed. A `Fleet` without it comes first.
+    WorkspaceClosed { request: u32, workspace: WorkspaceId },
+    CloseWorkspaceFailed { request: u32, reason: String },
     /// The workspace of `CreateWorkspace` exists. A `Fleet` that already holds it comes first.
     WorkspaceCreated { request: u32, workspace: WorkspaceId },
     CreateWorkspaceFailed { request: u32, reason: String },

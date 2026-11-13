@@ -59,6 +59,8 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Terminated { request: 3, pane: PaneId("w1:p4".into()) },
         ServerMsg::TerminateFailed { request: 4, reason: "w1:p2 is a shell, not an agent".into() },
         ServerMsg::WorkspaceCreated { request: 5, workspace: WorkspaceId("w9".into()) },
+        ServerMsg::WorkspaceClosed { request: 8, workspace: WorkspaceId("w9".into()) },
+        ServerMsg::CloseWorkspaceFailed { request: 9, reason: "workspace not found".into() },
         ServerMsg::CreateWorkspaceFailed { request: 6, reason: "no folder ~/workspace/nope on devbox".into() },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
@@ -89,6 +91,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Opened { pane: p(), completion_seq: 12 },
         ClientMsg::Start { request: 1, workspace: WorkspaceId("w1".into()), kind: "hermes".into() },
         ClientMsg::Stop { pane: p() },
+        ClientMsg::CloseWorkspace { request: 8, workspace: WorkspaceId("w9".into()) },
         ClientMsg::Terminate { request: 3, pane: PaneId("w1:p4".into()) },
         ClientMsg::CreateWorkspace { request: 5, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
     ];

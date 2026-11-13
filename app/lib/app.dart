@@ -244,6 +244,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   /// terminal takes that one's place.
   Future<void> _openWorkspaceMenu(Workspace workspace, {String? from}) async {
     _controller.clearStartNotes();
+    _controller.clearWorkspaceClosure();
     final pane = await showModalBottomSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
@@ -253,16 +254,18 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         listenable: _controller,
         builder: (_, _) {
           final current = _controller.state.workspaceById(workspace.id);
-          if (current == null) return const SizedBox.shrink();
+          final shown = current ?? workspace;
           return WorkspaceMenu(
             state: _controller.state,
-            workspace: current,
-            onStart: (launcher) => _controller.startAgent(current.id, launcher),
+            workspace: shown,
+            onClose: () => _controller.closeWorkspace(shown),
+            onStart: (launcher) => _controller.startAgent(shown.id, launcher),
             startedPane: _controller.state.startedPane,
           );
         },
       ),
     );
+    if (_controller.state.workspaceClosure is! CloseWorkspaceSent) _controller.clearWorkspaceClosure();
     final started = _controller.takeStartedPane() ?? pane;
     if (started != null) await _openStarted(started, from: from);
   }

@@ -235,6 +235,22 @@ final class AppController extends ChangeNotifier {
     if (_state.creation != null) _update(_state.copyWith(clearCreation: true));
   }
 
+  int _closeWorkspaceRequest = 0;
+
+  bool closeWorkspace(Workspace workspace) {
+    if (_state.connection != Connection.live || _state.workspaceClosure is CloseWorkspaceSent) return false;
+    final request = ++_closeWorkspaceRequest;
+    final sent = _gateway?.send(CloseWorkspaceMsg(request: request, workspace: workspace.id)) ?? false;
+    _update(_state.copyWith(workspaceClosure: sent
+      ? CloseWorkspaceSent(request: request, workspace: workspace.id, name: workspace.label)
+      : CloseWorkspaceRefused(workspace: workspace.id, name: workspace.label, reason: 'the link to ${_state.host} is not open')));
+    return sent;
+  }
+
+  void clearWorkspaceClosure() {
+    if (_state.workspaceClosure != null) _update(_state.copyWith(clearWorkspaceClosure: true));
+  }
+
   int _terminateRequest = 0;
 
   /// Asks the host to close [paneId]'s agent; [name] is how the menu calls it.

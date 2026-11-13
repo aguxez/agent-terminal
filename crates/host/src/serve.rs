@@ -488,6 +488,13 @@ impl Host {
         Ok(())
     }
 
+    async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), String> {
+        self.herdr.close_workspace(&workspace.0).await
+            .map_err(|error| format!("closing {} failed: {error:#}", workspace.0))?;
+        self.refresh().await.map_err(|error| format!("refresh after closing {} failed: {error:#}", workspace.0))?;
+        Ok(())
+    }
+
     /// Open a workspace at a folder the phone typed. The folder must exist here:
     /// herdr would quietly open anything else in its own folder.
     async fn create_workspace(&self, cwd: &str, label: Option<&str>) -> Result<WorkspaceId, String> {
@@ -1022,6 +1029,13 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             write_message(&mut write, &ServerMsg::Terminated { request, pane }).await?;
                         }
                         Err(reason) => write_message(&mut write, &ServerMsg::TerminateFailed { request, reason }).await?,
+                    },
+                    ClientMsg::CloseWorkspace { request, workspace } => match host.close_workspace(&workspace).await {
+                        Ok(()) => {
+                            write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                            write_message(&mut write, &ServerMsg::WorkspaceClosed { request, workspace }).await?;
+                        }
+                        Err(reason) => write_message(&mut write, &ServerMsg::CloseWorkspaceFailed { request, reason }).await?,
                     },
                     ClientMsg::CreateWorkspace { request, cwd, label } => {
                         match host.create_workspace(&cwd, label.as_deref()).await {

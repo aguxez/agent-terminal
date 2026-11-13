@@ -24,10 +24,10 @@ void main() {
     final types = lines.map((l) => l['type'] ?? l['v'] ?? l['result'] ?? l['token']).toSet();
     for (final expected in [
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-      'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
+      'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
       'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
-      'create_workspace',
+      'create_workspace', 'close_workspace',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -212,7 +212,7 @@ void main() {
 
 const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
-  'started', 'start_failed', 'terminated', 'terminate_failed', 'working', 'subagents', 'commands',
+  'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
   'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
 };
 

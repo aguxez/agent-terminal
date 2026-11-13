@@ -376,6 +376,10 @@ impl Client {
             .ok_or_else(|| anyhow!("workspace.create answer has no workspace"))
     }
 
+    pub async fn close_workspace(&self, workspace_id: &str) -> Result<()> {
+        self.request("workspace.close", json!({ "workspace_id": workspace_id })).await.map(|_| ())
+    }
+
     pub async fn close_tab(&self, tab_id: &str) -> Result<()> {
         self.request("tab.close", json!({ "tab_id": tab_id })).await.map(|_| ())
     }

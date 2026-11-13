@@ -169,6 +169,33 @@ final class TerminateRefused extends Termination {
   final String reason;
 }
 
+/// A workspace closure keeps its name after the workspace leaves the fleet.
+sealed class WorkspaceClosure {
+  const WorkspaceClosure({required this.workspace, required this.name});
+
+  final String workspace;
+  final String name;
+}
+
+/// Sent; the host has not answered yet.
+final class CloseWorkspaceSent extends WorkspaceClosure {
+  const CloseWorkspaceSent({required this.request, required super.workspace, required super.name});
+
+  /// The phone's own id, echoed by the host's close response.
+  final int request;
+}
+
+final class CloseWorkspaceDone extends WorkspaceClosure {
+  const CloseWorkspaceDone({required super.workspace, required super.name});
+}
+
+final class CloseWorkspaceRefused extends WorkspaceClosure {
+  const CloseWorkspaceRefused({required this.reason, required super.workspace, required super.name});
+
+  /// The host's own words, shown in a code tile.
+  final String reason;
+}
+
 /// One New workspace from the Home menu, until the next one starts.
 sealed class Creation {
   const Creation();
@@ -233,6 +260,7 @@ final class AppState {
     this.startFailure,
     this.startedPane,
     this.termination,
+    this.workspaceClosure,
     this.creation,
     this.refused,
     this.lastSeenAt,
@@ -287,6 +315,7 @@ final class AppState {
 
   /// The agent menu's terminate, until the next menu opens.
   final Termination? termination;
+  final WorkspaceClosure? workspaceClosure;
 
   /// The Home menu's New workspace, until the next one starts.
   final Creation? creation;
@@ -365,6 +394,8 @@ final class AppState {
     bool clearStartFailure = false,
     String? startedPane,
     bool clearStartedPane = false,
+    WorkspaceClosure? workspaceClosure,
+    bool clearWorkspaceClosure = false,
     Termination? termination,
     bool clearTermination = false,
     Creation? creation,
@@ -393,6 +424,7 @@ final class AppState {
         starting: clearStarting ? null : starting ?? this.starting,
         startFailure: clearStartFailure ? null : startFailure ?? this.startFailure,
         startedPane: clearStartedPane ? null : startedPane ?? this.startedPane,
+        workspaceClosure: clearWorkspaceClosure ? null : workspaceClosure ?? this.workspaceClosure,
         termination: clearTermination ? null : termination ?? this.termination,
         creation: clearCreation ? null : creation ?? this.creation,
         refused: clearRefused ? null : refused ?? this.refused,
@@ -424,6 +456,12 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
   }
   if (state.creation is CreateSent) {
     next = next.copyWith(creation: const CreateRefused(reason: 'the connection dropped'));
+  }
+  final closure = state.workspaceClosure;
+  if (closure is CloseWorkspaceSent) {
+    next = next.copyWith(workspaceClosure: CloseWorkspaceRefused(
+      workspace: closure.workspace, name: closure.name, reason: 'the connection dropped',
+    ));
   }
   final termination = state.termination;
   if (termination is TerminateSent) {
@@ -564,6 +602,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         clearStarting: true,
         startFailure: StartFailure(kind: start.kind, reason: msg.reason),
       );
+    case WorkspaceClosedMsg():
+      final sent = state.workspaceClosure;
+      if (sent is! CloseWorkspaceSent || sent.request != msg.request || sent.workspace != msg.workspace) return state;
+      return state.copyWith(workspaceClosure: CloseWorkspaceDone(workspace: sent.workspace, name: sent.name));
+    case CloseWorkspaceFailedMsg():
+      final sent = state.workspaceClosure;
+      if (sent is! CloseWorkspaceSent || sent.request != msg.request) return state;
+      return state.copyWith(workspaceClosure: CloseWorkspaceRefused(workspace: sent.workspace, name: sent.name, reason: msg.reason));
     case TerminatedMsg():
       final sent = state.termination;
       if (sent is! TerminateSent || sent.request != msg.request) return state;
