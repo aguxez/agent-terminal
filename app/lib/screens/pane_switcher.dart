@@ -232,7 +232,7 @@ class _PaneRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final agent = pane.agent;
     final name = agent == null ? 'shell' : '${agent.harness.name} $number';
-    final word = agent?.status.word ?? 'shell';
+    final word = pane.shown?.word ?? 'shell';
     final sub = pane.title.trim();
     final label = '$name, $where, tab ${pane.tab}, $word${current ? ', current' : ''}';
     final hold = onHold;
@@ -293,8 +293,8 @@ class _PaneRow extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             StatusDot(
-              blocked: agent?.status == AgentStatus.blocked,
-              color: switch (agent?.status) {
+              blocked: pane.shown == AgentStatus.blocked,
+              color: switch (pane.shown) {
                 AgentStatus.working => AtColors.stWorking,
                 AgentStatus.done => AtColors.stDone,
                 _ => AtColors.stIdle,

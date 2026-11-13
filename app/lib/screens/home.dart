@@ -324,7 +324,7 @@ class _WorkspaceRow extends StatelessWidget {
     final agents = agentsOf(workspace);
     final shells = shellCount(workspace);
     final quiet = agents.isEmpty ||
-        agents.every((p) => p.agent!.status == AgentStatus.idle);
+        agents.every((p) => p.shown == AgentStatus.idle);
     final meta = [
       if (agents.isNotEmpty) '${agents.length} agent${agents.length == 1 ? '' : 's'}',
       if (shells > 0) '$shells shell${shells == 1 ? '' : 's'}',
@@ -649,7 +649,7 @@ class _AgentTileSlot extends StatelessWidget {
     final agent = pane.agent!;
     final name = '${agent.harness.name} $number';
     return HoldName(
-      label: '$name, ${stale ? 'last seen ' : ''}${agent.status.word}'
+      label: '$name, ${stale ? 'last seen ' : ''}${pane.shown!.word}'
           '${!stale && pane.subagents > 0 ? ', ${subagentCount(pane.subagents)}' : ''}',
       onOpen: onHold,
       onTap: onTap,
@@ -701,7 +701,7 @@ class AgentTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final agent = pane.agent;
-    final status = stale ? null : agent?.status;
+    final status = stale ? null : pane.shown;
     final blocked = status == AgentStatus.blocked;
     final working = status == AgentStatus.working;
     final done = status == AgentStatus.done && pane.seen == false;

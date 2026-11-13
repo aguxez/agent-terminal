@@ -126,7 +126,7 @@ class _AgentMenuState extends State<AgentMenu> {
   Widget _confirmLevel() {
     final termination = _termination;
     final busy = termination is TerminateSent;
-    final working = widget.pane.agent?.status == AgentStatus.working;
+    final working = widget.pane.shown == AgentStatus.working;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,

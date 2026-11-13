@@ -50,12 +50,13 @@ class _AgentSheetBody extends StatelessWidget {
     final stale = state.connection == Connection.offline ||
         state.connection == Connection.reconnecting;
     final question = state.questionFor(pane.id);
-    final blocked = question != null && agent?.status == AgentStatus.blocked && !stale;
+    final shown = pane.shown;
+    final blocked = question != null && shown == AgentStatus.blocked && !stale;
     final secret = blocked && question.kind is SecretQuestion;
     final running = !stale && pane.subagents > 0 ? ' · ${subagentCount(pane.subagents)} running' : '';
     final word = stale
-        ? 'LAST SEEN · ${(agent?.status ?? AgentStatus.idle).word.toUpperCase()}'
-        : '${agent?.status.word ?? 'shell'}$running'.toUpperCase();
+        ? 'LAST SEEN · ${(shown ?? AgentStatus.idle).word.toUpperCase()}'
+        : '${shown?.word ?? 'shell'}$running'.toUpperCase();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -81,10 +82,10 @@ class _AgentSheetBody extends StatelessWidget {
         Row(
           children: [
             StatusDot(
-              blocked: !stale && agent?.status == AgentStatus.blocked,
+              blocked: !stale && shown == AgentStatus.blocked,
               hollow: stale,
               hollowColor: AtColors.mu,
-              color: switch (agent?.status) {
+              color: switch (shown) {
                 AgentStatus.working => AtColors.stWorking,
                 AgentStatus.done => AtColors.stDone,
                 _ => AtColors.stIdle,

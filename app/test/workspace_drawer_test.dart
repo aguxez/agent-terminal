@@ -88,6 +88,25 @@ void main() {
     expect(_row('shell, tab 3, ~/workspace/nails'), findsOneWidget);
   });
 
+  testWidgets('an agent whose subagents still run reads working, not finished', (tester) async {
+    var state = _state();
+    for (final (revision, status, subagents) in [(4, 'done', 6), (5, 'idle', 1)]) {
+      state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
+          '{"type":"changed","revision":$revision,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"$status","completion_seq":2,"state_change_seq":4},"title":"Booking copy","size":null,"seen":false,"subagents":$subagents}}'))));
+      await tester.pumpWidget(_frame(_drawer(state, [])));
+      await tester.pumpAndSettle();
+      expect(_row('hermes 01, tab 1, Booking copy, working, ${subagents == 1 ? '1 subagent' : '$subagents subagents'}'),
+          findsOneWidget, reason: '$status with subagents');
+    }
+    expect(find.text('finished'), findsNothing);
+
+    state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
+        r'{"type":"changed","revision":6,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":2,"state_change_seq":4},"title":"Booking copy","size":null,"seen":false}}'))));
+    await tester.pumpWidget(_frame(_drawer(state, [])));
+    await tester.pumpAndSettle();
+    expect(_row('hermes 01, tab 1, Booking copy, finished'), findsOneWidget, reason: 'finished once the last subagent ends');
+  });
+
   testWidgets('a row opens its terminal straight away, agent or shell', (tester) async {
     final opened = <String>[];
     await tester.pumpWidget(_frame(_drawer(_state(), opened)));

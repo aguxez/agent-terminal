@@ -774,8 +774,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     };
     final dot = switch (connection) {
       Connection.live => StatusDot(
-        blocked: pane.agent?.status == AgentStatus.blocked,
-        color: switch (pane.agent?.status) {
+        blocked: pane.shown == AgentStatus.blocked,
+        color: switch (pane.shown) {
           AgentStatus.working => AtColors.stWorking,
           AgentStatus.done => AtColors.stDone,
           _ => AtColors.stIdle,

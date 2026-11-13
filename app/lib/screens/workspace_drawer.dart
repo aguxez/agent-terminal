@@ -200,7 +200,7 @@ class _AgentRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final agent = pane.agent!;
-    final status = agent.status;
+    final status = pane.shown!;
     final name = '${agent.harness.name} $number';
     final word = stale ? 'last seen ${status.word}' : status.word;
     final subagents = !stale && pane.subagents > 0 ? subagentCount(pane.subagents) : null;

@@ -194,6 +194,14 @@ final class Pane {
 
   AgentStatus? get status => agent?.status;
 
+  /// The status the screens draw: an agent whose subagents still run is not
+  /// finished or resting yet, though its own turn ended. Stop and the working
+  /// bar keep reading [status], since only the agent's own turn can be stopped.
+  AgentStatus? get shown => switch (status) {
+        AgentStatus.done || AgentStatus.idle when subagents > 0 => AgentStatus.working,
+        final other => other,
+      };
+
   /// The task title as the app shows it; herdr leaves it empty until a task exists.
   String get displayTitle => title.trim().isEmpty ? 'No task title yet' : title.trim();
 

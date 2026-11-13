@@ -492,8 +492,8 @@ void main() {
       ),
       '../docs/screens/sheet-subagents.png',
     );
-    expect(find.bySemanticsLabel('hermes 01, resting, 2 subagents'), findsOneWidget);
-    expect(find.text('RESTING · 2 SUBAGENTS RUNNING'), findsOneWidget);
+    expect(find.bySemanticsLabel('hermes 01, working, 2 subagents'), findsOneWidget);
+    expect(find.text('WORKING · 2 SUBAGENTS RUNNING'), findsOneWidget);
   });
 
   testWidgets('workspace drawer', (tester) async {

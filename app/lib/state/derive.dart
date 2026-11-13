@@ -72,7 +72,7 @@ int rankOf(AgentStatus status) => switch (status) {
 
 List<Pane> agentsOf(Workspace workspace) => [...workspace.panes.where((p) => p.agent != null)]
   ..sort((a, b) {
-    final byRank = rankOf(a.agent!.status).compareTo(rankOf(b.agent!.status));
+    final byRank = rankOf(a.shown!).compareTo(rankOf(b.shown!));
     return byRank != 0 ? byRank : a.id.compareTo(b.id);
   });
 
