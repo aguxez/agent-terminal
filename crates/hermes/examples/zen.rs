@@ -5,6 +5,10 @@
 //! cargo run -q -p at-hermes --example zen -- /tmp/screen.txt
 //! ```
 //!
+//! `ZEN_HERDR_SESSION` and `ZEN_PANE` name the live pane, so the store and
+//! session come from its Hermes process as the host finds them; `ZEN_TITLE`
+//! is the pane's terminal title.
+//!
 //! Prints the question (if any) with the keys each answer would send, the
 //! status bar, a failed turn, the subagent dock, the session the pane maps
 //! to, the zen turns, and how long the store read took. Text is cut to 40 characters.
@@ -32,12 +36,16 @@ fn main() {
 fn run(path: &str) -> Result<(), String> {
     let screen = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let cwd = std::env::var("ZEN_CWD").unwrap_or_default();
+    let herdr_session = std::env::var("ZEN_HERDR_SESSION").unwrap_or_default();
+    let pane_id = std::env::var("ZEN_PANE").unwrap_or_else(|_| "w1:p1".to_owned());
+    let title = std::env::var("ZEN_TITLE").unwrap_or_default();
     let view = PaneView {
         session: None,
-        pane_id: "w1:p1",
+        herdr_session: &herdr_session,
+        pane_id: &pane_id,
         cwd: &cwd,
         agent_name: None,
-        title: "",
+        title: &title,
         screen: &screen,
     };
 
@@ -68,7 +76,8 @@ fn run(path: &str) -> Result<(), String> {
         println!("  {} {:?} {:?}", redact(&subagent.goal, 40), subagent.elapsed, subagent.activity);
     }
 
-    let store = Store::open_default().ok_or("no ~/.hermes/state.db")?;
+    let store = Store::for_pane(&view).ok_or("no Hermes store for this pane")?;
+    println!("store: {}", store.path().display());
     let session = store.session_id(&view);
     println!("session: {}", session.as_deref().unwrap_or("-"));
 

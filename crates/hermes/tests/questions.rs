@@ -28,6 +28,7 @@ const COMMAND: &str = "chmod -R 777 /home/aguxez/.hermes/cache/scratch/hermes-ca
 fn view(screen: &str) -> PaneView<'_> {
     PaneView {
         session: None,
+        herdr_session: "at-test",
         pane_id: "w2:p1",
         cwd: "/home/aguxez/.hermes/cache/scratch/hermes-capture/appr",
         agent_name: Some("hermes-66210"),

@@ -259,7 +259,7 @@ mod tests {
              INSERT INTO threads VALUES ('/r/else.jsonl', '/q', 'cli', 0, 'Fix the build', 4);",
         )
         .expect("rows");
-        let view = |title| PaneView { pane_id: "w1:p1", cwd: "/p", agent_name: None, session: None, title, screen: "" };
+        let view = |title| PaneView { herdr_session: "at-test", pane_id: "w1:p1", cwd: "/p", agent_name: None, session: None, title, screen: "" };
         assert_eq!(thread_for(&db, &view("Fix the build | p")), Some(Thread::Rollout(PathBuf::from("/r/old.jsonl"))));
         assert_eq!(thread_for(&db, &view("Renamed since | p")), Some(Thread::Rollout(PathBuf::from("/r/new.jsonl"))));
         assert_eq!(thread_for(&db, &view("p")), Some(Thread::Unnamed), "a fresh codex is not the folder's last thread");

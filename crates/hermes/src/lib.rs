@@ -13,6 +13,7 @@ mod failure;
 mod masked;
 mod media;
 mod panel;
+mod process;
 mod queue;
 pub(crate) use at_harness::screen;
 mod store;
@@ -101,7 +102,7 @@ impl Adapter for Hermes {
     /// Your messages, agent replies, tool titles, then whatever Hermes has
     /// queued for its next turns.
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>> {
-        let mut turns = Store::open_default()?.turns_for(view)?;
+        let mut turns = Store::for_pane(view)?.turns_for(view)?;
         turns.extend(queue::turns(view.screen));
         Some(turns)
     }
@@ -119,7 +120,7 @@ impl Adapter for Hermes {
     }
 
     fn session_id(&self, view: &PaneView) -> Option<String> {
-        Store::open_default()?.session_id(view)
+        Store::for_pane(view)?.session_id(view)
     }
 }
 

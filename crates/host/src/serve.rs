@@ -62,6 +62,7 @@ pub struct ServeOptions {
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
 struct Screen {
+    herdr_session: String,
     pane_id: String,
     cwd: String,
     agent_name: Option<String>,
@@ -73,6 +74,7 @@ struct Screen {
 impl Screen {
     fn view(&self) -> PaneView<'_> {
         PaneView {
+            herdr_session: &self.herdr_session,
             pane_id: &self.pane_id,
             cwd: &self.cwd,
             agent_name: self.agent_name.as_deref(),
@@ -183,7 +185,7 @@ impl Host {
             .or(pane.terminal_title)
             .or(pane.label)
             .unwrap_or_default();
-        Ok(Screen { pane_id: pane.pane_id, cwd, agent_name, session, title, text })
+        Ok(Screen { herdr_session: self.session.clone(), pane_id: pane.pane_id, cwd, agent_name, session, title, text })
     }
 
     async fn fleet(&self) -> Fleet {

@@ -15,6 +15,7 @@ const SOMETHING_WENT_WRONG: &str = "⚠️ Something went wrong and I couldn't f
 fn failure(screen: &str) -> Option<Failure> {
     Hermes.failure(&PaneView {
         session: None,
+        herdr_session: "at-test",
         pane_id: "w1:p1",
         cwd: "/home/aguxez/.hermes/cache/scratch/tf/work",
         agent_name: Some("hermes-1"),

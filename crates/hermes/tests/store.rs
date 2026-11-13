@@ -16,7 +16,10 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("at-hermes-{name}-{}.db", std::process::id()));
+        Self::at(std::env::temp_dir().join(format!("at-hermes-{name}-{}.db", std::process::id())))
+    }
+
+    fn at(path: PathBuf) -> Self {
         let _ = std::fs::remove_file(&path);
         let scratch = Scratch { path };
         scratch.create_schema();
@@ -78,6 +81,7 @@ impl Drop for Scratch {
 fn view<'a>(screen: &'a str, agent: Option<&'a str>, cwd: &'a str) -> PaneView<'a> {
     PaneView {
         session: None,
+        herdr_session: "at-test",
         pane_id: "w1:p1",
         cwd,
         agent_name: agent,
@@ -172,22 +176,128 @@ fn tool_output_and_rewound_rows_stay_out() {
     assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });
 }
 
+/// A stand-in for a TUI Hermes running a named profile in a herdr pane: a
+/// process with the environment herdr and Hermes give the TUI's node child.
+struct ProfilePane {
+    dir: PathBuf,
+    herdr_session: String,
+    child: std::process::Child,
+}
+
+impl ProfilePane {
+    fn start(name: &str, active_session: Option<&str>) -> Self {
+        let dir = std::env::temp_dir().join(format!("at-hermes-pane-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("profiles").join("work");
+        std::fs::create_dir_all(&home).expect("profile home");
+        // `/proc/<pid>/cwd` is canonical; the sessions' cwd has to match it.
+        let dir = dir.canonicalize().expect("canonical dir");
+        let home = dir.join("profiles").join("work");
+        let active = dir.join("active.json");
+        if let Some(session) = active_session {
+            std::fs::write(&active, format!(r#"{{"session_id":"{session}"}}"#)).expect("active session file");
+        }
+        let herdr_session = format!("at-test-{name}-{}", std::process::id());
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            // Like the TUI's node child: run elsewhere, name the pane's folder.
+            .current_dir(&home)
+            .env("HERMES_CWD", &dir)
+            .env("HERDR_SESSION", &herdr_session)
+            .env("HERDR_PANE_ID", "w1:p1")
+            .env("HERMES_HOME", &home)
+            .env("HERMES_TUI_ACTIVE_SESSION_FILE", &active)
+            .spawn()
+            .expect("stand-in hermes");
+        ProfilePane { dir, herdr_session, child }
+    }
+
+    fn store_path(&self) -> PathBuf {
+        self.dir.join("profiles").join("work").join("state.db")
+    }
+
+    fn cwd(&self) -> String {
+        self.dir.to_str().expect("utf-8 dir").to_owned()
+    }
+
+    fn view<'a>(&'a self, screen: &'a str, cwd: &'a str) -> PaneView<'a> {
+        PaneView { herdr_session: &self.herdr_session, ..view(screen, None, cwd) }
+    }
+
+    fn titled<'a>(&'a self, title: &'a str, cwd: &'a str) -> PaneView<'a> {
+        PaneView { title, ..self.view("no banner here\n❯\n", cwd) }
+    }
+}
+
+impl Drop for ProfilePane {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_secs_f64()
+}
+
+/// Several agents in one folder each show their own chat: the TUI's
+/// active-session file wins over the newest session there.
 #[test]
-fn the_agent_pid_fallback_uses_the_process_cwd() {
-    let scratch = Scratch::new("pid");
-    let cwd = std::env::current_dir().expect("cwd");
-    let cwd = cwd.to_str().expect("utf-8 cwd");
-    let started = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs_f64();
-    scratch.add_session(SESSION, cwd, started - 60.0);
-    let agent = format!("hermes-{}", std::process::id());
-    let store = Store::open(scratch.path());
-    assert_eq!(
-        store.session_id(&view("no banner here\n❯\n", Some(&agent), cwd)),
-        Some(SESSION.to_owned())
-    );
+fn a_profile_pane_reads_its_own_store_and_active_session() {
+    let pane = ProfilePane::start("active", Some(SESSION));
+    let scratch = Scratch::at(pane.store_path());
+    let cwd = pane.cwd();
+    scratch.add_session(SESSION, &cwd, now() - 30.0);
+    scratch.add_message(SESSION, "user", "mine", now() - 20.0);
+    scratch.add_session("local-newer", &cwd, now() - 10.0);
+    let view = pane.view("no banner here\n❯\n", &cwd);
+    let store = Store::for_pane(&view).expect("the profile's store");
+    assert_eq!(store.path(), pane.store_path());
+    assert_eq!(store.session_id(&view), Some(SESSION.to_owned()));
+    let turns = store.turns_for(&view).expect("readable");
+    assert!(matches!(turns.as_slice(), [Turn::You { text, .. }] if text == "mine"));
+}
+
+#[test]
+fn without_an_active_session_the_process_start_picks_the_session() {
+    let pane = ProfilePane::start("started", None);
+    let scratch = Scratch::at(pane.store_path());
+    let cwd = pane.cwd();
+    scratch.add_session(SESSION, &cwd, now() - 60.0);
+    scratch.add_session("local-later", &cwd, now() + 600.0);
+    let view = pane.view("no banner here\n❯\n", "/elsewhere");
+    let store = Store::for_pane(&view).expect("the profile's store");
+    assert_eq!(store.session_id(&view), Some(SESSION.to_owned()));
+}
+
+/// A pane that moved on from the session it opened (`/new`, a rollover)
+/// shows the one its terminal title names.
+#[test]
+fn the_terminal_title_beats_the_session_the_process_opened() {
+    let pane = ProfilePane::start("titled", None);
+    let scratch = Scratch::at(pane.store_path());
+    let cwd = pane.cwd();
+    scratch.add_session(SESSION, &cwd, now() - 60.0);
+    scratch.add_session("local-current", &cwd, now() + 600.0);
+    scratch
+        .connect()
+        .execute("UPDATE sessions SET title = 'Two-way content creation app concept' WHERE id = 'local-current'", [])
+        .expect("title");
+    let view = pane.titled("✓ Two-way content creation ap… · claude-opus-5-5 · …space/x", &cwd);
+    let store = Store::for_pane(&view).expect("the profile's store");
+    assert_eq!(store.session_id(&view), Some("local-current".to_owned()));
+}
+
+/// Pane ids repeat across herdr sessions; another session's pane is not ours.
+#[test]
+fn a_pane_in_another_herdr_session_is_not_matched() {
+    let pane = ProfilePane::start("other", Some(SESSION));
+    let _scratch = Scratch::at(pane.store_path());
+    let cwd = pane.cwd();
+    let view = view("no banner here\n❯\n", None, &cwd);
+    let store = Store::for_pane(&view);
+    assert!(store.is_none_or(|store| store.path() != pane.store_path()));
 }
 
 /// id, role, content, timestamp, active, compacted, summary, display_order, display_kind, display_metadata
