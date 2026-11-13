@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -27,14 +28,25 @@ String _turns(String media) =>
     '{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"what is wrong here","at":1762880000,"answered":true,"media":$media},'
     '{"kind":"agent","text":"The button overlaps the bar.","complete":true}]}';
 
-AppState _state({String? turns}) {
+AppState _state({String? turns, bool working = false}) {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
-  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_fleet))));
+  final fleet = working ? _fleet.replaceFirst('"status":"idle"', '"status":"working"') : _fleet;
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(fleet))));
   if (turns != null) state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(turns))));
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-Widget _screen(AppState state, {bool Function(String, List<Attachment>)? onSendMedia}) => MaterialApp(
+typedef _Picker = Future<List<Attachment>?> Function(BuildContext, List<Attachment>);
+
+Future<List<Attachment>?> _noSheet(BuildContext context, List<Attachment> attached) =>
+    throw StateError('this test opens no media sheet');
+
+Widget _screen(
+  AppState state, {
+  bool Function(String, List<Attachment>)? onSendMedia,
+  _Picker pickMedia = _noSheet,
+}) =>
+    MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
       home: Material(
@@ -47,6 +59,7 @@ Widget _screen(AppState state, {bool Function(String, List<Attachment>)? onSendM
           openRaw: (_) async => throw StateError('the zen view never opens a session'),
           onSend: (_) => true,
           onSendMedia: onSendMedia ?? (_, _) => true,
+          pickMedia: pickMedia,
           onResend: (_) {},
           onAnswer: (_) {},
           onStop: () {},
@@ -74,6 +87,29 @@ Future<void> _swipe(WidgetTester tester, Offset by) async {
 
 /// A 160x120 PNG of a screen with a button over a bar.
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAABBklEQVR42u3cwQmAMAxA0Q7iAKWjOISXOrygO+gG4klC8uAPEPpugbRd56HENU8AWIAFWIAFWIAFGLAAC7AAC7B+At7nViHAgAEDBgwYMGDAgAEDBgwYsE2WAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACLMCABViABViABViAAQtwme51iRlgwIABCzBgwIABAwYMGDBgwIAFGDBgwIABAwYMGDBgwEoMPEbXS2GBP84PGDBgwIABAwYMGDBgwIABAxZgwIAVIMCABViABViABViAAQuwAAuwAAuwANcFdn3kt1kBFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAU4fw85W6O83JW1qwAAAABJRU5ErkJggg==');
+
+Attachment _picked(String id, {MediaKind kind = MediaKind.photo}) => Attachment(
+      id: id,
+      ext: kind == MediaKind.video ? 'mp4' : 'jpg',
+      kind: kind,
+      size: 10,
+      read: () async => Uint8List(10),
+      preview: MediaPreview(bytes: _png, width: 160, height: 120, seconds: kind == MediaKind.video ? 12 : null),
+      assetId: 'asset-$id',
+    );
+
+final _first = _picked('11' * 32);
+final _second = _picked('22' * 32, kind: MediaKind.video);
+
+/// Swipes the camera out and taps it; the test's pickMedia stands in for the sheet.
+Future<void> _attachVia(WidgetTester tester) async {
+  await _swipe(tester, const Offset(-80, 0));
+  // The tray button by its glyph: with text in the box the label's node is the whole row.
+  await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.camera));
+  await tester.pumpAndSettle();
+}
+
+Finder get _enter => find.widgetWithText(AtButton, '↵');
 
 void main() {
   tearDown(mediaPreviews.clear);
@@ -191,6 +227,129 @@ void main() {
     state = updatePending(state, 'w1:p1', 1762880000, (p) => p.withDelivery(Delivery.failed));
     await tester.pumpWidget(_screen(state));
     expect(find.text('you · not sent · tap to resend'), findsOneWidget);
+  });
+
+  testWidgets('picked media waits in the box, and Enter sends it with the text as one message', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final sent = <(String, List<Attachment>)>[];
+    List<Attachment>? offered;
+    await tester.pumpWidget(_screen(
+      _state(),
+      onSendMedia: (text, media) {
+        sent.add((text, media));
+        return true;
+      },
+      pickMedia: (_, attached) async {
+        offered = attached;
+        return [_first, _second];
+      },
+    ));
+    await tester.enterText(find.byType(TextField), 'the sidebar overlaps the board');
+    await _attachVia(tester);
+    expect(offered, isEmpty);
+    expect(sent, isEmpty, reason: 'the sheet only attaches');
+    expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+    expect(find.bySemanticsLabel('Remove video'), findsOneWidget);
+    expect(find.bySemanticsLabel('Add more photos or videos'), findsOneWidget);
+    expect(find.text('the sidebar overlaps the board'), findsOneWidget, reason: 'the text stays in the box');
+    final strip = tester.getRect(find.byType(MediaTile).first);
+    expect(strip.bottom, lessThanOrEqualTo(tester.getTopLeft(find.byType(TextField)).dy));
+
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(1));
+    expect(sent.single.$1, 'the sidebar overlaps the board');
+    expect(sent.single.$2.map((a) => a.id), [_first.id, _second.id]);
+    expect(find.bySemanticsLabel('Remove photo'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    semantics.dispose();
+  });
+
+  testWidgets('media alone sends, and a working agent offers Enter instead of stop while it is attached', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final sent = <(String, List<Attachment>)>[];
+    await tester.pumpWidget(_screen(
+      _state(turns: _turns('[]'), working: true),
+      onSendMedia: (text, media) {
+        sent.add((text, media));
+        return true;
+      },
+      pickMedia: (_, _) async => [_first],
+    ));
+    expect(_enter, findsNothing, reason: 'an empty box over a working agent is stop');
+    await _attachVia(tester);
+    expect(_enter, findsOneWidget);
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(sent.single.$1, isEmpty);
+    expect(sent.single.$2.single.id, _first.id);
+    expect(_enter, findsNothing, reason: 'sent: the box is empty again');
+    semantics.dispose();
+  });
+
+  testWidgets('the ✕ removes one item, + reopens the sheet with what is attached, and Close keeps it', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final answers = <List<Attachment>?>[
+      [_first, _second],
+      null,
+    ];
+    final offered = <List<Attachment>>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      pickMedia: (_, attached) async {
+        offered.add(attached);
+        return answers.removeAt(0);
+      },
+    ));
+    await tester.enterText(find.byType(TextField), 'keep me');
+    await _attachVia(tester);
+    await tester.tap(find.bySemanticsLabel('Remove photo'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Remove photo'), findsNothing);
+    expect(find.bySemanticsLabel('Remove video'), findsOneWidget);
+    expect(find.text('keep me'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Add more photos or videos'));
+    await tester.pumpAndSettle();
+    expect(offered.last.map((a) => a.id), [_second.id]);
+    expect(find.bySemanticsLabel('Remove video'), findsOneWidget, reason: 'closing the sheet changes nothing');
+
+    await tester.tap(find.bySemanticsLabel('Remove video'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MediaTile), findsNothing);
+    expect(find.bySemanticsLabel('Add more photos or videos'), findsNothing, reason: 'the strip goes with the last item');
+    semantics.dispose();
+  });
+
+  testWidgets('a message that never left the phone keeps its text and media', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(
+      _state(),
+      onSendMedia: (_, _) => false,
+      pickMedia: (_, _) async => [_first],
+    ));
+    await tester.enterText(find.byType(TextField), 'look');
+    await _attachVia(tester);
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(find.text('// not sent: no connection, your text is kept'), findsOneWidget);
+    expect(find.text('look'), findsOneWidget);
+    expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('terminal with two photos attached to a message', (tester) async {
+    _phone(tester, gestureBar: 24);
+    await tester.pumpWidget(_screen(_state(), pickMedia: (_, _) async => [_first, _second]));
+    await tester.enterText(find.byType(TextField), 'the sidebar overlaps the board on these two');
+    await _attachVia(tester);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-attached.png'));
   });
 
   testWidgets('terminal with a photo sent and the camera out', (tester) async {

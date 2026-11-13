@@ -1,6 +1,7 @@
 /// Photos and videos for a message: the camera first, then the phone's
 /// gallery, like Telegram's. The sheet peeks at about 60% of the screen and
-/// drags up to full; the grid scrolls only once it is full.
+/// drags up to full; the grid scrolls only once it is full. It never sends:
+/// Attach hands the picks to the message box (decision AB).
 library;
 
 import 'dart:async';
@@ -19,11 +20,11 @@ import 'camera_view.dart';
 import 'insets.dart';
 import 'media_tiles.dart';
 
-/// The picked media, ready to upload; null when the sheet was closed.
+/// The media to attach, ready to upload, replacing [attached]; null when the
+/// sheet was closed, which leaves the message box as it was.
 Future<List<Attachment>?> openMediaSheet(
   BuildContext context, {
-  required String agentName,
-  required String caption,
+  required List<Attachment> attached,
 }) {
   return showModalBottomSheet<List<Attachment>>(
     context: context,
@@ -31,7 +32,7 @@ Future<List<Attachment>?> openMediaSheet(
     backgroundColor: const Color(0x00000000),
     barrierColor: AtColors.scrim,
     sheetAnimationStyle: sheetMotion(context),
-    builder: (_) => MediaSheet(agentName: agentName, caption: caption),
+    builder: (_) => MediaSheet(attached: attached),
   );
 }
 
@@ -45,12 +46,10 @@ FilterOptionGroup galleryFilter() => FilterOptionGroup(
     );
 
 class MediaSheet extends StatefulWidget {
-  const MediaSheet({required this.agentName, required this.caption, super.key});
+  const MediaSheet({required this.attached, super.key});
 
-  final String agentName;
-
-  /// The message box's text, sent as the caption.
-  final String caption;
+  /// Already in the message box: the sheet opens with them picked.
+  final List<Attachment> attached;
 
   @override
   State<MediaSheet> createState() => _MediaSheetState();
@@ -60,7 +59,9 @@ class _MediaSheetState extends State<MediaSheet> {
   static const _page = 60;
 
   final List<AssetEntity> _items = [];
-  final List<String> _picked = [];
+  late final List<String> _picked = [
+    for (final item in widget.attached) ?item.assetId,
+  ];
   final Map<String, Future<Uint8List?>> _thumbs = {};
   AssetPathEntity? _all;
   int _nextPage = 0;
@@ -143,10 +144,13 @@ class _MediaSheetState extends State<MediaSheet> {
       });
     } on Object catch (error) {
       if (mounted) setState(() => _note = 'could not keep the ${shot.kind.name}: $error');
+      return;
     }
+    // A shot goes straight into the message box, with whatever else is picked.
+    await _attach();
   }
 
-  Future<void> _send() async {
+  Future<void> _attach() async {
     if (_preparing || _picked.isEmpty) return;
     setState(() {
       _preparing = true;
@@ -154,10 +158,17 @@ class _MediaSheetState extends State<MediaSheet> {
     });
     try {
       final byId = {for (final item in _items) item.id: item};
+      // Attached items are ready already, and may sit past the pages loaded so far.
+      final kept = {for (final item in widget.attached) ?item.assetId: item};
       final ready = <Attachment>[];
       for (final id in _picked) {
+        final have = kept[id];
         final item = byId[id];
-        if (item != null) ready.add(await _attachment(item));
+        if (have != null) {
+          ready.add(have);
+        } else if (item != null) {
+          ready.add(await _attachment(item));
+        }
       }
       if (mounted) Navigator.of(context).pop(ready);
     } on _Unsendable catch (error) {
@@ -317,11 +328,7 @@ class _MediaSheetState extends State<MediaSheet> {
     final byId = {for (final item in _items) item.id: item};
     final videos = _picked.where((id) => byId[id]?.type == AssetType.video).length;
     final detail = _note ??
-        (widget.caption.isNotEmpty
-            ? 'with your message as caption'
-            : videos > 0
-                ? '${picked - videos} photo${picked - videos == 1 ? '' : 's'} · $videos video${videos == 1 ? '' : 's'}'
-                : '');
+        (videos > 0 ? '${picked - videos} photo${picked - videos == 1 ? '' : 's'} · $videos video${videos == 1 ? '' : 's'}' : '');
     return IgnorePointer(
       ignoring: !shown,
       child: ExcludeSemantics(
@@ -353,14 +360,14 @@ class _MediaSheetState extends State<MediaSheet> {
                 ),
                 const SizedBox(width: 12),
                 Semantics(
-                  label: 'Send $picked to ${widget.agentName}',
+                  label: 'Attach $picked to your message',
                   excludeSemantics: true,
                   button: true,
                   child: AtButton(
-                    label: _preparing ? 'Sending …' : 'Send',
+                    label: _preparing ? 'Attaching …' : 'Attach',
                     small: true,
                     expand: false,
-                    onPressed: _preparing ? null : _send,
+                    onPressed: _preparing ? null : _attach,
                   ),
                 ),
               ],
@@ -475,6 +482,7 @@ Future<Attachment> _attachment(AssetEntity item) async {
       size: size,
       read: file.readAsBytes,
       preview: preview,
+      assetId: item.id,
     );
   }
   final bytes = await item.thumbnailDataWithSize(const ThumbnailSize(2048, 2048), quality: 85);
@@ -486,5 +494,6 @@ Future<Attachment> _attachment(AssetEntity item) async {
     size: bytes.length,
     read: () async => bytes,
     preview: preview,
+    assetId: item.id,
   );
 }

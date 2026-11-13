@@ -304,7 +304,7 @@ class Glyph extends StatelessWidget {
       );
 }
 
-enum GlyphShape { back, chevronDown, settings, shell, check, camera, close, play }
+enum GlyphShape { back, chevronDown, settings, shell, check, camera, close, plus, play }
 
 class _GlyphPainter extends CustomPainter {
   _GlyphPainter(this.shape, this.color, this.stroke);
@@ -407,6 +407,15 @@ class _GlyphPainter extends CustomPainter {
             ..lineTo(w * 0.75, h * 0.75)
             ..moveTo(w * 0.75, h * 0.25)
             ..lineTo(w * 0.25, h * 0.75),
+          paint,
+        );
+      case GlyphShape.plus:
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.5, h * 0.21)
+            ..lineTo(w * 0.5, h * 0.79)
+            ..moveTo(w * 0.21, h * 0.5)
+            ..lineTo(w * 0.79, h * 0.5),
           paint,
         );
       case GlyphShape.play:

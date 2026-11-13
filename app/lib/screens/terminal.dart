@@ -48,6 +48,7 @@ class TerminalScreen extends StatefulWidget {
     this.hasRawPath = true,
     this.startedIn,
     this.onSendMedia,
+    this.pickMedia = _mediaSheet,
     this.onWorkspaceMenu,
     this.onAgentMenu,
     super.key,
@@ -66,6 +67,9 @@ class TerminalScreen extends StatefulWidget {
   /// Sends a message with photos and videos; false when it never left the
   /// phone. Without it the message box offers no attachments.
   final bool Function(String text, List<Attachment> media)? onSendMedia;
+
+  /// Picks what the message box carries, replacing what it holds; null keeps it.
+  final Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached) pickMedia;
   final void Function(PendingPrompt) onResend;
   final void Function(Answer) onAnswer;
 
@@ -101,6 +105,9 @@ class TerminalScreen extends StatefulWidget {
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
+
+Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
+    openMediaSheet(context, attached: attached);
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
@@ -146,6 +153,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   late final _attachCurve = CurvedAnimation(parent: _attach, curve: AtMotion.easeOut);
   bool _attachOpen = false;
   Offset? _swipeFrom;
+
+  /// Photos and videos riding in the message box until the next Enter (decision AB).
+  List<Attachment> _attached = const [];
 
   /// Decision Z: how much of the pane switcher shows, 0 hidden to 1 open;
   /// past 1 while two fingers pull beyond the top.
@@ -558,12 +568,22 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void _sendComposer() {
     if (_submitSlash()) return;
     final text = _composer.text.trim();
-    if (text.isEmpty) return;
-    if (!widget.onSend(text)) {
-      setState(() => _unsent = true);
-      return;
+    final media = _attached;
+    final sendMedia = widget.onSendMedia;
+    if (media.isNotEmpty && sendMedia != null) {
+      if (!sendMedia(text, media)) {
+        setState(() => _unsent = true);
+        return;
+      }
+      setState(() => _attached = const []);
+    } else {
+      if (text.isEmpty) return;
+      if (!widget.onSend(text)) {
+        setState(() => _unsent = true);
+        return;
+      }
+      _noteCommand(text);
     }
-    _noteCommand(text);
     _composer.clear();
     if (_unsent) setState(() => _unsent = false);
     WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
@@ -593,25 +613,19 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   String _agentName(Pane pane) =>
       '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
 
+  /// The sheet only picks; what it attached waits in the box for Enter.
   Future<void> _openMedia() async {
-    final pane = _pane;
-    if (pane == null) return;
-    final caption = _composer.text.trim();
-    final send = widget.onSendMedia;
-    if (send == null) return;
-    // Otherwise the route hands focus back on close and the keyboard pops up over the sent message.
+    if (_pane == null || widget.onSendMedia == null) return;
     _composerFocus.unfocus();
-    final picked = await openMediaSheet(context, agentName: _agentName(pane), caption: caption);
+    final picked = await widget.pickMedia(context, _attached);
     if (!mounted) return;
     _setAttach(false);
-    if (picked == null || picked.isEmpty) return;
-    if (!send(caption, picked)) {
-      setState(() => _unsent = true);
-      return;
-    }
-    _composer.clear();
-    if (_unsent) setState(() => _unsent = false);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+    if (picked != null && picked.isNotEmpty) setState(() => _attached = picked);
+    _composerFocus.requestFocus();
+  }
+
+  void _unattach(Attachment item) {
+    setState(() => _attached = [for (final a in _attached) if (a.id != item.id) a]);
   }
 
   void _sendRaw() {
@@ -1073,7 +1087,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               onTap: trouble ? null : _openMedia,
             ),
           const SizedBox(width: AtSpace.space2),
-          if (working && !_typed)
+          if (working && !_typed && _attached.isEmpty)
             _StopButton(name: name, onTap: _stop)
           else
             AtButton(
@@ -1086,18 +1100,31 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         ],
       );
     // Nothing on screen hints at the swipe; screen readers get it as an action.
+    // The strip sits in a Column that is always there, so the box keeps its focus.
     final composer = _withUnsentNote(!attach
         ? row
-        : Semantics(
-            customSemanticsActions: trouble
-                ? null
-                : {const CustomSemanticsAction(label: 'Add a photo or video'): _openMedia},
-            child: Listener(
-              onPointerDown: (event) => _swipeFrom = event.position,
-              onPointerUp: _swipeEnd,
-              onPointerCancel: (_) => _swipeFrom = null,
-              child: row,
-            ),
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_attached.isNotEmpty)
+                _AttachedStrip(
+                  media: _attached,
+                  onRemove: _unattach,
+                  onAdd: trouble ? null : _openMedia,
+                ),
+              Semantics(
+                customSemanticsActions: trouble
+                    ? null
+                    : {const CustomSemanticsAction(label: 'Add a photo or video'): _openMedia},
+                child: Listener(
+                  onPointerDown: (event) => _swipeFrom = event.position,
+                  onPointerUp: _swipeEnd,
+                  onPointerCancel: (_) => _swipeFrom = null,
+                  child: row,
+                ),
+              ),
+            ],
           ));
     final subagents = trouble ? null : widget.state.subagents[pane.id];
     return _footWith(
@@ -1591,6 +1618,105 @@ class _AttachTray extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// What the message box carries (decision AB): a thumbnail per item with a
+/// remove ✕ on its corner, then a + that opens the media sheet again. Each cell
+/// leaves room above and right of its thumbnail for the ✕'s whole hit area,
+/// since a Stack takes no taps outside its own box.
+class _AttachedStrip extends StatelessWidget {
+  const _AttachedStrip({required this.media, required this.onRemove, required this.onAdd});
+
+  final List<Attachment> media;
+  final ValueChanged<Attachment> onRemove;
+  final VoidCallback? onAdd;
+
+  static const _side = 72.0;
+  static const _overhang = 11.0;
+  static const _cell = _side + _overhang;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        label: 'Attached to your message',
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Wrap(
+            children: [
+              for (final item in media) _thumb(item),
+              SizedBox.square(
+                dimension: _cell,
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: Semantics(
+                    button: true,
+                    label: 'Add more photos or videos',
+                    excludeSemantics: true,
+                    child: Pressable(
+                      onTap: onAdd,
+                      child: Container(
+                        width: _side,
+                        height: _side,
+                        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+                        child: const Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Widget _thumb(Attachment item) {
+    final video = item.kind == MediaKind.video;
+    return SizedBox.square(
+      dimension: _cell,
+      child: Stack(
+        children: [
+          Positioned(
+            left: 0,
+            bottom: 0,
+            width: _side,
+            height: _side,
+            child: Semantics(
+              image: true,
+              label: video ? 'Video' : 'Photo',
+              child: MediaTile(kind: item.kind, bytes: item.preview.bytes, seconds: item.preview.seconds),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: Semantics(
+              button: true,
+              label: 'Remove ${video ? 'video' : 'photo'}',
+              excludeSemantics: true,
+              child: Pressable(
+                onTap: () => onRemove(item),
+                child: SizedBox.square(
+                  dimension: AtSizes.hit,
+                  child: Center(
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AtColors.ink,
+                        border: Border.all(color: AtColors.paper, width: 2),
+                      ),
+                      child: const Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _YouBlock extends StatelessWidget {

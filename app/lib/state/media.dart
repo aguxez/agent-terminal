@@ -36,6 +36,7 @@ final class Attachment {
     required this.size,
     required this.read,
     required this.preview,
+    this.assetId,
   });
 
   /// Lowercase hex SHA-256 of what [read] returns.
@@ -49,6 +50,9 @@ final class Attachment {
   /// The bytes the host gets; a video is read again from disk on every try.
   final Future<Uint8List> Function() read;
   final MediaPreview preview;
+
+  /// The gallery item it was made from, so the media sheet opens with it picked.
+  final String? assetId;
 
   String get name => '$id.$ext';
 
