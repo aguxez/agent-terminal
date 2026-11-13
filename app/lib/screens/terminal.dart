@@ -969,7 +969,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       onNotification: _onMetrics,
       child: NotificationListener<UserScrollNotification>(
         onNotification: _onUserScroll,
-        child: list,
+        child: SelectionArea(child: list),
       ),
     );
   }
@@ -1666,14 +1666,14 @@ class _YouBlock extends StatelessWidget {
 /// A message that starts with a slash command shows the command in mono.
 Widget _withCommand(String text, TextStyle style) {
   final command = RegExp(r'^/\S+').firstMatch(text);
-  if (command == null) return Text(text, style: style);
-  return Text.rich(TextSpan(style: style, children: [
-    TextSpan(
-      text: command.group(0),
-      style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
-    ),
-    TextSpan(text: text.substring(command.end)),
-  ]));
+  return InlineText(style: style, runs: [
+    if (command != null)
+      InlineRun(
+        command.group(0)!,
+        style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
+      ),
+    ...linkRuns(command == null ? text : text.substring(command.end)),
+  ]);
 }
 
 class _NoteLine extends StatelessWidget {
@@ -1810,21 +1810,23 @@ class _ReplyBlockState extends State<_ReplyBlock> {
               else
                 MarkdownView(widget.turn.text),
               if (widget.foldable && lines > _capLines + 3)
-                Pressable(
-                  onTap: () => setState(() => _open = !_open),
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: SizedBox(
-                      height: 44,
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          _open
-                              ? 'show less'
-                              : '+ ${lines - _capLines} more lines',
-                          style: AtText.label.copyWith(
-                            color: AtColors.ink,
-                            decoration: TextDecoration.underline,
+                SelectionContainer.disabled(
+                  child: Pressable(
+                    onTap: () => setState(() => _open = !_open),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: SizedBox(
+                        height: 44,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            _open
+                                ? 'show less'
+                                : '+ ${lines - _capLines} more lines',
+                            style: AtText.label.copyWith(
+                              color: AtColors.ink,
+                              decoration: TextDecoration.underline,
+                            ),
                           ),
                         ),
                       ),

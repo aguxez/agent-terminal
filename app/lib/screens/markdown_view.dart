@@ -3,7 +3,12 @@
 /// adapter sends markdown, the app draws the parts the design names.
 library;
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -136,6 +141,9 @@ List<_Block> _parse(String source) {
   return blocks;
 }
 
+/// What a line reads once its markup is gone: a link shows its label, not its URL.
+String _shown(String text) => parseInline(text, style: AtText.body).map((r) => r.text).join();
+
 /// Rough line count of a piece of markdown at [width], for the 12-line fold.
 int estimateMarkdownLines(String source, double width) {
   final painter = TextPainter(textDirection: TextDirection.ltr);
@@ -143,16 +151,16 @@ int estimateMarkdownLines(String source, double width) {
   for (final block in _parse(source)) {
     switch (block) {
       case _Heading(:final text):
-        painter.text = TextSpan(text: text, style: AtText.body.copyWith(fontWeight: FontWeight.w500));
+        painter.text = TextSpan(text: _shown(text), style: AtText.body.copyWith(fontWeight: FontWeight.w500));
         painter.layout(maxWidth: width);
         count += painter.computeLineMetrics().length;
       case _Paragraph(:final text):
-        painter.text = TextSpan(text: text, style: AtText.body);
+        painter.text = TextSpan(text: _shown(text), style: AtText.body);
         painter.layout(maxWidth: width);
         count += painter.computeLineMetrics().length;
       case _Bullets(:final items):
         for (final item in items) {
-          painter.text = TextSpan(text: item, style: AtText.body);
+          painter.text = TextSpan(text: _shown(item), style: AtText.body);
           painter.layout(maxWidth: width - 28);
           count += painter.computeLineMetrics().length;
         }
@@ -279,35 +287,196 @@ class _CodeTileBody extends StatelessWidget {
       );
 }
 
-/// Inline `code` and **bold**; nothing else is kept from the harness's markdown.
-Widget _inline(String text, {TextStyle? style}) {
-  final base = style ?? AtText.body;
-  final spans = <InlineSpan>[];
-  final pattern = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*');
+Widget _inline(String text, {required TextStyle style}) =>
+    InlineText(runs: parseInline(text, style: style), style: style);
+
+/// A piece of a line: its text, a style over the paragraph's, and where it links.
+@immutable
+final class InlineRun {
+  const InlineRun(this.text, {this.style, this.link});
+
+  final String text;
+  final TextStyle? style;
+  final Uri? link;
+
+  @override
+  bool operator ==(Object other) =>
+      other is InlineRun && other.text == text && other.style == style && other.link == link;
+
+  @override
+  int get hashCode => Object.hash(text, style, link);
+}
+
+final _bareUrl = RegExp(r'''https?://[^\s<>\[\]"'`]+''');
+
+/// http(s) and mailto only: anything else in agent output is not ours to open.
+Uri? _linkTarget(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null) return null;
+  return switch (uri.scheme) {
+    'http' || 'https' when uri.host.isNotEmpty => uri,
+    'mailto' when uri.path.isNotEmpty => uri,
+    _ => null,
+  };
+}
+
+/// Sentence punctuation after a bare URL is not part of it, nor a `)` it never opened.
+String _trimUrl(String url) {
+  var end = url.length;
+  while (end > 0) {
+    final last = url[end - 1];
+    if ('.,;:!?*_'.contains(last)) {
+      end -= 1;
+    } else if (last == ')' &&
+        '('.allMatches(url.substring(0, end)).length < ')'.allMatches(url.substring(0, end)).length) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return url.substring(0, end);
+}
+
+/// Bare http(s) URLs in plain text, as runs; everything else stays as written.
+List<InlineRun> linkRuns(String text, {TextStyle? style}) {
+  final runs = <InlineRun>[];
+  var index = 0;
+  for (final match in _bareUrl.allMatches(text)) {
+    if (match.start < index) continue;
+    final url = _trimUrl(match.group(0)!);
+    final target = _linkTarget(url);
+    if (target == null) continue;
+    if (match.start > index) runs.add(InlineRun(text.substring(index, match.start), style: style));
+    runs.add(InlineRun(url, style: style, link: target));
+    index = match.start + url.length;
+  }
+  if (index < text.length) runs.add(InlineRun(text.substring(index), style: style));
+  return runs;
+}
+
+/// Inline `code`, **bold**, `[links](url)`, `<autolinks>` and bare URLs; nothing
+/// else is kept from the harness's markdown.
+List<InlineRun> parseInline(String text, {required TextStyle style}) {
+  final code = style.copyWith(
+    fontFamily: AtFonts.mono,
+    fontSize: style.fontSize! * 0.82,
+    height: 1.4,
+    backgroundColor: AtColors.tile,
+  );
+  final bold = style.copyWith(fontWeight: FontWeight.w500);
+  final runs = <InlineRun>[];
+  final pattern = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|<((?:https?://|mailto:)[^>\s]+)>');
   var index = 0;
   for (final match in pattern.allMatches(text)) {
-    if (match.start > index) spans.add(TextSpan(text: text.substring(index, match.start)));
-    final code = match.group(1);
-    if (code != null) {
-      spans.add(
-        TextSpan(
-          text: code,
-          style: base.copyWith(
-            fontFamily: AtFonts.mono,
-            fontSize: base.fontSize! * 0.82,
-            height: 1.4,
-            backgroundColor: AtColors.tile,
-          ),
-        ),
-      );
-    } else {
-      spans.add(TextSpan(
-        text: match.group(2),
-        style: base.copyWith(fontWeight: FontWeight.w500),
-      ));
+    if (match.start > index) runs.addAll(linkRuns(text.substring(index, match.start)));
+    final codeText = match.group(1);
+    final boldText = match.group(2);
+    final label = match.group(3);
+    final auto = match.group(5);
+    if (codeText != null) {
+      runs.add(InlineRun(codeText, style: code, link: _linkTarget(codeText)));
+    } else if (boldText != null) {
+      runs.addAll(linkRuns(boldText, style: bold));
+    } else if (label != null) {
+      final target = _linkTarget(match.group(4)!);
+      runs.add(InlineRun(label, link: target));
+    } else if (auto != null) {
+      runs.add(InlineRun(auto, link: _linkTarget(auto)));
     }
     index = match.end;
   }
-  if (index < text.length) spans.add(TextSpan(text: text.substring(index)));
-  return Text.rich(TextSpan(style: base, children: spans));
+  if (index < text.length) runs.addAll(linkRuns(text.substring(index)));
+  return runs;
+}
+
+/// What a tapped link does. Above the app it is the phone's browser; tests put
+/// their own above the screen.
+class LinkOpener extends InheritedWidget {
+  const LinkOpener({required this.open, required super.child, super.key});
+
+  final void Function(Uri) open;
+
+  static void openIn(BuildContext context, Uri uri) {
+    final opener = context.getInheritedWidgetOfExactType<LinkOpener>();
+    if (opener != null) {
+      opener.open(uri);
+    } else {
+      unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
+    }
+  }
+
+  @override
+  bool updateShouldNotify(LinkOpener oldWidget) => open != oldWidget.open;
+}
+
+/// Runs of text where links are underlined and open on a tap. Recognizers live
+/// as long as the runs do, so a rebuild between finger down and up keeps the tap.
+class InlineText extends StatefulWidget {
+  const InlineText({required this.runs, required this.style, super.key});
+
+  final List<InlineRun> runs;
+  final TextStyle style;
+
+  @override
+  State<InlineText> createState() => _InlineTextState();
+}
+
+class _InlineTextState extends State<InlineText> {
+  final _taps = <int, TapGestureRecognizer>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _arm();
+  }
+
+  @override
+  void didUpdateWidget(InlineText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.runs, widget.runs)) {
+      _drop();
+      _arm();
+    }
+  }
+
+  @override
+  void dispose() {
+    _drop();
+    super.dispose();
+  }
+
+  void _arm() {
+    for (var i = 0; i < widget.runs.length; i++) {
+      final link = widget.runs[i].link;
+      if (link == null) continue;
+      _taps[i] = TapGestureRecognizer()..onTap = () => LinkOpener.openIn(context, link);
+    }
+  }
+
+  void _drop() {
+    for (final tap in _taps.values) {
+      tap.dispose();
+    }
+    _taps.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+        TextSpan(
+          style: widget.style,
+          children: [
+            for (var i = 0; i < widget.runs.length; i++)
+              TextSpan(
+                text: widget.runs[i].text,
+                style: widget.runs[i].link == null
+                    ? widget.runs[i].style
+                    : (widget.runs[i].style ?? const TextStyle()).copyWith(
+                        decoration: TextDecoration.underline,
+                        decorationColor: (widget.runs[i].style ?? widget.style).color,
+                      ),
+                recognizer: _taps[i],
+              ),
+          ],
+        ),
+      );
 }
