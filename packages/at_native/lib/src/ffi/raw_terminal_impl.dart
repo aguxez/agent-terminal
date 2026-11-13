@@ -353,21 +353,19 @@ final class RawTerminalImpl extends ChangeNotifier
         final cells = cellsPtr.value;
         final list = <Cell>[];
         var col = 0;
-        var wideTailCol = -1;
-        var previousWidth = 1;
+        var afterWide = false;
         while (_lib.rowCellsNext(cells)) {
           final text = _readCellText(cells);
-          if (text.isEmpty && col == wideTailCol && previousWidth == 2) {
-            col += previousWidth;
-            previousWidth = 1;
-            wideTailCol = -1;
+          // A wide character's spacer cell: its column is already counted
+          // in the wide cell's width, so it adds nothing.
+          if (text.isEmpty && afterWide) {
+            afterWide = false;
             continue;
           }
           final style = _readCellStyle(cells);
           final width = text.isEmpty ? 1 : cellWidth(text.runes.first);
           list.add(Cell(col: col, text: text.isEmpty ? ' ' : text, style: style, width: width));
-          previousWidth = width;
-          wideTailCol = width == 2 ? col + 1 : -1;
+          afterWide = width == 2;
           col += width;
         }
         rowsData.add(buildRuns(list));
