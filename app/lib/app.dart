@@ -190,6 +190,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   void _push(Widget screen, {bool replace = false}) {
+    final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
+    final fade = still ? Duration.zero : AtMotion.tExit;
     final route = PageRouteBuilder<void>(
       // No Scaffold here, so lift the screen above the keyboard ourselves.
       pageBuilder: (context, _, _) => Material(
@@ -201,10 +203,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           child: screen,
         ),
       ),
-      transitionDuration: AtMotion.tExit,
-      reverseTransitionDuration: AtMotion.tExit,
+      transitionDuration: fade,
+      reverseTransitionDuration: fade,
       transitionsBuilder: (_, animation, _, child) =>
-          FadeTransition(opacity: animation, child: child),
+          RouteFade(animation: animation, child: child),
     );
     final navigator = _navigator.currentState;
     if (replace) {
@@ -222,6 +224,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
       isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
       builder: (_) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) {
@@ -289,6 +292,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
       isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
       builder: (_) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) {
@@ -338,6 +342,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
       isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
       builder: (_) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) => HomeMenu(
@@ -365,6 +370,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
       isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
       builder: (_) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) => AgentMenu(

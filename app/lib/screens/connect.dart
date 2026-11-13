@@ -231,7 +231,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (pairing) ...[
-                            const StatusDot(hollow: true),
+                            const _Pulse(child: StatusDot(hollow: true)),
                             const SizedBox(height: 12),
                           ],
                           Text(
@@ -441,4 +441,41 @@ class _CornerMark extends CustomPainter {
 
   @override
   bool shouldRepaint(_CornerMark old) => old.top != top || old.left != left;
+}
+
+/// Pairing in flight: the screen's only motion, a slow breath that stops
+/// when the system asks for less motion.
+class _Pulse extends StatefulWidget {
+  const _Pulse({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_Pulse> createState() => _PulseState();
+}
+
+class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
+  late final _breath = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
+  late final _opacity = _breath.drive(
+    Tween<double>(begin: 1, end: 0.35).chain(CurveTween(curve: Curves.easeInOut)),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _breath.value = 0;
+    } else if (!_breath.isAnimating) {
+      _breath.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _breath.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(opacity: _opacity, child: widget.child);
 }

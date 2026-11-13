@@ -2,6 +2,7 @@
 /// in, and what osewa build the app is running.
 library;
 
+import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
@@ -39,7 +40,22 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _confirming = false;
+  /// A sheet like every other one: it slides, the scrim and a drag down cancel.
+  Future<void> _confirmForget(String host) async {
+    final forget = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(context),
+      builder: (sheet) => _ForgetSheet(
+        host: host,
+        onCancel: () => Navigator.of(sheet).pop(false),
+        onConfirm: () => Navigator.of(sheet).pop(true),
+      ),
+    );
+    if (forget == true && mounted) widget.onForget();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -135,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 child: AtButton(
                                   label: 'Forget this machine',
                                   look: ButtonLook.ghost,
-                                  onPressed: () => setState(() => _confirming = true),
+                                  onPressed: () => _confirmForget(pairing.host),
                                 ),
                               ),
                             ],
@@ -178,15 +194,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
-            if (_confirming && pairing != null)
-              _ForgetSheet(
-                host: pairing.host,
-                onCancel: () => setState(() => _confirming = false),
-                onConfirm: () {
-                  setState(() => _confirming = false);
-                  widget.onForget();
-                },
-              ),
           ],
         ),
       ),
@@ -325,38 +332,30 @@ class _ForgetSheet extends StatelessWidget {
   final VoidCallback onConfirm;
 
   @override
-  Widget build(BuildContext context) => Stack(
-        children: [
-          const Positioned.fill(child: ColoredBox(color: AtColors.scrim)),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: SheetSurface(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text('Forget $host?', style: AtText.display),
-                  const SizedBox(height: 12),
-                  Text(
-                    'This phone drops the pairing and returns to setup. Nothing changes on $host.',
-                    style: AtText.bodySoft,
-                  ),
-                  const SizedBox(height: AtSpace.space5),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: AtButton(label: 'Cancel', look: ButtonLook.ghost, onPressed: onCancel),
-                      ),
-                      const SizedBox(width: AtSpace.space2),
-                      Expanded(
-                        child: AtButton(label: 'Forget', look: ButtonLook.ink, onPressed: onConfirm),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+  Widget build(BuildContext context) => SheetSurface(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Forget $host?', style: AtText.display),
+            const SizedBox(height: 12),
+            Text(
+              'This phone drops the pairing and returns to setup. Nothing changes on $host.',
+              style: AtText.bodySoft,
             ),
-          ),
-        ],
+            const SizedBox(height: AtSpace.space5),
+            Row(
+              children: [
+                Expanded(
+                  child: AtButton(label: 'Cancel', look: ButtonLook.ghost, onPressed: onCancel),
+                ),
+                const SizedBox(width: AtSpace.space2),
+                Expanded(
+                  child: AtButton(label: 'Forget', look: ButtonLook.ink, onPressed: onConfirm),
+                ),
+              ],
+            ),
+          ],
+        ),
       );
 }

@@ -139,6 +139,22 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool _typed = false;
   bool _ctrl = false;
   bool _tray = false;
+
+  /// The raw key tray making room for itself, so the pane is not shoved.
+  late final _keys = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tExit,
+  )..addStatusListener((status) {
+      if (status.isDismissed && mounted) setState(() {});
+    });
+  late final _keysCurve = CurvedAnimation(
+    parent: _keys,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+  double _trayFrom = 0;
+  double _trayDrag = 0;
   bool _hinted = false;
 
   /// Decision X: the subagent strip starts folded to its count.
@@ -150,7 +166,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     duration: AtMotion.tEnter,
     reverseDuration: AtMotion.tExit,
   );
-  late final _attachCurve = CurvedAnimation(parent: _attach, curve: AtMotion.easeOut);
+  late final _attachCurve = CurvedAnimation(
+    parent: _attach,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
   bool _attachOpen = false;
   Offset? _swipeFrom;
 
@@ -176,6 +196,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   /// Shortest swipe that moves the tray, as in the design.
   static const _swipe = 24.0;
+
+  /// How far up a slow swipe goes to open the key tray (decision M's firm swipe);
+  /// a flick opens it from any distance.
+  static const _firm = 72.0;
+  static const _flickKeys = 300.0;
 
   bool get _atBottom {
     if (!_log.hasClients) return true;
@@ -326,6 +351,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _rawFocus.dispose();
     _attachCurve.dispose();
     _attach.dispose();
+    _keysCurve.dispose();
+    _keys.dispose();
     _switcher.dispose();
     _session?.close();
     super.dispose();
@@ -598,6 +625,32 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       _attach.forward();
     } else {
       _attach.reverse();
+    }
+  }
+
+  void _setTray(bool open) {
+    if (open == _tray) return;
+    setState(() {
+      _tray = open;
+      _hinted = true;
+    });
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _keys.value = open ? 1 : 0;
+    } else if (open) {
+      _keys.forward();
+    } else {
+      _keys.reverse();
+    }
+  }
+
+  void _trayDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    final moved = _trayDrag;
+    _trayDrag = 0;
+    if (velocity < -_flickKeys || moved <= -_firm) {
+      _setTray(true);
+    } else if (velocity > _flickKeys || moved >= _swipe) {
+      _setTray(false);
     }
   }
 
@@ -1240,68 +1293,71 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 ),
               ),
             ),
-          if (_tray)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: [
-                  for (final (label, key) in keys)
-                    SizedBox(
-                      width: (412 - 24 - 12) / 4,
-                      height: AtSizes.keyH,
-                      child: Pressable(
-                        onTap: trouble
-                            ? null
-                            : () {
-                                if (key == null) {
-                                  setState(() => _ctrl = !_ctrl);
-                                } else {
-                                  _pressRaw(key);
-                                }
-                              },
-                        child: Container(
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: (key == null && _ctrl)
-                                ? AtColors.ink
-                                : AtColors.paper,
-                            border: Border.all(color: AtColors.line),
-                          ),
-                          child: Text(
-                            label,
-                            style: AtText.mono.copyWith(
-                              fontSize: 12,
-                              color: (key == null && _ctrl)
-                                  ? AtColors.paper
-                                  : AtColors.ink,
+          if (!_keys.isDismissed)
+            ExcludeSemantics(
+              excluding: !_tray,
+              child: IgnorePointer(
+                ignoring: !_tray,
+                child: SizeTransition(
+                  sizeFactor: _keysCurve,
+                  alignment: Alignment.bottomCenter,
+                  child: FadeTransition(
+                    opacity: _keysCurve,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: [
+                          for (final (label, key) in keys)
+                            SizedBox(
+                              width: (412 - 24 - 12) / 4,
+                              height: AtSizes.keyH,
+                              child: Pressable(
+                                onTap: trouble
+                                    ? null
+                                    : () {
+                                        if (key == null) {
+                                          setState(() => _ctrl = !_ctrl);
+                                        } else {
+                                          _pressRaw(key);
+                                        }
+                                      },
+                                child: Container(
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: (key == null && _ctrl)
+                                        ? AtColors.ink
+                                        : AtColors.paper,
+                                    border: Border.all(color: AtColors.line),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: AtText.mono.copyWith(
+                                      fontSize: 12,
+                                      color: (key == null && _ctrl)
+                                          ? AtColors.paper
+                                          : AtColors.ink,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
+                        ],
                       ),
                     ),
-                ],
+                  ),
+                ),
               ),
             ),
           Row(
             children: [
               Expanded(
                 child: GestureDetector(
-                  onVerticalDragEnd: (details) {
-                    final velocity = details.primaryVelocity ?? 0;
-                    if (velocity < -300) {
-                      setState(() {
-                        _tray = true;
-                        _hinted = true;
-                      });
-                    } else if (velocity > 300 && _tray) {
-                      setState(() {
-                        _tray = false;
-                        _hinted = true;
-                      });
-                    }
-                  },
+                  // Measured from the finger's landing: the drag only starts past the slop.
+                  onVerticalDragDown: (details) => _trayFrom = details.globalPosition.dy,
+                  onVerticalDragUpdate: (details) => _trayDrag = details.globalPosition.dy - _trayFrom,
+                  onVerticalDragEnd: _trayDragEnd,
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
                     decoration: BoxDecoration(

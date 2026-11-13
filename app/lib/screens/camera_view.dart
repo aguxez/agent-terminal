@@ -30,10 +30,7 @@ Future<Shot?> openCamera(BuildContext context) {
     pageBuilder: (_, _, _) => const Material(color: Color(0xFF000000), child: CameraView()),
     transitionDuration: still ? Duration.zero : AtMotion.tEnter,
     reverseTransitionDuration: still ? Duration.zero : AtMotion.tExit,
-    transitionsBuilder: (_, animation, _, child) => FadeTransition(
-      opacity: CurvedAnimation(parent: animation, curve: AtMotion.easeOut),
-      child: child,
-    ),
+    transitionsBuilder: (_, animation, _, child) => RouteFade(animation: animation, child: child),
   ));
 }
 

@@ -4,7 +4,7 @@
 // ignore_for_file: constant_identifier_names
 
 import "dart:ui" show Color;
-import "package:flutter/animation.dart" show Cubic;
+import "package:flutter/animation.dart" show Cubic, FlippedCurve;
 
 abstract final class AtColors {
   static const bg = Color(0xFFECEBE8);
@@ -86,6 +86,11 @@ abstract final class AtMotion {
   static const tExit = Duration(milliseconds: 180);
   static const easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
+
+  /// For a `reverseCurve`: Flutter runs it from 1 back to 0, so an unflipped
+  /// ease-out would leave an exit standing still for its first half.
+  static const reverseEaseOut = FlippedCurve(easeOut);
+  static const reverseDrawer = FlippedCurve(easeDrawer);
 }
 
 abstract final class AtFonts {

@@ -486,8 +486,36 @@ AnimationStyle sheetMotion(BuildContext context) => MediaQuery.disableAnimations
         duration: AtMotion.tEnter,
         reverseDuration: AtMotion.tExit,
         curve: AtMotion.easeOut,
-        reverseCurve: AtMotion.easeDrawer,
+        reverseCurve: AtMotion.reverseDrawer,
       );
+
+/// A route's fade, fast at the start both ways.
+class RouteFade extends StatefulWidget {
+  const RouteFade({required this.animation, required this.child, super.key});
+
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  State<RouteFade> createState() => _RouteFadeState();
+}
+
+class _RouteFadeState extends State<RouteFade> {
+  late final _opacity = CurvedAnimation(
+    parent: widget.animation,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+
+  @override
+  void dispose() {
+    _opacity.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(opacity: _opacity, child: widget.child);
+}
 
 class SheetSurface extends StatelessWidget {
   const SheetSurface({required this.child, this.padding, super.key});
