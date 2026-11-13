@@ -23,11 +23,7 @@ use at_proto::QuestionKind;
 use crate::panel::{choices, is_plain_approval, join, option_start};
 use crate::{Asked, Front};
 
-pub(crate) fn read(lines: &[String]) -> Option<Asked> {
-    approval(lines).or_else(|| clarify(lines))
-}
-
-fn approval(lines: &[String]) -> Option<Asked> {
+pub(crate) fn approval(lines: &[String]) -> Option<Asked> {
     let bottom = lines.iter().rposition(|line| line.trim_start().starts_with('╚'))?;
     let top = lines[..bottom].iter().rposition(|line| line.trim_start().starts_with('╔'))?;
     // The key hint closes the box; read as a choice row it would wrap onto the last label.
@@ -58,63 +54,209 @@ fn approval(lines: &[String]) -> Option<Asked> {
     Some(Asked { text, kind, front: Front::Tui { multi: false } })
 }
 
-fn clarify(lines: &[String]) -> Option<Asked> {
-    let footer = lines.iter().rposition(|line| is_footer(line))?;
-    let heading = lines[..footer].iter().rposition(|line| is_heading(line))?;
-    let block = &lines[heading + 1..footer];
-    let active = block.iter().position(|line| is_active_question(line))?;
-    let indent = indent_of(&block[active]);
-    let mut text = vec![block[active].trim().trim_start_matches('▸').trim()];
-    let mut rest = block[active + 1..].iter();
-    let mut below = Vec::new();
-    for line in rest.by_ref() {
-        if indent_of(line) != indent || line.trim().is_empty() || is_marked(line.trim()) {
-            below.push(line.clone());
-            break;
-        }
-        text.push(line.trim());
-    }
-    below.extend(rest.take_while(|line| indent_of(line) > indent).cloned());
-    let typing = below.iter().any(|line| line.trim().starts_with('>'));
-    let options = choices(&below);
-    let multi = below.iter().any(|line| is_checkbox_row(line));
-    let kind = if typing || options.is_empty() {
-        QuestionKind::Text
-    } else {
-        QuestionKind::Choose { options }
+/// Reads the ask by column, never by what its words look like: question text
+/// can hold anything (`·`, `1.`, `>`, blank lines), and a wrap that lands on
+/// the last column carries its space over, so a question row starts at the
+/// heading's column or one past it. Everything a question holds (choices,
+/// the text field, a locked answer) sits two columns further in, and an
+/// unpicked choice two more after the cursor's `▸ `. A screen that does not
+/// fit this shape is not read as a question: a wrong kind would send keys
+/// that answer something else (typed text then Enter picks the cursor row).
+pub(crate) fn clarify(lines: &[String]) -> Option<Asked> {
+    let footer = lines.iter().rposition(|line| footer_count(line).is_some())?;
+    let base = indent_of(&lines[footer]);
+    let count = footer_count(&lines[footer])?;
+    // A row of question text can read `ask 2 questions` too; the real heading
+    // is the nearest one whose count and rows fit.
+    (0..footer)
+        .rev()
+        .filter(|&heading| indent_of(&lines[heading]) == base && heading_count(&lines[heading]) == Some(count))
+        .find_map(|heading| ask(&lines[heading + 1..footer], base, count))
+}
+
+/// The active question of the rows between the heading and the footer.
+fn ask(block: &[String], base: usize, count: u16) -> Option<Asked> {
+    // A first word too long for the row leaves the marker alone on it.
+    let is_marker = |line: &String, markers: &[char]| {
+        let row = line.trim_start();
+        indent_of(line) == base && markers.iter().any(|marker| row.strip_prefix(*marker).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
     };
-    Some(Asked { text: text.join(" "), kind, front: Front::Tui { multi } })
+    if !is_marker(block.first()?, &['▸', '✓', '·']) {
+        return None;
+    }
+    let (start, field) = field(block, base)?;
+    // The active question is `▸`, or `✓` when revisited after answering; a
+    // wrap can start a row of its text with either, so `▸` wins.
+    let marked = |marker: char| block[..start].iter().rposition(|line| is_marker(line, &[marker]));
+    let marker = match count {
+        1 if block[0].trim_start().starts_with('·') => return None,
+        1 => 0,
+        _ => marked('▸').or_else(|| marked('✓'))?,
+    };
+    if marker >= start {
+        return None;
+    }
+    let first = block[marker].trim();
+    // A locked answer sits under a revisited question, between it and the field.
+    let answered = first.starts_with('✓');
+    let rest = block[marker + 1..start]
+        .iter()
+        .take_while(|line| !answered || indent_of(line) < base + 2)
+        .map(|line| line.trim());
+    let first = first.strip_prefix('▸').or_else(|| first.strip_prefix('✓')).unwrap_or(first).trim_start();
+    let text = paragraphs(std::iter::once(first).chain(rest));
+    if text.is_empty() {
+        return None;
+    }
+    let (kind, multi) = match field {
+        Field::Typing => (QuestionKind::Text, false),
+        Field::Choices { options, multi } => (QuestionKind::Choose { options }, multi),
+    };
+    Some(Asked { text, kind, front: Front::Tui { multi } })
 }
 
-/// `ask 1 question`, `ask 3 questions`.
-fn is_heading(line: &str) -> bool {
-    let Some(rest) = line.trim().strip_prefix("ask ") else { return false };
+enum Field {
+    Typing,
+    Choices { options: Vec<String>, multi: bool },
+}
+
+/// Where the active question's field starts, and what it is: its numbered
+/// choices (`Other` last), or the `>` text field when it has none or the
+/// `Other` row was opened.
+fn field(block: &[String], base: usize) -> Option<(usize, Field)> {
+    let runs = choice_runs(block, base);
+    let typing = block.iter().rposition(|line| indent_of(line) == base + 2 && is_text_field(line.trim()));
+    let other = runs.iter().rev().find(|run| run.options.last().is_some_and(|label| is_other(label)));
+    // Without an `Other` row, a numbered list in the question can look like
+    // choices; the field is whatever comes last under it.
+    let run = other.or_else(|| runs.last().filter(|run| typing.is_none_or(|at| run.start > at)));
+    match run {
+        Some(run) => Some((run.start, Field::Choices { options: run.options.clone(), multi: run.multi })),
+        None => Some((typing?, Field::Typing)),
+    }
+}
+
+struct Run {
+    start: usize,
+    options: Vec<String>,
+    multi: bool,
+}
+
+/// Every run of rows numbered from 1 at a choice's columns, wrapped labels
+/// folded back. Question text can hold such a run too; the caller picks.
+fn choice_runs(block: &[String], base: usize) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut open = false;
+    for (index, line) in block.iter().enumerate() {
+        let next = runs.last().filter(|_| open).map(|run| run.options.len() + 1);
+        let row = choice(line, base);
+        match row {
+            Some(Choice { number, label, checkbox, .. }) if next == Some(usize::from(number)) => {
+                if let Some(run) = runs.last_mut() {
+                    run.options.push(label.to_owned());
+                    run.multi |= checkbox;
+                }
+            }
+            // Inside a run a `1.` is a wrapped label's text, unless the cursor is on it.
+            Some(Choice { number: 1, label, checkbox, cursor }) if !open || cursor => {
+                runs.push(Run { start: index, options: vec![label.to_owned()], multi: checkbox });
+                open = true;
+            }
+            // Ink can leave a blank row inside a label it cut mid-word.
+            _ if open && line.trim().is_empty() => {}
+            _ if open && indent_of(line) >= base + 2 => {
+                if let Some(label) = runs.last_mut().and_then(|run| run.options.last_mut()) {
+                    if !label.is_empty() {
+                        label.push(' ');
+                    }
+                    label.push_str(line.trim());
+                }
+            }
+            _ => open = false,
+        }
+    }
+    runs
+}
+
+struct Choice<'a> {
+    number: u16,
+    label: &'a str,
+    checkbox: bool,
+    cursor: bool,
+}
+
+/// A choice's first row: `▸ 2. label` at the field's column (the cursor),
+/// `2. label` two further in, either with a `[ ] `/`[x] ` box before the
+/// number.
+fn choice(line: &str, base: usize) -> Option<Choice<'_>> {
+    let (body, cursor) = match indent_of(line) {
+        indent if indent == base + 2 => (line.trim_start().strip_prefix("▸ ")?, true),
+        indent if indent == base + 4 => (line.trim_start(), false),
+        _ => return None,
+    };
+    let (body, checkbox) = match body.strip_prefix("[ ] ").or_else(|| body.strip_prefix("[x] ")) {
+        Some(rest) => (rest, true),
+        None => (body, false),
+    };
+    // A label too long for the row starts on the next one, leaving `▸ 1.`.
+    let (number, label) = body.split_once('.')?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) || !(label.is_empty() || label.starts_with(' ')) {
+        return None;
+    }
+    Some(Choice { number: number.parse().ok()?, label: label.trim(), checkbox, cursor })
+}
+
+/// The open field: `>` alone or with what is typed so far.
+fn is_text_field(row: &str) -> bool {
+    row == ">" || row.starts_with("> ")
+}
+
+fn is_other(label: &str) -> bool {
+    label.trim().to_lowercase().starts_with("other (")
+}
+
+/// Rows rejoined into the text they wrapped, keeping blank-line paragraphs.
+fn paragraphs<'a>(rows: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for row in rows {
+        if row.is_empty() {
+            gap = !out.is_empty();
+            continue;
+        }
+        if gap {
+            out.push_str("\n\n");
+        } else if !out.is_empty() {
+            out.push(' ');
+        }
+        gap = false;
+        out.push_str(row);
+    }
+    out
+}
+
+/// `ask 1 question`, `ask 3 questions`: the count.
+fn heading_count(line: &str) -> Option<u16> {
+    let rest = line.trim().strip_prefix("ask ")?;
     let mut words = rest.split(' ');
-    let count = words.next().is_some_and(|word| word.parse::<u16>().is_ok());
-    count && matches!(words.next(), Some("question" | "questions")) && words.next().is_none()
+    let count = words.next()?.parse::<u16>().ok()?;
+    (matches!(words.next(), Some("question" | "questions")) && words.next().is_none()).then_some(count)
 }
 
-/// `0/1 answered · …`.
-fn is_footer(line: &str) -> bool {
-    let Some((count, _)) = line.trim().split_once(" answered") else { return false };
-    count.split_once('/').is_some_and(|(done, all)| done.parse::<u16>().is_ok() && all.parse::<u16>().is_ok())
-}
-
-fn is_active_question(line: &str) -> bool {
-    line.trim_start().starts_with('▸') && option_start(line).is_none()
-}
-
-fn is_marked(row: &str) -> bool {
-    ['▸', '✓', '·'].iter().any(|marker| row.starts_with(*marker))
-}
-
-fn is_checkbox_row(line: &str) -> bool {
-    let text = line.trim_start().trim_start_matches('▸').trim_start();
-    text.starts_with("[ ] ") || text.starts_with("[x] ")
+/// `0/1 answered · …` (the hint can wrap to the next row): the count of questions.
+fn footer_count(line: &str) -> Option<u16> {
+    let row = line.trim();
+    let (count, hint) = row.split_once(" answered")?;
+    if !(hint.is_empty() || hint.starts_with(" · ")) {
+        return None;
+    }
+    let (done, all) = count.split_once('/')?;
+    done.parse::<u16>().ok()?;
+    all.parse::<u16>().ok()
 }
 
 fn indent_of(line: &str) -> usize {
-    line.len() - line.trim_start().len()
+    line.len() - line.trim_start_matches(' ').len()
 }
 
 /// One box row without its borders and the pad space inside them.
@@ -131,7 +273,8 @@ mod tests {
     use crate::screen;
 
     fn read_screen(screen_text: &str) -> Option<Asked> {
-        read(&screen::lines(screen_text))
+        let lines = screen::lines(screen_text);
+        approval(&lines).or_else(|| clarify(&lines))
     }
 
     #[test]

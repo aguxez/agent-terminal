@@ -19,6 +19,7 @@ const WORKING: &str = include_str!("fixtures/working.txt");
 const TUI_APPROVAL: &str = include_str!("fixtures/tui/approval.txt");
 const TUI_CLARIFY: &str = include_str!("fixtures/tui/clarify-choices.txt");
 const TUI_CLARIFY_TYPING: &str = include_str!("fixtures/tui/clarify-typing.txt");
+const TUI_CLARIFY_WRAPPED: &str = include_str!("fixtures/tui/clarify-wrapped.txt");
 const TUI_SUDO: &str = include_str!("fixtures/tui/sudo.txt");
 const TUI_SUBAGENTS: &str = include_str!("fixtures/tui/subagents.txt");
 const TUI_SUBAGENTS_COLLAPSED: &str = include_str!("fixtures/tui/subagents-collapsed.txt");
@@ -192,6 +193,25 @@ fn the_tui_other_field_takes_text() {
     let asked = question(TUI_CLARIFY_TYPING);
     assert_eq!(asked.text, "Which colour do you prefer?");
     assert_eq!(asked.kind, QuestionKind::Text);
+}
+
+/// Hermes at 64 columns: a row that fills the last column pushes its space
+/// onto the next row, so most of the question starts one column further in.
+#[test]
+fn a_question_wrapped_at_the_last_column_reads_whole() {
+    let asked = question(TUI_CLARIFY_WRAPPED);
+    assert_eq!(
+        asked.text,
+        "Voy a registrar en Finanzas un solo gasto: «Costco: vasos de café, cápsulas Dolce Gusto y galletas para \
+         clientas». Importe 49,47 €, categoría Material (supplies), pagado en efectivo el 08/11/2026, proveedor \
+         Costco Wholesale Spain, con la foto del ticket adjunta. Una vez enviado, la API no permite editarlo ni \
+         borrarlo (solo desde Admin → Finanzas). ¿Lo envío?"
+    );
+    assert_eq!(
+        options(&asked.kind),
+        ["Sí, envíalo así (Recommended)", "Sepáralo en tres movimientos, uno por artículo", "Other (type your answer)"]
+    );
+    assert_eq!(Hermes.answer(&view(TUI_CLARIFY_WRAPPED), &Answer::Pick(1)), Ok(keys(&["2"])));
 }
 
 #[test]

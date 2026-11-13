@@ -1,0 +1,26 @@
+    resubmit it. For the curl … | sh part, a safer route is to download the script, check what it does, and then      ┃
+    run it.                                                                                                           ┃
+                                                                                                                      ┃
+ ───                                                                                                                  ┃
+                                                                                                                      ┃
+ ❯ Use the clarify tool once to ask me: which colour do you prefer? with choices red and blue. Then stop.             ┃
+                                                                                                                      ┃
+ └─ ▾ Tool calls (1)                                                                                                  ┃
+   └─ ● ⠀ Clarify("Which colour do you prefer?") (18s)                                                              ║ ┃
+
+ ask 1 question
+ ▸ Voy a registrar en Finanzas un solo gasto: «Costco: vasos de
+  café, cápsulas Dolce Gusto y galletas para clientas». Importe
+  49,47 €, categoría Material (supplies), pagado en efectivo el
+  08/11/2026, proveedor Costco Wholesale Spain, con la foto del
+  ticket adjunta. Una vez enviado, la API no permite editarlo
+ ni borrarlo (solo desde Admin → Finanzas). ¿Lo envío?
+   ▸ 1. Sí, envíalo así (Recommended)
+     2. Sepáralo en tres movimientos, uno por artículo
+     3. Other (type your answer)
+ 0/1 answered · ↑/↓ select · Enter confirm and continue ·
+ Tab/Shift+Tab switch question · Esc/Ctrl+C cancel
+
+
+                                                                                  1
+ ─ (｡•́︿•̀｡) ruminating…    · 19s │ opus 5.5 │ 35.2k/1M │ [░░░░░░░░░░] 4%             ─  Run parallel sleep echo tasks

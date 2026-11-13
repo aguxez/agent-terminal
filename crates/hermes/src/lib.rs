@@ -42,10 +42,14 @@ pub(crate) enum Front {
     Tui { multi: bool },
 }
 
+/// A clarify's heading and footer frame it whole, so it goes first: its
+/// question text can hold a `🔐` line over its `>` field, which alone reads
+/// as a masked prompt.
 fn asked(screen_text: &str) -> Option<Asked> {
     let lines = screen::lines(screen_text);
-    masked::read(&lines)
-        .or_else(|| tui::read(&lines))
+    tui::clarify(&lines)
+        .or_else(|| masked::read(&lines))
+        .or_else(|| tui::approval(&lines))
         .or_else(|| panel::read(&lines))
 }
 
