@@ -9,6 +9,7 @@ mod fake_herdr;
 
 mod accept;
 pub mod adapters;
+pub mod checkout;
 pub mod commands;
 pub mod enroll_name;
 pub mod failures;

@@ -4,7 +4,7 @@ library;
 
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -154,6 +154,79 @@ class BlurIn extends StatelessWidget {
         return Opacity(opacity: t, child: content);
       },
       child: child,
+    );
+  }
+}
+
+/// A boxed text field as the menu forms draw it: tile fill, ink edge while focused or invalid.
+class MenuField extends StatelessWidget {
+  const MenuField({
+    required this.controller,
+    required this.focus,
+    required this.label,
+    required this.enabled,
+    required this.action,
+    required this.onSubmitted,
+    this.hint,
+    this.mono = false,
+    this.invalid = false,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focus;
+  final String label;
+  final String? hint;
+  final bool mono;
+  final bool enabled;
+  final bool invalid;
+  final TextInputAction action;
+  final VoidCallback onSubmitted;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = (mono ? AtText.mono : AtText.body).copyWith(
+      fontSize: 16,
+      color: enabled ? AtColors.ink : AtColors.mu,
+    );
+    return ListenableBuilder(
+      listenable: focus,
+      builder: (context, child) {
+        final strong = focus.hasFocus || invalid;
+        return Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(
+            color: AtColors.tile,
+            border: Border.all(color: strong ? AtColors.ink : AtColors.line, width: strong ? 1.5 : 1),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: child,
+        );
+      },
+      child: Semantics(
+        label: label,
+        textField: true,
+        child: TextField(
+          controller: controller,
+          focusNode: focus,
+          enabled: enabled,
+          autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: mono ? TextInputType.url : TextInputType.text,
+          textCapitalization: TextCapitalization.none,
+          textInputAction: action,
+          onSubmitted: (_) => onSubmitted(),
+          style: style,
+          cursorColor: AtColors.ink,
+          cursorWidth: 1.5,
+          cursorRadius: Radius.zero,
+          decoration: InputDecoration.collapsed(
+            hintText: hint,
+            hintStyle: style.copyWith(color: AtColors.dim),
+          ),
+        ),
+      ),
     );
   }
 }

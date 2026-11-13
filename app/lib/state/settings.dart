@@ -17,6 +17,7 @@ final class Settings {
     this.labelsOn = false,
     this.terminalView = TerminalView.zen,
     this.recentCommands = const {},
+    this.worktreeStart = '',
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -28,15 +29,21 @@ final class Settings {
   /// Harness name to its slash commands, most recent first.
   final Map<String, List<String>> recentCommands;
 
+  /// What New worktree started last: a launcher's kind, or '' for only a shell.
+  /// The form opens on it.
+  final String worktreeStart;
+
   Settings copyWith({
     bool? labelsOn,
     TerminalView? terminalView,
     Map<String, List<String>>? recentCommands,
+    String? worktreeStart,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
         terminalView: terminalView ?? this.terminalView,
         recentCommands: recentCommands ?? this.recentCommands,
+        worktreeStart: worktreeStart ?? this.worktreeStart,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -52,12 +59,14 @@ final class Settings {
         'labels': labelsOn,
         'terminal_view': terminalView.name,
         'recent_commands': recentCommands,
+        'worktree_start': worktreeStart,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
         labelsOn: m['labels'] == true,
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
         recentCommands: _recent(m['recent_commands']),
+        worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },
       );
 
   static Map<String, List<String>> _recent(Object? raw) {

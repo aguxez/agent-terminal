@@ -703,6 +703,14 @@ sealed class ClientMsg {
           cwd: jsonStr(m, 'cwd'),
           label: m['label'] == null ? null : jsonStr(m, 'label'),
         );
+      case 'create_worktree':
+        return CreateWorktreeMsg(
+          request: jsonInt(m, 'request'),
+          workspace: jsonStr(m, 'workspace'),
+          branch: jsonStr(m, 'branch'),
+          base: jsonOptStr(m, 'base'),
+          start: jsonOptStr(m, 'start'),
+        );
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -853,6 +861,36 @@ final class CreateWorkspaceMsg extends ClientMsg {
       };
 }
 
+/// Branch [workspace], a project's main checkout, into a new worktree on
+/// [branch], from [base] (HEAD without one). With [start], a launcher's kind,
+/// that agent starts in the worktree. [request] comes back in the host's
+/// `worktree_created` or `create_worktree_failed`.
+final class CreateWorktreeMsg extends ClientMsg {
+  const CreateWorktreeMsg({
+    required this.request,
+    required this.workspace,
+    required this.branch,
+    this.base,
+    this.start,
+  });
+
+  final int request;
+  final String workspace;
+  final String branch;
+  final String? base;
+  final String? start;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'create_worktree',
+        'request': request,
+        'workspace': workspace,
+        'branch': branch,
+        if (base != null) 'base': base,
+        if (start != null) 'start': start,
+      };
+}
+
 sealed class ServerMsg {
   const ServerMsg();
 
@@ -917,6 +955,15 @@ sealed class ServerMsg {
         return WorkspaceCreatedMsg(request: jsonInt(m, 'request'), workspace: jsonStr(m, 'workspace'));
       case 'create_workspace_failed':
         return CreateWorkspaceFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'worktree_created':
+        return WorktreeCreatedMsg(
+          request: jsonInt(m, 'request'),
+          workspace: jsonStr(m, 'workspace'),
+          pane: jsonOptStr(m, 'pane'),
+          startFailed: jsonOptStr(m, 'start_failed'),
+        );
+      case 'create_worktree_failed':
+        return CreateWorktreeFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'commands':
         return CommandsMsg(
           harness: Harness.fromJson(jsonMap(m, 'harness')),
@@ -1151,6 +1198,39 @@ final class CreateWorkspaceFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'create_workspace_failed', 'request': request, 'reason': reason};
+}
+
+/// The worktree of a `CreateWorktree` exists as [workspace]; the `Fleet`
+/// holding it came first. With an agent asked for, it runs in [pane], or
+/// [startFailed] says why not and the worktree keeps its shell.
+final class WorktreeCreatedMsg extends ServerMsg {
+  const WorktreeCreatedMsg({required this.request, required this.workspace, this.pane, this.startFailed});
+
+  final int request;
+  final String workspace;
+  final String? pane;
+  final String? startFailed;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'worktree_created',
+        'request': request,
+        'workspace': workspace,
+        if (pane != null) 'pane': pane,
+        if (startFailed != null) 'start_failed': startFailed,
+      };
+}
+
+/// No worktree was made; [reason] is the host's or git's own words.
+final class CreateWorktreeFailedMsg extends ServerMsg {
+  const CreateWorktreeFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'create_worktree_failed', 'request': request, 'reason': reason};
 }
 
 /// Everything a harness accepts after a `/`, built-in commands first.

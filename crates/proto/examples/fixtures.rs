@@ -62,6 +62,10 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::WorkspaceClosed { request: 8, workspace: WorkspaceId("w9".into()) },
         ServerMsg::CloseWorkspaceFailed { request: 9, reason: "workspace not found".into() },
         ServerMsg::CreateWorkspaceFailed { request: 6, reason: "no folder ~/workspace/nope on devbox".into() },
+        ServerMsg::WorktreeCreated { request: 10, workspace: WorkspaceId("w12".into()), pane: Some(PaneId("w12:p1".into())), start_failed: None },
+        ServerMsg::WorktreeCreated { request: 11, workspace: WorkspaceId("w13".into()), pane: None, start_failed: Some("hermes did not start".into()) },
+        ServerMsg::WorktreeCreated { request: 12, workspace: WorkspaceId("w14".into()), pane: None, start_failed: None },
+        ServerMsg::CreateWorktreeFailed { request: 13, reason: "fatal: invalid reference: nope".into() },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: Some("contemplating…".into()), elapsed: Some(601), extras: vec!["opus 5.5".into(), "22% context".into()] }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: Some(Busy { verb: None, elapsed: None, extras: Vec::new() }) },
         ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
@@ -94,6 +98,8 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::CloseWorkspace { request: 8, workspace: WorkspaceId("w9".into()) },
         ClientMsg::Terminate { request: 3, pane: PaneId("w1:p4".into()) },
         ClientMsg::CreateWorkspace { request: 5, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
+        ClientMsg::CreateWorktree { request: 10, workspace: WorkspaceId("w1".into()), branch: "feat/sms".into(), base: Some("main".into()), start: Some("hermes".into()) },
+        ClientMsg::CreateWorktree { request: 12, workspace: WorkspaceId("w1".into()), branch: "fix".into(), base: None, start: None },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

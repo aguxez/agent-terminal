@@ -223,6 +223,43 @@ final class CreateRefused extends Creation {
   final String reason;
 }
 
+/// One New worktree from a workspace menu, until the next menu opens.
+sealed class WorktreeCreation {
+  const WorktreeCreation({required this.workspace});
+
+  /// The main checkout it branches.
+  final String workspace;
+}
+
+/// Sent; the host has not answered yet.
+final class WorktreeSent extends WorktreeCreation {
+  const WorktreeSent({required this.request, required super.workspace, this.start});
+
+  /// The phone's own id, echoed by `worktree_created` / `create_worktree_failed`.
+  final int request;
+
+  /// The launcher's kind to start in it; null for only a shell.
+  final String? start;
+}
+
+/// The host made [made]. With an agent asked for, it runs in [pane], or
+/// [startFailed] says why it does not.
+final class WorktreeDone extends WorktreeCreation {
+  const WorktreeDone({required super.workspace, required this.made, this.start, this.pane, this.startFailed});
+
+  final String made;
+  final String? start;
+  final String? pane;
+  final String? startFailed;
+}
+
+final class WorktreeRefused extends WorktreeCreation {
+  const WorktreeRefused({required super.workspace, required this.reason});
+
+  /// The host's or git's own words, shown in a code tile.
+  final String reason;
+}
+
 /// A pane's status bar and when the phone read it, so the clock can count on.
 final class Working {
   const Working({required this.busy, required this.readAt});
@@ -262,6 +299,7 @@ final class AppState {
     this.termination,
     this.workspaceClosure,
     this.creation,
+    this.worktree,
     this.refused,
     this.lastSeenAt,
   });
@@ -319,6 +357,9 @@ final class AppState {
 
   /// The Home menu's New workspace, until the next one starts.
   final Creation? creation;
+
+  /// The workspace menu's New worktree, until the next menu opens.
+  final WorktreeCreation? worktree;
   final String? refused;
 
   /// When the fleet was last applied, for `last seen …`.
@@ -400,6 +441,8 @@ final class AppState {
     bool clearTermination = false,
     Creation? creation,
     bool clearCreation = false,
+    WorktreeCreation? worktree,
+    bool clearWorktree = false,
     String? refused,
     bool clearRefused = false,
     DateTime? lastSeenAt,
@@ -427,6 +470,7 @@ final class AppState {
         workspaceClosure: clearWorkspaceClosure ? null : workspaceClosure ?? this.workspaceClosure,
         termination: clearTermination ? null : termination ?? this.termination,
         creation: clearCreation ? null : creation ?? this.creation,
+        worktree: clearWorktree ? null : worktree ?? this.worktree,
         refused: clearRefused ? null : refused ?? this.refused,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       );
@@ -456,6 +500,10 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
   }
   if (state.creation is CreateSent) {
     next = next.copyWith(creation: const CreateRefused(reason: 'the connection dropped'));
+  }
+  final worktree = state.worktree;
+  if (worktree is WorktreeSent) {
+    next = next.copyWith(worktree: WorktreeRefused(workspace: worktree.workspace, reason: 'the connection dropped'));
   }
   final closure = state.workspaceClosure;
   if (closure is CloseWorkspaceSent) {
@@ -622,6 +670,20 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final sent = state.creation;
       if (sent is! CreateSent || sent.request != msg.request) return state;
       return state.copyWith(creation: CreateRefused(reason: msg.reason));
+    case WorktreeCreatedMsg():
+      final sent = state.worktree;
+      if (sent is! WorktreeSent || sent.request != msg.request) return state;
+      return state.copyWith(worktree: WorktreeDone(
+        workspace: sent.workspace,
+        made: msg.workspace,
+        start: sent.start,
+        pane: msg.pane,
+        startFailed: msg.startFailed,
+      ));
+    case CreateWorktreeFailedMsg():
+      final sent = state.worktree;
+      if (sent is! WorktreeSent || sent.request != msg.request) return state;
+      return state.copyWith(worktree: WorktreeRefused(workspace: sent.workspace, reason: msg.reason));
     case TerminateFailedMsg():
       final sent = state.termination;
       if (sent is! TerminateSent || sent.request != msg.request) return state;
@@ -749,3 +811,7 @@ bool canTerminate(AppState state) =>
 /// Creating a workspace needs the link, and one at a time.
 bool canCreateWorkspace(AppState state) =>
     state.connection == Connection.live && state.creation is! CreateSent;
+
+/// Branching a worktree needs the link, and one at a time.
+bool canCreateWorktree(AppState state) =>
+    state.connection == Connection.live && state.worktree is! WorktreeSent;

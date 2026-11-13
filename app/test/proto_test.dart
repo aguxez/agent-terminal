@@ -26,6 +26,7 @@ void main() {
       'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
       'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
       'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
+      'worktree_created', 'create_worktree_failed', 'create_worktree',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
       'create_workspace', 'close_workspace',
       1, 'paired', 'expired',
@@ -214,6 +215,7 @@ const _serverTypes = {
   'welcome', 'fleet', 'changed', 'gone', 'asked', 'resolved', 'turns', 'refused',
   'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
   'received', 'upload_failed', 'workspace_created', 'create_workspace_failed',
+  'worktree_created', 'create_worktree_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

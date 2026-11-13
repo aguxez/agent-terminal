@@ -459,6 +459,23 @@ impl Client {
             .ok_or_else(|| anyhow!("workspace.create answer has no workspace"))
     }
 
+    /// Branch a workspace's checkout into a new git worktree, which herdr opens
+    /// as a new workspace in its own folder for it, without moving anyone's
+    /// focus; returns (workspace, root pane). Without `base` git branches from HEAD.
+    pub async fn create_worktree(&self, workspace_id: &str, branch: &str, base: Option<&str>) -> Result<(String, String)> {
+        let mut params = json!({ "workspace_id": workspace_id, "branch": branch, "focus": false });
+        if let Some(base) = base {
+            params["base"] = json!(base);
+        }
+        let result = self.request("worktree.create", params).await?;
+        let workspace = result.pointer("/workspace/workspace_id").and_then(Value::as_str);
+        let pane = result.pointer("/root_pane/pane_id").and_then(Value::as_str);
+        match (workspace, pane) {
+            (Some(workspace), Some(pane)) => Ok((workspace.to_owned(), pane.to_owned())),
+            _ => bail!("worktree.create answer has no workspace or root pane"),
+        }
+    }
+
     pub async fn close_workspace(&self, workspace_id: &str) -> Result<()> {
         self.request("workspace.close", json!({ "workspace_id": workspace_id })).await.map(|_| ())
     }

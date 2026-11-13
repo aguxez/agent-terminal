@@ -247,15 +247,38 @@ void main() {
       await gesture.up();
     });
 
-    testWidgets('the new row starts on the tile colour and settles', (tester) async {
+    testWidgets('the new row lights up across its width, its name goes to ink, and both settle', (tester) async {
       await tester.pumpWidget(_frame(_home(_state(), fresh: 'w3')));
+      final light = find.descendant(of: find.byType(RowLight), matching: find.byType(ColoredBox)).first;
+      Color band() => tester.widget<ColoredBox>(light).color;
+      Color? name() => tester
+          .widget<Text>(find.descendant(of: find.byType(RowLight), matching: find.byType(Text)).first)
+          .style
+          ?.color;
       await tester.pump();
-      ColoredBox box() => tester.widget<ColoredBox>(
-            find.descendant(of: find.byType(FreshRow), matching: find.byType(ColoredBox)).first,
-          );
-      expect(box().color.a, greaterThan(0.9));
+      expect(band().a, 0, reason: 'the sheet goes first');
+      expect(name(), AtColors.mu, reason: 'a new row has no agents, so its name is quiet');
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(band().a, 1, reason: 'lit and holding');
+      expect(band().withValues(alpha: 1), AtColors.tile, reason: 'the selected-row surface, not a new colour');
+      expect(name(), AtColors.ink);
+      final row = tester.getRect(find.byType(RowLight));
+      expect(tester.getRect(light).width, row.width, reason: 'the whole row, not a box around the name');
       await tester.pumpAndSettle();
-      expect(box().color.a, 0);
+      expect(band().a, 0);
+      expect(name(), AtColors.mu);
+    });
+
+    testWidgets("a new worktree's light reaches past its project's hairline to the screen's edge", (tester) async {
+      await tester.pumpWidget(_frame(_home(_state(), fresh: 'w2')));
+      await tester.pump(const Duration(milliseconds: 600));
+      final light = find.descendant(of: find.byType(RowLight), matching: find.byType(ColoredBox)).first;
+      final screen = tester.getRect(find.byType(HomeScreen));
+      final lit = tester.getRect(light);
+      expect(tester.getRect(find.byType(RowLight)).left, greaterThan(screen.left), reason: 'the worktree row is indented');
+      expect(lit.left, screen.left);
+      expect(lit.right, screen.right);
+      await tester.pumpAndSettle();
     });
   });
 

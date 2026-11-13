@@ -303,6 +303,19 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
+    /// Branch a project's main checkout into a new git worktree, opened as a new
+    /// workspace in herdr's own folder for it; nobody's focus moves. `base` is the
+    /// ref to branch from (HEAD without one). With `start`, a launcher's kind, that
+    /// agent starts in the worktree's first pane.
+    CreateWorktree {
+        request: u32,
+        workspace: WorkspaceId,
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +356,19 @@ pub enum ServerMsg {
     /// The workspace of `CreateWorkspace` exists. A `Fleet` that already holds it comes first.
     WorkspaceCreated { request: u32, workspace: WorkspaceId },
     CreateWorkspaceFailed { request: u32, reason: String },
+    /// The worktree of `CreateWorktree` exists as `workspace`. With a `start`, the
+    /// agent runs in `pane`, or `start_failed` says why it does not and the
+    /// worktree keeps its shell. A `Fleet` that already holds them comes first.
+    WorktreeCreated {
+        request: u32,
+        workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_failed: Option<String>,
+    },
+    /// No worktree was made.
+    CreateWorktreeFailed { request: u32, reason: String },
     /// `bytes` of upload `name` are on the host: the phone keeps a few chunks in flight, no more.
     Received { name: String, bytes: u64 },
     /// Upload `name` was dropped; a `Send` naming it would be refused.
@@ -443,6 +469,9 @@ mod tests {
             ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
             ServerMsg::WorkspaceCreated { request: 7, workspace: WorkspaceId("w9".into()) },
             ServerMsg::CreateWorkspaceFailed { request: 8, reason: "no folder ~/workspace/nope on devbox".into() },
+            ServerMsg::WorktreeCreated { request: 9, workspace: WorkspaceId("w12".into()), pane: Some(PaneId("w12:p1".into())), start_failed: None },
+            ServerMsg::WorktreeCreated { request: 10, workspace: WorkspaceId("w13".into()), pane: None, start_failed: Some("hermes did not start".into()) },
+            ServerMsg::CreateWorktreeFailed { request: 11, reason: "fatal: invalid reference: nope".into() },
             ServerMsg::Commands {
                 harness: Harness::Hermes,
                 commands: vec![
@@ -480,6 +509,18 @@ mod tests {
             ClientMsg::CreateWorkspace { request: 7, cwd: "/srv/x".into(), label: None },
         ] {
             assert_eq!(decode_line::<ClientMsg>(&encode_line(&create).expect("encode")).expect("decode"), create);
+        }
+        for worktree in [
+            ClientMsg::CreateWorktree {
+                request: 8,
+                workspace: WorkspaceId("w1".into()),
+                branch: "feat/sms".into(),
+                base: Some("main".into()),
+                start: Some("hermes".into()),
+            },
+            ClientMsg::CreateWorktree { request: 9, workspace: WorkspaceId("w1".into()), branch: "fix".into(), base: None, start: None },
+        ] {
+            assert_eq!(decode_line::<ClientMsg>(&encode_line(&worktree).expect("encode")).expect("decode"), worktree);
         }
         let bare: ClientMsg = decode_line(r#"{"type":"create_workspace","request":1,"cwd":"~/a"}"#).expect("decode");
         assert_eq!(bare, ClientMsg::CreateWorkspace { request: 1, cwd: "~/a".into(), label: None });

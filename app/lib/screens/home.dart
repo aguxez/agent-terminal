@@ -315,12 +315,13 @@ class _WorkspaceRow extends StatelessWidget {
   final bool fresh;
 
   @override
-  Widget build(BuildContext context) {
-    final row = _row();
-    return fresh ? FreshRow(key: ValueKey('fresh-${workspace.id}'), child: row) : row;
-  }
+  Widget build(BuildContext context) => fresh
+      // a worktree's row sits behind its project's hairline; its light still reaches the screen's edge
+      ? RowLight(key: ValueKey('fresh-${workspace.id}'), reachLeft: indent ? AtSpace.edgeHome + 1 : 0, builder: _row)
+      : _row(0);
 
-  Widget _row() {
+  /// [light] runs 0 → 1 → 0 while a new row lights up (decision AE).
+  Widget _row(double light) {
     final agents = agentsOf(workspace);
     final shells = shellCount(workspace);
     final quiet = agents.isEmpty ||
@@ -363,7 +364,7 @@ class _WorkspaceRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AtText.ui.copyWith(
-                        color: quiet || stale ? AtColors.mu : AtColors.ink,
+                        color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -891,18 +892,38 @@ class _Unreachable extends StatelessWidget {
       );
 }
 
-/// The new row says where the workspace went: it starts on the tile colour,
-/// settles to the ground over 900 ms, and is scrolled into view.
-class FreshRow extends StatefulWidget {
-  const FreshRow({required this.child, super.key});
+/// A new workspace's or worktree's row lights up once (decision AE): the
+/// selected-row surface fills the whole row, edge to edge, while the name goes
+/// to ink, then both settle back. Colour only, so nothing on Home moves, and
+/// reduced motion keeps it. The row is scrolled into view first.
+class RowLight extends StatefulWidget {
+  const RowLight({required this.builder, this.reachLeft = 0, super.key});
 
-  final Widget child;
+  /// Builds the row for a light from 0 (as any row) to 1 (lit).
+  final Widget Function(double light) builder;
+
+  /// How far the light reaches left of the row, to the screen's edge.
+  final double reachLeft;
+
+  /// The whole light, from the row appearing to it settling.
+  static const duration = Duration(milliseconds: 1960);
+
+  /// Waits for the sheet to go, rises, holds, then settles (ms: 160, 288, 432, 1080).
+  static final curve = TweenSequence<double>([
+    TweenSequenceItem(tween: ConstantTween(0), weight: 160),
+    TweenSequenceItem(tween: Tween<double>(begin: 0, end: 1).chain(CurveTween(curve: Curves.ease)), weight: 288),
+    TweenSequenceItem(tween: ConstantTween(1), weight: 432),
+    TweenSequenceItem(tween: Tween<double>(begin: 1, end: 0).chain(CurveTween(curve: Curves.ease)), weight: 1080),
+  ]);
 
   @override
-  State<FreshRow> createState() => _FreshRowState();
+  State<RowLight> createState() => _RowLightState();
 }
 
-class _FreshRowState extends State<FreshRow> {
+class _RowLightState extends State<RowLight> with SingleTickerProviderStateMixin {
+  late final _light = AnimationController(vsync: this, duration: RowLight.duration)..forward();
+  late final _value = RowLight.curve.animate(_light);
+
   @override
   void initState() {
     super.initState();
@@ -919,17 +940,28 @@ class _FreshRowState extends State<FreshRow> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 1, end: 0),
-      duration: reduce ? const Duration(milliseconds: 300) : const Duration(milliseconds: 900),
-      curve: reduce ? Curves.linear : AtMotion.easeOut,
-      builder: (context, t, child) =>
-          ColoredBox(color: AtColors.tile.withValues(alpha: t), child: child),
-      child: widget.child,
-    );
+  void dispose() {
+    _light.dispose();
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _value,
+        builder: (context, _) => Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: -widget.reachLeft,
+              top: 0,
+              right: 0,
+              bottom: 0,
+              child: ColoredBox(color: AtColors.tile.withValues(alpha: _value.value)),
+            ),
+            widget.builder(_value.value),
+          ],
+        ),
+      );
 }
 
 /// Holding empty space on Home for 450 ms opens the Home menu (decision AA).

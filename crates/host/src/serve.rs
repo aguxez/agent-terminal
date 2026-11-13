@@ -18,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::adapters;
+use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
 use crate::herdr::{code_of, AgentInfo, Client as Herdr, Snapshot, AGENT_NAME_TAKEN, AGENT_PANE_BUSY};
@@ -149,6 +150,8 @@ pub struct Host {
     uploads: Uploads,
     /// live subagents per agent pane, as last read; a pane with none is absent
     subagents: Mutex<HashMap<PaneId, u32>>,
+    /// git's answer for the folders herdr names no checkout for
+    checkouts: Checkouts,
 }
 
 impl Host {
@@ -172,6 +175,7 @@ impl Host {
             commands: RwLock::new(Vec::new()),
             uploads,
             subagents: Mutex::new(HashMap::new()),
+            checkouts: Checkouts::default(),
         }
     }
 
@@ -230,6 +234,7 @@ impl Host {
         let snapshot = self.herdr.snapshot().await?;
         let revision = self.next_revision();
         let mut built = fleet::build(&snapshot, &self.seen_snapshot(), revision);
+        self.checkouts.fill(&mut built).await;
 
         // herdr keeps the detection manifest it started with (DECISIONS 9), so a
         // Hermes pane waiting on a panel still reads `working`: ask the adapter.
@@ -586,6 +591,70 @@ impl Host {
         Ok(WorkspaceId(id))
     }
 
+    /// Branch a project's main checkout into a new worktree, and with `start`
+    /// launch that agent in the worktree's first pane. The worktree stays when
+    /// the agent does not come up: it is made, and its shell is still useful.
+    async fn create_worktree(
+        &self,
+        workspace: &WorkspaceId,
+        branch: &str,
+        base: Option<&str>,
+        start: Option<&str>,
+    ) -> Result<WorktreeMade, String> {
+        let branch = branch.trim();
+        if branch.is_empty() {
+            return Err("no branch given".into());
+        }
+        let base = base.map(str::trim).filter(|base| !base.is_empty());
+        let launcher = match start {
+            Some(kind) => Some(launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?),
+            None => None,
+        };
+        {
+            let state = self.state.read().await;
+            let found = state
+                .fleet
+                .workspaces
+                .iter()
+                .find(|candidate| &candidate.id == workspace)
+                .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?;
+            if found.repo.is_none() || found.linked_worktree {
+                return Err(format!("{} is not a project's main git checkout", found.label));
+            }
+        }
+        let (made, pane) = self
+            .herdr
+            .create_worktree(&workspace.0, branch, base)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a worktree create failed: {error:#}");
+        }
+        let made = WorkspaceId(made);
+        let Some(launcher) = launcher else {
+            return Ok(WorktreeMade { workspace: made, pane: None, start_failed: None });
+        };
+        let kind = launcher.kind.as_str();
+        let launched = {
+            let _serial = self.starting.lock().await;
+            let taken = self.taken_names().await;
+            self.start_when_shell_ready(kind, &pane, &launcher.args, taken)
+                .await
+                .map_err(|error| format!("{kind} did not start: {error:#}"))
+        };
+        let ready = match launched {
+            Ok(_) => self.wait_ready(&pane, kind).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after starting in a worktree failed: {error:#}");
+        }
+        Ok(match ready {
+            Ok(()) => WorktreeMade { workspace: made, pane: Some(PaneId(pane)), start_failed: None },
+            Err(reason) => WorktreeMade { workspace: made, pane: None, start_failed: Some(reason) },
+        })
+    }
+
     async fn commands(&self) -> Vec<ServerMsg> {
         self.commands
             .read()
@@ -717,6 +786,14 @@ impl Host {
             tokio::time::sleep(START_READY_POLL).await;
         }
     }
+}
+
+/// A worktree herdr made, and the agent started in it when one was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorktreeMade {
+    workspace: WorkspaceId,
+    pane: Option<PaneId>,
+    start_failed: Option<String>,
 }
 
 /// The started agent can take input, or waits on a question the phone can answer.
@@ -1379,6 +1456,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     let mut events = host.events.subscribe();
     // starts run off this loop: an agent takes seconds to come up, and turns must keep flowing meanwhile
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<PaneId, String>)>();
+    let (worktree_tx, mut worktree_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<WorktreeMade, String>)>();
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
@@ -1509,6 +1587,14 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             }
                         }
                     }
+                    ClientMsg::CreateWorktree { request, workspace, branch, base, start } => {
+                        let host = Arc::clone(&host);
+                        let worktree_tx = worktree_tx.clone();
+                        tokio::spawn(async move {
+                            let result = host.create_worktree(&workspace, &branch, base.as_deref(), start.as_deref()).await;
+                            let _ = worktree_tx.send((request, result));
+                        });
+                    }
                     ClientMsg::Answer { pane, episode, answer } => {
                         if let Err(reason) = host.answer(&pane, episode, &answer).await {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
@@ -1524,6 +1610,16 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         write_message(&mut write, &ServerMsg::Started { request, pane }).await?;
                     }
                     Err(reason) => write_message(&mut write, &ServerMsg::StartFailed { request, reason }).await?,
+                }
+            }
+            Some((request, result)) = worktree_rx.recv() => {
+                match result {
+                    Ok(WorktreeMade { workspace, pane, start_failed }) => {
+                        // the fleet goes first, so the phone already holds the row and the pane it opens
+                        write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
+                        write_message(&mut write, &ServerMsg::WorktreeCreated { request, workspace, pane, start_failed }).await?;
+                    }
+                    Err(reason) => write_message(&mut write, &ServerMsg::CreateWorktreeFailed { request, reason }).await?,
                 }
             }
             _ = ticker.tick(), if !watched.is_empty() => {
@@ -1727,6 +1823,163 @@ mod tests {
         assert_eq!(pane, PaneId("w1:p2".into()));
         let names = names.lock().map(|names| names.clone()).unwrap_or_default();
         assert_eq!(names, vec!["hermes".to_owned(), "hermes-2".to_owned()], "a taken name is retried, not returned");
+    }
+
+    /// w1 is nails' main checkout, w2 its linked worktree `app`, w3 a folder outside git;
+    /// w4 is the worktree herdr makes, listed once `made` is set.
+    fn project_snapshot(made: bool, agent: Option<Value>) -> Value {
+        let tree = |path: &str, linked: bool| json!({
+            "repo_key": "/home/u/nails/.git", "repo_name": "nails", "repo_root": "/home/u/nails",
+            "checkout_path": path, "is_linked_worktree": linked,
+        });
+        let mut workspaces = vec![
+            json!({ "workspace_id": "w1", "label": "nails", "number": 1, "worktree": tree("/home/u/nails", false) }),
+            json!({ "workspace_id": "w2", "label": "app", "number": 2, "worktree": tree("/home/u/nails/.worktrees/app", true) }),
+            json!({ "workspace_id": "w3", "label": "notes", "number": 3 }),
+        ];
+        let mut tabs = vec![json!({ "tab_id": "w1:t1", "workspace_id": "w1", "number": 1 })];
+        let mut panes = vec![json!({ "pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1" })];
+        if made {
+            workspaces.push(json!({ "workspace_id": "w4", "label": "feat-sms", "number": 4, "worktree": tree("/home/u/.herdr/worktrees/nails/feat-sms", true) }));
+            tabs.push(json!({ "tab_id": "w4:t1", "workspace_id": "w4", "number": 1 }));
+            panes.push(json!({ "pane_id": "w4:p1", "workspace_id": "w4", "tab_id": "w4:t1" }));
+        }
+        json!({ "snapshot": {
+            "protocol": 22, "workspaces": workspaces, "tabs": tabs, "panes": panes,
+            "agents": agent.into_iter().collect::<Vec<Value>>(),
+        }})
+    }
+
+    fn worktree_made() -> Reply {
+        Reply::Result(json!({
+            "type": "worktree_created",
+            "workspace": { "workspace_id": "w4", "label": "feat-sms" },
+            "root_pane": { "pane_id": "w4:p1" },
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_worktree_with_an_agent_starts_it_in_the_worktrees_own_pane() {
+        let made = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
+        let fake = FakeHerdr::start({
+            let made = Arc::clone(&made);
+            let started = Arc::clone(&started);
+            Arc::new(move |method, _| match method {
+                "session.snapshot" => Reply::Result(project_snapshot(
+                    made.load(Ordering::SeqCst),
+                    started.load(Ordering::SeqCst).then(|| json!({
+                        "pane_id": "w4:p1", "agent": "hermes", "agent_status": "idle", "name": "hermes",
+                        "interactive_ready": true, "completion_seq": 1, "state_change_seq": 1,
+                    })),
+                )),
+                "worktree.create" => {
+                    made.store(true, Ordering::SeqCst);
+                    worktree_made()
+                }
+                "agent.start" => {
+                    started.store(true, Ordering::SeqCst);
+                    Reply::Result(json!({ "type": "agent_started" }))
+                }
+                _ => Reply::Result(json!({})),
+            })
+        });
+        let host = host_with(&fake);
+        host.refresh().await.expect("the project is in the fleet");
+        let result = host
+            .create_worktree(&WorkspaceId("w1".into()), " feat/sms ", Some("  "), Some("hermes"))
+            .await
+            .expect("the worktree is made and hermes runs in it");
+        assert_eq!(result, WorktreeMade { workspace: WorkspaceId("w4".into()), pane: Some(PaneId("w4:p1".into())), start_failed: None });
+        let requests = fake.requests();
+        let create = requests.iter().find(|(method, _)| method == "worktree.create").map(|(_, params)| params.clone());
+        assert_eq!(
+            create,
+            Some(json!({ "workspace_id": "w1", "branch": "feat/sms", "focus": false })),
+            "trimmed branch, no empty base, nobody's focus moves"
+        );
+        let start = requests.iter().find(|(method, _)| method == "agent.start").map(|(_, params)| params.clone());
+        assert_eq!(start.as_ref().map(|params| params["pane_id"].clone()), Some(json!("w4:p1")), "{start:?}");
+        assert_eq!(start.as_ref().map(|params| params["args"].clone()), Some(json!(["--tui"])), "New agent's own launch options");
+        assert!(requests.iter().all(|(method, _)| method != "tab.create"), "no second tab: {requests:?}");
+    }
+
+    #[tokio::test]
+    async fn a_worktree_whose_agent_does_not_start_keeps_its_shell() {
+        let made = Arc::new(AtomicBool::new(false));
+        let fake = FakeHerdr::start({
+            let made = Arc::clone(&made);
+            Arc::new(move |method, _| match method {
+                "session.snapshot" => Reply::Result(project_snapshot(made.load(Ordering::SeqCst), None)),
+                "worktree.create" => {
+                    made.store(true, Ordering::SeqCst);
+                    worktree_made()
+                }
+                "agent.start" => Reply::Refused { code: "agent_unavailable", message: "hermes is not installed" },
+                _ => Reply::Result(json!({})),
+            })
+        });
+        let host = host_with(&fake);
+        host.refresh().await.expect("the project is in the fleet");
+        let result = host
+            .create_worktree(&WorkspaceId("w1".into()), "feat/sms", Some("main"), Some("hermes"))
+            .await
+            .expect("the worktree itself was made");
+        assert_eq!(result.workspace, WorkspaceId("w4".into()));
+        assert_eq!(result.pane, None);
+        assert!(result.start_failed.as_deref().is_some_and(|reason| reason.contains("hermes did not start")), "{result:?}");
+        let requests = fake.requests();
+        assert!(
+            requests.iter().any(|(method, params)| method == "worktree.create" && params["base"] == json!("main")),
+            "{requests:?}"
+        );
+        assert!(
+            requests.iter().all(|(method, _)| !matches!(method.as_str(), "tab.close" | "pane.close" | "workspace.close" | "worktree.remove")),
+            "nothing of the worktree is taken down: {requests:?}"
+        );
+        assert!(host.fleet().await.workspaces.iter().any(|w| w.id == WorkspaceId("w4".into())), "the new row is in the fleet");
+    }
+
+    #[tokio::test]
+    async fn only_a_main_git_checkout_is_branched() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "session.snapshot" => Reply::Result(project_snapshot(false, None)),
+            "worktree.create" => worktree_made(),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        host.refresh().await.expect("the project is in the fleet");
+        for (workspace, branch, start, expected) in [
+            ("w2", "x", None, "app is not a project's main git checkout"),
+            ("w3", "x", None, "notes is not a project's main git checkout"),
+            ("w9", "x", None, "workspace w9 is not in this session"),
+            ("w1", "  ", None, "no branch given"),
+            ("w1", "x", Some("bash"), "bash is not an agent this host starts"),
+        ] {
+            let error = host
+                .create_worktree(&WorkspaceId(workspace.into()), branch, None, start)
+                .await
+                .expect_err("refused before herdr is asked");
+            assert_eq!(error, expected);
+        }
+        assert!(fake.requests().iter().all(|(method, _)| method != "worktree.create"), "{:?}", fake.requests());
+    }
+
+    #[tokio::test]
+    async fn herdrs_refusal_of_a_worktree_comes_back_in_its_own_words() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "session.snapshot" => Reply::Result(project_snapshot(false, None)),
+            "worktree.create" => Reply::Refused { code: "worktree_create_failed", message: "fatal: invalid reference: nope" },
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        host.refresh().await.expect("the project is in the fleet");
+        let error = host
+            .create_worktree(&WorkspaceId("w1".into()), "feat/sms", Some("nope"), Some("hermes"))
+            .await
+            .expect_err("git refused the base");
+        assert!(error.contains("fatal: invalid reference: nope"), "{error}");
+        assert!(fake.requests().iter().all(|(method, _)| method != "agent.start"), "{:?}", fake.requests());
     }
 
     #[tokio::test]

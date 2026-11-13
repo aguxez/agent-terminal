@@ -20,6 +20,10 @@
 {"type":"workspace_closed","request":8,"workspace":"w9"}
 {"type":"close_workspace_failed","request":9,"reason":"workspace not found"}
 {"type":"create_workspace_failed","request":6,"reason":"no folder ~/workspace/nope on devbox"}
+{"type":"worktree_created","request":10,"workspace":"w12","pane":"w12:p1"}
+{"type":"worktree_created","request":11,"workspace":"w13","start_failed":"hermes did not start"}
+{"type":"worktree_created","request":12,"workspace":"w14"}
+{"type":"create_worktree_failed","request":13,"reason":"fatal: invalid reference: nope"}
 {"type":"working","pane":"w1:p1","busy":{"verb":"contemplating…","elapsed":601,"extras":["opus 5.5","22% context"]}}
 {"type":"working","pane":"w1:p1","busy":{"verb":null,"elapsed":null,"extras":[]}}
 {"type":"working","pane":"w1:p1","busy":null}
@@ -42,6 +46,8 @@
 {"type":"close_workspace","request":8,"workspace":"w9"}
 {"type":"terminate","request":3,"pane":"w1:p4"}
 {"type":"create_workspace","request":5,"cwd":"~/workspace/agent-lab","label":"lab"}
+{"type":"create_worktree","request":10,"workspace":"w1","branch":"feat/sms","base":"main","start":"hermes"}
+{"type":"create_worktree","request":12,"workspace":"w1","branch":"fix"}
 {"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}

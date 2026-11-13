@@ -283,6 +283,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   Future<void> _openWorkspaceMenu(Workspace workspace, {String? from}) async {
     _controller.clearStartNotes();
     _controller.clearWorkspaceClosure();
+    _controller.clearWorktree();
     final pane = await showModalBottomSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
@@ -299,17 +300,34 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             onClose: () => _controller.closeWorkspace(shown),
             onStart: (launcher) => _controller.startAgent(shown.id, launcher),
             startedPane: _controller.state.startedPane,
+            onCreateWorktree: (branch, base, start) =>
+                _controller.createWorktree(shown, branch, base: base, start: start),
+            worktreeStart: _controller.settings.worktreeStart,
+            onWorktreeStart: (kind) => unawaited(_controller.setWorktreeStart(kind)),
           );
         },
       ),
     );
     if (_controller.state.workspaceClosure is! CloseWorkspaceSent) _controller.clearWorkspaceClosure();
+    final worktree = _controller.state.worktree;
+    if (worktree is! WorktreeSent) _controller.clearWorktree();
     final started = _controller.takeStartedPane() ?? pane;
-    if (started != null) await _openStarted(started, from: from);
+    if (started != null) {
+      await _openStarted(started, from: from);
+    } else if (worktree is WorktreeDone) {
+      // only a shell, or its agent did not start: the new row lights up on Home
+      await _light(worktree.made);
+    }
   }
 
-  /// The workspace the Home menu just made, until its row has settled.
+  /// The workspace a menu just made, until its row's light has settled.
   String? _freshWorkspace;
+
+  Future<void> _light(String workspace) async {
+    setState(() => _freshWorkspace = workspace);
+    await Future<void>.delayed(RowLight.duration);
+    if (mounted && _freshWorkspace == workspace) setState(() => _freshWorkspace = null);
+  }
 
   /// Holding empty space on Home: the session's own options, for now only
   /// New workspace. It closes onto Home, not into the new shell (decision AA).
@@ -331,9 +349,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
     if (_controller.state.creation is! CreateSent) _controller.clearCreation();
     if (made == null || !mounted) return;
-    setState(() => _freshWorkspace = made);
-    await Future<void>.delayed(const Duration(milliseconds: 1200));
-    if (mounted && _freshWorkspace == made) setState(() => _freshWorkspace = null);
+    await _light(made);
   }
 
   /// Holding an agent icon: its options, for now only Terminate.

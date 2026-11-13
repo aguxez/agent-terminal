@@ -235,6 +235,35 @@ final class AppController extends ChangeNotifier {
     if (_state.creation != null) _update(_state.copyWith(clearCreation: true));
   }
 
+  int _worktreeRequest = 0;
+
+  /// Asks the host to branch [workspace] into a worktree on [branch], from
+  /// [base] when given, starting [start]'s agent in it when given. False when
+  /// the link cannot carry it, and the form says why.
+  bool createWorktree(Workspace workspace, String branch, {String? base, String? start}) {
+    if (!canCreateWorktree(_state)) return false;
+    final request = ++_worktreeRequest;
+    final sent = _gateway?.send(CreateWorktreeMsg(
+          request: request,
+          workspace: workspace.id,
+          branch: branch,
+          base: base,
+          start: start,
+        )) ??
+        false;
+    _update(_state.copyWith(
+      worktree: sent
+          ? WorktreeSent(request: request, workspace: workspace.id, start: start)
+          : WorktreeRefused(workspace: workspace.id, reason: 'the link to ${_state.host} is not open'),
+    ));
+    return sent;
+  }
+
+  /// Drops what the last New worktree left, before the next menu opens.
+  void clearWorktree() {
+    if (_state.worktree != null) _update(_state.copyWith(clearWorktree: true));
+  }
+
   int _closeWorkspaceRequest = 0;
 
   bool closeWorkspace(Workspace workspace) {
@@ -520,6 +549,14 @@ final class AppController extends ChangeNotifier {
 
   Future<void> setTerminalView(TerminalView view) async {
     _settings = _settings.copyWith(terminalView: view);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  /// New worktree's last pick, which its form opens on next time.
+  Future<void> setWorktreeStart(String kind) async {
+    if (_settings.worktreeStart == kind) return;
+    _settings = _settings.copyWith(worktreeStart: kind);
     _notify();
     await settingsStore.write(_settings);
   }

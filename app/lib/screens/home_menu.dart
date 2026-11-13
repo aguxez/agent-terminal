@@ -198,7 +198,7 @@ class _HomeMenuState extends State<HomeMenu> {
                 const SizedBox(height: 14),
                 const Lbl('folder'),
                 const SizedBox(height: 6),
-                _Field(
+                MenuField(
                   controller: _cwd,
                   focus: _cwdFocus,
                   label: 'Folder',
@@ -237,7 +237,7 @@ class _HomeMenuState extends State<HomeMenu> {
                 const SizedBox(height: 18),
                 const Lbl('name · optional'),
                 const SizedBox(height: 6),
-                _Field(
+                MenuField(
                   controller: _label,
                   focus: _labelFocus,
                   label: 'Name, optional',
@@ -273,77 +273,6 @@ class _HomeMenuState extends State<HomeMenu> {
   static bool _sameFolder(String a, String b) {
     String norm(String p) => p.trim().replaceFirst(RegExp(r'/+$'), '');
     return b.isNotEmpty && norm(a) == norm(b);
-  }
-}
-
-class _Field extends StatelessWidget {
-  const _Field({
-    required this.controller,
-    required this.focus,
-    required this.label,
-    required this.enabled,
-    required this.action,
-    required this.onSubmitted,
-    this.hint,
-    this.mono = false,
-    this.invalid = false,
-  });
-
-  final TextEditingController controller;
-  final FocusNode focus;
-  final String label;
-  final String? hint;
-  final bool mono;
-  final bool enabled;
-  final bool invalid;
-  final TextInputAction action;
-  final VoidCallback onSubmitted;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = (mono ? AtText.mono : AtText.body).copyWith(
-      fontSize: 16,
-      color: enabled ? AtColors.ink : AtColors.mu,
-    );
-    return ListenableBuilder(
-      listenable: focus,
-      builder: (context, child) {
-        final strong = focus.hasFocus || invalid;
-        return Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          alignment: Alignment.centerLeft,
-          decoration: BoxDecoration(
-            color: AtColors.tile,
-            border: Border.all(color: strong ? AtColors.ink : AtColors.line, width: strong ? 1.5 : 1),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: child,
-        );
-      },
-      child: Semantics(
-        label: label,
-        textField: true,
-        child: TextField(
-          controller: controller,
-          focusNode: focus,
-          enabled: enabled,
-          autocorrect: false,
-          enableSuggestions: false,
-          keyboardType: mono ? TextInputType.url : TextInputType.text,
-          textCapitalization: TextCapitalization.none,
-          textInputAction: action,
-          onSubmitted: (_) => onSubmitted(),
-          style: style,
-          cursorColor: AtColors.ink,
-          cursorWidth: 1.5,
-          cursorRadius: Radius.zero,
-          decoration: InputDecoration.collapsed(
-            hintText: hint,
-            hintStyle: style.copyWith(color: AtColors.dim),
-          ),
-        ),
-      ),
-    );
   }
 }
 
