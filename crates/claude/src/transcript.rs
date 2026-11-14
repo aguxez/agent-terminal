@@ -160,7 +160,10 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     if text.starts_with("<task-notification>") {
         return Some(Turn::Note { text: tag(&text, "summary").unwrap_or("Background task finished").to_owned() });
     }
-    // Slash commands, their output, `!` shell lines and reminders are Claude Code's own bookkeeping.
+    if let Some(command) = slash_command(&text) {
+        return Some(Turn::You { text: command, at, answered: false, queued: false, media: photos });
+    }
+    // Built-in slash commands, their output, `!` shell lines and reminders are Claude Code's own bookkeeping.
     if text.starts_with('<') {
         return None;
     }
@@ -221,6 +224,22 @@ fn tool_turn(name: &str, input: &Value) -> Turn {
         _ => tool::verb(name),
     };
     Turn::Tool { verb, title }
+}
+
+/// A skill or prompt command as you typed it. Claude Code logs `/animate do x`
+/// as `<command-message>animate</command-message><command-name>/animate</command-name>
+/// <command-args>do x</command-args>`; built-ins like `/clear` or `/compact`
+/// put `<command-name>` first and stay out of the chat.
+fn slash_command(text: &str) -> Option<String> {
+    let name = tag(text, "command-name")?;
+    if text.starts_with("<command-name>") && text.contains("<command-message>") {
+        return None;
+    }
+    let name = if name.starts_with('/') { name.to_owned() } else { format!("/{name}") };
+    Some(match tag(text, "command-args").filter(|args| !args.is_empty()) {
+        Some(args) => format!("{name} {args}"),
+        None => name,
+    })
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -352,6 +371,25 @@ mod tests {
             [Turn::You { text: "send me the design".into(), at, answered: false, queued: false, media: vec![] }]
         );
         assert_eq!(queued(&records), vec![]);
+    }
+
+    #[test]
+    fn a_skill_command_reads_as_you_typed_it_and_built_ins_stay_out() {
+        let said = |content: &str| serde_json::json!({"type": "user", "message": {"role": "user", "content": content}});
+        let records = [
+            said("<command-message>animate</command-message>\n<command-name>/animate</command-name>\n<command-args>when sending a message</command-args>"),
+            said("<command-message>simplify</command-message>\n<command-name>/simplify</command-name>\n<command-args></command-args>"),
+            said("<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>high</command-args>"),
+            said("<local-command-stdout>Set effort level to high</local-command-stdout>"),
+        ];
+        let texts: Vec<String> = turns_from_records(&records)
+            .into_iter()
+            .filter_map(|turn| match turn {
+                Turn::You { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["/animate when sending a message", "/simplify"]);
     }
 
     #[test]

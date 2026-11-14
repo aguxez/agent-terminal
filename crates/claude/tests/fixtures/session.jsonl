@@ -12,7 +12,7 @@
 {"type": "user", "timestamp": "2026-11-12T16:33:21.183Z", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01G3oFnH45CJ7oQeob29sdUQ", "content": "(output)"}]}}
 {"type": "assistant", "timestamp": "2026-11-12T16:33:22.298Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "Mango."}]}}
 {"type": "user", "timestamp": "2026-11-12T16:34:00.000Z", "isMeta": true, "message": {"role": "user", "content": "<local-command-caveat>Caveat</local-command-caveat>"}}
-{"type": "user", "timestamp": "2026-11-12T16:34:00.100Z", "message": {"role": "user", "content": "<command-name>/compact</command-name>"}}
+{"type": "user", "timestamp": "2026-11-12T16:34:00.100Z", "message": {"role": "user", "content": "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"}}
 {"type": "system", "subtype": "compact_boundary", "timestamp": "2026-11-12T16:35:00.000Z", "content": "Conversation compacted"}
 {"type": "user", "timestamp": "2026-11-12T16:35:00.500Z", "isCompactSummary": true, "message": {"role": "user", "content": "This session is being continued from a previous conversation."}}
 {"type": "user", "timestamp": "2026-11-12T16:35:05.000Z", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
