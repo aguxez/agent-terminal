@@ -25,10 +25,22 @@ class AgentSheet extends StatelessWidget {
   final VoidCallback onOpenTerminal;
 
   @override
-  Widget build(BuildContext context) => SheetSurface(
+  Widget build(BuildContext context) {
+    // A reply is typed here too: the sheet rides on the keyboard, and what is
+    // left of the screen bounds it so the question gives way, not the field.
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final room = MediaQuery.sizeOf(context).height - keyboard - MediaQuery.viewPaddingOf(context).top - 80;
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: SheetSurface(
         padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
-        child: _AgentSheetBody(state: state, pane: pane, onAnswer: onAnswer, onOpenTerminal: onOpenTerminal),
-      );
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: room),
+          child: _AgentSheetBody(state: state, pane: pane, onAnswer: onAnswer, onOpenTerminal: onOpenTerminal),
+        ),
+      ),
+    );
+  }
 }
 
 class _AgentSheetBody extends StatelessWidget {
@@ -103,11 +115,13 @@ class _AgentSheetBody extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         if (blocked)
-          QuestionControls(
-            question: question,
-            agent: agent?.harness.name ?? 'the agent',
-            onAnswer: onAnswer,
-            typeSecret: false,
+          Flexible(
+            child: QuestionControls(
+              question: question,
+              agent: agent?.harness.name ?? 'the agent',
+              onAnswer: onAnswer,
+              typeSecret: false,
+            ),
           )
         else
           const SizedBox(height: 12),

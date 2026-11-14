@@ -70,20 +70,26 @@ class _QuestionControlsState extends State<QuestionControls> {
     return Padding(
       padding: widget.padding.copyWith(top: widget.padding.top),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (kind is UnreadableQuestion)
             _Unreadable(tail: kind.tail)
           else
-            Container(
+            Flexible(
+              child: Container(
               padding: const EdgeInsets.only(top: 16),
               decoration: const BoxDecoration(
                 border: Border(top: BorderSide(color: AtColors.line)),
               ),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _QuestionBody(
+                  // Only the question gives way when space runs short (the
+                  // keyboard is up): the field and Send stay whole.
+                  Flexible(
+                    child: _QuestionBody(
                     children: [
                       Text(
                         kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
@@ -98,7 +104,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                         CodeTile(kind.command!),
                       ],
                     ],
-                  ),
+                  )),
                   const SizedBox(height: 16),
                   switch (kind) {
                     ApproveQuestion() => Row(
@@ -141,7 +147,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                   },
                 ],
               ),
-            ),
+            )),
         ],
       ),
     );

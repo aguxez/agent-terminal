@@ -1268,7 +1268,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             _pageTurn(_head(pane)),
             Expanded(
               child: _zoomed(
-                Column(
+                // The foot gets at most the whole view, so a tall question
+                // shrinks to fit instead of pushing its answers under the keyboard.
+                LayoutBuilder(builder: (context, box) => Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(
@@ -1306,9 +1308,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         ),
                       ),
                     ),
-                    _foot(pane, agent, trouble),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: box.maxHeight),
+                      child: _foot(pane, agent, trouble),
+                    ),
                   ],
-                ),
+                )),
               ),
             ),
           ],
@@ -1658,7 +1663,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _NextSlot(row: _nextRow()),
-            SingleChildScrollView(
+            Flexible(
+              child: Padding(
               padding: EdgeInsets.fromLTRB(
                 AtSpace.edgeSheet,
                 0,
@@ -1674,7 +1680,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 },
                 padding: const EdgeInsets.only(top: 14),
               ),
-            ),
+            )),
           ],
         ),
       );

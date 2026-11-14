@@ -44,7 +44,15 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     }
     let options: Vec<String> = list.rows.iter().filter(|row| row.as_str() != CHAT_ROW).cloned().collect();
     let (text, command) = heading(&lines[top..list.first_line], text::width(&lines));
-    let kind = if is_yes_no(&options) { QuestionKind::Approve { command } } else { QuestionKind::Choose { options } };
+    // With the cursor on `Type something.` keys type into that row, so the
+    // phone shows a reply field, as Hermes does once `Other` opens.
+    let kind = if list.rows.get(list.cursor).is_some_and(|row| row == TYPE_ROW) {
+        QuestionKind::Text
+    } else if is_yes_no(&options) {
+        QuestionKind::Approve { command }
+    } else {
+        QuestionKind::Choose { options }
+    };
     Some(Asked { text, kind, list })
 }
 
@@ -214,7 +222,7 @@ pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, 
             }
             Ok(asked.list.choose(row))
         }
-        (QuestionKind::Choose { .. }, Answer::Reply(reply)) => {
+        (QuestionKind::Choose { .. } | QuestionKind::Text, Answer::Reply(reply)) => {
             let row = row_of(TYPE_ROW).ok_or(AnswerError::Mismatch)?;
             let mut actions = asked.list.walk(row);
             actions.extend(prompt(reply));
@@ -280,9 +288,26 @@ mod tests {
 
     #[test]
     fn walking_starts_from_where_the_cursor_is() {
+        let asked = read(&fixture("ask-type-row").replace("  2. Pear", "❯ 2. Pear").replace("❯ 3. Type", "  3. Type")).expect("a question");
+        assert_eq!(asked.list.cursor, 1);
+        assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["up"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+    }
+
+    /// Picking `Type something.` only walks the cursor there; the next read
+    /// must give the phone a field, or the user cannot type the answer.
+    #[test]
+    fn the_cursor_on_the_free_text_row_asks_for_text() {
+        let choose = read(&fixture("ask")).expect("a question");
+        assert_eq!(actions(&choose, &Answer::Pick(3)), Ok(vec![keys(&["down", "down", "down"]), KeyAction::Wait(REDRAW)]));
+
         let asked = read(&fixture("ask-type-row")).expect("a question");
-        assert_eq!(asked.list.cursor, 2);
-        assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["up", "up"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.text, "Which fruit do you prefer?");
+        assert_eq!(asked.kind, QuestionKind::Text);
+        assert_eq!(
+            actions(&asked, &Answer::Reply("mango".into())),
+            Ok(vec![KeyAction::Text("mango".into()), KeyAction::Wait(REDRAW), keys(&["enter"])])
+        );
+        assert_eq!(actions(&asked, &Answer::Pick(0)), Err(AnswerError::Mismatch));
     }
 
     #[test]
