@@ -255,10 +255,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// Transcribed words land muted and settle to ink, so they read as new.
   late final _landed = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 240),
+    duration: AtMotion.tFade,
     value: 1,
   );
-  late final _landedCurve = CurvedAnimation(parent: _landed, curve: AtMotion.easeOut);
+  late final _landedCurve = CurvedAnimation(parent: _landed, curve: Curves.ease);
 
   /// Your messages the agent just took, by [youKey], with the label their
   /// outline had: each sweeps to ink once. One whose row was off screen goes
@@ -1376,7 +1376,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       _ => const StatusDot(hollow: true),
     };
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
       child: Row(
         children: [
           SizedBox(
@@ -1460,7 +1460,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (!widget.turned) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 240),
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFlip,
       curve: AtMotion.easeOut,
       builder: (context, t, child) => Opacity(
         opacity: t,
@@ -1894,7 +1894,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   ),
                 if (working)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                    padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
                     child: _WorkingLine(name: name, working: widget.state.working[pane.id]),
                   ),
               ],
@@ -1939,7 +1939,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             ),
           Padding(
             key: const ValueKey('input'),
-            padding: EdgeInsets.fromLTRB(12, lead != null && rows == null ? 6 : 10, 12, bottomGap(context)),
+            padding: EdgeInsets.fromLTRB(AtSpace.edgeInput, lead != null && rows == null ? 6 : 10, AtSpace.edgeInput, bottomGap(context)),
             child: input,
           ),
         ],
@@ -2332,7 +2332,7 @@ class _FootShell extends StatelessWidget {
     decoration: const BoxDecoration(
       border: Border(top: BorderSide(color: AtColors.line)),
     ),
-    padding: EdgeInsets.fromLTRB(12, 10, 12, bottomGap(context)),
+    padding: EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, bottomGap(context)),
     child: child,
   );
 }
@@ -2417,7 +2417,7 @@ class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixi
   late final _open = AnimationController(
     vsync: this,
     duration: AtMotion.tEnter,
-    reverseDuration: const Duration(milliseconds: 220),
+    reverseDuration: AtMotion.tClose,
   )..addStatusListener((status) {
       if (status.isDismissed && mounted) setState(() {});
     });
@@ -3226,7 +3226,7 @@ class _FoldedRun extends StatefulWidget {
 class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMixin {
   /// Opening, each line starts 30 ms after the one above (the first five) and
   /// all land with the run; folding, they leave at once in the first 120 ms.
-  static const _fold = Duration(milliseconds: 220);
+  static const _fold = AtMotion.tClose;
 
   bool _open = false;
   late final _run = AnimationController(
@@ -3262,7 +3262,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
   /// How far line [i] has settled in: 0 at its start, 1 once it is home.
   double _settled(int i) {
     if (_run.status == AnimationStatus.reverse) return const Interval(0.45, 1).transform(_run.value);
-    return Interval(math.min(i, 5) * 30 / 260, 1, curve: AtMotion.easeOut).transform(_run.value);
+    return Interval(math.min(i, 5) * AtMotion.tStagger.inMilliseconds / AtMotion.tEnter.inMilliseconds, 1, curve: AtMotion.easeOut).transform(_run.value);
   }
 
   @override
@@ -3335,7 +3335,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
     tween: Tween(end: _open ? 1.0 : 0.0),
     duration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 200),
+        : AtMotion.tFade,
     curve: Curves.ease,
     builder: (context, hide, _) => Stack(
       children: [

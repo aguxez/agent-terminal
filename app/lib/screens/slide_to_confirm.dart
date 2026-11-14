@@ -46,7 +46,7 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
   bool _dragging = false;
   bool _armed = false;
 
-  static const _settle = Duration(milliseconds: 220);
+  static const _settle = AtMotion.tClose;
 
   bool get _live => widget.enabled && !widget.committed;
 

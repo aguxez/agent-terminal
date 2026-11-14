@@ -546,7 +546,7 @@ class HoldName extends StatefulWidget {
   final bool? selected;
   final Widget child;
 
-  static const hold = Duration(milliseconds: 450);
+  static const hold = AtMotion.tHold;
 
   @override
   State<HoldName> createState() => _HoldNameState();

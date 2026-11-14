@@ -312,8 +312,8 @@ class _Switch extends StatelessWidget {
             onTap: () => onChanged(!value),
             child: Center(
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeInOut,
+                duration: AtMotion.tFade,
+                curve: Curves.ease,
                 width: 48,
                 height: 28,
                 decoration: BoxDecoration(
@@ -321,7 +321,7 @@ class _Switch extends StatelessWidget {
                   border: value ? null : Border.all(color: AtColors.line),
                 ),
                 child: AnimatedAlign(
-                  duration: const Duration(milliseconds: 200),
+                  duration: AtMotion.tFade,
                   curve: AtMotion.easeOut,
                   alignment: value ? Alignment.centerRight : Alignment.centerLeft,
                   child: Padding(
@@ -548,7 +548,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
                 child: Pressable(
                   onTap: onAction,
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
+                    duration: AtMotion.tFade,
                     curve: Curves.ease,
                     constraints: const BoxConstraints(minWidth: AtSizes.hit, minHeight: AtSizes.hit),
                     alignment: Alignment.center,
@@ -579,7 +579,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
               child: AnimatedOpacity(
                 opacity: finishing ? 0 : 1,
                 duration: AtMotion.tExit,
-                curve: Curves.easeIn,
+                curve: AtMotion.easeOut,
                 child: _ProgressLine(progress: progress, stopped: state is ModelStopped),
               ),
             ),

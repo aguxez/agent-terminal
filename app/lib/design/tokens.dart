@@ -65,6 +65,7 @@ abstract final class AtSpace {
   static const spaceHalf = 2.0;
   static const edgeHome = 18.0;
   static const edgeSheet = 20.0;
+  static const edgeInput = 12.0;
 }
 
 abstract final class AtSizes {
@@ -84,9 +85,15 @@ abstract final class AtMotion {
   static const tPress = Duration(milliseconds: 120);
   static const tEnter = Duration(milliseconds: 260);
   static const tExit = Duration(milliseconds: 180);
+  static const tFade = Duration(milliseconds: 200);
+  static const tClose = Duration(milliseconds: 220);
+  static const tFlip = Duration(milliseconds: 240);
+  static const tHold = Duration(milliseconds: 450);
+  static const tStagger = Duration(milliseconds: 30);
   static const easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
   static const easeInOut = Cubic(0.77, 0.0, 0.175, 1.0);
+  static const easeIn = Cubic(0.68, 0.0, 0.77, 0.0);
 
   /// For a `reverseCurve`: Flutter runs it from 1 back to 0, so an unflipped
   /// ease-out would leave an exit standing still for its first half.

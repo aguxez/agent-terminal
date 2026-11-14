@@ -22,12 +22,13 @@ const _groups = <String, String>{
   'tracking-label': 'type', 'tracking-caps': 'type',
   'space-1': 'space', 'space-2': 'space', 'space-3': 'space', 'space-4': 'space',
   'space-5': 'space', 'space-6': 'space', 'space-half': 'space',
-  'edge-home': 'space', 'edge-sheet': 'space',
+  'edge-home': 'space', 'edge-sheet': 'space', 'edge-input': 'space',
   'hit': 'sizes', 'tile-size': 'sizes', 'glyph-size': 'sizes', 'row-min': 'sizes',
   'btn-h': 'sizes', 'opt-h': 'sizes', 'pane-row-h': 'sizes', 'key-h': 'sizes',
   'mark': 'sizes', 'dot': 'sizes',
   't-press': 'motion', 't-enter': 'motion', 't-exit': 'motion',
-  'ease-out': 'motion', 'ease-drawer': 'motion', 'ease-in-out': 'motion',
+  't-fade': 'motion', 't-close': 'motion', 't-flip': 'motion', 't-hold': 'motion', 't-stagger': 'motion',
+  'ease-out': 'motion', 'ease-drawer': 'motion', 'ease-in-out': 'motion', 'ease-in': 'motion',
 };
 
 final _decl = RegExp(r'^\s*--([a-z0-9-]+)\s*:\s*([^;]+);');

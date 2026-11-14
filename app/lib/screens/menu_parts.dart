@@ -142,7 +142,7 @@ class BlurIn extends StatelessWidget {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 200),
+      duration: AtMotion.tFade,
       curve: AtMotion.easeOut,
       builder: (context, t, child) {
         final content = t >= 1
