@@ -1,0 +1,40 @@
+
+  ⎿  [Image #12]
+
+● ok
+
+✻ Brewed for 1s · done 4:24 PM
+
+❯ [Image #13][Image #14] Race 1 w1:p1. Two noise pictures from the app test. Reply with only the word ok and nothing
+  else, no tools. Long caption to wrap.
+  ⎿  [Image #13]
+  ⎿  [Image #14]
+
+● ok
+
+✻ Crunched for 1s · done 4:24 PM
+
+❯ [Image #15][Image #16] Race 2 w1:p1. Two noise pictures from the app test. Reply with only the word ok and nothing
+  else, no tools. Long caption to wrap.
+  ⎿  [Image #15]
+  ⎿  [Image #16]
+
+● ok
+
+✻ Worked for 1s · done 4:24 PM
+
+❯ Run the shell command: sleep 15 && echo done. Then reply with just ok.
+
+● Waiting 15 seconds then printing done · 6s
+  ⎿  $ sleep 15 && echo done (6s)
+     (ctrl+b to run in background)
+
+❯ [Image #17][Image #18] Mid-turn photos, reply only ok, no tools please, this caption wraps a little.
+  ctrl+enter to send now
+
+✢ Improvising… (8s · ↓ 88 tokens)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent

@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.325
+▝▜██████▀  Opus 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/.hermes/cache/scratch/hs-e2e/proj
+
+
+❯ [Image #1][Image #2] These two pictures are random noise tests from the app. Reply with only the word ok and nothing
+  else, no tools please. This caption is deliberately long so it wraps.
+  ⎿  [Image #1]
+  ⎿  [Image #2]
+
+● ok
+
+✻ Churned for 1s · done 4:22 PM
+
+❯ Run the shell command: sleep 20 && echo done. Then reply with just ok.
+
+  Waiting 20 seconds then printing done · 3s
+  ⎿  $ sleep 20 && echo done (3s)
+     (ctrl+b to run in background)
+
+
+
+
+
+
+
+
+
+
+
+
+
+* Actioning… (5s · ↓ 59 tokens)
+  ⎿  Tip: Use git worktrees to run multiple Claude sessions in parallel.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent

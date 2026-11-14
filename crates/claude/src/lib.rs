@@ -9,6 +9,7 @@ use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, Subagents, Tu
 
 mod ask;
 mod commands;
+mod composer;
 mod subagents;
 mod transcript;
 mod working;
@@ -50,6 +51,10 @@ impl Adapter for Claude {
     /// placeholder), then the caption; videos ride as path hints.
     fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
         at_harness::media::paste_then_caption(text, media)
+    }
+
+    fn unsent(&self, view: &PaneView, text: &str) -> Option<bool> {
+        composer::unsent(view.screen, text)
     }
 
     /// One Esc stops a running turn. Not two: a double Esc on an idle Claude

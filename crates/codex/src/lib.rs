@@ -10,6 +10,7 @@ use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, Subagents, Tu
 
 mod ask;
 mod commands;
+mod composer;
 mod rollout;
 mod subagents;
 mod working;
@@ -52,6 +53,10 @@ impl Adapter for Codex {
     /// ride as path hints.
     fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
         at_harness::media::paste_then_caption(text, media)
+    }
+
+    fn unsent(&self, view: &PaneView, text: &str) -> Option<bool> {
+        composer::unsent(view.screen, text)
     }
 
     fn interrupt(&self) -> Option<Interrupt> {

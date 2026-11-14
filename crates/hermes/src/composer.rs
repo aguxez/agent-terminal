@@ -9,33 +9,23 @@
 //!            app. Reply with only the word ok and nothing else.
 //! ```
 
+use at_harness::composer::Composer;
+
 use crate::screen;
 
-/// How much of a long message's start must still show to call it unsent;
-/// longer than any placeholder, so none matches by chance.
-const MARK: usize = 24;
-const IMAGE_TOKEN: &str = "[[Image";
+const COMPOSER: Composer = Composer {
+    glyph: '❯',
+    token: "[[Image",
+    placeholders: &["Ctrl+C to interrupt", "Try \"/help\" for commands"],
+};
 
-/// Whether the composer still holds a message sent as `text`, or an image
-/// token when it had no text. Whitespace is ignored on both sides, because
-/// the composer wraps where it likes. A draft ends where the composer does,
-/// which a placeholder that merely contains a short message (`to`) does not.
-/// None when no status rule is on screen (the classic CLI, or a pane too
-/// narrow to draw one).
+/// Whether the composer still holds a message sent as `text` (see
+/// [`Composer::holds`]). None when no status rule is on screen
+/// (the classic CLI, or a pane too narrow to draw one).
 pub(crate) fn unsent(screen_text: &str, text: &str) -> Option<bool> {
     let lines = screen::lines(screen_text);
     let rule = lines.iter().rposition(|line| line.trim_start().starts_with("─ ") && line.contains(" │ "))?;
-    let held = squash(&lines[rule + 1..].concat());
-    let sent = squash(text);
-    if sent.is_empty() {
-        return Some(held.contains(IMAGE_TOKEN));
-    }
-    let head: String = sent.chars().take(MARK).collect();
-    Some(held.ends_with(&sent) || (head.chars().count() == MARK && held.contains(&head)))
-}
-
-fn squash(text: &str) -> String {
-    text.split_whitespace().collect()
+    Some(COMPOSER.holds(&lines[rule + 1..], text))
 }
 
 #[cfg(test)]
@@ -62,7 +52,7 @@ mod tests {
             let screen = fixture(name);
             assert_eq!(unsent(&screen, CAPTION), Some(false), "{name}");
             assert_eq!(unsent(&screen, ""), Some(false), "{name}");
-            for short in ["to", "help", "or"] {
+            for short in ["to", "help", "or", "commands", "interrupt…"] {
                 assert_eq!(unsent(&screen, short), Some(false), "{name}: its placeholder is not the draft {short}");
             }
         }

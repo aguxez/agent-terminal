@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use at_proto::{Answer, Busy, Harness, MediaKind, Question, Subagents, Turn};
 
+pub mod composer;
 pub mod list;
 pub mod media;
 pub mod screen;
