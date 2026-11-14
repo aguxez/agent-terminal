@@ -5,13 +5,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' as ui;
 
 import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart'
-    show CustomSemanticsAction, RenderAbstractViewport, RenderBox, ScrollDirection;
+    show CustomSemanticsAction, RenderAbstractViewport, RenderBox, RenderRepaintBoundary, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,7 +33,7 @@ import 'media_tiles.dart';
 import 'pane_switcher.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
-import 'two_finger_swipe.dart';
+import 'two_fingers.dart';
 
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
@@ -66,6 +66,13 @@ class TerminalScreen extends StatefulWidget {
     this.onVoiceSettings,
     super.key,
   });
+
+  /// Decision AJ: a pinched view has faded out at 0.7 of its size.
+  static double pinchFade(double scale) => ((scale - 0.7) / 0.3).clamp(0.0, 1.0);
+
+  static const viewFadeKey = ValueKey('view fade');
+  static const ghostFadeKey = ValueKey('old view fade');
+  static const viewSwitchKey = ValueKey('switch view');
 
   final AppState state;
   final String paneId;
@@ -283,10 +290,45 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double _pulled = 0;
   double _dragFrom = 0;
 
+  /// Decision AJ: the view's scale while a pinch holds or releases it. Its
+  /// opacity is read from the same value, so the two never drift apart.
+  late final _zoom = AnimationController.unbounded(vsync: this, value: 1);
+  double _pinchFrom = 1;
+  bool _pinchArmed = false;
+
+  /// The crossfade after a switch: the other view fading in, 0 to 1, and the
+  /// old view's image fading out over it.
+  late final _arrive = AnimationController(vsync: this, duration: AtMotion.tEnter, value: 1);
+  late final _arriveCurve = CurvedAnimation(
+    parent: _arrive,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+  late final _leave = AnimationController(vsync: this, duration: AtMotion.tExit)
+    ..addStatusListener(_ghostGone);
+  late final _leaveCurve = CurvedAnimation(
+    parent: _leave,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+  late final _viewMotion = Listenable.merge([_zoom, _arriveCurve]);
+  final _viewKey = GlobalKey();
+  final _viewSwitchFocus = FocusNode(debugLabel: 'switch view');
+  _Ghost? _ghost;
+  bool _crossfading = false;
+
   /// A pull past this share of the sheet, or a flick, opens it.
   static const _openAt = 0.4;
   static const _flick = 500.0;
   static const _elastic = 0.2;
+
+  /// A pinch let go below this scale, or closing this fast (px/s), switches.
+  static const _pinchAt = 0.88;
+  static const _pinchFlick = 300.0;
+
+  /// Past this scale the view rubber-bands.
+  static const _pinchFloor = 0.8;
+
 
   /// Shortest swipe that moves the tray, as in the design.
   static const _swipe = 24.0;
@@ -519,6 +561,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _landedCurve.dispose();
     _landed.dispose();
     _switcher.dispose();
+    _zoom.dispose();
+    _arriveCurve.dispose();
+    _arrive.dispose();
+    _leaveCurve.dispose();
+    _leave.dispose();
+    _ghost?.image.dispose();
+    _viewSwitchFocus.dispose();
     _session?.close();
     super.dispose();
   }
@@ -592,20 +641,156 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   /// Released by a gesture: a spring seeded with the fingers' speed, a little
   /// bounce when it opens, none when it drops back.
-  void _settleSwitcher(double to, double velocity) {
+  void _settleSwitcher(double to, double velocity) => _springTo(
+    _switcher,
+    to,
+    velocity,
+    to == 1
+        ? SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 0.82)
+        : SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
+  );
+
+  /// A gesture's release: [spring] from where the fingers left [controller],
+  /// at their speed; at once under reduced motion.
+  void _springTo(AnimationController controller, double to, double velocity, SpringDescription spring) {
     if (MediaQuery.disableAnimationsOf(context)) {
-      _switcher.value = to;
+      controller.value = to;
       return;
     }
-    final spring = to == 1
-        ? SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 0.82)
-        : SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1);
     unawaited(
-      _switcher
-          .animateWith(SpringSimulation(spring, _switcher.value, to, velocity))
-          .then((_) => _switcher.value = to),
+      controller
+          .animateWith(SpringSimulation(spring, controller.value, to, velocity))
+          .then((_) => controller.value = to),
     );
   }
+
+  void _pinchStart() {
+    _zoom.stop();
+    _pinchFrom = math.min(1, _zoom.value);
+    _pinchArmed = _pinchFrom <= _pinchAt;
+  }
+
+  void _pinchTo(double ratio) {
+    final r = _pinchFrom * ratio;
+    if (r > 1) {
+      _zoom.value = 1 + (r - 1) * _elastic;
+    } else if (r >= _pinchFloor) {
+      _zoom.value = r;
+    } else {
+      _zoom.value = _pinchFloor - (_pinchFloor - r) * _elastic;
+    }
+    // One tick where letting go starts to switch, so the fingers know before they lift.
+    final armed = _zoom.value <= _pinchAt;
+    if (armed && !_pinchArmed) HapticFeedback.selectionClick();
+    _pinchArmed = armed;
+  }
+
+  /// Released: below the switch point or on a quick pinch, the views
+  /// crossfade; otherwise a critically damped spring seeded with the fingers'
+  /// speed brings the view back.
+  void _pinchEnd(double closing, double ratioPerSecond) {
+    if (_zoom.value <= _pinchAt || closing >= _pinchFlick) {
+      _crossfade();
+      return;
+    }
+    _springTo(
+      _zoom,
+      1,
+      -ratioPerSecond * _pinchFrom,
+      SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1),
+    );
+  }
+
+  /// Decision AJ's switch: a still image of the old view, at the scale and
+  /// fade the fingers left it, fades out over the other view fading in at
+  /// full size. The image is taken after the next paint, so it is never stale.
+  void _crossfade() {
+    if (_crossfading) return;
+    _zoom.stop();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _zoom.value = 1;
+      _switchView();
+      return;
+    }
+    // Under a fade at 0.7 to 1 scale, 2x is as sharp as the screen's own ratio.
+    final pixelRatio = math.min(MediaQuery.devicePixelRatioOf(context), 2.0);
+    _crossfading = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _crossfading = false;
+      if (!mounted) return;
+      final boundary = _viewKey.currentContext?.findRenderObject();
+      final image = boundary is RenderRepaintBoundary ? boundary.toImageSync(pixelRatio: pixelRatio) : null;
+      _dropGhost();
+      if (image != null) _ghost = (image: image, scale: _zoom.value, opacity: _viewOpacity);
+      _zoom.value = 1;
+      _switchView();
+      unawaited(_leave.forward(from: 0));
+      unawaited(_arrive.forward(from: 0));
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _ghostGone(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _ghost != null) setState(_dropGhost);
+  }
+
+  /// The ghost's image is released after the frame that stops drawing it.
+  void _dropGhost() {
+    final ghost = _ghost;
+    _ghost = null;
+    if (ghost != null) WidgetsBinding.instance.addPostFrameCallback((_) => ghost.image.dispose());
+  }
+
+  void _switchView() {
+    final next = _view == TerminalView.zen ? TerminalView.raw : TerminalView.zen;
+    if (_voice == _Voice.listening) _dropVoice(widget.voice);
+    setState(() => _view = next);
+    if (next == TerminalView.raw) unawaited(_ensureSession());
+    if (next == TerminalView.zen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
+    }
+  }
+
+  /// The pinch's own fade times the arriving fade, so a pinch caught while
+  /// the view fades in jumps nowhere.
+  double get _viewOpacity => TerminalScreen.pinchFade(_zoom.value) * _arriveCurve.value;
+
+  /// Decision AJ: the log and the foot as one view, scaled and faded by a
+  /// pinch, with the old view's image over it while they crossfade. Always the
+  /// same widgets, so nothing inside remounts when a pinch starts.
+  Widget _zoomed(Widget view) => Stack(
+    fit: StackFit.expand,
+    children: [
+      AnimatedBuilder(
+        animation: _viewMotion,
+        builder: (context, child) => Opacity(
+          key: TerminalScreen.viewFadeKey,
+          opacity: _viewOpacity,
+          child: Transform.scale(scale: _zoom.value, child: child),
+        ),
+        child: RepaintBoundary(
+          key: _viewKey,
+          // The image must carry its own ground, or the new view shows through it.
+          child: ColoredBox(color: AtColors.bg, child: view),
+        ),
+      ),
+      if (_ghost case final ghost?)
+        IgnorePointer(
+          child: AnimatedBuilder(
+            animation: _leaveCurve,
+            builder: (context, child) => Opacity(
+              key: TerminalScreen.ghostFadeKey,
+              opacity: ghost.opacity * (1 - _leaveCurve.value),
+              child: child,
+            ),
+            child: Transform.scale(
+              scale: ghost.scale,
+              child: RawImage(image: ghost.image, fit: BoxFit.fill, filterQuality: FilterQuality.low),
+            ),
+          ),
+        ),
+    ],
+  );
 
   /// Opened without a gesture (the breadcrumb's accessibility action): no
   /// force was applied, so no bounce.
@@ -1067,6 +1252,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       );
     }
     final agent = pane.agent;
+    // Only agents have a zen view to switch to (decision AJ).
+    final twoViews = agent != null;
     // Until the gateway is live there is nothing to send a prompt down.
     final trouble = widget.state.connection != Connection.live;
 
@@ -1077,44 +1264,53 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _top(pane, trouble, agent != null),
+            _top(pane, trouble, twoViews),
             _pageTurn(_head(pane)),
             Expanded(
-              child: Listener(
-                onPointerDown: (_) => _setAttach(false),
-                child: Stack(
+              child: _zoomed(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Positioned.fill(
-                      child: _pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
-                    ),
-                    if (_newBelow)
-                      Align(
-                        alignment: Alignment.bottomCenter,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Pressable(
-                            onTap: _toBottom,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              ),
-                              color: AtColors.ink,
-                              child: Text(
-                                'new below ↓',
-                                style: AtText.label.copyWith(
-                                  color: AtColors.paper,
+                    Expanded(
+                      child: Listener(
+                        onPointerDown: (_) => _setAttach(false),
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: _pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
+                            ),
+                            if (_newBelow)
+                              Align(
+                                alignment: Alignment.bottomCenter,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Pressable(
+                                    onTap: _toBottom,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 12,
+                                      ),
+                                      color: AtColors.ink,
+                                      child: Text(
+                                        'new below ↓',
+                                        style: AtText.label.copyWith(
+                                          color: AtColors.paper,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
+                          ],
                         ),
                       ),
+                    ),
+                    _foot(pane, agent, trouble),
                   ],
                 ),
               ),
             ),
-            _foot(pane, agent, trouble),
           ],
         ),
       ),
@@ -1128,12 +1324,16 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       child: RawGestureDetector(
         gestures: {
           if (!_switcherOpen)
-            TwoFingerSwipeUp: GestureRecognizerFactoryWithHandlers<TwoFingerSwipeUp>(
-              () => TwoFingerSwipeUp(debugOwner: this),
+            TwoFingers: GestureRecognizerFactoryWithHandlers<TwoFingers>(
+              () => TwoFingers(debugOwner: this),
               (r) => r
-                ..onStart = _pullStart
-                ..onUpdate = _pullTo
-                ..onEnd = (velocity) => _pullEnd(velocity, opening: true),
+                ..canPinch = twoViews
+                ..onSwipeStart = _pullStart
+                ..onSwipeUpdate = _pullTo
+                ..onPinchStart = _pinchStart
+                ..onPinchUpdate = _pinchTo
+                ..onPinchEnd = _pinchEnd
+                ..onSwipeEnd = (velocity) => _pullEnd(velocity, opening: true),
             ),
         },
         child: Stack(
@@ -1148,7 +1348,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
-  Widget _top(Pane pane, bool trouble, bool isAgent) {
+  Widget _top(Pane pane, bool trouble, bool twoViews) {
     final connection = widget.state.connection;
     // Live but the chat is not confirmed current: say so, never look settled.
     final syncing = _view == TerminalView.zen && isSyncing(widget.state, pane.id);
@@ -1184,12 +1384,19 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           ),
           Expanded(
             // Decision Z: a label, not a control. Two fingers swiped up open the
-            // switcher; screen readers, whose two-finger swipe scrolls, get the action.
+            // switcher; screen readers, whose two-finger gestures are their own,
+            // get the action, and the view switch (decision AJ) beside it.
             child: Semantics(
               button: true,
               label: 'Switch pane. Now on ${panePath(widget.state, pane)}',
               excludeSemantics: true,
               onTap: _openSwitcher,
+              customSemanticsActions: {
+                if (twoViews)
+                  CustomSemanticsAction(
+                    label: _view == TerminalView.zen ? 'Show the raw terminal' : 'Show the zen view',
+                  ): _crossfade,
+              },
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 child: Column(
@@ -1226,32 +1433,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               ),
             ),
           ),
-          if (isAgent)
-            Pressable(
-              onTap: () {
-                final next = _view == TerminalView.zen
-                    ? TerminalView.raw
-                    : TerminalView.zen;
-                if (_voice == _Voice.listening) _dropVoice(widget.voice);
-                setState(() => _view = next);
-                if (next == TerminalView.raw) unawaited(_ensureSession());
-                if (next == TerminalView.zen) {
-                  WidgetsBinding.instance.addPostFrameCallback(
-                    (_) => _restore(),
-                  );
-                }
-              },
-              child: Container(
-                constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  border: Border.all(color: AtColors.line),
-                ),
-                child: Lbl(
-                  _view == TerminalView.zen ? 'raw' : 'zen',
-                  color: AtColors.ink,
-                ),
+          if (twoViews)
+            // Decision AJ: keyboards keep a way between the views; it draws
+            // nothing, as the pinch is the visible way.
+            ExcludeSemantics(
+              child: FocusableActionDetector(
+                key: TerminalScreen.viewSwitchKey,
+                focusNode: _viewSwitchFocus,
+                actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _crossfade())},
+                child: const SizedBox.shrink(),
               ),
             ),
         ],
@@ -1328,10 +1518,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               label: 'Show raw',
               look: ButtonLook.ghost,
               expand: false,
-              onPressed: () {
-                setState(() => _view = TerminalView.raw);
-                unawaited(_ensureSession());
-              },
+              onPressed: _crossfade,
             ),
           ],
         ),
@@ -2285,7 +2472,7 @@ class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixi
             child: Transform.translate(
               offset: Offset(0, blur * 2),
               child: blur > 0.05
-                  ? ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: blur, sigmaY: blur), child: child)
+                  ? ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur), child: child)
                   : child,
             ),
           );
@@ -2368,6 +2555,10 @@ class _TrayButton extends StatelessWidget {
 /// Where the composer is in dictation (decision AF). [leaving] follows ✕,
 /// [finishing] follows ✓ while the row folds back; [transcribing] is the
 /// composer again, waiting for the words.
+/// The old view while the views crossfade: a still image, drawn at the scale
+/// and fade the fingers left it at.
+typedef _Ghost = ({ui.Image image, double scale, double opacity});
+
 enum _Voice { idle, listening, leaving, finishing, transcribing }
 
 /// The one line above the box when the mic couldn't be used.
@@ -3148,7 +3339,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
   Widget _blurred(String word, double on, TextStyle style) => Opacity(
     opacity: on,
     child: ImageFiltered(
-      imageFilter: ImageFilter.blur(sigmaX: 2 * (1 - on), sigmaY: 2 * (1 - on)),
+      imageFilter: ui.ImageFilter.blur(sigmaX: 2 * (1 - on), sigmaY: 2 * (1 - on)),
       child: Text(word, style: style.copyWith(color: AtColors.mu)),
     ),
   );
