@@ -5,11 +5,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
-import 'package:flutter/rendering.dart' show CustomSemanticsAction, ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show CustomSemanticsAction, RenderAbstractViewport, RenderBox, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -20,8 +22,10 @@ import '../state/app_state.dart';
 import '../state/derive.dart';
 import '../state/media.dart';
 import '../state/settings.dart';
+import '../state/since_left.dart';
 import '../voice/voice_input.dart';
 import '../voice/voice_model.dart';
+import 'home.dart' show AgentTile;
 import 'insets.dart';
 import 'markdown_view.dart';
 import 'media_sheet.dart';
@@ -50,10 +54,14 @@ class TerminalScreen extends StatefulWidget {
     this.onCommandUsed,
     this.hasRawPath = true,
     this.startedIn,
+    this.sinceLeft = false,
     this.onSendMedia,
     this.pickMedia = _mediaSheet,
     this.onWorkspaceMenu,
     this.onAgentMenu,
+    this.onNext,
+    this.skipped = const {},
+    this.turned = false,
     this.voice,
     this.onVoiceSettings,
     super.key,
@@ -91,6 +99,17 @@ class TerminalScreen extends StatefulWidget {
   final ValueChanged<Workspace>? onWorkspaceMenu;
   final ValueChanged<Pane>? onAgentMenu;
 
+  /// The ready agent after this one, tapped in the foot's next row: opens it
+  /// here (decision AG). Without it the row is not drawn.
+  final void Function(Pane)? onNext;
+
+  /// Agents left through that row with their question open, from the controller.
+  final Map<String, int> skipped;
+
+  /// This terminal replaced one through Next, so its title and chat come in
+  /// like a page turning (decision AI).
+  final bool turned;
+
   /// What this agent's harness accepts after a `/`; empty for shells and unknown harnesses.
   final List<SlashCommand> commands;
 
@@ -106,6 +125,10 @@ class TerminalScreen extends StatefulWidget {
   /// The folder this agent was just started in; its chat has no turns yet, so
   /// the zen view says where it runs and the composer takes the first prompt.
   final String? startedIn;
+
+  /// It was ready (needs you, or finished and unseen) when you opened it, so
+  /// the zen view starts at the `since you left` divider (decision AH).
+  final bool sinceLeft;
 
   /// Dictation in the message box (decision AF); without it the tray has no mic.
   final VoiceInput? voice;
@@ -139,6 +162,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   late TerminalView _view;
   RawSession? _session;
   bool _newBelow = false;
+
+  /// Catching up on this agent (decision AH): the divider and the folded runs
+  /// until you send or answer, then never again on this screen.
+  late bool _since;
+  final _sinceKey = GlobalKey();
 
   /// The view sticks to the latest turn until the user scrolls away from it,
   /// and again once they scroll back. Decided by what the user did, not by
@@ -280,6 +308,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void initState() {
     super.initState();
     _view = widget.initialView;
+    _since = widget.sinceLeft && _view == TerminalView.zen;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
     _log.addListener(_onScroll);
     _composer.addListener(_onComposer);
@@ -401,6 +430,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   static const _glideReach = 480.0;
 
   void _restore() {
+    if (_since) return _openAtDivider();
     final saved = _scrollMemory[widget.paneId];
     _follow = saved == null;
     if (saved == null) {
@@ -413,9 +443,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// The list builds lazily, so its length is an estimate until the rows near
   /// the target are laid out; jump again each frame until the target holds.
   void _settle(
-    double Function(ScrollPosition position) target, [
+    double Function(ScrollPosition position) target, {
     int round = 0,
-  ]) {
+    VoidCallback? onSettled,
+  }) {
     if (!mounted || !_log.hasClients) return;
     final position = _log.position;
     final want = math.min(target(position), position.maxScrollExtent);
@@ -427,9 +458,38 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       final settled =
           (next.pixels - math.min(target(next), next.maxScrollExtent)).abs() <=
           0.5;
-      if (!settled) _settle(target, round + 1);
+      if (settled) {
+        onSettled?.call();
+      } else {
+        _settle(target, round: round + 1, onSettled: onSettled);
+      }
     });
     WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// Decision AH: the view opens with the divider at the top. Until its row is
+  /// laid out the divider has no offset, so the jump goes to the end first (the
+  /// list is an estimate until then) and [_settle] takes it from there.
+  void _openAtDivider() {
+    _follow = false;
+    _settle(_dividerOffset, onSettled: () {
+      if (!mounted) return;
+      final more = !_atBottom;
+      if (more != _newBelow) setState(() => _newBelow = more);
+      _follow = !more;
+    });
+  }
+
+  double _dividerOffset(ScrollPosition position) {
+    final box = _sinceKey.currentContext?.findRenderObject();
+    if (box is! RenderBox) return position.maxScrollExtent;
+    return RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset;
+  }
+
+  /// Sending or answering ends the catch-up: from here you are watching, not
+  /// coming back to it (decision AH).
+  void _dropCatchUp() {
+    if (_since) setState(() => _since = false);
   }
 
   List<Turn> _turns(AppState state) => state.turns[widget.paneId] ?? const [];
@@ -737,6 +797,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
     _composer.clear();
     if (_unsent) setState(() => _unsent = false);
+    _dropCatchUp();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_gliding) _toBottom();
     });
@@ -967,6 +1028,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
     _pressRaw(RawKey.enter);
     _rawInput.clear();
+    _dropCatchUp();
   }
 
   void _pressRaw(RawKey key) {
@@ -1016,14 +1078,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _top(pane, trouble, agent != null),
-            _head(pane),
+            _pageTurn(_head(pane)),
             Expanded(
               child: Listener(
                 onPointerDown: (_) => _setAttach(false),
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: _view == TerminalView.raw ? _raw(pane) : _zen(pane),
+                      child: _pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
                     ),
                     if (_newBelow)
                       Align(
@@ -1197,6 +1259,22 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
+  /// Decision AI: the terminal Next opened comes in from 16 px right, title and
+  /// chat together, like turning a page; the foot stays where it is.
+  Widget _pageTurn(Widget child) {
+    if (!widget.turned) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 240),
+      curve: AtMotion.easeOut,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(offset: Offset(16 * (1 - t), 0), child: child),
+      ),
+      child: child,
+    );
+  }
+
   Widget _head(Pane pane) => Container(
     padding: const EdgeInsets.fromLTRB(
       AtSpace.edgeSheet,
@@ -1260,6 +1338,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       );
     }
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
+    final rows = (_since ? catchUpRows(turns, now: DateTime.now()) : null) ??
+        [for (var i = 0; i < turns.length; i++) TurnRow(i)];
     final list = ListView.builder(
       controller: _log,
       padding: const EdgeInsets.fromLTRB(
@@ -1268,10 +1348,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         AtSpace.edgeSheet,
         20,
       ),
-      itemCount: turns.length + pending.length,
+      itemCount: rows.length + pending.length,
       itemBuilder: (context, i) {
-        if (i >= turns.length) {
-          final prompt = pending[i - turns.length];
+        if (i >= rows.length) {
+          final prompt = pending[i - rows.length];
           final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
           final sentAt = _arriving[prompt.at];
           return _YouBlock(
@@ -1289,29 +1369,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             onArrived: sentAt != null && _fresh(sentAt) ? () => _arriving.remove(prompt.at) : null,
           );
         }
-        final turn = turns[i];
-        switch (turn) {
-          case YouTurn():
-            final ink = _inking.isEmpty ? null : _inking[youKey(turn)];
-            final from = ink != null && _fresh(ink.at) ? ink.from : null;
-            return _YouBlock.turn(
-              turn,
-              context,
-              inkFrom: from,
-              onInked: from == null ? null : () => _inking.remove(youKey(turn)),
-            );
-          case ToolTurn():
-            return _ToolLine(turn: turn);
-          case NoteTurn():
-            return _NoteLine(turn: turn);
-          case CompactedTurn():
-            return _CompactedMark(turn: turn);
-          case AgentTurn():
-            return _ReplyBlock(
-              turn: turn,
-              foldable: i < lastAgent && turn.complete,
-            );
-        }
+        final row = rows[i];
+        return switch (row) {
+          DividerRow(:final ago) => _SinceLine(key: _sinceKey, ago: ago),
+          RunRow() => _FoldedRun(turns: row.tools, digest: row.digest),
+          TurnRow(:final index) => _turn(turns[index], index, lastAgent),
+        };
       },
     );
     return NotificationListener<ScrollMetricsNotification>(
@@ -1323,12 +1386,54 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
+  Widget _turn(Turn turn, int index, int lastAgent) {
+    switch (turn) {
+      case YouTurn():
+        final ink = _inking.isEmpty ? null : _inking[youKey(turn)];
+        final from = ink != null && _fresh(ink.at) ? ink.from : null;
+        return _YouBlock.turn(
+          turn,
+          context,
+          inkFrom: from,
+          onInked: from == null ? null : () => _inking.remove(youKey(turn)),
+        );
+      case ToolTurn():
+        return _ToolLine(turn: turn);
+      case NoteTurn():
+        return _NoteLine(turn: turn);
+      case CompactedTurn():
+        return _CompactedMark(turn: turn);
+      case AgentTurn():
+        return _ReplyBlock(
+          turn: turn,
+          foldable: index < lastAgent && turn.complete,
+        );
+    }
+  }
+
   Widget _raw(Pane pane) {
     final session = _session;
     if (session == null) {
       return const Center(child: Lbl('// opening the pane'));
     }
     return widget.native.terminalView(session.terminal, onSend: session.send);
+  }
+
+  /// The agent waiting after this one (decision AG): the queue without this
+  /// pane, its head as the row that heads the zen foot.
+  Widget? _nextRow() {
+    final onNext = widget.onNext;
+    if (onNext == null) return null;
+    final queue = readyQueue(widget.state, exclude: widget.paneId, skipped: widget.skipped);
+    if (queue.isEmpty) return null;
+    final next = queue.first;
+    return _NextRow(
+      pane: next,
+      name: _agentName(next),
+      folder: widget.state.workspaceOf(next.id)?.label ?? '',
+      more: queue.length - 1,
+      onTap: () => onNext(next),
+    );
   }
 
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
@@ -1361,19 +1466,29 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            AtSpace.edgeSheet,
-            0,
-            AtSpace.edgeSheet,
-            bottomGap(context, base: 16),
-          ),
-          child: QuestionControls(
-            question: question,
-            agent: agent?.harness.name ?? 'the agent',
-            onAnswer: widget.onAnswer,
-            padding: const EdgeInsets.only(top: 14),
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _NextSlot(row: _nextRow()),
+            SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                AtSpace.edgeSheet,
+                0,
+                AtSpace.edgeSheet,
+                bottomGap(context, base: 16),
+              ),
+              child: QuestionControls(
+                question: question,
+                agent: agent?.harness.name ?? 'the agent',
+                onAnswer: (answer) {
+                  _dropCatchUp();
+                  widget.onAnswer(answer);
+                },
+                padding: const EdgeInsets.only(top: 14),
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -1569,6 +1684,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           ));
     final subagents = trouble ? null : widget.state.subagents[pane.id];
     return _footWith(
+      next: _nextRow(),
       lead: working || subagents != null
           ? Column(
               mainAxisSize: MainAxisSize.min,
@@ -1597,10 +1713,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (_slashRows == null) focus.unfocus();
   }
 
-  /// The foot: the working line (zen, while the agent works), then the slash
-  /// list when open, then the input. One keyed Column, so the input keeps its
-  /// state and focus while the line and the list come and go.
-  Widget _footWith({required Widget input, Widget? lead}) {
+  /// The foot: the next row (decision AG), then the working line (zen, while
+  /// the agent works), the slash list when open, then the input. One keyed
+  /// Column, so the input keeps its state and focus while the row, the line
+  /// and the list come and go.
+  Widget _footWith({required Widget input, Widget? lead, Widget? next}) {
     final rows = widget.state.connection == Connection.live ? _slashRows : null;
     return Container(
       decoration: const BoxDecoration(
@@ -1610,6 +1727,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _NextSlot(row: next),
           ?lead,
           if (rows != null)
             Padding(
@@ -2021,6 +2139,161 @@ class _FootShell extends StatelessWidget {
     padding: EdgeInsets.fromLTRB(12, 10, 12, bottomGap(context)),
     child: child,
   );
+}
+
+/// The agent waiting after this one, heading the foot (decision AG): `next`,
+/// its tile, `codex 01`, `devices · finished`, `+N`, `›`.
+class _NextRow extends StatelessWidget {
+  const _NextRow({
+    required this.pane,
+    required this.name,
+    required this.folder,
+    required this.more,
+    required this.onTap,
+  });
+
+  final Pane pane;
+  final String name;
+  final String folder;
+
+  /// How many agents wait behind this one.
+  final int more;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final word = pane.shown?.word ?? '';
+    return Pressable(
+      onTap: onTap,
+      child: Semantics(
+        button: true,
+        label: 'Next: $name, $folder, $word${more > 0 ? ', then $more more' : ''}',
+        excludeSemantics: true,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 52),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: const BoxDecoration(
+            color: AtColors.paper,
+            border: Border(bottom: BorderSide(color: AtColors.line)),
+          ),
+          child: Row(
+            children: [
+              const SizedBox(width: 38, child: Lbl('next')),
+              AgentTile(pane: pane, size: 30, glyph: 16, corner: 7),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(name, maxLines: 1, softWrap: false, style: AtText.ui),
+                    const SizedBox(width: 8),
+                    Expanded(child: Lbl('$folder · $word')),
+                  ],
+                ),
+              ),
+              if (more > 0) ...[const SizedBox(width: 10), Lbl('+$more')],
+              const SizedBox(width: 10),
+              Text('›', style: AtText.mono.copyWith(fontSize: 16, color: AtColors.ink)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The next row's place in the foot (decision AI): simply there when the
+/// terminal opens; when an agent turns ready while you watch it grows in with
+/// its words 60 ms behind, and when the queue empties the words go at once and
+/// the space closes on the ease-in-out. A row naming another agent just changes.
+class _NextSlot extends StatefulWidget {
+  const _NextSlot({required this.row});
+
+  /// Null closes the slot.
+  final Widget? row;
+
+  @override
+  State<_NextSlot> createState() => _NextSlotState();
+}
+
+class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixin {
+  late final _open = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: const Duration(milliseconds: 220),
+  )..addStatusListener((status) {
+      if (status.isDismissed && mounted) setState(() {});
+    });
+  late final _size = CurvedAnimation(
+    parent: _open,
+    curve: AtMotion.easeOut,
+    reverseCurve: const FlippedCurve(AtMotion.easeInOut),
+  );
+
+  /// 60 ms into the 260 coming in; gone in the first 120 of the 220 going out.
+  late final _words = CurvedAnimation(
+    parent: _open,
+    curve: const Interval(0.23, 1, curve: AtMotion.easeOut),
+    reverseCurve: const Interval(0.45, 1),
+  );
+
+  /// The row the slot keeps drawing while it closes.
+  Widget? _last;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.row != null) _open.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(_NextSlot old) {
+    super.didUpdateWidget(old);
+    if ((widget.row == null) == (old.row == null)) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _open.value = widget.row == null ? 0 : 1;
+    } else if (widget.row == null) {
+      _open.reverse();
+    } else {
+      _open.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _words.dispose();
+    _size.dispose();
+    _open.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = _last = widget.row ?? _last;
+    if (row == null || widget.row == null && _open.isDismissed) return const SizedBox.shrink();
+    return SizeTransition(
+      sizeFactor: _size,
+      alignment: Alignment.topCenter,
+      child: AnimatedBuilder(
+        animation: _words,
+        builder: (context, child) {
+          final t = _words.value;
+          final blur = _open.status == AnimationStatus.forward ? 2 * (1 - t) : 0.0;
+          return Opacity(
+            opacity: t,
+            child: Transform.translate(
+              offset: Offset(0, blur * 2),
+              child: blur > 0.05
+                  ? ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: blur, sigmaY: blur), child: child)
+                  : child,
+            ),
+          );
+        },
+        child: row,
+      ),
+    );
+  }
 }
 
 /// The tray beside Enter: the camera, and the mic when voice input is on. No
@@ -2676,6 +2949,36 @@ class _CompactedMark extends StatelessWidget {
   }
 }
 
+/// `since you left · 52 min` between two hairlines, over the message you last
+/// sent (decision AH). A divider, not a card.
+class _SinceLine extends StatelessWidget {
+  const _SinceLine({required this.ago, super.key});
+
+  final String? ago;
+
+  @override
+  Widget build(BuildContext context) {
+    final ago = this.ago;
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Semantics(
+        excludeSemantics: true,
+        label: ago == null ? 'Since you left' : 'Since you left, $ago ago',
+        child: Row(
+          children: [
+            const Expanded(child: Rule()),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Lbl(ago == null ? 'since you left' : 'since you left · $ago'),
+            ),
+            const Expanded(child: Rule()),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ToolLine extends StatelessWidget {
   const _ToolLine({required this.turn});
 
@@ -2702,6 +3005,151 @@ class _ToolLine extends StatelessWidget {
           ),
         ),
       ],
+    ),
+  );
+}
+
+/// A run of two or more tool lines folded to one count line in the tool line's
+/// own grid (decision AH). A tap opens the lines under it in place and a second
+/// folds them again (decision AI): 260 ms out with the lines 30 ms apart, 220 ms
+/// back with the lines leaving at once, so the count line answers the tap.
+class _FoldedRun extends StatefulWidget {
+  const _FoldedRun({required this.turns, required this.digest});
+
+  final List<ToolTurn> turns;
+  final String digest;
+
+  @override
+  State<_FoldedRun> createState() => _FoldedRunState();
+}
+
+class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMixin {
+  /// Opening, each line starts 30 ms after the one above (the first five) and
+  /// all land with the run; folding, they leave at once in the first 120 ms.
+  static const _fold = Duration(milliseconds: 220);
+
+  bool _open = false;
+  late final _run = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: _fold,
+  );
+  late final _size = CurvedAnimation(
+    parent: _run,
+    curve: AtMotion.easeOut,
+    // 1 → 0: closing is a morph on screen, so it runs the ease-in-out mirrored.
+    reverseCurve: const FlippedCurve(AtMotion.easeInOut),
+  );
+
+  @override
+  void dispose() {
+    _size.dispose();
+    _run.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    setState(() => _open = !_open);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _run.value = _open ? 1 : 0;
+    } else if (_open) {
+      _run.forward();
+    } else {
+      _run.reverse();
+    }
+  }
+
+  /// How far line [i] has settled in: 0 at its start, 1 once it is home.
+  double _settled(int i) {
+    if (_run.status == AnimationStatus.reverse) return const Interval(0.45, 1).transform(_run.value);
+    return Interval(math.min(i, 5) * 30 / 260, 1, curve: AtMotion.easeOut).transform(_run.value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = AtText.mono.copyWith(fontSize: 12);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SelectionContainer.disabled(
+          child: Semantics(
+            button: true,
+            expanded: _open,
+            child: Pressable(
+              onTap: _toggle,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 52,
+                      child: Text('did', style: style.copyWith(color: AtColors.mu)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.digest,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style.copyWith(color: AtColors.inkSoft),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ExcludeSemantics(child: _showHide(style)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        SizeTransition(
+          alignment: Alignment.topCenter,
+          sizeFactor: _size,
+          child: ExcludeSemantics(
+            excluding: !_open,
+            child: Column(
+              children: [
+                for (var i = 0; i < widget.turns.length; i++) _lineOf(i),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _lineOf(int i) => AnimatedBuilder(
+    animation: _run,
+    builder: (context, child) {
+      final settled = _settled(i);
+      return Opacity(
+        opacity: settled,
+        child: Transform.translate(offset: Offset(0, -4 * (1 - settled)), child: child),
+      );
+    },
+    child: _ToolLine(turn: widget.turns[i]),
+  );
+
+  /// `show` ⇄ `hide` through a 2 px blur, 200 ms `ease`.
+  Widget _showHide(TextStyle style) => TweenAnimationBuilder<double>(
+    tween: Tween(end: _open ? 1.0 : 0.0),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200),
+    curve: Curves.ease,
+    builder: (context, hide, _) => Stack(
+      children: [
+        _blurred('show', 1 - hide, style),
+        _blurred('hide', hide, style),
+      ],
+    ),
+  );
+
+  Widget _blurred(String word, double on, TextStyle style) => Opacity(
+    opacity: on,
+    child: ImageFiltered(
+      imageFilter: ImageFilter.blur(sigmaX: 2 * (1 - on), sigmaY: 2 * (1 - on)),
+      child: Text(word, style: style.copyWith(color: AtColors.mu)),
     ),
   );
 }

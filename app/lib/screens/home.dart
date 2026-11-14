@@ -25,6 +25,7 @@ class HomeScreen extends StatelessWidget {
     required this.onRetry,
     required this.onPairAgain,
     this.onOpenDrawer,
+    this.onNext,
     this.freshWorkspace,
     super.key,
   });
@@ -42,6 +43,9 @@ class HomeScreen extends StatelessWidget {
   /// Holds an agent icon: that agent's options.
   final ValueChanged<Pane> onAgentMenu;
 
+  /// The foot's **Next** (decision AG): opens that agent's terminal.
+  final ValueChanged<Pane>? onNext;
+
   /// Holds empty space: the Home menu (decision AA).
   final VoidCallback onHomeMenu;
   final VoidCallback onSettings;
@@ -57,6 +61,8 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showFoot = state.connection == Connection.offline;
+    final ready = state.connection == Connection.live ? readyQueue(state) : const <Pane>[];
+    final onNext = this.onNext;
     return ColoredBox(
       color: AtColors.bg,
       child: SafeArea(
@@ -76,6 +82,7 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (ready.isNotEmpty && onNext != null) _NextFoot(queue: ready, onNext: onNext),
             if (showFoot)
               Container(
                 decoration: const BoxDecoration(
@@ -178,6 +185,48 @@ class _Rail extends StatelessWidget {
               child: const Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Home's foot when agents wait on you (decision AG): how many, what kind, and
+/// one way in. Drawn only when the queue has someone in it.
+class _NextFoot extends StatelessWidget {
+  const _NextFoot({required this.queue, required this.onNext});
+
+  final List<Pane> queue;
+  final ValueChanged<Pane> onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final needs = queue.where((p) => p.shown == AgentStatus.blocked).length;
+    final finished = queue.length - needs;
+    final words = [
+      if (needs > 0) '$needs need${needs == 1 ? 's' : ''} you',
+      if (finished > 0) '$finished finished',
+    ].join(' · ');
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 14, AtSpace.edgeHome, 20),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('${queue.length} ready', style: AtText.title.copyWith(fontSize: 24, height: 1.1)),
+                const SizedBox(height: 4),
+                Lbl(words),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(width: 120, child: AtButton(label: 'Next', onPressed: () => onNext(queue.first))),
         ],
       ),
     );
@@ -686,14 +735,19 @@ class AgentTile extends StatelessWidget {
     this.expanded = false,
     this.size = AtSizes.tileSize,
     this.glyph = AtSizes.glyphSize,
+    this.corner = 12,
     super.key,
   });
 
   final Pane pane;
 
-  /// The workspace drawer draws its tiles at 40 with a 20 logo.
+  /// The workspace drawer draws its tiles at 40 with a 20 logo, the terminal's
+  /// next row at 30 with a 16.
   final double size;
   final double glyph;
+
+  /// The blocked corner: 12 on Home and in the drawer, 7 on the next row.
+  final double corner;
 
   /// Without a live connection nothing may claim to be working, finished or waiting.
   final bool stale;
@@ -739,7 +793,7 @@ class AgentTile extends StatelessWidget {
               left: 0,
               bottom: 0,
               child: CustomPaint(
-                size: const Size(12, 12),
+                size: Size.square(corner),
                 painter: _CornerPainter(),
               ),
             ),

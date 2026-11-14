@@ -160,6 +160,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onOpenDrawer: _openWorkspaceDrawer,
                     onAgentMenu: _openAgentMenu,
                     onHomeMenu: _openHomeMenu,
+                    onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
@@ -222,9 +223,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       );
 
-  void _push(Widget screen, {bool replace = false}) {
+  void _push(Widget screen, {bool replace = false, bool fade = true}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
-    final fade = still ? Duration.zero : AtMotion.tExit;
+    final duration = still ? Duration.zero : AtMotion.tExit;
     final route = PageRouteBuilder<void>(
       // No Scaffold here, so lift the screen above the keyboard ourselves.
       pageBuilder: (context, _, _) => Material(
@@ -236,8 +237,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           child: screen,
         ),
       ),
-      transitionDuration: fade,
-      reverseTransitionDuration: fade,
+      // After Next the new terminal turns its own page in (decision AI).
+      transitionDuration: fade ? duration : Duration.zero,
+      reverseTransitionDuration: duration,
       transitionsBuilder: (_, animation, _, child) =>
           RouteFade(animation: animation, child: child),
     );
@@ -269,7 +271,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             onAnswer: (answer) => _controller.answer(pane.id, answer),
             onOpenTerminal: () {
               Navigator.of(_navigator.currentContext!).pop();
-              _openTerminal(current);
+              _openTerminal(current, since: isReady(pane));
             },
           );
         },
@@ -310,7 +312,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     if (terminal == null || !mounted) return;
     final pane = _controller.state.paneById(terminal.id) ?? terminal;
     _controller.noteOpened(pane);
-    _openTerminal(pane);
+    _openTerminal(pane, since: isReady(pane));
   }
 
   /// Holding a workspace name: what the host can start there, and starting it.
@@ -437,10 +439,24 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       _controller.unwatch(from);
       _controller.noteOpened(pane);
     }
-    _openTerminal(pane, replace: replace, startedIn: path == null ? null : shortFolder(path));
+    _openTerminal(
+      pane,
+      since: isReady(pane),
+      replace: replace,
+      startedIn: path == null ? null : shortFolder(path),
+    );
   }
 
-  void _openTerminal(Pane pane, {bool replace = false, String? startedIn}) {
+  /// Next on Home (decision AG): the first agent waiting's terminal at once,
+  /// never its sheet.
+  void _openNext(Pane pane) {
+    final current = _controller.state.paneById(pane.id) ?? pane;
+    final since = isReady(current);
+    _controller.noteOpened(current);
+    _openTerminal(current, since: since);
+  }
+
+  void _openTerminal(Pane pane, {required bool since, bool replace = false, String? startedIn, bool turned = false}) {
     final agent = pane.agent;
     final view = agent == null
         ? TerminalView.raw
@@ -454,6 +470,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           paneId: pane.id,
           native: widget.native,
           initialView: view,
+          turned: turned,
+          skipped: _controller.skipped,
+          sinceLeft: since,
           hasRawPath: _controller.hasRawPath,
           openRaw: _controller.openRaw,
           onSend: (text) => _controller.sendPrompt(pane.id, text),
@@ -477,8 +496,17 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           },
           onSwitch: (next) {
             _controller.unwatch(pane.id);
+            // The copy the switcher handed over, before noteOpened marks it seen.
+            final since = isReady(next);
             _controller.noteOpened(next);
-            _openTerminal(next, replace: true);
+            _openTerminal(next, since: since, replace: true);
+          },
+          onNext: (next) {
+            _controller.skip(pane.id);
+            _controller.unwatch(pane.id);
+            final since = isReady(next);
+            _controller.noteOpened(next);
+            _openTerminal(next, since: since, replace: true, turned: true);
           },
           onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
           onAgentMenu: _openAgentMenu,
@@ -488,6 +516,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       ),
       replace: replace,
+      fade: !turned,
     );
   }
 }

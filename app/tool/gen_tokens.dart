@@ -27,7 +27,7 @@ const _groups = <String, String>{
   'btn-h': 'sizes', 'opt-h': 'sizes', 'pane-row-h': 'sizes', 'key-h': 'sizes',
   'mark': 'sizes', 'dot': 'sizes',
   't-press': 'motion', 't-enter': 'motion', 't-exit': 'motion',
-  'ease-out': 'motion', 'ease-drawer': 'motion',
+  'ease-out': 'motion', 'ease-drawer': 'motion', 'ease-in-out': 'motion',
 };
 
 final _decl = RegExp(r'^\s*--([a-z0-9-]+)\s*:\s*([^;]+);');

@@ -322,6 +322,20 @@ final class AppController extends ChangeNotifier {
     }
   }
 
+  /// Agents left through the next row with their question open, keyed by the
+  /// state they were in then: they wait at the back of the queue until it moves
+  /// (decision AG). In memory, for this run of the app.
+  final Map<String, int> _skipped = {};
+  Map<String, int> get skipped => _skipped;
+
+  void skip(String paneId) {
+    final agent = _state.paneById(paneId)?.agent;
+    if (agent == null || agent.status != AgentStatus.blocked) return;
+    _skipped.remove(paneId);
+    _skipped[paneId] = agent.stateChangeSeq;
+    _notify();
+  }
+
   final Set<String> _watched = {};
 
   void watch(String paneId) {

@@ -86,6 +86,7 @@ abstract final class AtMotion {
   static const tExit = Duration(milliseconds: 180);
   static const easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
+  static const easeInOut = Cubic(0.77, 0.0, 0.175, 1.0);
 
   /// For a `reverseCurve`: Flutter runs it from 1 back to 0, so an unflipped
   /// ease-out would leave an exit standing still for its first half.

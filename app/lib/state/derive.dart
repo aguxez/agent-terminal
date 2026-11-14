@@ -70,6 +70,28 @@ int rankOf(AgentStatus status) => switch (status) {
       AgentStatus.idle => 3,
     };
 
+/// Waiting on you (decisions AG, AH): needs you, or finished and not yet opened.
+bool isReady(Pane pane) =>
+    pane.shown == AgentStatus.blocked || pane.shown == AgentStatus.done && !pane.seen;
+
+/// The ready agents, one tap at a time (decision AG): needs you first, then
+/// finished, oldest first by herdr's session-wide `stateChangeSeq`. One left
+/// through the next row with its question open ([skipped]: its seq then, in
+/// skip order) waits at the back until its state moves.
+List<Pane> readyQueue(AppState state, {String? exclude, Map<String, int> skipped = const {}}) {
+  final order = skipped.keys.toList();
+  int back(Pane p) => skipped[p.id] == p.agent?.stateChangeSeq ? order.indexOf(p.id) + 1 : 0;
+  int seq(Pane p) => p.agent?.stateChangeSeq ?? 0;
+  int rank(Pane p) => p.shown == AgentStatus.blocked ? 0 : 1;
+  return [for (final p in state.agents) if (p.id != exclude && isReady(p)) p]
+    ..sort((a, b) {
+      final byBack = back(a).compareTo(back(b));
+      if (byBack != 0) return byBack;
+      final byRank = rank(a).compareTo(rank(b));
+      return byRank != 0 ? byRank : seq(a).compareTo(seq(b));
+    });
+}
+
 List<Pane> agentsOf(Workspace workspace) => [...workspace.panes.where((p) => p.agent != null)]
   ..sort((a, b) {
     final byRank = rankOf(a.shown!).compareTo(rankOf(b.shown!));
