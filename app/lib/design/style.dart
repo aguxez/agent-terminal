@@ -202,9 +202,15 @@ class AtButton extends StatelessWidget {
         ),
       ),
     );
-    return Pressable(
-      onTap: onPressed,
-      child: expand ? SizedBox(width: double.infinity, child: button) : button,
+    // Its own node, enabled or not: a disabled button must not melt into its neighbours' label.
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: onPressed != null,
+      child: Pressable(
+        onTap: onPressed,
+        child: expand ? SizedBox(width: double.infinity, child: button) : button,
+      ),
     );
   }
 }

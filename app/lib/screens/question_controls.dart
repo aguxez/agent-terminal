@@ -15,6 +15,7 @@ class QuestionControls extends StatefulWidget {
     required this.onAnswer,
     this.padding = const EdgeInsets.only(top: AtSpace.space5),
     this.typeSecret = true,
+    this.live = true,
     super.key,
   });
 
@@ -28,6 +29,10 @@ class QuestionControls extends StatefulWidget {
   /// Decision Y: a secret is typed in the terminal, in whichever view is
   /// open. The agent sheet shows the prompt and sends you there instead.
   final bool typeSecret;
+
+  /// Decision AN: false while devbox is away. The question stays readable and
+  /// a reply can still be typed; nothing can be answered until it is back.
+  final bool live;
 
   @override
   State<QuestionControls> createState() => _QuestionControlsState();
@@ -58,6 +63,7 @@ class _QuestionControlsState extends State<QuestionControls> {
   }
 
   void _sendReply() {
+    if (!widget.live) return;
     final text = _secret ? _reply.text : _reply.text.trim();
     if (text.isEmpty) return;
     _reply.clear();
@@ -113,14 +119,14 @@ class _QuestionControlsState extends State<QuestionControls> {
                             child: AtButton(
                               label: 'Deny',
                               look: ButtonLook.ghost,
-                              onPressed: () => widget.onAnswer(const DenyAnswer()),
+                              onPressed: widget.live ? () => widget.onAnswer(const DenyAnswer()) : null,
                             ),
                           ),
                           const SizedBox(width: AtSpace.space2),
                           Expanded(
                             child: AtButton(
                               label: 'Allow',
-                              onPressed: () => widget.onAnswer(const AllowAnswer()),
+                              onPressed: widget.live ? () => widget.onAnswer(const AllowAnswer()) : null,
                             ),
                           ),
                         ],
@@ -134,7 +140,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                               child: _OptionRow(
                                 number: i + 1,
                                 text: options[i],
-                                onTap: () => widget.onAnswer(PickAnswer(i)),
+                                onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
                               ),
                             ),
                         ],
@@ -189,7 +195,7 @@ class _QuestionControlsState extends State<QuestionControls> {
           const SizedBox(height: 6),
           const Lbl('// sent once to the pane. Never shown, never kept on the phone.', maxLines: 2),
           const SizedBox(height: AtSpace.space2),
-          AtButton(label: 'Send', onPressed: _canSend ? _sendReply : null),
+          AtButton(label: 'Send', onPressed: _canSend && widget.live ? _sendReply : null),
         ],
       );
 
@@ -224,7 +230,7 @@ class _QuestionControlsState extends State<QuestionControls> {
         const SizedBox(height: AtSpace.space2),
         Row(
           children: [
-            Expanded(child: AtButton(label: 'Send', onPressed: _canSend ? _sendReply : null)),
+            Expanded(child: AtButton(label: 'Send', onPressed: _canSend && widget.live ? _sendReply : null)),
           ],
         ),
       ],
@@ -304,11 +310,11 @@ class _Unreadable extends StatelessWidget {
 }
 
 class _OptionRow extends StatelessWidget {
-  const _OptionRow({required this.number, required this.text, required this.onTap});
+  const _OptionRow({required this.number, required this.text, this.onTap});
 
   final int number;
   final String text;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => Pressable(
@@ -323,7 +329,7 @@ class _OptionRow extends StatelessWidget {
                 width: 28,
                 child: Text('$number', style: AtText.mono.copyWith(color: AtColors.mu)),
               ),
-              Expanded(child: Text(text, style: AtText.ui)),
+              Expanded(child: Text(text, style: onTap == null ? AtText.ui.copyWith(color: AtColors.mu) : AtText.ui)),
             ],
           ),
         ),

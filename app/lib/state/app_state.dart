@@ -20,7 +20,7 @@ enum Connection {
   /// An attempt is in flight after a drop: `// reconnecting …`.
   reconnecting,
 
-  /// Backoff after a failed attempt: `// offline`, with Retry now.
+  /// Backoff after a failed attempt: `// offline` on Home, `offline · next try Ns` in the terminal, with Retry now.
   offline,
 }
 

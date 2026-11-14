@@ -638,6 +638,32 @@ void main() {
     );
   });
 
+  testWidgets('terminal offline: the draft stays, the line above it says so', (tester) async {
+    var state = _state();
+    state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
+    state = reduce(state, const ConnectionEvent(Connection.offline, nextTry: Duration(seconds: 8)));
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: state,
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) {},
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    await tester.enterText(find.byType(TextField), 'check the onboarding screens too');
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-offline.png'));
+  });
+
   testWidgets('zen says it is syncing until the turns arrive', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;

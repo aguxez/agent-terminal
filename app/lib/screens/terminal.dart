@@ -181,6 +181,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool _follow = true;
   bool _unsent = false;
 
+  /// Decision AN: `connected` stays on the connection line for a moment after a drop.
+  bool _back = false;
+  Timer? _backTimer;
+
   /// The composer holds text: Enter's slot shows ↵, not stop.
   bool _typed = false;
   bool _ctrl = false;
@@ -369,6 +373,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
+    _noteBack(old.state.connection, widget.state.connection);
     if (_voice == _Voice.listening && (!_canListen || widget.voice == null)) _dropVoice(old.voice);
     // a half-typed secret must not show in clear once its prompt has gone
     if (_secretIn(old.state) != null && _secret == null) _rawInput.clear();
@@ -422,6 +427,20 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         setState(() => _newBelow = true);
       }
     });
+  }
+
+  void _noteBack(Connection before, Connection now) {
+    final dropped = before == Connection.reconnecting || before == Connection.offline;
+    if (now == Connection.live && dropped) {
+      _backTimer?.cancel();
+      _back = true;
+      _backTimer = Timer(_ConnectionLine.backFor, () {
+        if (mounted) setState(() => _back = false);
+      });
+    } else if (now != Connection.live && _back) {
+      _backTimer?.cancel();
+      _back = false;
+    }
   }
 
   void _onComposer() {
@@ -553,6 +572,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (_voice == _Voice.listening) unawaited(widget.voice?.cancel());
     _voiceClock?.cancel();
     _voiceTick?.cancel();
+    _backTimer?.cancel();
     _voiceLevels.dispose();
     _voiceSeconds.dispose();
     _voiceFocus.dispose();
@@ -1356,14 +1376,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   Widget _top(Pane pane, bool trouble, bool twoViews) {
     final connection = widget.state.connection;
     // Live but the chat is not confirmed current: say so, never look settled.
-    final syncing = _view == TerminalView.zen && isSyncing(widget.state, pane.id);
-    final first = switch (connection) {
-      Connection.live when syncing => '// syncing …',
-      Connection.live => '// ${widget.state.host} [ ${widget.state.session} ]',
-      Connection.connecting => '// connecting …',
-      Connection.reconnecting => '// reconnecting …',
-      Connection.offline => '// offline',
-    };
+    final syncing = connection == Connection.live && _view == TerminalView.zen && isSyncing(widget.state, pane.id);
+    // Decision AN: a drop is told by the foot's connection line and the hollow dot, so this keeps the machine's name.
+    final first = syncing ? '// syncing …' : '// ${widget.state.host} [ ${widget.state.session} ]';
     final dot = switch (connection) {
       Connection.live => StatusDot(
         blocked: pane.shown == AgentStatus.blocked,
@@ -1413,9 +1428,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AtText.label.copyWith(
-                        color: connection == Connection.live && !syncing
-                            ? AtColors.accText
-                            : AtColors.ink,
+                        color: syncing ? AtColors.ink : AtColors.accText,
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -1632,25 +1645,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
-    final connection = widget.state.connection;
-    if (connection == Connection.offline) {
-      final next = widget.state.nextTry;
-      return _FootShell(
-        child: Row(
-          children: [
-            Expanded(
-              child: AtButton(
-                label: 'Retry now',
-                look: ButtonLook.ghost,
-                onPressed: widget.onRetry,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Lbl('next try ${next?.inSeconds ?? 0}s'),
-          ],
-        ),
-      );
-    }
     if (_view == TerminalView.raw || !widget.hasRawPath) {
       return _rawFoot(pane, trouble);
     }
@@ -1666,6 +1660,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _NextSlot(row: _nextRow()),
+            ?_connectionLine(),
             Flexible(
               child: Padding(
               padding: EdgeInsets.fromLTRB(
@@ -1677,6 +1672,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               child: QuestionControls(
                 question: question,
                 agent: agent?.harness.name ?? 'the agent',
+                live: !trouble,
                 onAnswer: (answer) {
                   _dropCatchUp();
                   widget.onAnswer(answer);
@@ -1710,8 +1706,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             label: '↵',
             small: true,
             expand: false,
-            look: ButtonLook.ghost,
-            onPressed: trouble || waiting ? null : _sendComposer,
+            onPressed: trouble || waiting || (!_typed && _attached.isEmpty) ? null : _sendComposer,
           );
     final box = Container(
       constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
@@ -1727,10 +1722,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           focusNode: _composerFocus,
           minLines: 1,
           maxLines: 4,
-          enabled: !trouble,
           readOnly: !idle,
           textInputAction: TextInputAction.send,
-          onEditingComplete: () => _keepFocusForSlash(_composerFocus),
+          // Nothing goes while devbox is away, so the keyboard stays up with the text.
+          onEditingComplete: () {
+            if (!trouble) _keepFocusForSlash(_composerFocus);
+          },
           onSubmitted: (_) => _sendComposer(),
           style: AtText.body.copyWith(
             color: Color.lerp(AtColors.mu, AtColors.ink, _landedCurve.value),
@@ -1739,13 +1736,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           cursorWidth: 1.5,
           cursorRadius: Radius.zero,
           decoration: InputDecoration.collapsed(
-            hintText: trouble
-                ? 'reconnecting …'
-                : switch (_voice) {
-                    _Voice.listening || _Voice.leaving => 'listening…',
-                    _Voice.finishing || _Voice.transcribing => 'transcribing…',
-                    _Voice.idle => '',
-                  },
+            hintText: switch (_voice) {
+              _Voice.listening || _Voice.leaving => 'listening…',
+              _Voice.finishing || _Voice.transcribing => 'transcribing…',
+              _Voice.idle => '',
+            },
             hintStyle: AtText.body.copyWith(color: AtColors.mu),
           ),
         ),
@@ -1881,7 +1876,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final subagents = trouble ? null : widget.state.subagents[pane.id];
     return _footWith(
       next: _nextRow(),
-      lead: working || subagents != null
+      lead: _connectionLine() ?? (working || subagents != null
           ? Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1899,7 +1894,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   ),
               ],
             )
-          : null,
+          : null),
       input: composer,
     );
   }
@@ -1947,6 +1942,21 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
+  /// Decision AN: while devbox is away (and a moment after), one line above
+  /// the input says so; the input itself never changes.
+  Widget? _connectionLine() {
+    final connection = widget.state.connection;
+    if (connection == Connection.live && !_back) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+      child: _ConnectionLine(
+        connection: connection,
+        nextTry: widget.state.nextTry,
+        onRetry: widget.onRetry,
+      ),
+    );
+  }
+
   /// The composer keeps a prompt that never left the phone; this says why.
   Widget _withUnsentNote(Widget composer) {
     if (!_unsent) return composer;
@@ -1976,6 +1986,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     ];
     final secret = _secret;
     return _footWith(
+      lead: _connectionLine(),
       input: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2071,12 +2082,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     child: TextField(
                       controller: _rawInput,
                       focusNode: _rawFocus,
-                      enabled: !trouble,
                       obscureText: secret != null,
                       enableIMEPersonalizedLearning: secret == null,
                       textInputAction: TextInputAction.send,
-                      onEditingComplete: () => _keepFocusForSlash(_rawFocus),
-                      onSubmitted: (_) => _sendRaw(),
+                      onEditingComplete: () {
+                        if (!trouble) _keepFocusForSlash(_rawFocus);
+                      },
+                      onSubmitted: (_) {
+                        if (!trouble) _sendRaw();
+                      },
                       style: AtText.mono.copyWith(fontSize: 16),
                       cursorColor: AtColors.ink,
                       cursorWidth: 1.5,
@@ -2084,7 +2098,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                       autocorrect: false,
                       enableSuggestions: false,
                       decoration: InputDecoration.collapsed(
-                        hintText: trouble ? 'reconnecting …' : '',
+                        hintText: '',
                         hintStyle: AtText.mono.copyWith(
                           fontSize: 16,
                           color: AtColors.mu,
@@ -2099,7 +2113,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 label: '↵',
                 small: true,
                 expand: false,
-                look: ButtonLook.ghost,
                 onPressed: trouble ? null : _sendRaw,
               ),
             ],
@@ -2289,6 +2302,76 @@ class _WorkingLineState extends State<_WorkingLine> {
   }
 }
 
+/// Decision AN: the working line's place while devbox is away. Retry now
+/// keeps its place while an attempt runs, so nothing jumps.
+class _ConnectionLine extends StatelessWidget {
+  const _ConnectionLine({required this.connection, required this.nextTry, required this.onRetry});
+
+  /// How long `connected` stays once devbox answers again.
+  static const backFor = Duration(milliseconds: 1600);
+
+  final Connection connection;
+  final Duration? nextTry;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final waiting = connection == Connection.offline;
+    final word = switch (connection) {
+      Connection.live => 'connected',
+      Connection.connecting => 'connecting …',
+      Connection.reconnecting => 'reconnecting …',
+      Connection.offline => 'offline',
+    };
+    final next = nextTry;
+    return SizedBox(
+      height: AtSizes.hit,
+      child: Row(
+        children: [
+          // The working line's own 2px inset, so both lines start on one edge.
+          Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: Semantics(
+              liveRegion: true,
+              label: waiting && next != null ? 'Offline. Next try in ${next.inSeconds} seconds' : word,
+              excludeSemantics: true,
+              child: Row(
+                children: [
+                  connection == Connection.live
+                      ? const StatusDot(color: AtColors.stDone)
+                      : const StatusDot(hollow: true),
+                  const SizedBox(width: 8),
+                  Lbl(word, color: AtColors.ink),
+                  if (waiting && next != null) ...[
+                    const SizedBox(width: 8),
+                    const Lbl('·'),
+                    const SizedBox(width: 8),
+                    Lbl('next try ${next.inSeconds}s'),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+          Visibility(
+            visible: waiting,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: AtButton(
+              label: 'Retry now',
+              small: true,
+              expand: false,
+              look: ButtonLook.ghost,
+              onPressed: waiting ? onRetry : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Hermes's own clock shape: `14s`, `10m 3s`, `1h 2m`.
 String workingClock(int seconds) {
   if (seconds < 60) return '${seconds}s';
@@ -2319,21 +2402,6 @@ class _StopButton extends StatelessWidget {
         child: const SizedBox(width: 12, height: 12, child: ColoredBox(color: AtColors.ink)),
       ),
     ),
-  );
-}
-
-class _FootShell extends StatelessWidget {
-  const _FootShell({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    decoration: const BoxDecoration(
-      border: Border(top: BorderSide(color: AtColors.line)),
-    ),
-    padding: EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, bottomGap(context)),
-    child: child,
   );
 }
 
@@ -2742,7 +2810,8 @@ class _DoneSquare extends StatelessWidget {
           child: Stack(
             alignment: Alignment.center,
             children: [
-              IgnorePointer(child: child),
+              // Gone once the square is ink, so no orange edge shows around it.
+              IgnorePointer(child: FadeTransition(opacity: ReverseAnimation(animation), child: child)),
               Positioned.fill(
                 child: FadeTransition(
                   opacity: animation,
