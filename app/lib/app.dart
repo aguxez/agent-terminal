@@ -124,7 +124,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   Widget build(BuildContext context) {
     final state = _controller.state;
     return MaterialApp(
-      title: 'Agent Terminal',
+      title: 'Redil',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: false,

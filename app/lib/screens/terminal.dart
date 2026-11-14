@@ -2873,7 +2873,7 @@ class _VoiceNoteLine extends StatelessWidget {
             ),
           ),
         _VoiceNote.micBlocked => Text(
-            '// mic blocked · allow the microphone for Agent Terminal in Android settings, then try again',
+            '// mic blocked · allow the microphone for Redil in Android settings, then try again',
             style: style,
           ),
         _VoiceNote.failed => Text("// couldn't transcribe that · try again", style: style),

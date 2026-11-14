@@ -148,32 +148,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 24,
-                height: 24,
-                alignment: Alignment.center,
-                color: AtColors.acc,
-                child: Text(
-                  '//',
-                  style: AtText.label.copyWith(
-                    color: AtColors.accInk,
-                    fontWeight: FontWeight.w500,
-                    fontSize: 10.5,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (lost)
-                Lbl(
-                  widget.fromSettings ? '// settings' : '// lost host',
-                  color: AtColors.accText,
-                )
-              else
-                Lbl('agent terminal', color: AtColors.accText),
-            ],
-          ),
+          if (lost)
+            Lbl(widget.fromSettings ? '// settings' : '// lost host')
+          else
+            Row(
+              children: [
+                const AppMark(),
+                const SizedBox(width: 8),
+                Lbl('redil', color: AtColors.accText),
+              ],
+            ),
           const SizedBox(height: 12),
           Text(title, style: AtText.display),
           if (lead.isNotEmpty) ...[
@@ -204,7 +188,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     ),
     ConnectState.notcode => const _Note(
       head: '// not a pairing code',
-      body: "That link isn't from Agent Terminal. Use the one the command prints.",
+      body: "That link isn't from Redil. Use the one the command prints.",
     ),
     _ => null,
   };

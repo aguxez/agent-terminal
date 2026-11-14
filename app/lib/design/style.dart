@@ -292,6 +292,15 @@ class AgentLogo extends StatelessWidget {
   }
 }
 
+/// The app mark, the fold: ink posts and rail, the one orange dot.
+class AppMark extends StatelessWidget {
+  const AppMark({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      SvgPicture.asset('assets/logos/redil.svg', width: 24, height: 24);
+}
+
 /// A line glyph, drawn rather than taken from an icon font, so the app ships
 /// only Geist and its marks.
 class Glyph extends StatelessWidget {

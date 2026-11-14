@@ -133,7 +133,7 @@ class _MediaSheetState extends State<MediaSheet> {
     final shot = await openCamera(context);
     if (shot == null || !mounted) return;
     try {
-      final title = 'agent-terminal-${DateTime.now().millisecondsSinceEpoch}';
+      final title = 'redil-${DateTime.now().millisecondsSinceEpoch}';
       final saved = shot.kind == MediaKind.photo
           ? await PhotoManager.editor.saveImageWithPath(shot.file.path, title: '$title.jpg')
           : await PhotoManager.editor.saveVideo(File(shot.file.path), title: '$title.mp4');
