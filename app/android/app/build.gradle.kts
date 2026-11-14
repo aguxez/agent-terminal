@@ -38,6 +38,15 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    // sherpa-onnx's native libraries (voice input) took the APK to 110 MB
+    // stored uncompressed, past Telegram's 50 MB cap for bot uploads;
+    // compressed, they are unpacked once at install instead.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {
