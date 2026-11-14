@@ -264,8 +264,8 @@ void main() {
     expect(await riseLeftAfterAFifth(tester, still: true), 0);
   });
 
-  /// How much of a just-delivered message is ink, a fifth of the way into the sweep.
-  Future<double> inkedAfterAFifth(WidgetTester tester, {required bool still}) async {
+  /// The inked part of a just-delivered message, a fifth of the way into the sweep.
+  Future<Rect> inkedAfterAFifth(WidgetTester tester, {required bool still}) async {
     _phone(tester);
     final asked = withTurns(_state(), const [AgentTurn(text: 'want me to flip it?', complete: true)]);
     final sent = promptSent(asked, 'w1:p1', 'yes, flip it', sentAt);
@@ -280,18 +280,20 @@ void main() {
     await tester.pump(AtMotion.tEnter * 0.2);
     final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper != null);
     final clip = tester.renderObject<RenderClipRect>(wipe);
-    final share = clip.clipper!.getClip(clip.size).width / clip.size.width;
+    final inked = clip.clipper!.getClip(clip.size);
+    final size = clip.size;
     await tester.pumpAndSettle();
-    return share;
+    return Rect.fromLTRB(inked.left / size.width, 0, inked.right / size.width, 1);
   }
 
-  testWidgets('a delivered message sweeps to ink, not in one frame', (tester) async {
-    final share = await inkedAfterAFifth(tester, still: false);
-    expect(share, greaterThan(0));
-    expect(share, lessThan(1));
+  testWidgets('a delivered message sweeps to ink from the right, not in one frame', (tester) async {
+    final inked = await inkedAfterAFifth(tester, still: false);
+    expect(inked.right, 1);
+    expect(inked.left, greaterThan(0));
+    expect(inked.left, lessThan(1));
   });
 
   testWidgets('reduced motion: a delivered message is ink at once', (tester) async {
-    expect(await inkedAfterAFifth(tester, still: true), 1);
+    expect(await inkedAfterAFifth(tester, still: true), const Rect.fromLTRB(0, 0, 1, 1));
   });
 }

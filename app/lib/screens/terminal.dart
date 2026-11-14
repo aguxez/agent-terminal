@@ -2946,8 +2946,8 @@ class _YouBlock extends StatelessWidget {
   final List<Media> media;
   final VoidCallback? onTap;
 
-  /// The agent just took this message: ink sweeps over its outline, which
-  /// still reads this label, then [onInked].
+  /// The agent just took this message: ink sweeps over its outline from the
+  /// right edge (decision AK), which still reads this label, then [onInked].
   final String? inkFrom;
   final VoidCallback? onInked;
 
@@ -3058,7 +3058,7 @@ class _Wipe extends CustomClipper<Rect> {
   final Animation<double> progress;
 
   @override
-  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * progress.value, size.height);
+  Rect getClip(Size size) => Rect.fromLTRB(size.width * (1 - progress.value), 0, size.width, size.height);
 
   @override
   bool shouldReclip(_Wipe oldClipper) => oldClipper.progress != progress;
