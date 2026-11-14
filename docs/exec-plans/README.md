@@ -13,3 +13,4 @@ Every plan has a `Status: <state>` line before its first `##` heading.
 ## Current Plans
 
 - Host CLI review: `docs/exec-plans/active/host-cli-review.md`
+- Haptic feedback across the app: `docs/exec-plans/active/haptics.md`
