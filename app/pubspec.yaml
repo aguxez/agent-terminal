@@ -20,6 +20,9 @@ dependencies:
   camera: ^0.12.2
   crypto: ^3.0.8
   url_launcher: ^6.3.3
+  sherpa_onnx: ^2.0.1
+  record: ^7.2.0
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:

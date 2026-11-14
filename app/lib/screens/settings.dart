@@ -1,15 +1,19 @@
 /// Settings: the paired machine, the labels toggle, which view Terminal opens
-/// in, and what osewa build the app is running.
+/// in, voice input and its model, and what osewa build the app is running.
 library;
 
-import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
 
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../pairing/saved_pairing.dart';
 import '../state/app_state.dart';
 import '../state/settings.dart';
+import '../voice/model_shelf.dart';
+import '../voice/voice_model.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -22,6 +26,8 @@ class SettingsScreen extends StatefulWidget {
     required this.onForget,
     required this.onLabels,
     required this.onTerminalView,
+    this.onDictation,
+    this.models,
     super.key,
   });
 
@@ -34,6 +40,12 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onForget;
   final ValueChanged<bool> onLabels;
   final ValueChanged<TerminalView> onTerminalView;
+
+  /// Voice input on or off; without it Settings has no `// voice`.
+  final ValueChanged<bool>? onDictation;
+
+  /// The transcription models on the phone, listed under the switch.
+  final ModelShelf? models;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -167,6 +179,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           name: 'Labels',
                           help: 'Names under agent icons on Home.',
                           control: _Switch(
+                            label: 'Labels',
                             value: widget.settings.labelsOn,
                             onChanged: widget.onLabels,
                           ),
@@ -181,6 +194,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
                     ),
+                    if (widget.onDictation case final onDictation?)
+                      _section(
+                        label: '// voice',
+                        children: [
+                          _row(
+                            name: 'Voice input',
+                            help: 'A mic in the tray beside Enter. Swipe left on the message box to reach it.',
+                            control: _Switch(
+                              label: 'Voice input',
+                              value: widget.settings.dictation,
+                              onChanged: onDictation,
+                            ),
+                            // with voice on, `// model` reads as part of the same block
+                            rule: !widget.settings.dictation || widget.models == null,
+                          ),
+                          if (widget.models case final models?)
+                            AnimatedSize(
+                              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
+                              curve: AtMotion.easeOut,
+                              alignment: Alignment.topCenter,
+                              child: widget.settings.dictation
+                                  ? _VoiceModels(shelf: models)
+                                  : const SizedBox(width: double.infinity),
+                            ),
+                        ],
+                      ),
                     _section(
                       label: '// osewa',
                       children: [
@@ -223,11 +262,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
 
-  Widget _row({required String name, required String help, required Widget control}) => Container(
+  Widget _row({
+    required String name,
+    required String help,
+    required Widget control,
+    bool rule = true,
+  }) =>
+      Container(
         constraints: const BoxConstraints(minHeight: 64),
         padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AtColors.line)),
+        decoration: BoxDecoration(
+          border: rule ? const Border(bottom: BorderSide(color: AtColors.line)) : null,
         ),
         child: Row(
           children: [
@@ -249,43 +294,320 @@ class _SettingsScreenState extends State<SettingsScreen> {
 }
 
 class _Switch extends StatelessWidget {
-  const _Switch({required this.value, required this.onChanged});
+  const _Switch({required this.label, required this.value, required this.onChanged});
 
+  final String label;
   final bool value;
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        width: 52,
-        height: 44,
-        child: Pressable(
-          onTap: () => onChanged(!value),
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeInOut,
-              width: 48,
-              height: 28,
-              decoration: BoxDecoration(
-                color: value ? AtColors.acc : AtColors.tile,
-                border: value ? null : Border.all(color: AtColors.line),
-              ),
-              child: AnimatedAlign(
+  Widget build(BuildContext context) => Semantics(
+        toggled: value,
+        label: label,
+        excludeSemantics: true,
+        child: SizedBox(
+          width: 52,
+          height: 44,
+          child: Pressable(
+            onTap: () => onChanged(!value),
+            child: Center(
+              child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                curve: AtMotion.easeOut,
-                alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: ColoredBox(
-                      color: value ? AtColors.accInk : AtColors.mu,
+                curve: Curves.easeInOut,
+                width: 48,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: value ? AtColors.acc : AtColors.tile,
+                  border: value ? null : Border.all(color: AtColors.line),
+                ),
+                child: AnimatedAlign(
+                  duration: const Duration(milliseconds: 200),
+                  curve: AtMotion.easeOut,
+                  alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: ColoredBox(
+                        color: value ? AtColors.accInk : AtColors.mu,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
+        ),
+      );
+}
+
+/// `// model`: the downloadable transcription models, one lean row each.
+class _VoiceModels extends StatelessWidget {
+  const _VoiceModels({required this.shelf});
+
+  final ModelShelf shelf;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: shelf,
+        builder: (context, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.only(top: 4, bottom: 8),
+              decoration: const BoxDecoration(
+                border: Border(bottom: BorderSide(color: AtColors.line)),
+              ),
+              child: const Lbl('// model'),
+            ),
+            for (final model in shelf.models)
+              ModelRow(
+                model: model,
+                state: shelf.stateOf(model),
+                onDownload: () => unawaited(shelf.download(model)),
+                onCancel: () => shelf.cancel(model),
+                onRemove: () => unawaited(shelf.remove(model)),
+              ),
+          ],
+        ),
+      );
+}
+
+/// One model: its name and one mono line on the left, one action on the
+/// right, and while it downloads a 2px ink line filling under the row. A tap
+/// on the name swaps the line for the details, in place; nothing moves.
+class ModelRow extends StatefulWidget {
+  const ModelRow({
+    required this.model,
+    required this.state,
+    required this.onDownload,
+    required this.onCancel,
+    required this.onRemove,
+    super.key,
+  });
+
+  final VoiceModel model;
+  final ModelState state;
+  final VoidCallback onDownload;
+  final VoidCallback onCancel;
+  final VoidCallback onRemove;
+
+  @override
+  State<ModelRow> createState() => _ModelRowState();
+}
+
+class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin {
+  bool _details = false;
+
+  /// Remove asks twice: the first tap arms it for a few seconds.
+  Timer? _armed;
+
+  /// A download just finished: the full line holds, fades, then the row
+  /// settles into ready and the check scales in.
+  Timer? _finishing;
+  late final _check = AnimationController(vsync: this, duration: AtMotion.tEnter, value: 1);
+  late final _checkIn = CurvedAnimation(parent: _check, curve: AtMotion.easeOut);
+  late final _checkScale = Tween(begin: 0.6, end: 1.0).animate(_checkIn);
+
+  static const _armFor = Duration(seconds: 3);
+  static const _hold = Duration(milliseconds: 380);
+
+  @override
+  void didUpdateWidget(ModelRow old) {
+    super.didUpdateWidget(old);
+    if (old.state is ModelDownloading && widget.state is ModelReady && !MediaQuery.disableAnimationsOf(context)) {
+      _check.value = 0;
+      _finishing?.cancel();
+      _finishing = Timer(_hold, () {
+        if (!mounted) return;
+        setState(() => _finishing = null);
+        unawaited(_check.forward());
+      });
+    }
+    if (widget.state is! ModelReady) _disarm();
+  }
+
+  @override
+  void dispose() {
+    _armed?.cancel();
+    _finishing?.cancel();
+    _checkIn.dispose();
+    _check.dispose();
+    super.dispose();
+  }
+
+  void _disarm() {
+    _armed?.cancel();
+    _armed = null;
+  }
+
+  void _remove() {
+    if (_armed == null) {
+      setState(() => _armed = Timer(_armFor, () {
+            if (mounted) setState(() => _armed = null);
+          }));
+      return;
+    }
+    setState(_disarm);
+    widget.onRemove();
+  }
+
+  static String _mb(int bytes) => '${(bytes / 1e6).round()} MB';
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.model;
+    final finishing = _finishing != null;
+    // While it finishes, the row still reads as the full download.
+    final state = finishing ? ModelDownloading(model.bytes, model.bytes) : widget.state;
+    final (line, strong) = switch (state) {
+      ModelAbsent() => (_mb(model.bytes), false),
+      ModelDownloading(:final received, :final progress) =>
+        ('${(progress * 100).floor()}% · ${(received / 1e6).round()} of ${_mb(model.bytes)}', false),
+      ModelStopped(:final progress) => ('stopped at ${(progress * 100).floor()}%', true),
+      ModelReady() => (_mb(model.bytes), true),
+    };
+    final armed = _armed != null;
+    final (action, onAction, actionLabel) = switch (state) {
+      ModelAbsent() => ('Download', widget.onDownload, 'Download ${model.name}'),
+      ModelDownloading() =>
+        ('Cancel', finishing ? null : widget.onCancel, 'Cancel the ${model.name} download'),
+      ModelStopped() => ('Retry', widget.onDownload, 'Retry the ${model.name} download'),
+      ModelReady() => armed
+          ? ('Remove?', _remove, 'Tap again to remove ${model.name}')
+          : ('Remove', _remove, 'Remove ${model.name} from this phone'),
+    };
+    final progress = switch (state) {
+      ModelDownloading(:final progress) || ModelStopped(:final progress) => progress,
+      _ => null,
+    };
+    return Stack(
+      children: [
+        Container(
+          constraints: const BoxConstraints(minHeight: 64),
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: AtColors.line)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  toggled: _details,
+                  label: '${model.name}, ${_details ? 'hide' : 'show'} details',
+                  value: _details ? model.detail : line,
+                  excludeSemantics: true,
+                  // A quiet control: no press scale, so nothing on the row moves.
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _details = !_details),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: AtSizes.hit),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(model.name, style: AtText.ui),
+                              if (state is ModelReady) ...[
+                                const SizedBox(width: 8),
+                                FadeTransition(
+                                  opacity: _checkIn,
+                                  child: ScaleTransition(
+                                    scale: _checkScale,
+                                    child: const Glyph(GlyphShape.check, size: 16),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _details ? model.detail : line,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.mono.copyWith(
+                              color: strong && !_details ? AtColors.ink : AtColors.mu,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Semantics(
+                button: true,
+                label: actionLabel,
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: onAction,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.ease,
+                    constraints: const BoxConstraints(minWidth: AtSizes.hit, minHeight: AtSizes.hit),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: armed ? AtColors.ink : AtColors.ink.withValues(alpha: 0),
+                      border: Border.all(color: armed ? AtColors.ink : AtColors.line),
+                    ),
+                    child: Text(
+                      action,
+                      style: AtText.mono.copyWith(color: armed ? AtColors.paper : AtColors.ink),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (progress != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 2,
+            child: Semantics(
+              label: '${model.name} download',
+              value: '${(progress * 100).floor()}%',
+              child: AnimatedOpacity(
+                opacity: finishing ? 0 : 1,
+                duration: AtMotion.tExit,
+                curve: Curves.easeIn,
+                child: _ProgressLine(progress: progress, stopped: state is ModelStopped),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The 2px line under a downloading row: ink filling a hairline, left to right.
+class _ProgressLine extends StatelessWidget {
+  const _ProgressLine({required this.progress, required this.stopped});
+
+  final double progress;
+  final bool stopped;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+        color: AtColors.line,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: progress.clamp(0.0, 1.0)),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 240),
+          builder: (context, value, _) => FractionallySizedBox(
+            alignment: Alignment.centerLeft,
+            widthFactor: value,
+            child: ColoredBox(color: stopped ? AtColors.mu : AtColors.ink),
           ),
         ),
       );

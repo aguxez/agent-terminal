@@ -1,5 +1,6 @@
-/// Display settings: the labels toggle and which view Terminal opens in, plus
-/// the slash commands used last per harness, which head the slash list.
+/// Display settings: the labels toggle, which view Terminal opens in and
+/// whether the message box takes dictation, plus the slash commands used last
+/// per harness, which head the slash list.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
 
@@ -18,6 +19,7 @@ final class Settings {
     this.terminalView = TerminalView.zen,
     this.recentCommands = const {},
     this.worktreeStart = '',
+    this.dictation = true,
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -33,17 +35,22 @@ final class Settings {
   /// The form opens on it.
   final String worktreeStart;
 
+  /// Voice input (decision AF): a mic in the zen message box's swipe tray.
+  final bool dictation;
+
   Settings copyWith({
     bool? labelsOn,
     TerminalView? terminalView,
     Map<String, List<String>>? recentCommands,
     String? worktreeStart,
+    bool? dictation,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
         terminalView: terminalView ?? this.terminalView,
         recentCommands: recentCommands ?? this.recentCommands,
         worktreeStart: worktreeStart ?? this.worktreeStart,
+        dictation: dictation ?? this.dictation,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -60,6 +67,7 @@ final class Settings {
         'terminal_view': terminalView.name,
         'recent_commands': recentCommands,
         'worktree_start': worktreeStart,
+        'dictation': dictation,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -67,6 +75,7 @@ final class Settings {
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
         recentCommands: _recent(m['recent_commands']),
         worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },
+        dictation: m['dictation'] != false,
       );
 
   static Map<String, List<String>> _recent(Object? raw) {

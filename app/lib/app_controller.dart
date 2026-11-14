@@ -553,6 +553,12 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  Future<void> setDictation({required bool on}) async {
+    _settings = _settings.copyWith(dictation: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   /// New worktree's last pick, which its form opens on next time.
   Future<void> setWorktreeStart(String kind) async {
     if (_settings.worktreeStart == kind) return;

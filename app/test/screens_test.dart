@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -17,6 +18,8 @@ import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/screens/workspace_drawer.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
+import 'package:agent_terminal/voice/model_shelf.dart';
+import 'package:agent_terminal/voice/voice_model.dart';
 import 'package:at_native/at_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -893,6 +896,8 @@ void main() {
         onForget: () {},
         onLabels: (_) {},
         onTerminalView: (_) {},
+        onDictation: (_) {},
+        models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
       ),
       '../docs/screens/settings.png',
     );

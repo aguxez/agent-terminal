@@ -3,10 +3,12 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:app_links/app_links.dart';
 import 'package:at_native/at_native.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'app_controller.dart';
 import 'design/style.dart';
@@ -26,6 +28,9 @@ import 'screens/workspace_menu.dart';
 import 'state/app_state.dart';
 import 'state/derive.dart';
 import 'state/settings.dart';
+import 'voice/model_shelf.dart';
+import 'voice/voice_input.dart';
+import 'voice/voice_model.dart';
 
 class AgentTerminalApp extends StatefulWidget {
   const AgentTerminalApp({
@@ -59,11 +64,21 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   String? _incomingLink;
   late final AppLifecycleListener _lifecycle;
 
+  /// Voice input's models and the loaded one (decision AF); they outlive any
+  /// one screen, so a download keeps going after Settings closes.
+  final _models = ModelShelf(
+    root: () async => Directory('${(await getApplicationSupportDirectory()).path}/voice'),
+    models: voiceModels,
+  );
+  final _transcriber = Transcriber();
+  late final _voice = OnDeviceVoice(shelf: _models, model: parakeet, transcriber: _transcriber);
+
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onChange);
     _controller.boot();
+    unawaited(_models.load());
     // uriLinkStream also replays the link that launched the app.
     _links = _appLinks.uriLinkStream.listen(_onLink);
     _lifecycle = AppLifecycleListener(onResume: _controller.resumed);
@@ -100,6 +115,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _lifecycle.dispose();
     _controller.removeListener(_onChange);
     _controller.dispose();
+    _models.dispose();
+    unawaited(_transcriber.dispose());
     super.dispose();
   }
 
@@ -134,32 +151,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     autoLink: _incomingLink,
                   )
                 : _settingsOpen
-                ? SettingsScreen(
-                    pairing: _controller.pairing,
-                    connection: state.connection,
-                    settings: _controller.settings,
-                    buildInfo: widget.native.buildInfo(),
-                    onBack: () => setState(() => _settingsOpen = false),
-                    onPairAgain: () {
-                      setState(() => _settingsOpen = false);
-                      _push(
-                        ConnectScreen(
-                          pair: _controller.pairFromLink,
-                          initial: ConnectState.lost,
-                          fromSettings: true,
-                          lastHost: _controller.pairing?.host,
-                          lastSession: _controller.pairing?.session,
-                          onBack: () => _navigator.currentState?.maybePop(),
-                        ),
-                      );
-                    },
-                    onForget: () async {
-                      setState(() => _settingsOpen = false);
-                      await _controller.forget();
-                    },
-                    onLabels: (on) => _controller.setLabels(on: on),
-                    onTerminalView: _controller.setTerminalView,
-                  )
+                ? _settingsScreen(onBack: () => setState(() => _settingsOpen = false))
                 : HomeScreen(
                     state: state,
                     settings: _controller.settings,
@@ -188,6 +180,47 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ),
     );
   }
+
+  /// Shown in place of Home, or [pushed] over a terminal (its voice note links here).
+  Widget _settingsScreen({required VoidCallback onBack, bool pushed = false}) => SettingsScreen(
+        pairing: _controller.pairing,
+        connection: _controller.state.connection,
+        settings: _controller.settings,
+        buildInfo: widget.native.buildInfo(),
+        onBack: onBack,
+        onPairAgain: () {
+          setState(() => _settingsOpen = false);
+          _push(
+            ConnectScreen(
+              pair: _controller.pairFromLink,
+              initial: ConnectState.lost,
+              fromSettings: true,
+              lastHost: _controller.pairing?.host,
+              lastSession: _controller.pairing?.session,
+              onBack: () => _navigator.currentState?.maybePop(),
+            ),
+          );
+        },
+        onForget: () async {
+          setState(() => _settingsOpen = false);
+          if (pushed) _navigator.currentState?.popUntil((route) => route.isFirst);
+          await _controller.forget();
+        },
+        onLabels: (on) => _controller.setLabels(on: on),
+        onTerminalView: _controller.setTerminalView,
+        onDictation: (on) => _controller.setDictation(on: on),
+        models: _models,
+      );
+
+  void _openSettingsOver() => _push(
+        ListenableBuilder(
+          listenable: _controller,
+          builder: (_, _) => _settingsScreen(
+            onBack: () => _navigator.currentState?.maybePop(),
+            pushed: true,
+          ),
+        ),
+      );
 
   void _push(Widget screen, {bool replace = false}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
@@ -450,6 +483,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
           onAgentMenu: _openAgentMenu,
           startedIn: startedIn,
+          voice: _controller.settings.dictation ? _voice : null,
+          onVoiceSettings: _openSettingsOver,
         ),
       ),
       replace: replace,

@@ -3,6 +3,8 @@
 /// which is generated from the Open Design project's tokens.css.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -304,7 +306,7 @@ class Glyph extends StatelessWidget {
       );
 }
 
-enum GlyphShape { back, chevronDown, settings, shell, check, camera, close, plus, play }
+enum GlyphShape { back, chevronDown, settings, shell, check, camera, mic, close, plus, play }
 
 class _GlyphPainter extends CustomPainter {
   _GlyphPainter(this.shape, this.color, this.stroke);
@@ -400,6 +402,20 @@ class _GlyphPainter extends CustomPainter {
           paint,
         );
         canvas.drawCircle(Offset(12 * u, 13.2 * u), 3.6 * u, paint);
+      // The design's 24-unit mic: the capsule, the cradle under it, the stand.
+      case GlyphShape.mic:
+        final u = w / 24;
+        canvas.drawRRect(
+          RRect.fromLTRBR(9 * u, 3.5 * u, 15 * u, 14.5 * u, Radius.circular(3 * u)),
+          paint,
+        );
+        canvas.drawPath(
+          Path()
+            ..addArc(Rect.fromCircle(center: Offset(12 * u, 11.5 * u), radius: 6.5 * u), 0, math.pi)
+            ..moveTo(12 * u, 18 * u)
+            ..lineTo(12 * u, 21 * u),
+          paint,
+        );
       case GlyphShape.close:
         canvas.drawPath(
           Path()
