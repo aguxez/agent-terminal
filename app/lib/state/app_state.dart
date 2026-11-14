@@ -94,16 +94,25 @@ final class PendingPrompt {
     return turns.any((turn) {
       if (turn is! YouTurn) return false;
       if (ids.isNotEmpty && !_sameIds(ids, turn.media)) return false;
-      final shown = _squash(turn.text);
-      if (turn.queued) {
-        final head = shown.endsWith('…')
-            ? shown.substring(0, shown.length - 1).trimRight()
-            : shown;
-        return head.isNotEmpty && sent.startsWith(head);
-      }
-      return (turn.at ?? 0) >= at - clockSlack && shown.contains(sent);
+      if (turn.queued) return heldAs(text, turn);
+      return (turn.at ?? 0) >= at - clockSlack && _squash(turn.text).contains(sent);
     });
   }
+
+  /// [text] is what the harness holds in [queued]: the queue dock clips it to
+  /// the pane width, so it matches by its head. [whole] asks that an unclipped
+  /// one (no …) match all of it.
+  static bool heldAs(String text, YouTurn queued, {bool whole = false}) {
+    final shown = _squash(queued.text);
+    final clipped = shown.endsWith('…');
+    final head = clipped ? shown.substring(0, shown.length - 1).trimRight() : shown;
+    if (head.isEmpty) return false;
+    final sent = _squash(text);
+    return whole && !clipped ? sent == head : sent.startsWith(head);
+  }
+
+  /// The same prompt across updates: [at] is its identity, as in [withDelivery].
+  bool sameAs(PendingPrompt other) => other.at == at && other.text == text;
 
   static String _squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
 
@@ -705,6 +714,39 @@ List<PendingPrompt> _stillPending(List<PendingPrompt> pending, List<Turn> turns)
             : prompt,
   ];
 }
+
+/// Your messages in [pane] that reached the agent between [before] and [now]:
+/// a prompt from this phone that left the pending list, or a message the
+/// harness held (queued) that it has now taken. The zen view inks them as they land.
+List<({YouTurn turn, bool wasQueued})> justDelivered(AppState before, AppState now, String pane) {
+  final pendingNow = now.pending[pane] ?? const <PendingPrompt>[];
+  final turnsBefore = before.turns[pane] ?? const <Turn>[];
+  final left = [
+    for (final p in before.pending[pane] ?? const <PendingPrompt>[])
+      if (p.delivery != Delivery.failed && !pendingNow.any(p.sameAs)) p,
+  ];
+  final held = [
+    for (final t in turnsBefore)
+      if (t is YouTurn && t.queued) t,
+  ];
+  if (left.isEmpty && held.isEmpty) return const [];
+  final had = {
+    for (final t in turnsBefore)
+      if (t is YouTurn && !t.queued) youKey(t),
+  };
+  return [
+    for (final t in now.turns[pane] ?? const <Turn>[])
+      if (t is YouTurn && !t.queued && !had.contains(youKey(t)))
+        if (left.any((p) => p.shownIn([t])))
+          (turn: t, wasQueued: false)
+        // Whole, or a message typed elsewhere that starts like a held "yes" would ink.
+        else if (held.any((q) => PendingPrompt.heldAs(t.text, q, whole: true)))
+          (turn: t, wasQueued: true),
+  ];
+}
+
+/// One of your messages across updates; the host resends the same turns.
+String youKey(YouTurn turn) => '${turn.at}·${turn.text}';
 
 /// Records a prompt that left the phone, so the conversation shows it at once.
 /// A slash command is not one: Hermes runs it without storing a user row

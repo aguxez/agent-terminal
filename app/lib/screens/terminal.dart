@@ -225,6 +225,24 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   );
   late final _landedCurve = CurvedAnimation(parent: _landed, curve: AtMotion.easeOut);
 
+  /// Your messages the agent just took, by [youKey], with the label their
+  /// outline had: each sweeps to ink once. One whose row was off screen goes
+  /// stale rather than sweeping when it is scrolled back to.
+  final _inking = <String, ({String from, DateTime at})>{};
+
+  /// Prompts just sent from here, by when they left: each fades in once while
+  /// the conversation glides up to make room.
+  final _arriving = <int, DateTime>{};
+
+  /// Set before layout, so the longer list does not snap to its end mid-glide.
+  bool _gliding = false;
+
+  /// Only the latest glide's end may settle the list: a second send replaces
+  /// the first glide, whose future still completes.
+  int _glides = 0;
+
+  static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
+
   /// Decision Z: how much of the pane switcher shows, 0 hidden to 1 open;
   /// past 1 while two fingers pull beyond the top.
   late final _switcher = AnimationController.unbounded(vsync: this);
@@ -292,6 +310,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
       return;
     }
+    final delivered = justDelivered(old.state, widget.state, widget.paneId);
+    if (delivered.isNotEmpty || _inking.isNotEmpty) {
+      _inking.removeWhere((_, ink) => !_fresh(ink.at));
+      final at = DateTime.now();
+      for (final (:turn, :wasQueued) in delivered) {
+        _inking[youKey(turn)] = (from: wasQueued ? 'you · queued' : 'you · sending …', at: at);
+      }
+    }
     // A reply growing in place changes the tail without adding a turn.
     final tailChanged = now.length != before.length ||
         pendingNow.length != pendingBefore.length ||
@@ -301,10 +327,26 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     // Measured before the new turns are laid out: afterwards the list is longer
     // and nobody looks at the bottom any more (decision J).
     final follow = _follow || _atBottom;
+    // Your own message: the conversation rises to make room for it instead of jumping.
+    final sent = follow && !MediaQuery.disableAnimationsOf(context)
+        ? [
+            for (final p in pendingNow)
+              if (!pendingBefore.any(p.sameAs)) p.at,
+          ]
+        : const <int>[];
+    final glide = sent.isNotEmpty;
+    if (glide) {
+      _gliding = true;
+      _arriving.removeWhere((_, at) => !_fresh(at));
+      final at = DateTime.now();
+      for (final p in sent) {
+        _arriving[p] = at;
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (follow) {
-        _toBottom();
+        _toBottom(glide: glide);
       } else if (tailChanged && !_newBelow) {
         setState(() => _newBelow = true);
       }
@@ -346,13 +388,17 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   /// The keyboard or a re-estimated list moved the end: stay on it.
   bool _onMetrics(ScrollMetricsNotification notification) {
-    if (notification.depth == 0 && _follow && !_atBottom) {
+    if (notification.depth == 0 && _follow && !_gliding && !_atBottom) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _follow) _toBottom();
+        if (mounted && _follow && !_gliding) _toBottom();
       });
     }
     return false;
   }
+
+  /// Farther than this from the end, a send jumps there: a long glide over a
+  /// lazy list would aim at an estimate.
+  static const _glideReach = 480.0;
 
   void _restore() {
     final saved = _scrollMemory[widget.paneId];
@@ -429,9 +475,27 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     setState(() => _session = session);
   }
 
-  void _toBottom() {
+  /// With [glide], the end is near and you just sent: get there over
+  /// [AtMotion.tEnter] rather than in one frame.
+  void _toBottom({bool glide = false}) {
     _follow = true;
     if (_newBelow) setState(() => _newBelow = false);
+    final position = _log.hasClients ? _log.position : null;
+    if (glide && position != null && position.maxScrollExtent - position.pixels <= _glideReach) {
+      final id = ++_glides;
+      unawaited(
+        position
+            .animateTo(position.maxScrollExtent, duration: AtMotion.tEnter, curve: AtMotion.easeOut)
+            .whenComplete(() {
+              if (id != _glides) return;
+              _gliding = false;
+              // A finger on the list stops the glide and keeps its place.
+              if (mounted && _follow) _toBottom();
+            }),
+      );
+      return;
+    }
+    _gliding = false;
     _settle((position) => position.maxScrollExtent);
   }
 
@@ -673,7 +737,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
     _composer.clear();
     if (_unsent) setState(() => _unsent = false);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_gliding) _toBottom();
+    });
   }
 
   void _setAttach(bool open) {
@@ -1207,6 +1273,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         if (i >= turns.length) {
           final prompt = pending[i - turns.length];
           final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
+          final sentAt = _arriving[prompt.at];
           return _YouBlock(
             label: switch (prompt.delivery) {
               Delivery.unconfirmed => 'you · not confirmed · tap to resend',
@@ -1219,12 +1286,20 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             media: [for (final item in prompt.media) item.media],
             outlined: true,
             onTap: retry ? () => widget.onResend(prompt) : null,
+            onArrived: sentAt != null && _fresh(sentAt) ? () => _arriving.remove(prompt.at) : null,
           );
         }
         final turn = turns[i];
         switch (turn) {
           case YouTurn():
-            return _YouBlock.turn(turn, context);
+            final ink = _inking.isEmpty ? null : _inking[youKey(turn)];
+            final from = ink != null && _fresh(ink.at) ? ink.from : null;
+            return _YouBlock.turn(
+              turn,
+              context,
+              inkFrom: from,
+              onInked: from == null ? null : () => _inking.remove(youKey(turn)),
+            );
           case ToolTurn():
             return _ToolLine(turn: turn);
           case NoteTurn():
@@ -2371,10 +2446,18 @@ class _YouBlock extends StatelessWidget {
     required this.outlined,
     this.media = const [],
     this.onTap,
+    this.inkFrom,
+    this.onInked,
+    this.onArrived,
   });
 
   /// A message that has not reached the agent yet is outlined, not filled.
-  factory _YouBlock.turn(YouTurn turn, BuildContext context) {
+  factory _YouBlock.turn(
+    YouTurn turn,
+    BuildContext context, {
+    String? inkFrom,
+    VoidCallback? onInked,
+  }) {
     final at = turn.at;
     final time = at == null
         ? ''
@@ -2386,6 +2469,8 @@ class _YouBlock extends StatelessWidget {
       text: turn.text,
       media: turn.media,
       outlined: turn.queued,
+      inkFrom: inkFrom,
+      onInked: onInked,
     );
   }
 
@@ -2397,41 +2482,122 @@ class _YouBlock extends StatelessWidget {
   final List<Media> media;
   final VoidCallback? onTap;
 
+  /// The agent just took this message: ink sweeps over its outline, which
+  /// still reads this label, then [onInked].
+  final String? inkFrom;
+  final VoidCallback? onInked;
+
+  /// Just sent from here: fades in once, then [onArrived].
+  final VoidCallback? onArrived;
+
   @override
   Widget build(BuildContext context) {
+    final from = inkFrom;
+    final face = _face(outlined: outlined, label: label);
     final block = Padding(
       padding: const EdgeInsets.only(top: 20, left: 56),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        decoration: outlined
-            ? BoxDecoration(border: Border.all(color: AtColors.ink))
-            : const BoxDecoration(color: AtColors.ink),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: AtText.label.copyWith(
-                color: outlined ? AtColors.mu : AtColors.muInv,
+      child: from == null
+          ? face
+          : _PlayOnce(
+              onDone: onInked,
+              build: (progress) => Stack(
+                children: [
+                  _face(outlined: true, label: from),
+                  Positioned.fill(child: ClipRect(clipper: _Wipe(progress), child: face)),
+                ],
               ),
             ),
-            const SizedBox(height: 6),
-            if (media.isNotEmpty) MessageMedia(media: media),
-            if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
-            if (text.isNotEmpty)
-              _withCommand(
-                text,
-                AtText.body.copyWith(
-                  color: outlined ? AtColors.ink : AtColors.paper,
-                ),
-              ),
-          ],
-        ),
-      ),
     );
+    final arrived = onArrived;
+    final shown = arrived == null
+        ? block
+        : _PlayOnce(onDone: arrived, build: (progress) => FadeTransition(opacity: progress, child: block));
     final tap = onTap;
-    return tap == null ? block : Pressable(onTap: tap, child: block);
+    return tap == null ? shown : Pressable(onTap: tap, child: shown);
   }
+
+  /// The outline is drawn over the box, not around it, so the message keeps
+  /// its size when it turns ink.
+  Widget _face({required bool outlined, required String label}) => Container(
+    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+    decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
+    foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: AtText.label.copyWith(
+            color: outlined ? AtColors.mu : AtColors.muInv,
+          ),
+        ),
+        const SizedBox(height: 6),
+        if (media.isNotEmpty) MessageMedia(media: media),
+        if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+        if (text.isNotEmpty)
+          _withCommand(
+            text,
+            AtText.body.copyWith(
+              color: outlined ? AtColors.ink : AtColors.paper,
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+/// [onDone] also runs when it leaves the screen early, so it comes back
+/// finished instead of playing again.
+class _PlayOnce extends StatefulWidget {
+  const _PlayOnce({required this.build, this.onDone});
+
+  final Widget Function(Animation<double> progress) build;
+  final VoidCallback? onDone;
+
+  @override
+  State<_PlayOnce> createState() => _PlayOnceState();
+}
+
+class _PlayOnceState extends State<_PlayOnce> with SingleTickerProviderStateMixin {
+  late final _play = AnimationController(vsync: this, duration: AtMotion.tEnter)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onDone?.call();
+    });
+  late final _curve = CurvedAnimation(parent: _play, curve: AtMotion.easeOut);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_play.status != AnimationStatus.dismissed) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _play.value = 1;
+    } else {
+      unawaited(_play.forward());
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onDone?.call();
+    _curve.dispose();
+    _play.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.build(_curve);
+}
+
+class _Wipe extends CustomClipper<Rect> {
+  _Wipe(this.progress) : super(reclip: progress);
+
+  final Animation<double> progress;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * progress.value, size.height);
+
+  @override
+  bool shouldReclip(_Wipe oldClipper) => oldClipper.progress != progress;
 }
 
 /// A message that starts with a slash command shows the command in mono.

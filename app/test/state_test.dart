@@ -446,6 +446,59 @@ void main() {
       expect(deliveries(state), isEmpty);
     });
 
+    List<(String, bool)> inked(AppState before, AppState now) =>
+        [for (final (:turn, :wasQueued) in justDelivered(before, now, 'p')) (turn.text, wasQueued)];
+
+    test('a prompt inks once, when the host stores it', () {
+      final old = turns(const AppState(), const [YouTurn(text: 'yes', at: sentAt - 600, answered: false)]);
+      final sent = promptSent(old, 'p', 'yes', sentAt);
+      expect(inked(old, sent), isEmpty);
+
+      final stored = turns(sent, const [
+        YouTurn(text: 'yes', at: sentAt - 600, answered: false),
+        YouTurn(text: 'yes', at: sentAt + 1, answered: false),
+      ]);
+      expect(inked(sent, stored), [('yes', false)], reason: 'the new one, not the older identical prompt');
+
+      final again = turns(stored, const [
+        YouTurn(text: 'yes', at: sentAt - 600, answered: false),
+        YouTurn(text: 'yes', at: sentAt + 1, answered: false),
+        AgentTurn(text: 'ok', complete: false),
+      ]);
+      expect(inked(stored, again), isEmpty);
+    });
+
+    test('a queued prompt stays outlined, and inks when the harness takes it', () {
+      final sent = promptSent(const AppState(), 'p', 'then run the smoke tests on staging', sentAt);
+      final held = turns(sent, const [
+        YouTurn(text: 'then run the smoke…', at: null, answered: false, queued: true),
+      ]);
+      expect(inked(sent, held), isEmpty);
+
+      final taken = turns(held, const [
+        YouTurn(text: 'then run the smoke tests on staging', at: sentAt + 9, answered: false),
+      ]);
+      expect(inked(held, taken), [('then run the smoke tests on staging', true)]);
+    });
+
+    test('a held "yes" does not ink a later message that only starts with it', () {
+      final sent = promptSent(const AppState(), 'p', 'yes', sentAt);
+      final held = turns(sent, const [YouTurn(text: 'yes', at: null, answered: false, queued: true)]);
+      final taken = turns(held, const [
+        YouTurn(text: 'yes, also run the tests', at: sentAt + 5, answered: false),
+      ]);
+      expect(inked(held, taken), isEmpty);
+    });
+
+    test('messages typed elsewhere do not ink', () {
+      final before = turns(const AppState(), const [AgentTurn(text: 'done', complete: true)]);
+      final now = turns(before, const [
+        AgentTurn(text: 'done', complete: true),
+        YouTurn(text: 'from the laptop', at: sentAt, answered: false),
+      ]);
+      expect(inked(before, now), isEmpty);
+    });
+
     test('a slash command never waits, and /clear empties the chat', () {
       var state = turns(const AppState(), const [YouTurn(text: 'hi', at: sentAt - 60, answered: true)]);
       state = promptSent(state, 'p', '/clear', sentAt);

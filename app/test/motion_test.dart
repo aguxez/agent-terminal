@@ -14,6 +14,7 @@ import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:at_native/at_native.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -72,12 +73,17 @@ Future<RawSession> _session() {
   return link.openSession(argv: const ['mirror'], tag: 'pane:w1:p1', cols: 100, rows: 40);
 }
 
-Widget _raw(RawSession session) => TerminalScreen(
-      state: _state(),
+Widget _terminal({
+  AppState? state,
+  TerminalView view = TerminalView.zen,
+  Future<RawSession> Function(Pane pane)? openRaw,
+}) =>
+    TerminalScreen(
+      state: state ?? _state(),
       paneId: 'w1:p1',
       native: FakeAtNative(),
-      initialView: TerminalView.raw,
-      openRaw: (_) async => session,
+      initialView: view,
+      openRaw: openRaw ?? (_) async => throw StateError('zen only'),
       onSend: (_) => true,
       onResend: (_) {},
       onAnswer: (_) {},
@@ -86,6 +92,8 @@ Widget _raw(RawSession session) => TerminalScreen(
       onRetry: () {},
       onSwitch: (_) {},
     );
+
+Widget _raw(RawSession session) => _terminal(view: TerminalView.raw, openRaw: (_) async => session);
 
 Widget _settings(void Function() onForget) => SettingsScreen(
       pairing: _pairing(),
@@ -217,5 +225,73 @@ void main() {
 
   testWidgets('reduced motion: the pairing dot holds still', (tester) async {
     expect(await pairingDot(tester, still: true), 1);
+  });
+
+  const sentAt = 1762880000;
+  Widget zen(AppState state, {required bool still}) => _frame(_terminal(state: state), still: still);
+  AppState withTurns(AppState state, List<Turn> turns) =>
+      reduce(state, ServerEvent(TurnsMsg(pane: 'w1:p1', from: 0, turns: turns)));
+  ScrollPosition log(WidgetTester tester) =>
+      tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+
+  /// Share of the rise still to go a fifth of the way into a send.
+  Future<double> riseLeftAfterAFifth(WidgetTester tester, {required bool still}) async {
+    _phone(tester);
+    final long = withTurns(_state(), [
+      for (var i = 0; i < 12; i++) AgentTurn(text: 'reply $i\n\nmore\n\nmore', complete: true),
+    ]);
+    await tester.pumpWidget(zen(long, still: still));
+    await tester.pumpAndSettle();
+    final from = log(tester).pixels;
+    await tester.pumpWidget(zen(promptSent(long, 'w1:p1', 'yes, flip it', sentAt), still: still));
+    await tester.pump();
+    await tester.pump(AtMotion.tEnter * 0.2);
+    final mid = log(tester).pixels;
+    await tester.pumpAndSettle();
+    final to = log(tester).pixels;
+    expect(to, greaterThan(from), reason: 'the new message is in view at the end');
+    expect(to, log(tester).maxScrollExtent);
+    return (to - mid) / (to - from);
+  }
+
+  testWidgets('a sent message: the conversation rises to make room, not in one frame', (tester) async {
+    final left = await riseLeftAfterAFifth(tester, still: false);
+    expect(left, greaterThan(0));
+    expect(left, lessThan(1));
+  });
+
+  testWidgets('reduced motion: a sent message lands at once', (tester) async {
+    expect(await riseLeftAfterAFifth(tester, still: true), 0);
+  });
+
+  /// How much of a just-delivered message is ink, a fifth of the way into the sweep.
+  Future<double> inkedAfterAFifth(WidgetTester tester, {required bool still}) async {
+    _phone(tester);
+    final asked = withTurns(_state(), const [AgentTurn(text: 'want me to flip it?', complete: true)]);
+    final sent = promptSent(asked, 'w1:p1', 'yes, flip it', sentAt);
+    await tester.pumpWidget(zen(sent, still: still));
+    await tester.pumpAndSettle();
+    expect(find.text('you · sending …'), findsOneWidget);
+
+    await tester.pumpWidget(zen(withTurns(sent, const [
+      AgentTurn(text: 'want me to flip it?', complete: true),
+      YouTurn(text: 'yes, flip it', at: sentAt + 1, answered: false),
+    ]), still: still));
+    await tester.pump(AtMotion.tEnter * 0.2);
+    final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper != null);
+    final clip = tester.renderObject<RenderClipRect>(wipe);
+    final share = clip.clipper!.getClip(clip.size).width / clip.size.width;
+    await tester.pumpAndSettle();
+    return share;
+  }
+
+  testWidgets('a delivered message sweeps to ink, not in one frame', (tester) async {
+    final share = await inkedAfterAFifth(tester, still: false);
+    expect(share, greaterThan(0));
+    expect(share, lessThan(1));
+  });
+
+  testWidgets('reduced motion: a delivered message is ink at once', (tester) async {
+    expect(await inkedAfterAFifth(tester, still: true), 1);
   });
 }
