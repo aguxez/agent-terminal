@@ -12,6 +12,7 @@
 {"type":"refused","reason":"question already answered"}
 {"type":"received","name":"abababababababababababababababababababababababababababababababab.jpg","bytes":196608}
 {"type":"upload_failed","name":"abababababababababababababababababababababababababababababababab.jpg","reason":"arrived damaged"}
+{"type":"send_failed","pane":"w1:p1","request":5,"reason":"the message stayed in the composer"}
 {"type":"started","request":1,"pane":"w1:p4"}
 {"type":"start_failed","request":2,"reason":"hermes did not start"}
 {"type":"terminated","request":3,"pane":"w1:p4"}
@@ -39,7 +40,7 @@
 {"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"reply","value":"yes"}}
 {"type":"send","pane":"w1:p1","text":"hello"}
 {"type":"upload","name":"abababababababababababababababababababababababababababababababab.jpg","offset":0,"data":"/9j/4A==","last":true}
-{"type":"send","pane":"w1:p1","text":"this screen","media":["abababababababababababababababababababababababababababababababab.jpg"]}
+{"type":"send","pane":"w1:p1","text":"this screen","media":["abababababababababababababababababababababababababababababababab.jpg"],"request":5}
 {"type":"opened","pane":"w1:p1","completion_seq":12}
 {"type":"start","request":1,"workspace":"w1","kind":"hermes"}
 {"type":"stop","pane":"w1:p1"}

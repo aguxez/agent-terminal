@@ -1549,7 +1549,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           return _YouBlock(
             label: switch (prompt.delivery) {
               Delivery.unconfirmed => 'you · not confirmed · tap to resend',
-              Delivery.failed => 'you · not sent · tap to resend',
+              Delivery.failed => switch (prompt.reason) {
+                  final reason? => 'you · not sent · $reason · tap to resend',
+                  null => 'you · not sent · tap to resend',
+                },
               _ when prompt.media.isNotEmpty && prompt.uploaded < 1 =>
                 'you · sending ${(prompt.uploaded * 100).floor()}%',
               _ => 'you · sending …',

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:agent_terminal/app_controller.dart';
@@ -237,6 +238,40 @@ void main() {
     await _until(() => gw.received.whereType<UploadMsg>().length == 4);
     await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
     expect(gw.received.whereType<UploadMsg>(), hasLength(4));
+    expect(gw.received.whereType<SendMsg>(), isEmpty);
+    await _close(controller, gw, native);
+  });
+
+  test('a send the host could not hand over marks that message not sent, with why', () async {
+    final (controller, gw, native) = await _live();
+    gw.uploadFor = (chunk) => [_received(chunk)];
+    gw.sendFor = (send) => send.text == 'look'
+        ? ['{"type":"send_failed","pane":"${send.pane}","request":${send.request},"reason":"the agent did not take Enter"}']
+        : [];
+    expect(controller.sendPrompt('w1:p1', 'first'), isTrue);
+    controller.sendMedia('w1:p1', 'look', [_photo(100)]);
+    await _until(() => controller.state.pending['w1:p1']?.last.delivery == Delivery.failed);
+    final [first, look] = controller.state.pending['w1:p1']!;
+    expect(first.delivery, Delivery.sending, reason: 'only the message the request named failed');
+    expect(look.reason, 'the agent did not take Enter');
+    final requests = [for (final s in gw.received.whereType<SendMsg>()) s.request];
+    expect(requests.toSet(), hasLength(2), reason: 'each send carries its own request: $requests');
+    await _close(controller, gw, native);
+  });
+
+  test('media that cannot be read marks the message not sent instead of sending forever', () async {
+    final (controller, gw, native) = await _live();
+    final gone = Attachment(
+      id: 'ef' * 32,
+      ext: 'mp4',
+      kind: MediaKind.video,
+      size: 10,
+      read: () async => throw const FileSystemException('no such file'),
+      preview: MediaPreview(bytes: Uint8List(0), width: 4, height: 3),
+    );
+    controller.sendMedia('w1:p1', 'clip', [gone]);
+    await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
+    expect(controller.state.pending['w1:p1']?.single.reason, contains('no such file'));
     expect(gw.received.whereType<SendMsg>(), isEmpty);
     await _close(controller, gw, native);
   });

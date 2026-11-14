@@ -38,6 +38,10 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
+/// How long a sent message may sit in the composer before Enter is pressed
+/// again, and how often the composer is read meanwhile.
+const SUBMIT_PATIENCE: Duration = Duration::from_millis(1500);
+const SUBMIT_POLL: Duration = Duration::from_millis(200);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A slash list older than this is re-read while a phone is connected, so a skill
 /// installed meanwhile shows up without the host reading one on a timer.
@@ -426,9 +430,13 @@ impl Host {
             bail!("{} is waiting on a question; answer it instead of sending", pane.0);
         }
         match adapters::for_pane(&kind) {
-            Some(adapter) if files.is_empty() => self.run_actions(pane, adapter.prompt(text)).await,
+            Some(adapter) if files.is_empty() => {
+                self.run_actions(pane, adapter.prompt(text)).await?;
+                self.confirm_sent(pane, adapter, text).await
+            }
             Some(adapter) => {
                 self.run_actions(pane, adapter.prompt_with_media(text, &files)).await?;
+                self.confirm_sent(pane, adapter, text).await?;
                 let sent: Vec<Media> = media
                     .iter()
                     .zip(&files)
@@ -439,6 +447,30 @@ impl Host {
             }
             None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
         }
+    }
+
+    /// A harness can drop an Enter without a sign (a TUI busy closing a turn,
+    /// a caption it has not taken in yet), which leaves the message in its
+    /// composer while the phone waits for it. Reads the composer back, presses
+    /// Enter once more, then gives up and says so. A composer the adapter
+    /// cannot read counts as sent.
+    async fn confirm_sent(&self, pane: &PaneId, adapter: &dyn Adapter, text: &str) -> Result<()> {
+        for again in [true, false] {
+            let deadline = Instant::now() + SUBMIT_PATIENCE;
+            loop {
+                tokio::time::sleep(SUBMIT_POLL).await;
+                let Ok(screen) = self.screen(&pane.0).await else { return Ok(()) };
+                match adapter.unsent(&screen.view(), text) {
+                    None | Some(false) => return Ok(()),
+                    Some(true) if Instant::now() < deadline => {}
+                    Some(true) => break,
+                }
+            }
+            if again {
+                self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await?;
+            }
+        }
+        bail!("the message is still in {}'s composer: the agent did not take Enter", pane.0)
     }
 
     /// The pane's kind as herdr reports it now, not as the last snapshot did.
@@ -1539,11 +1571,16 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                         };
                         write_message(&mut write, &message).await?;
                     }
-                    ClientMsg::Send { pane, text, media } => {
+                    ClientMsg::Send { pane, text, media, request } => {
                         if let Err(error) = host.send(&pane, &text, &media).await {
-                            write_message(&mut write, &ServerMsg::Refused {
-                                reason: format!("sending to {} failed: {error}", pane.0),
-                            }).await?;
+                            // the reason only: the text is the user's message
+                            eprintln!("send to {} failed: {error:#}", pane.0);
+                            let reason = format!("{error:#}");
+                            let message = match request {
+                                Some(request) => ServerMsg::SendFailed { pane, request, reason },
+                                None => ServerMsg::Refused { reason: format!("sending to {} failed: {reason}", pane.0) },
+                            };
+                            write_message(&mut write, &message).await?;
                         }
                     }
                     ClientMsg::Start { request, workspace, kind } => {
@@ -1761,6 +1798,48 @@ mod tests {
             typed.iter().any(|(method, params)| method == "pane.send_keys" && params["keys"] == json!(["enter"])),
             "{typed:?}"
         );
+    }
+
+    /// A Hermes TUI screen whose composer holds `draft`.
+    fn composer_screen(draft: &str) -> Value {
+        json!({ "read": { "text": format!(" ─ ready │ opus 5.5 │ 4% │ 9m 59s      ─  Title\n atmedia ❯ {draft}\n") } })
+    }
+
+    fn enters(fake: &FakeHerdr) -> usize {
+        fake.typed().iter().filter(|(method, params)| method == "pane.send_keys" && params["keys"] == json!(["enter"])).count()
+    }
+
+    #[tokio::test]
+    async fn an_enter_the_composer_kept_is_pressed_once_more() {
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake = FakeHerdr::start(Arc::new(move |method, _| match method {
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("idle", 4) })),
+            "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
+            "pane.send_keys" => {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Reply::Result(json!({}))
+            }
+            "pane.read" if seen.load(Ordering::SeqCst) < 2 => Reply::Result(composer_screen("explain the diff")),
+            "pane.read" => Reply::Result(composer_screen("")),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        host.send(&pane(), "explain the diff", &[]).await.expect("the second Enter submitted it");
+        assert_eq!(enters(&fake), 2, "{:?}", fake.typed());
+    }
+
+    #[tokio::test]
+    async fn a_message_the_composer_keeps_is_a_failed_send() {
+        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("idle", 4) })),
+            "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
+            "pane.read" => Reply::Result(composer_screen("explain the diff")),
+            _ => Reply::Result(json!({})),
+        }));
+        let host = host_with(&fake);
+        let error = host.send(&pane(), "explain the diff", &[]).await.expect_err("Enter never took");
+        assert!(format!("{error}").contains("still in w1:p1's composer"), "{error}");
+        assert_eq!(enters(&fake), 2, "one Enter more, never a stream of them: {:?}", fake.typed());
     }
 
     #[tokio::test]

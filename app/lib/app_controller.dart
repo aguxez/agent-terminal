@@ -138,6 +138,7 @@ final class AppController extends ChangeNotifier {
     if (msg is Welcome) _askedAgain(_watched);
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
+    if (msg is SendFailedMsg) _sendFailed(msg);
     _apply(ServerEvent(msg));
   }
 
@@ -147,6 +148,8 @@ final class AppController extends ChangeNotifier {
       for (final upload in _uploads.values) {
         upload.fail('the link to ${_state.host} dropped');
       }
+      // A SendFailed never crosses connections; those messages are checked on the next Turns.
+      _sends.clear();
     }
     _onConnection(status);
   }
@@ -432,11 +435,33 @@ final class AppController extends ChangeNotifier {
   /// False when the prompt never left the phone, so the composer can keep it.
   bool sendPrompt(String paneId, String text) {
     if (text.trim().isEmpty) return false;
-    final sent = _gateway?.send(SendMsg(pane: paneId, text: text)) ?? false;
-    if (!sent) return false;
-    _state = promptSent(_state, paneId, text, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!_sendTracked(paneId, text, at)) return false;
+    _state = promptSent(_state, paneId, text, at);
     _notify();
     return true;
+  }
+
+  int _sendRequest = 0;
+
+  /// Sends in flight on this connection, by request, so a `SendFailed` finds its message.
+  final Map<int, ({String pane, int at, String text})> _sends = {};
+
+  bool _sendTracked(String paneId, String text, int at, {List<String> media = const []}) {
+    final request = ++_sendRequest;
+    final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: media, request: request)) ?? false;
+    if (!sent) return false;
+    _sends[request] = (pane: paneId, at: at, text: text);
+    // A send that went through is never answered; the oldest ones are long settled.
+    if (_sends.length > 64) _sends.remove(_sends.keys.first);
+    return true;
+  }
+
+  void _sendFailed(SendFailedMsg msg) {
+    final send = _sends.remove(msg.request);
+    if (send == null) return;
+    debugPrint('send to ${send.pane} failed: ${msg.reason}');
+    _update(sendFailed(_state, send.pane, send.at, send.text, msg.reason));
   }
 
   /// A message with photos or videos: shown at once, uploaded, then sent.
@@ -465,11 +490,14 @@ final class AppController extends ChangeNotifier {
         });
         done += item.size;
       }
-      final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: [for (final m in media) m.name])) ?? false;
-      if (!sent) throw UploadError('the link to ${_state.host} dropped');
-    } on UploadError catch (error) {
-      debugPrint('upload for $paneId failed: ${error.reason}');
-      _state = updatePending(_state, paneId, at, (p) => p.withDelivery(Delivery.failed));
+      if (!_sendTracked(paneId, text, at, media: [for (final m in media) m.name])) {
+        throw UploadError('the link to ${_state.host} dropped');
+      }
+    } on Object catch (error) {
+      // Anything else (a video gone from the gallery) would leave it sending forever.
+      final reason = error is UploadError ? error.reason : '$error';
+      debugPrint('upload for $paneId failed: $reason');
+      _state = updatePending(_state, paneId, at, (p) => p.failed(reason));
       _notify();
     }
   }
@@ -516,14 +544,9 @@ final class AppController extends ChangeNotifier {
       sendMedia(paneId, prompt.text, prompt.media);
       return;
     }
-    final sent = _gateway?.send(SendMsg(pane: paneId, text: prompt.text)) ?? false;
-    if (!sent) return;
-    _state = promptSent(
-      dropPending(_state, paneId, prompt),
-      paneId,
-      prompt.text,
-      DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    );
+    final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!_sendTracked(paneId, prompt.text, at)) return;
+    _state = promptSent(dropPending(_state, paneId, prompt), paneId, prompt.text, at);
     _notify();
   }
 

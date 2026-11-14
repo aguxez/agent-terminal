@@ -54,7 +54,8 @@ enum Delivery {
   /// The host's turns after a reconnect did not have it: it may never have arrived.
   unconfirmed,
 
-  /// A photo or video did not reach the host, so the message was never sent.
+  /// The message never reached the agent: a photo or video did not reach
+  /// the host, or the host could not hand the message over.
   failed,
 }
 
@@ -66,6 +67,7 @@ final class PendingPrompt {
     this.delivery = Delivery.sending,
     this.media = const [],
     this.uploaded = 0,
+    this.reason,
   });
 
   final String text;
@@ -78,11 +80,17 @@ final class PendingPrompt {
   /// Share of the media's bytes the host has, 0 to 1.
   final double uploaded;
 
+  /// Why a [Delivery.failed] message was not sent, when something said.
+  final String? reason;
+
   PendingPrompt withDelivery(Delivery delivery) =>
-      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded);
+      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded, reason: reason);
 
   PendingPrompt withUploaded(double uploaded) =>
-      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded);
+      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded, reason: reason);
+
+  PendingPrompt failed(String reason) =>
+      PendingPrompt(text: text, at: at, delivery: Delivery.failed, media: media, uploaded: uploaded, reason: reason);
 
   /// The host shows this prompt: queued, or stored no earlier than it was sent.
   /// Matched by time, not by count: the host sends a sliding window, so an
@@ -641,6 +649,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     // The controller paces uploads on these; the screens only see the progress it records.
     case ReceivedMsg():
     case UploadFailedMsg():
+    // Only the controller knows which message a request was; it marks it.
+    case SendFailedMsg():
       return state;
     case StartedMsg():
       // Only the answer to the start this phone asked for counts.
@@ -790,6 +800,16 @@ bool isSyncing(AppState state, String paneId) =>
 AppState syncing(AppState state, String paneId) {
   if (!state.synced.contains(paneId)) return state;
   return state.copyWith(synced: {...state.synced}..remove(paneId));
+}
+
+/// The host could not hand the prompt sent as [text] at [at] to the agent.
+AppState sendFailed(AppState state, String paneId, int at, String text, String reason) {
+  final pending = state.pending[paneId];
+  if (pending == null) return state;
+  return state.copyWith(pending: {
+    ...state.pending,
+    paneId: [for (final p in pending) p.at == at && p.text == text ? p.failed(reason) : p],
+  });
 }
 
 /// Forgets one pending prompt, e.g. before sending it again.

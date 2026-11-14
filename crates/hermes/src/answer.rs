@@ -66,7 +66,7 @@ fn open_other(front: Front, rows: usize) -> Result<Vec<KeyAction>, AnswerError> 
 }
 
 /// Long enough for the TUI to take in a text or mount a field a key opened.
-const REDRAW: Duration = Duration::from_millis(300);
+pub(crate) const REDRAW: Duration = Duration::from_millis(300);
 
 fn key(name: &str) -> KeyAction {
     KeyAction::Keys(vec![name.to_owned()])

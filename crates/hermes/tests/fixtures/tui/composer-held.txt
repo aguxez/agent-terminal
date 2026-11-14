@@ -1,0 +1,80 @@
+ ❯ this line only pads the prompt so it is long this line only pads the prompt so it is long this line only pads the  │
+    prompt so it is long this line only pads the p round 0: reply with only ok, no tools                              │
+                                                                                                                      ┃
+ ┊  ok                                                                                                                ┃
+                                                                                                                      ┃
+ ───                                                                                                                  ┃
+                                                                                                                      ┃
+ ❯ this line only pads the prompt so it is long this line only pads the prompt so it is long this line only pads the  ┃
+    prompt so it is long this line only pads the p round 1: reply with only ok, no tools                              │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ this line only pads the prompt so it is long this line only pads the prompt so it is long this line only pads the  │
+    prompt so it is long this line only pads the p round 2: reply with only ok, no tools                              │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]]this line only pads the prompt so it is long this line only pads the prompt so it is long this line   ┃
+   only pads the prompt so it is long this line only pads the p round 0: reply with only ok, no tools                 │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]]this line only pads the prompt so it is long this line only pads the prompt so it is long this line   │
+   only pads the prompt so it is long this line only pads the p round 1: reply with only ok, no tools                 │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]]this line only pads the prompt so it is long this line only pads the prompt so it is long this line   │
+   only pads the prompt so it is long this line only pads the p round 2: reply with only ok, no tools                 │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]] round 0: reply with only ok, no tools                                                                │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]] round 1: reply with only ok, no tools                                                                │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]] [[ Image 2 ]] [[ Image 3 ]]Round 1. These three pictures are random noise tests from the app. Reply  │
+    with only the word ok and nothing else, no tools please. This caption is deliberately long so it takes the        │
+   composer a moment to take it all in.                                                                               │
+                                                                                                                      │
+ ┊  ok                                                                                                                │
+                                                                                                                      │
+ ───                                                                                                                  │
+                                                                                                                      │
+ ❯ [[ Image 1 ]] [[ Image 2 ]] [[ Image 3 ]]Round 2. These three pictures are random noise tests from the app. Reply  │
+    with only the word ok and nothing else, no tools please. This caption is deliberately long so it takes the        │
+   composer a moment to take it all in.                                                                               │
+                                                                                                                      ┃
+ ┊  ok                                                                                                                ┃
+                                                                                                                      ┃
+ ───                                                                                                                  ┃
+                                                                                                                      ┃
+ ❯ [[ Image 1 ]] [[ Image 2 ]] [[ Image 3 ]]Round 3. These three pictures are random noise tests from the app. Reply  ┃
+    with only the word ok and nothing else, no tools please. This caption is deliberately long so it takes the        ┃
+   composer a moment to take it all in.                                                                               ┃
+                                                                                                                      ┃
+ ┊  ok                                                                                                                ┃
+
+
+ ─ ready │ opus 5.5 │ 41.3k/1M │ [░░░░░░░░░░] 4% │ 9m 59s │ ✓ 1m 41s │ ◎ 75%      ─  Describe colours in one sentence
+ atmedia ❯ [[ Image 1 ]]These three pictures are random noise tests from the app. Reply with only the word ok and
+           nothing else, no tools please. This caption is deliberately long so it wraps.

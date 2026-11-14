@@ -14,6 +14,8 @@ use at_proto::{Media, MediaKind};
 
 use at_harness::KeyAction;
 
+use crate::answer::REDRAW;
+
 /// The caption Hermes stores for an image sent without one.
 const DEFAULT_CAPTION: &str = "What do you see in this image?";
 
@@ -45,9 +47,11 @@ pub(crate) fn prompt(text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction
         .chain(videos)
         .collect::<Vec<_>>()
         .join("\n\n");
-    // An empty composer with an image attached still submits.
+    // An empty composer with an image attached still submits. Enter right
+    // behind the caption can land before the TUI took it in.
     if !body.is_empty() {
         actions.push(KeyAction::Text(body));
+        actions.push(KeyAction::Wait(REDRAW));
     }
     actions.push(KeyAction::Keys(vec!["enter".to_owned()]));
     actions
@@ -156,6 +160,7 @@ mod tests {
                 KeyAction::Paste("/u/c.jpg".to_owned()),
                 KeyAction::Wait(ATTACH_SETTLE),
                 KeyAction::Text("look\n\n[Video attached at: /u/b.mp4]".to_owned()),
+                KeyAction::Wait(REDRAW),
                 KeyAction::Keys(vec!["enter".to_owned()]),
             ]
         );

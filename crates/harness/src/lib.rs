@@ -81,6 +81,12 @@ pub trait Adapter: Sync {
     fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
         self.prompt(&with_hints(text, media))
     }
+    /// Whether the composer still holds the message just sent as `text` (or,
+    /// when it has none, its attachments): the harness never took its Enter.
+    /// None when this adapter cannot read its composer.
+    fn unsent(&self, _view: &PaneView, _text: &str) -> Option<bool> {
+        None
+    }
     /// None when the host knows no safe interrupt for this harness.
     fn interrupt(&self) -> Option<Interrupt>;
 

@@ -227,6 +227,10 @@ void main() {
     state = updatePending(state, 'w1:p1', 1762880000, (p) => p.withDelivery(Delivery.failed));
     await tester.pumpWidget(_screen(state));
     expect(find.text('you · not sent · tap to resend'), findsOneWidget);
+
+    state = sendFailed(state, 'w1:p1', 1762880000, '', 'the agent did not take Enter');
+    await tester.pumpWidget(_screen(state));
+    expect(find.text('you · not sent · the agent did not take Enter · tap to resend'), findsOneWidget);
   });
 
   testWidgets('picked media waits in the box, and Enter sends it with the text as one message', (tester) async {

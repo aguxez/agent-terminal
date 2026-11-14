@@ -276,11 +276,15 @@ pub enum ClientMsg {
     Answer { pane: PaneId, episode: u64, answer: Answer },
     /// Composer text: sent to the agent as a prompt (Enter included), with the
     /// uploads named in `media`, which must have finished before this message.
+    /// With a `request`, a send that does not reach the agent is answered by
+    /// `SendFailed` carrying it; without one, by `Refused`.
     Send {
         pane: PaneId,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         media: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<u32>,
     },
     /// One chunk of a photo or video, in order: `offset` is where `data`
     /// (base64) starts in the file, and `last` closes it. Same connection as
@@ -373,6 +377,8 @@ pub enum ServerMsg {
     Received { name: String, bytes: u64 },
     /// Upload `name` was dropped; a `Send` naming it would be refused.
     UploadFailed { name: String, reason: String },
+    /// The `Send` with this `request` did not reach the agent in `pane`.
+    SendFailed { pane: PaneId, request: u32, reason: String },
     /// Everything the harness accepts after a `/`, in the harness's own order:
     /// built-in commands first, then skills. Sent after `Fleet` and again when it changes;
     /// a harness with no list is never named.
@@ -464,6 +470,7 @@ mod tests {
             }),
             ServerMsg::Received { name: format!("{}.jpg", "ab".repeat(32)), bytes: 196_608 },
             ServerMsg::UploadFailed { name: format!("{}.jpg", "ab".repeat(32)), reason: "arrived damaged".into() },
+            ServerMsg::SendFailed { pane: PaneId("w1:p1".into()), request: 5, reason: "stayed in the composer".into() },
             ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
             ServerMsg::Terminated { request: 5, pane: PaneId("w1:p4".into()) },
             ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
@@ -527,13 +534,13 @@ mod tests {
         let name = format!("{}.jpg", "ab".repeat(32));
         let upload = ClientMsg::Upload { name: name.clone(), offset: 0, data: "AAEC".into(), last: true };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&upload).expect("encode")).expect("decode"), upload);
-        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "look".into(), media: vec![name] };
+        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "look".into(), media: vec![name], request: Some(7) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&send).expect("encode")).expect("decode"), send);
     }
 
     #[test]
     fn a_send_and_a_you_turn_without_media_keep_their_old_shape() {
-        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "hi".into(), media: vec![] };
+        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "hi".into(), media: vec![], request: None };
         assert_eq!(encode_line(&send).expect("encode"), "{\"type\":\"send\",\"pane\":\"w1:p1\",\"text\":\"hi\"}\n");
         let old: ClientMsg = decode_line(r#"{"type":"send","pane":"w1:p1","text":"hi"}"#).expect("decode");
         assert_eq!(old, send);

@@ -672,6 +672,7 @@ sealed class ClientMsg {
           pane: jsonStr(m, 'pane'),
           text: jsonStr(m, 'text'),
           media: m['media'] == null ? const [] : jsonStrList(m, 'media'),
+          request: m['request'] == null ? null : jsonInt(m, 'request'),
         );
       case 'upload':
         return UploadMsg(
@@ -768,7 +769,7 @@ final class AnswerMsg extends ClientMsg {
 }
 
 final class SendMsg extends ClientMsg {
-  const SendMsg({required this.pane, required this.text, this.media = const []});
+  const SendMsg({required this.pane, required this.text, this.media = const [], this.request});
 
   final String pane;
   final String text;
@@ -776,9 +777,17 @@ final class SendMsg extends ClientMsg {
   /// Upload names (`<id>.<ext>`) that finished before this message.
   final List<String> media;
 
+  /// Comes back in a `SendFailed` when the message does not reach the agent.
+  final int? request;
+
   @override
-  Map<String, Object?> toJson() =>
-      {'type': 'send', 'pane': pane, 'text': text, if (media.isNotEmpty) 'media': media};
+  Map<String, Object?> toJson() => {
+        'type': 'send',
+        'pane': pane,
+        'text': text,
+        if (media.isNotEmpty) 'media': media,
+        if (request != null) 'request': request,
+      };
 }
 
 /// One chunk of an upload; [offset] is where the base64 [data] starts in the file.
@@ -934,6 +943,8 @@ sealed class ServerMsg {
         return ReceivedMsg(name: jsonStr(m, 'name'), bytes: jsonInt(m, 'bytes'));
       case 'upload_failed':
         return UploadFailedMsg(name: jsonStr(m, 'name'), reason: jsonStr(m, 'reason'));
+      case 'send_failed':
+        return SendFailedMsg(pane: jsonStr(m, 'pane'), request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'working':
         final busy = jsonOptMap(m, 'busy');
         return WorkingMsg(pane: jsonStr(m, 'pane'), busy: busy == null ? null : Busy.fromJson(busy));
@@ -1125,6 +1136,18 @@ final class UploadFailedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'upload_failed', 'name': name, 'reason': reason};
+}
+
+/// The `Send` with [request] did not reach the agent in [pane].
+final class SendFailedMsg extends ServerMsg {
+  const SendFailedMsg({required this.pane, required this.request, required this.reason});
+
+  final String pane;
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'send_failed', 'pane': pane, 'request': request, 'reason': reason};
 }
 
 /// The agent of a `Start` runs in [pane]; the `Fleet` holding it came first.

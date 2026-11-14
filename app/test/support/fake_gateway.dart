@@ -41,6 +41,9 @@ final class FakeGateway {
 
   /// The lines to answer an upload chunk with; null leaves it unacknowledged.
   List<String> Function(UploadMsg chunk)? uploadFor;
+
+  /// The lines to answer a Send with; null takes it in silence, as the host does.
+  List<String> Function(SendMsg send)? sendFor;
   final hellos = <Hello>[];
   final received = <ClientMsg>[];
   final _sockets = <Socket>[];
@@ -85,6 +88,8 @@ final class FakeGateway {
             lines = startFor?.call(msg);
           } else if (msg is UploadMsg) {
             lines = uploadFor?.call(msg);
+          } else if (msg is SendMsg) {
+            lines = sendFor?.call(msg);
           }
           for (final line in lines ?? const <String>[]) {
             socket.write('$line\n');

@@ -9,6 +9,7 @@ use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind,
 
 mod answer;
 mod commands;
+mod composer;
 mod failure;
 mod masked;
 mod media;
@@ -87,6 +88,10 @@ impl Adapter for Hermes {
 
     fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
         media::prompt(text, media)
+    }
+
+    fn unsent(&self, view: &PaneView, text: &str) -> Option<bool> {
+        composer::unsent(view.screen, text)
     }
 
     /// Not Ctrl+C: on an idle Hermes that exits the TUI, and with a draft in
