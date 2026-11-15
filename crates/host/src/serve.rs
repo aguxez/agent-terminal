@@ -1424,8 +1424,9 @@ impl<R: tokio::io::AsyncRead + Unpin> Lines<R> {
         Self { reader: BufReader::new(reader), line: Vec::new() }
     }
 
+    /// Cancel-safe: a call dropped mid-line (the gateway reads inside `select!`)
+    /// keeps the bytes it consumed in `line`, and the next call goes on from them.
     async fn next(&mut self, max: usize) -> Result<Option<String>> {
-        self.line.clear();
         loop {
             let available = self.reader.fill_buf().await.context("reading a gateway line")?;
             if available.is_empty() {
@@ -2262,6 +2263,19 @@ mod tests {
         let mut lines = Lines::new(&b"last"[..]);
         assert_eq!(lines.next(64).await.expect("read"), Some("last".to_string()));
         assert_eq!(lines.next(64).await.expect("eof"), None);
+    }
+
+    #[tokio::test]
+    async fn a_line_read_interrupted_midway_keeps_what_it_already_read() {
+        // the gateway loop reads inside `select!`, so a broadcast or the turns
+        // ticker can drop `next` while an upload chunk has only half arrived
+        let (mut client, server) = tokio::io::duplex(64);
+        let mut lines = Lines::new(server);
+        client.write_all(b"first half ").await.expect("write");
+        let interrupted = tokio::time::timeout(Duration::from_millis(50), lines.next(1024)).await;
+        assert!(interrupted.is_err(), "no newline yet, so the read is still waiting");
+        client.write_all(b"second half\n").await.expect("write");
+        assert_eq!(lines.next(1024).await.expect("read"), Some("first half second half".to_string()));
     }
 
     #[test]
