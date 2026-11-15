@@ -1,5 +1,6 @@
-/// Display settings: the labels toggle, which view Terminal opens in and
-/// whether the message box takes dictation, plus the slash commands used last
+/// Display settings: the labels toggle, which view Terminal opens in, whether
+/// an open terminal keeps the screen on and whether the message box takes
+/// dictation, plus the slash commands used last
 /// per harness, which head the slash list, and the workspaces marked priority.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
@@ -17,6 +18,7 @@ final class Settings {
   const Settings({
     this.labelsOn = false,
     this.terminalView = TerminalView.zen,
+    this.keepAwake = false,
     this.recentCommands = const {},
     this.worktreeStart = '',
     this.dictation = true,
@@ -28,6 +30,10 @@ final class Settings {
 
   /// Which view an agent pane opens in; shells always open raw.
   final TerminalView terminalView;
+
+  /// Keep screen on (decision AQ): while a terminal is open, zen or raw, the
+  /// phone doesn't sleep.
+  final bool keepAwake;
 
   /// Harness name to its slash commands, most recent first.
   final Map<String, List<String>> recentCommands;
@@ -62,6 +68,7 @@ final class Settings {
   Settings copyWith({
     bool? labelsOn,
     TerminalView? terminalView,
+    bool? keepAwake,
     Map<String, List<String>>? recentCommands,
     String? worktreeStart,
     bool? dictation,
@@ -70,6 +77,7 @@ final class Settings {
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
         terminalView: terminalView ?? this.terminalView,
+        keepAwake: keepAwake ?? this.keepAwake,
         recentCommands: recentCommands ?? this.recentCommands,
         worktreeStart: worktreeStart ?? this.worktreeStart,
         dictation: dictation ?? this.dictation,
@@ -88,6 +96,7 @@ final class Settings {
   Map<String, Object?> toJson() => {
         'labels': labelsOn,
         'terminal_view': terminalView.name,
+        'keep_awake': keepAwake,
         'recent_commands': recentCommands,
         'worktree_start': worktreeStart,
         'dictation': dictation,
@@ -97,6 +106,7 @@ final class Settings {
   static Settings fromJson(Map<String, Object?> m) => Settings(
         labelsOn: m['labels'] == true,
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
+        keepAwake: m['keep_awake'] == true,
         recentCommands: _recent(m['recent_commands']),
         priority: _recent(m['priority']),
         worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },

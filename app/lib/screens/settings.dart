@@ -1,5 +1,5 @@
 /// Settings: the paired machine, the labels toggle, which view Terminal opens
-/// in, voice input and its model, and what osewa build the app is running.
+/// in, keep screen on, voice input and its model, and what osewa build the app is running.
 library;
 
 import 'dart:async';
@@ -26,6 +26,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onForget,
     required this.onLabels,
     required this.onTerminalView,
+    required this.onKeepAwake,
     this.onDictation,
     this.models,
     super.key,
@@ -40,6 +41,7 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onForget;
   final ValueChanged<bool> onLabels;
   final ValueChanged<TerminalView> onTerminalView;
+  final ValueChanged<bool> onKeepAwake;
 
   /// Voice input on or off; without it Settings has no `// voice`.
   final ValueChanged<bool>? onDictation;
@@ -190,6 +192,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           control: _Segmented(
                             value: widget.settings.terminalView,
                             onChanged: widget.onTerminalView,
+                          ),
+                        ),
+                        _row(
+                          name: 'Keep screen on',
+                          help: 'While a terminal is open, zen or raw.',
+                          control: AtSwitch(
+                            label: 'Keep screen on',
+                            value: widget.settings.keepAwake,
+                            onChanged: widget.onKeepAwake,
                           ),
                         ),
                       ],

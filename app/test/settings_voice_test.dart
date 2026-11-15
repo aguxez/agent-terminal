@@ -109,6 +109,7 @@ void main() {
         onForget: () {},
         onLabels: (_) {},
         onTerminalView: (_) {},
+        onKeepAwake: (_) {},
         onDictation: (on) => set(() => settings = settings.copyWith(dictation: on)),
         models: shelf,
       );

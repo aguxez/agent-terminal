@@ -1277,6 +1277,7 @@ void main() {
         onForget: () {},
         onLabels: (_) {},
         onTerminalView: (_) {},
+        onKeepAwake: (_) {},
         onDictation: (_) {},
         models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
       ),

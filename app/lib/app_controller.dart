@@ -590,6 +590,12 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  Future<void> setKeepAwake({required bool on}) async {
+    _settings = _settings.copyWith(keepAwake: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   Future<void> setDictation({required bool on}) async {
     _settings = _settings.copyWith(dictation: on);
     _notify();

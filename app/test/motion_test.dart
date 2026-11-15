@@ -105,6 +105,7 @@ Widget _settings(void Function() onForget) => SettingsScreen(
       onForget: onForget,
       onLabels: (_) {},
       onTerminalView: (_) {},
+        onKeepAwake: (_) {},
     );
 
 /// Drags slowly enough that only the distance can count.

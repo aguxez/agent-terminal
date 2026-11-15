@@ -16,6 +16,7 @@ import 'design/tokens.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'proto/messages.dart';
+import 'screen_awake.dart';
 import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
 import 'screens/connect.dart';
@@ -38,6 +39,7 @@ class AgentTerminalApp extends StatefulWidget {
     required this.pairStore,
     required this.settingsStore,
     this.deviceName = 'Phone',
+    this.screenLight,
     super.key,
   });
 
@@ -45,6 +47,9 @@ class AgentTerminalApp extends StatefulWidget {
   final PairStore pairStore;
   final SettingsStore settingsStore;
   final String deviceName;
+
+  /// Keeps the screen on; the platform's unless a test hands in its own.
+  final ScreenLight? screenLight;
 
   @override
   State<AgentTerminalApp> createState() => _AgentTerminalAppState();
@@ -63,6 +68,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   StreamSubscription<Uri>? _links;
   String? _incomingLink;
   late final AppLifecycleListener _lifecycle;
+  final _pages = PageWatch();
+  late final _awake = ScreenAwake(widget.screenLight ?? PlatformScreenLight());
 
   /// Voice input's models and the loaded one (decision AF); they outlive any
   /// one screen, so a download keeps going after Settings closes.
@@ -77,6 +84,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   void initState() {
     super.initState();
     _controller.addListener(_onChange);
+    _pages.front.addListener(_syncAwake);
     _controller.boot();
     unawaited(_models.load());
     // uriLinkStream also replays the link that launched the app.
@@ -106,13 +114,19 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   void _onChange() {
+    _syncAwake();
     if (mounted) setState(() {});
   }
+
+  void _syncAwake() =>
+      _awake.update(setting: _controller.settings.keepAwake, frontPage: _pages.front.value);
 
   @override
   void dispose() {
     _links?.cancel();
     _lifecycle.dispose();
+    _pages.front.removeListener(_syncAwake);
+    _pages.front.dispose();
     _controller.removeListener(_onChange);
     _controller.dispose();
     _models.dispose();
@@ -134,6 +148,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         highlightColor: const Color(0x00000000),
       ),
       navigatorKey: _navigator,
+      navigatorObservers: [_pages],
       home: Builder(
         builder: (context) => Material(
           color: AtColors.bg,
@@ -210,6 +225,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         },
         onLabels: (on) => _controller.setLabels(on: on),
         onTerminalView: _controller.setTerminalView,
+        onKeepAwake: (on) => _controller.setKeepAwake(on: on),
         onDictation: (on) => _controller.setDictation(on: on),
         models: _models,
       );
@@ -224,10 +240,11 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       );
 
-  void _push(Widget screen, {bool replace = false, bool fade = true}) {
+  void _push(Widget screen, {bool replace = false, bool fade = true, String? name}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
     final duration = still ? Duration.zero : AtMotion.tExit;
     final route = PageRouteBuilder<void>(
+      settings: RouteSettings(name: name),
       // No Scaffold here, so lift the screen above the keyboard ourselves.
       pageBuilder: (context, _, _) => Material(
         color: AtColors.bg,
@@ -522,6 +539,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ),
       replace: replace,
       fade: !turned,
+      name: terminalRoute,
     );
   }
 }
