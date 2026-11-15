@@ -604,6 +604,18 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// The folders marked priority on this host and session (decision AP).
+  Set<String> get priority => _settings.priorityIn(_state.host, _state.session);
+
+  /// Marks [workspace] priority, or unmarks it; a folderless one has no mark.
+  Future<void> togglePriority(Workspace workspace) async {
+    final path = workspace.path;
+    if (path == null) return;
+    _settings = _settings.togglePriority(_state.host, _state.session, path);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   Future<void> usedCommand(String harness, String name) async {
     _settings = _settings.usedCommand(harness, name);
     _notify();

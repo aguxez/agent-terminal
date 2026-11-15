@@ -19,6 +19,7 @@ class PaneSwitcher extends StatelessWidget {
     required this.onClose,
     this.onWorkspaceMenu,
     this.onAgentMenu,
+    this.priority = const {},
     super.key,
   });
 
@@ -32,6 +33,9 @@ class PaneSwitcher extends StatelessWidget {
 
   /// Holds an agent's row: the same agent menu as on Home.
   final ValueChanged<Pane>? onAgentMenu;
+
+  /// Folders marked priority (decision AP): their headings carry the mark.
+  final Set<String> priority;
 
   @override
   Widget build(BuildContext context) {
@@ -84,6 +88,7 @@ class PaneSwitcher extends StatelessWidget {
                     _ProjectGroup(
                       project: project,
                       number: number,
+                      marked: (w) => isPriority(priority, w),
                       onMenu: onWorkspaceMenu,
                       rows: (workspace, where) => [
                         for (final pane in workspace.panes)
@@ -112,11 +117,13 @@ class _ProjectGroup extends StatelessWidget {
     required this.project,
     required this.number,
     required this.rows,
+    required this.marked,
     this.onMenu,
   });
 
   final Project project;
   final String Function(Workspace) number;
+  final bool Function(Workspace?) marked;
   final List<Widget> Function(Workspace workspace, String where) rows;
   final ValueChanged<Workspace>? onMenu;
 
@@ -124,7 +131,7 @@ class _ProjectGroup extends StatelessWidget {
     final open = onMenu;
     if (workspace == null || open == null) return child;
     return HoldName(
-      label: '${workspace.label}, workspace menu',
+      label: '${workspace.label}${marked(workspace) ? ', priority' : ''}, workspace menu',
       onOpen: () => open(workspace),
       child: child,
     );
@@ -154,7 +161,12 @@ class _ProjectGroup extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Expanded(child: Text(project.head, style: AtText.ui)),
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(children: [TextSpan(text: project.head), if (marked(main)) priorityMarkSpan]),
+                      style: AtText.ui,
+                    ),
+                  ),
                   if (main != null) Lbl(number(main)),
                 ],
               ),
@@ -186,8 +198,8 @@ class _ProjectGroup extends StatelessWidget {
                         textBaseline: TextBaseline.alphabetic,
                         children: [
                           Expanded(
-                            child: Text(
-                              tree.label,
+                            child: Text.rich(
+                              TextSpan(children: [TextSpan(text: tree.label), if (marked(tree)) priorityMarkSpan]),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AtText.ui,

@@ -592,3 +592,79 @@ class HostLabel extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
       );
 }
+
+/// Settings' switch: orange with an ink knob when on, a tile with a grey knob
+/// when off. Also the workspace menu's Priority (decision AP).
+class AtSwitch extends StatelessWidget {
+  const AtSwitch({required this.label, required this.value, required this.onChanged, super.key});
+
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        toggled: value,
+        label: label,
+        excludeSemantics: true,
+        child: SizedBox(
+          width: 52,
+          height: 44,
+          child: Pressable(
+            onTap: () => onChanged(!value),
+            child: Center(
+              child: AnimatedContainer(
+                duration: AtMotion.tFade,
+                curve: Curves.ease,
+                width: 48,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: value ? AtColors.acc : AtColors.tile,
+                  border: value ? null : Border.all(color: AtColors.line),
+                ),
+                child: AnimatedAlign(
+                  duration: AtMotion.tFade,
+                  curve: AtMotion.easeOut,
+                  alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: ColoredBox(
+                        color: value ? AtColors.accInk : AtColors.mu,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+/// The priority mark (decision AP): a 6px diamond in orange text beside a
+/// priority workspace's name. Orange because it is a choice you made, never an
+/// agent's state; a diamond because no status uses that shape. The word
+/// itself lives only in the accessible name.
+class PriorityMark extends StatelessWidget {
+  const PriorityMark({this.leading = false, super.key});
+
+  /// Before its text (the drawer's folder line) instead of after a name.
+  final bool leading;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: Padding(
+          padding: leading ? const EdgeInsets.only(left: 2, right: 9) : const EdgeInsets.only(left: 9, right: 2),
+          child: Transform.rotate(
+            angle: math.pi / 4,
+            child: const SizedBox(width: 6, height: 6, child: ColoredBox(color: AtColors.accText)),
+          ),
+        ),
+      );
+}
+
+/// [PriorityMark] inside a line of text, centred on it.
+const priorityMarkSpan = WidgetSpan(alignment: PlaceholderAlignment.middle, child: PriorityMark());

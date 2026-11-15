@@ -27,11 +27,16 @@ class HomeScreen extends StatelessWidget {
     this.onOpenDrawer,
     this.onNext,
     this.freshWorkspace,
+    this.priority = const {},
     super.key,
   });
 
   final AppState state;
   final Settings settings;
+
+  /// Folders marked priority (decision AP): their rows carry the mark and
+  /// their agents lead Next.
+  final Set<String> priority;
   final ValueChanged<Pane> onOpenAgent;
 
   /// Holds a workspace row: the workspace menu for that row.
@@ -61,7 +66,7 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showFoot = state.connection == Connection.offline;
-    final ready = state.connection == Connection.live ? readyQueue(state) : const <Pane>[];
+    final ready = state.connection == Connection.live ? readyQueue(state, priority: priority) : const <Pane>[];
     final onNext = this.onNext;
     return ColoredBox(
       color: AtColors.bg,
@@ -133,6 +138,7 @@ class HomeScreen extends StatelessWidget {
           onOpenDrawer: onOpenDrawer,
           onAgentMenu: onAgentMenu,
           fresh: freshWorkspace,
+          priority: priority,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -246,10 +252,12 @@ class _ProjectBlock extends StatelessWidget {
     required this.onAgentMenu,
     this.onOpenDrawer,
     this.fresh,
+    this.priority = const {},
   });
 
   final Project project;
   final String? fresh;
+  final Set<String> priority;
   final AppState state;
   final Map<String, String> numbers;
   final bool labels;
@@ -286,6 +294,7 @@ class _ProjectBlock extends StatelessWidget {
               onOpenWorkspace: onOpenWorkspace,
               onOpenDrawer: onOpenDrawer,
               onAgentMenu: onAgentMenu,
+              priority: isPriority(priority, main),
             )
           else
             SizedBox(
@@ -325,6 +334,7 @@ class _ProjectBlock extends StatelessWidget {
                       onOpenWorkspace: onOpenWorkspace,
                       onOpenDrawer: onOpenDrawer,
                       onAgentMenu: onAgentMenu,
+                      priority: isPriority(priority, tree),
                       indent: true,
                     ),
                 ],
@@ -349,6 +359,7 @@ class _WorkspaceRow extends StatelessWidget {
     this.onOpenDrawer,
     this.indent = false,
     this.fresh = false,
+    this.priority = false,
   });
 
   final Workspace workspace;
@@ -362,6 +373,7 @@ class _WorkspaceRow extends StatelessWidget {
   final ValueChanged<Pane> onAgentMenu;
   final bool indent;
   final bool fresh;
+  final bool priority;
 
   @override
   Widget build(BuildContext context) => fresh
@@ -398,7 +410,7 @@ class _WorkspaceRow extends StatelessWidget {
         child: Row(
           children: [
             HoldName(
-              label: meta.isEmpty ? workspace.label : '${workspace.label}, $meta',
+              label: [workspace.label, if (priority) 'priority', if (meta.isNotEmpty) meta].join(', '),
               onOpen: () => onOpenWorkspace(workspace),
               onTap: open,
               pressWithRow: true,
@@ -408,13 +420,21 @@ class _WorkspaceRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text(
-                      workspace.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AtText.ui.copyWith(
-                        color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            workspace.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.ui.copyWith(
+                              color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
+                            ),
+                          ),
+                        ),
+                        if (priority) const PriorityMark(),
+                      ],
                     ),
                     const SizedBox(height: 3),
                     Lbl(meta, maxLines: 1),

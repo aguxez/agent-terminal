@@ -68,6 +68,7 @@ class TerminalScreen extends StatefulWidget {
     this.onAgentMenu,
     this.onNext,
     this.skipped = const {},
+    this.priority = const {},
     this.turned = false,
     this.voice,
     this.onVoiceSettings,
@@ -119,6 +120,10 @@ class TerminalScreen extends StatefulWidget {
 
   /// Agents left through that row with their question open, from the controller.
   final Map<String, int> skipped;
+
+  /// Folders marked priority (decision AP): their agents lead the next row,
+  /// and the next row and the switcher carry their mark.
+  final Set<String> priority;
 
   /// This terminal replaced one through Next, so its title and chat come in
   /// like a page turning (decision AI).
@@ -898,6 +903,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         onClose: _closeSwitcher,
                         onWorkspaceMenu: widget.onWorkspaceMenu,
                         onAgentMenu: widget.onAgentMenu,
+                        priority: widget.priority,
                       ),
                     ),
                   ),
@@ -1639,13 +1645,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   Widget? _nextRow() {
     final onNext = widget.onNext;
     if (onNext == null) return null;
-    final queue = readyQueue(widget.state, exclude: widget.paneId, skipped: widget.skipped);
+    final queue = readyQueue(widget.state, exclude: widget.paneId, skipped: widget.skipped, priority: widget.priority);
     if (queue.isEmpty) return null;
     final next = queue.first;
+    final workspace = widget.state.workspaceOf(next.id);
     return _NextRow(
       pane: next,
       name: _agentName(next),
-      folder: widget.state.workspaceOf(next.id)?.label ?? '',
+      folder: workspace?.label ?? '',
+      priority: isPriority(widget.priority, workspace),
       more: queue.length - 1,
       onTap: () => onNext(next),
     );
@@ -2533,11 +2541,15 @@ class _NextRow extends StatelessWidget {
     required this.folder,
     required this.more,
     required this.onTap,
+    this.priority = false,
   });
 
   final Pane pane;
   final String name;
   final String folder;
+
+  /// [folder] is marked priority: its mark follows the name.
+  final bool priority;
 
   /// How many agents wait behind this one.
   final int more;
@@ -2550,7 +2562,7 @@ class _NextRow extends StatelessWidget {
       onTap: onTap,
       child: Semantics(
         button: true,
-        label: 'Next: $name, $folder, $word${more > 0 ? ', then $more more' : ''}',
+        label: 'Next: $name, $folder${priority ? ', priority' : ''}, $word${more > 0 ? ', then $more more' : ''}',
         excludeSemantics: true,
         child: Container(
           constraints: const BoxConstraints(minHeight: 52),
@@ -2571,7 +2583,16 @@ class _NextRow extends StatelessWidget {
                   children: [
                     Text(name, maxLines: 1, softWrap: false, style: AtText.ui),
                     const SizedBox(width: 8),
-                    Expanded(child: Lbl('$folder · $word')),
+                    Expanded(
+                      child: priority
+                          ? Text.rich(
+                              TextSpan(children: [TextSpan(text: folder), priorityMarkSpan, TextSpan(text: ' · $word')]),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AtText.label.copyWith(color: AtColors.mu),
+                            )
+                          : Lbl('$folder · $word'),
+                    ),
                   ],
                 ),
               ),

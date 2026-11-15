@@ -37,6 +37,7 @@ class MenuRow extends StatelessWidget {
     required this.semanticsLabel,
     this.leading,
     this.onTap,
+    this.toggled,
     super.key,
   });
 
@@ -51,13 +52,18 @@ class MenuRow extends StatelessWidget {
   /// Null disables the row: name, mark and action all mute to `--mu`.
   final VoidCallback? onTap;
 
+  /// A switch row: Settings' switch in [action]'s place, [onTap] flips it.
+  final bool? toggled;
+
   @override
   Widget build(BuildContext context) {
-    final enabled = onTap != null;
-    final ink = enabled ? AtColors.ink : AtColors.mu;
+    final onTap = this.onTap;
+    final ink = onTap != null ? AtColors.ink : AtColors.mu;
     final leading = this.leading;
+    final toggled = this.toggled;
     return Semantics(
-      button: true,
+      button: toggled == null,
+      toggled: toggled,
       label: semanticsLabel,
       onTap: onTap,
       child: GestureDetector(
@@ -92,7 +98,11 @@ class MenuRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: AtSpace.space3),
-              ExcludeSemantics(child: Lbl(action, color: ink)),
+              ExcludeSemantics(
+                child: toggled == null || onTap == null
+                    ? Lbl(action, color: ink)
+                    : AtSwitch(label: name, value: toggled, onChanged: (_) => onTap()),
+              ),
             ],
           ),
         ),

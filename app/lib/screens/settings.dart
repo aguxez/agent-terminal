@@ -178,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _row(
                           name: 'Labels',
                           help: 'Names under agent icons on Home.',
-                          control: _Switch(
+                          control: AtSwitch(
                             label: 'Labels',
                             value: widget.settings.labelsOn,
                             onChanged: widget.onLabels,
@@ -201,7 +201,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           _row(
                             name: 'Voice input',
                             help: 'A mic in the tray beside Enter. Swipe left on the message box to reach it.',
-                            control: _Switch(
+                            control: AtSwitch(
                               label: 'Voice input',
                               value: widget.settings.dictation,
                               onChanged: onDictation,
@@ -289,55 +289,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 16),
             control,
           ],
-        ),
-      );
-}
-
-class _Switch extends StatelessWidget {
-  const _Switch({required this.label, required this.value, required this.onChanged});
-
-  final String label;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        toggled: value,
-        label: label,
-        excludeSemantics: true,
-        child: SizedBox(
-          width: 52,
-          height: 44,
-          child: Pressable(
-            onTap: () => onChanged(!value),
-            child: Center(
-              child: AnimatedContainer(
-                duration: AtMotion.tFade,
-                curve: Curves.ease,
-                width: 48,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: value ? AtColors.acc : AtColors.tile,
-                  border: value ? null : Border.all(color: AtColors.line),
-                ),
-                child: AnimatedAlign(
-                  duration: AtMotion.tFade,
-                  curve: AtMotion.easeOut,
-                  alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: ColoredBox(
-                        color: value ? AtColors.accInk : AtColors.mu,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ),
       );
 }

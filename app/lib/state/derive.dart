@@ -74,19 +74,31 @@ int rankOf(AgentStatus status) => switch (status) {
 bool isReady(Pane pane) =>
     pane.shown == AgentStatus.blocked || pane.shown == AgentStatus.done && !pane.seen;
 
-/// The ready agents, one tap at a time (decision AG): needs you first, then
+/// A workspace marked priority (decision AP): its folder is in [priority].
+bool isPriority(Set<String> priority, Workspace? workspace) => priority.contains(workspace?.path);
+
+/// The ready agents, one tap at a time (decision AG): agents in [priority]
+/// workspaces first whatever their state (decision AP), then needs you, then
 /// finished, oldest first by herdr's session-wide `stateChangeSeq`. One left
 /// through the next row with its question open ([skipped]: its seq then, in
-/// skip order) waits at the back until its state moves.
-List<Pane> readyQueue(AppState state, {String? exclude, Map<String, int> skipped = const {}}) {
+/// skip order) waits at the back of the whole queue until its state moves.
+List<Pane> readyQueue(
+  AppState state, {
+  String? exclude,
+  Map<String, int> skipped = const {},
+  Set<String> priority = const {},
+}) {
   final order = skipped.keys.toList();
   int back(Pane p) => skipped[p.id] == p.agent?.stateChangeSeq ? order.indexOf(p.id) + 1 : 0;
+  int first(Pane p) => isPriority(priority, state.workspaceOf(p.id)) ? 0 : 1;
   int seq(Pane p) => p.agent?.stateChangeSeq ?? 0;
   int rank(Pane p) => p.shown == AgentStatus.blocked ? 0 : 1;
   return [for (final p in state.agents) if (p.id != exclude && isReady(p)) p]
     ..sort((a, b) {
       final byBack = back(a).compareTo(back(b));
       if (byBack != 0) return byBack;
+      final byFirst = first(a).compareTo(first(b));
+      if (byFirst != 0) return byFirst;
       final byRank = rank(a).compareTo(rank(b));
       return byRank != 0 ? byRank : seq(a).compareTo(seq(b));
     });

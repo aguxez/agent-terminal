@@ -1,5 +1,5 @@
 /// The workspace menu: the folder, the agents the host can start in it, a new
-/// worktree of a main checkout, and closing it. Opened by holding a workspace
+/// worktree of a main checkout, the Priority switch, and closing it. Opened by holding a workspace
 /// name on Home or in the pane switcher.
 library;
 
@@ -25,6 +25,8 @@ class WorkspaceMenu extends StatefulWidget {
     this.onCreateWorktree,
     this.worktreeStart = '',
     this.onWorktreeStart,
+    this.priority = false,
+    this.onPriority,
     this.startAt = 1,
     super.key,
   });
@@ -50,6 +52,12 @@ class WorkspaceMenu extends StatefulWidget {
 
   /// The form's pick changed; the app remembers it for next time.
   final ValueChanged<String>? onWorktreeStart;
+
+  /// Marked priority: its agents go first in Next (decision AP).
+  final bool priority;
+
+  /// Flips [priority]; null (or no folder to mark) leaves the row out.
+  final VoidCallback? onPriority;
 
   /// 4 opens straight on the New worktree form (tests).
   final int startAt;
@@ -201,6 +209,15 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                   setState(() => _level = 4);
                   _focusBranch();
                 },
+              ),
+            if (widget.onPriority case final onPriority? when path != null)
+              MenuRow(
+                name: 'Priority',
+                detail: 'its agents go first in Next',
+                action: '',
+                toggled: widget.priority,
+                semanticsLabel: 'Priority for ${widget.workspace.label}, its agents go first in Next',
+                onTap: onPriority,
               ),
             MenuRow(
               name: 'Close workspace',

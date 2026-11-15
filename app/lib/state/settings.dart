@@ -1,6 +1,6 @@
 /// Display settings: the labels toggle, which view Terminal opens in and
 /// whether the message box takes dictation, plus the slash commands used last
-/// per harness, which head the slash list.
+/// per harness, which head the slash list, and the workspaces marked priority.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
 
@@ -20,6 +20,7 @@ final class Settings {
     this.recentCommands = const {},
     this.worktreeStart = '',
     this.dictation = true,
+    this.priority = const {},
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -38,12 +39,33 @@ final class Settings {
   /// Voice input (decision AF): a mic in the zen message box's swipe tray.
   final bool dictation;
 
+  /// Priority workspaces (decision AP): `host/session` to the folders marked
+  /// there. Keyed by folder because herdr reuses workspace ids after a restart.
+  final Map<String, List<String>> priority;
+
+  Set<String> priorityIn(String host, String session) => {...?priority[_where(host, session)]};
+
+  /// [folder] joins or leaves the priority workspaces of [host]'s [session].
+  Settings togglePriority(String host, String session, String folder) {
+    final where = _where(host, session);
+    final marked = priorityIn(host, session);
+    if (!marked.remove(folder)) marked.add(folder);
+    return copyWith(priority: {
+      for (final MapEntry(:key, :value) in priority.entries)
+        if (key != where) key: value,
+      if (marked.isNotEmpty) where: marked.toList(growable: false),
+    });
+  }
+
+  static String _where(String host, String session) => '$host/$session';
+
   Settings copyWith({
     bool? labelsOn,
     TerminalView? terminalView,
     Map<String, List<String>>? recentCommands,
     String? worktreeStart,
     bool? dictation,
+    Map<String, List<String>>? priority,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -51,6 +73,7 @@ final class Settings {
         recentCommands: recentCommands ?? this.recentCommands,
         worktreeStart: worktreeStart ?? this.worktreeStart,
         dictation: dictation ?? this.dictation,
+        priority: priority ?? this.priority,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -68,16 +91,19 @@ final class Settings {
         'recent_commands': recentCommands,
         'worktree_start': worktreeStart,
         'dictation': dictation,
+        'priority': priority,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
         labelsOn: m['labels'] == true,
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
         recentCommands: _recent(m['recent_commands']),
+        priority: _recent(m['priority']),
         worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },
         dictation: m['dictation'] != false,
       );
 
+  /// A map of string lists; anything else in it is dropped.
   static Map<String, List<String>> _recent(Object? raw) {
     if (raw is! Map<String, Object?>) return const {};
     return {

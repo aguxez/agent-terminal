@@ -162,6 +162,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onHomeMenu: _openHomeMenu,
                     onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
+                    priority: _controller.priority,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
                     onPairAgain: () {
@@ -305,6 +306,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             workspace: current ?? workspace,
             onOpenTerminal: (pane) => Navigator.of(sheet).pop(pane),
             onAgentMenu: _openAgentMenu,
+            priority: isPriority(_controller.priority, current ?? workspace),
           );
         },
       ),
@@ -343,6 +345,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                 _controller.createWorktree(shown, branch, base: base, start: start),
             worktreeStart: _controller.settings.worktreeStart,
             onWorktreeStart: (kind) => unawaited(_controller.setWorktreeStart(kind)),
+            priority: isPriority(_controller.priority, shown),
+            onPriority: () => unawaited(_controller.togglePriority(shown)),
           );
         },
       ),
@@ -472,6 +476,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           initialView: view,
           turned: turned,
           skipped: _controller.skipped,
+          priority: _controller.priority,
           sinceLeft: since,
           hasRawPath: _controller.hasRawPath,
           openRaw: _controller.openRaw,
