@@ -236,6 +236,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool _attachOpen = false;
   Offset? _swipeFrom;
 
+  /// Where a finger landed on the zen message box (decision AR).
+  Offset _composerFrom = Offset.zero;
+
   /// Photos and videos riding in the message box until the next Enter (decision AB).
   List<Attachment> _attached = const [];
 
@@ -643,7 +646,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double get _sheetHeight =>
       _switcherKey.currentContext?.size?.height ?? MediaQuery.sizeOf(context).height * 0.6;
 
-  /// Fingers down on the switcher (two swiping up, or one on its head): from
+  /// Fingers on the switcher (one swiping up from the message box, two
+  /// elsewhere, or one on its head): from
   /// here it follows them 1:1 and can be caught while it settles.
   void _pullStart() {
     _switcher.stop();
@@ -1366,6 +1370,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               () => TwoFingers(debugOwner: this),
               (r) => r
                 ..canPinch = twoViews
+                ..canSwipe = !_composing(pane, agent)
                 ..onSwipeStart = _pullStart
                 ..onSwipeUpdate = _pullTo
                 ..onPinchStart = _pinchStart
@@ -1416,8 +1421,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             ),
           ),
           Expanded(
-            // Decision Z: a label, not a control. Two fingers swiped up open the
-            // switcher; screen readers, whose two-finger gestures are their own,
+            // Decision Z: a label, not a control. A swipe up from the message box
+            // (two fingers where there is none) opens the switcher; screen readers
             // get the action, and the view switch (decision AJ) beside it.
             child: Semantics(
               button: true,
@@ -1659,13 +1664,29 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
+  /// The zen message box is the foot: no raw view, and no question to answer.
+  bool _composing(Pane pane, AgentKind? agent) =>
+      _view == TerminalView.zen && widget.hasRawPath && _question(pane, agent) == null;
+
+  Question? _question(Pane pane, AgentKind? agent) =>
+      agent?.status == AgentStatus.blocked ? widget.state.questionFor(pane.id) : null;
+
+  /// Decision AR: one finger swiped up from the message box pulls the switcher
+  /// up 1:1, as two fingers do elsewhere. Down or sideways is left alone.
+  void _composerPullStart(DragStartDetails details) {
+    final moved = details.globalPosition - _composerFrom;
+    if (_voice != _Voice.idle || moved.dy >= 0 || moved.dy.abs() <= moved.dx.abs()) return;
+    _dragFrom = details.globalPosition.dy;
+    _pullStart();
+  }
+
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
     if (_view == TerminalView.raw || !widget.hasRawPath) {
       return _rawFoot(pane, trouble);
     }
 
-    final question = widget.state.questionFor(pane.id);
-    if (question != null && agent?.status == AgentStatus.blocked) {
+    final question = _question(pane, agent);
+    if (question != null) {
       return Container(
         decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
@@ -1847,11 +1868,22 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             enter,
         ],
       );
+    final pullable = GestureDetector(
+      onVerticalDragDown: (details) => _composerFrom = details.globalPosition,
+      onVerticalDragStart: _composerPullStart,
+      onVerticalDragUpdate: (details) {
+        if (_pulling) _pullTo(_dragFrom - details.globalPosition.dy);
+      },
+      onVerticalDragEnd: (details) {
+        if (_pulling) _pullEnd(-(details.primaryVelocity ?? 0), opening: true);
+      },
+      child: row,
+    );
     final note = _voiceNote;
-    // Nothing on screen hints at the swipe; screen readers get it as actions.
+    // Nothing on screen hints at the swipes; screen readers get them as actions.
     // The strip sits in a Column that is always there, so the box keeps its focus.
     final composer = _withUnsentNote(!tray
-        ? row
+        ? pullable
         : Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1881,7 +1913,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     onPointerDown: (event) => _swipeFrom = event.position,
                     onPointerUp: _swipeEnd,
                     onPointerCancel: (_) => _swipeFrom = null,
-                    child: row,
+                    child: pullable,
                   ),
                 ),
               ),

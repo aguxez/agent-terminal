@@ -114,6 +114,25 @@ Widget _switchable(
       onAgentMenu: onAgentMenu,
     );
 
+/// One finger from the zen message box moving [up] over [over], 3 px a step at
+/// first like a phone's moves, so the drag claims it at the 8 px slop.
+Future<TestGesture> _swipeUp(
+  WidgetTester tester, {
+  required double up,
+  Duration over = const Duration(milliseconds: 250),
+  bool lift = true,
+}) async {
+  const steps = 10;
+  final finger = await tester.startGesture(tester.getCenter(find.byType(TextField)), pointer: 41);
+  final step = over ~/ steps;
+  for (var i = 0; i < steps; i++) {
+    await finger.moveBy(Offset(0, -up / steps), timeStamp: step * (i + 1));
+    await tester.pump(step);
+  }
+  if (lift) await finger.up(timeStamp: step * steps);
+  return finger;
+}
+
 /// Two fingers on the conversation moving [up] together over [over].
 Future<_TwoFingers> _twoFingers(
   WidgetTester tester, {
@@ -881,7 +900,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
     await expectLater(
       find.byType(MaterialApp),
@@ -896,10 +915,11 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('two fingers swiped up open the switcher and a pick switches', (tester) async {
+  testWidgets('a swipe up from the message box opens the switcher and a pick switches', (tester) async {
+    _phoneSlop(tester);
     final picked = <String>[];
     await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
 
     expect(find.text('Switch pane'), findsOneWidget);
@@ -912,26 +932,26 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('the switcher follows two fingers, then drops back from a slow short pull', (tester) async {
+  testWidgets('the switcher follows the finger, then drops back from a slow short pull', (tester) async {
+    _phoneSlop(tester);
     await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
-    final gesture = await _twoFingers(tester, up: 120, over: const Duration(seconds: 1), lift: false);
+    final finger = await _swipeUp(tester, up: 120, over: const Duration(seconds: 1), lift: false);
     final sheet = tester.getRect(find.byType(PaneSwitcher));
     final screen = tester.getRect(find.byType(TerminalScreen));
-    // 1:1 with the fingers from the move that claimed the gesture (the first 12 px step).
+    // 1:1 with the finger from the move that claimed the gesture (the first 12 px step).
     expect(screen.bottom - sheet.top, closeTo(120 - 120 / 10, 1));
 
-    await gesture.lift();
+    await finger.up();
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('two fingers win over the scroll at a phone\'s touch slop', (tester) async {
+  testWidgets('two fingers win over the scroll at a phone\'s touch slop in raw', (tester) async {
     // Android reports an 8 dp slop and moves arrive a few px at a time; the
     // scroll counts both fingers, so it used to claim them first.
-    tester.view.devicePixelRatio = 1;
-    tester.view.gestureSettings = const ui.GestureSettings(physicalTouchSlop: 8);
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    _phoneSlop(tester);
+    await tester.pumpWidget(_frame(_pinchable(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpAndSettle();
     final a = await tester.createGesture(pointer: 21);
     final b = await tester.createGesture(pointer: 22);
     var t = Duration.zero;
@@ -949,11 +969,36 @@ void main() {
     expect(find.text('Switch pane'), findsOneWidget);
   });
 
-  testWidgets('a short two-finger flick opens the switcher', (tester) async {
+  testWidgets('a short flick up from the message box opens the switcher', (tester) async {
+    _phoneSlop(tester);
     await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
-    await _twoFingers(tester, up: 80, over: const Duration(milliseconds: 60));
+    await _swipeUp(tester, up: 80, over: const Duration(milliseconds: 60));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsOneWidget);
+  });
+
+  testWidgets('two fingers swiped up leave zen alone while the message box shows (decision AR)', (tester) async {
+    _phoneSlop(tester);
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await _twoFingers(tester, up: 500);
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('a swipe down or sideways on the message box leaves the switcher shut', (tester) async {
+    _phoneSlop(tester);
+    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await _swipeUp(tester, up: -200);
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+
+    await tester.timedDragFrom(
+      tester.getCenter(find.byType(TextField)),
+      const Offset(-150, -40),
+      const Duration(milliseconds: 250),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
   });
 
   testWidgets('pinching in switches zen to raw and back (decision AJ)', (tester) async {
@@ -1176,8 +1221,9 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('one finger, or two going down, leave the switcher shut', (tester) async {
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+  testWidgets('one finger on the conversation, or two going down, leave the switcher shut', (tester) async {
+    await tester.pumpWidget(_frame(_pinchable(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpAndSettle();
     await tester.dragFrom(const Offset(200, 500), const Offset(0, -400));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
@@ -1199,13 +1245,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
 
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel(RegExp(r', current$')));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
 
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
@@ -1224,7 +1270,7 @@ void main() {
       onWorkspaceMenu: (w) => workspaces.add(w.id),
       onAgentMenu: (p) => agents.add(p.id),
     )));
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
 
     Future<void> hold(Finder target) async {
@@ -1247,7 +1293,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, ['w2:p1']);
 
-    await _twoFingers(tester, up: 500);
+    await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
     await hold(find.bySemanticsLabel(RegExp('^shell, ')));
     expect(agents, ['w2:p1'], reason: 'a shell has no agent menu');

@@ -1,5 +1,6 @@
-/// Two fingers on the terminal: swiped up they open the switcher (decision Z),
-/// pinched together they switch zen ⇄ raw (decision AJ).
+/// Two fingers on the terminal: swiped up they open the switcher where there
+/// is no zen message box (decisions Z and AR), pinched together they switch
+/// zen ⇄ raw (decision AJ).
 library;
 
 import 'package:flutter/foundation.dart' show ValueChanged, VoidCallback;
@@ -23,6 +24,10 @@ class TwoFingers extends OneSequenceGestureRecognizer {
 
   /// Off for panes with one view (shells): a pinch there is nothing.
   bool canPinch = true;
+
+  /// Off while the zen message box shows: one finger swiped up from it opens
+  /// the switcher instead.
+  bool canSwipe = true;
 
   VoidCallback? onSwipeStart;
 
@@ -140,7 +145,7 @@ class TwoFingers extends OneSequenceGestureRecognizer {
       onPinchStart?.call();
       return;
     }
-    if (-d.dy <= d.dx.abs()) {
+    if (!canSwipe || -d.dy <= d.dx.abs()) {
       // Down, sideways or spreading: neither gesture, and the fingers stay ours.
       _out = true;
       return;
