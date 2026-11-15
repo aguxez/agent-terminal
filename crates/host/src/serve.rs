@@ -18,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::adapters;
+use crate::asked::Asked;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
@@ -42,6 +43,9 @@ const START_READY_POLL: Duration = Duration::from_millis(300);
 /// again, and how often the composer is read meanwhile.
 const SUBMIT_PATIENCE: Duration = Duration::from_millis(1500);
 const SUBMIT_POLL: Duration = Duration::from_millis(200);
+/// How long an answered pane is watched for its next question, and how often.
+const FOLLOW_PATIENCE: Duration = Duration::from_millis(1500);
+const FOLLOW_POLL: Duration = Duration::from_millis(150);
 const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A slash list older than this is re-read while a phone is connected, so a skill
 /// installed meanwhile shows up without the host reading one on a timer.
@@ -116,8 +120,7 @@ impl Screen {
 struct State {
     snapshot: Snapshot,
     fleet: Fleet,
-    /// panes a question was already published for, with its episode
-    asked: HashMap<PaneId, u64>,
+    asked: Asked,
 }
 
 impl Default for State {
@@ -125,7 +128,7 @@ impl Default for State {
         Self {
             snapshot: Snapshot::default(),
             fleet: Fleet { revision: Revision(0), workspaces: Vec::new() },
-            asked: HashMap::new(),
+            asked: Asked::default(),
         }
     }
 }
@@ -255,19 +258,17 @@ impl Host {
             let deltas = fleet::diff(&previous, &built, revision);
             let renamed = fleet::changed_workspaces(&previous, &built);
             let resolved = resolved_questions(&state.asked, &built);
-            let blocked = blocked_panes(&built)
-                .into_iter()
-                .filter(|(pane, episode, _)| state.asked.get(pane).is_none_or(|asked| asked != episode))
-                .collect::<Vec<_>>();
-            let asked_by_fallback = fallback
-                .into_iter()
-                .filter(|(pane, episode, _)| state.asked.get(pane) != Some(episode))
-                .collect::<Vec<_>>();
+            let blocked = blocked_panes(&built);
             for (pane, _) in &resolved {
                 state.asked.remove(pane);
             }
-            for (pane, episode, _) in &asked_by_fallback {
-                state.asked.insert(pane.clone(), *episode);
+            let now = Instant::now();
+            let asked_by_fallback = fallback
+                .into_iter()
+                .filter(|(_, _, question)| state.asked.is_new(question, now))
+                .collect::<Vec<_>>();
+            for (_, _, question) in &asked_by_fallback {
+                state.asked.show(question.clone());
             }
             state.snapshot = snapshot;
             state.fleet = built.clone();
@@ -303,11 +304,19 @@ impl Host {
         for (_, _, question) in asked_by_fallback {
             self.publish(ServerMsg::Asked(question));
         }
+        // every blocked pane is read, not only new episodes: a batch of questions
+        // moves on to the next one while herdr stays in the same blocked episode
         for (pane, episode, adapter) in blocked {
             let Ok(screen) = self.screen(&pane.0).await else { continue };
             let Some(question) = adapter.question(&screen.view(), episode) else { continue };
+            {
+                let mut state = self.state.write().await;
+                if !state.asked.is_new(&question, Instant::now()) {
+                    continue;
+                }
+                state.asked.show(question.clone());
+            }
             self.publish(ServerMsg::Asked(question));
-            self.state.write().await.asked.insert(pane, episode);
         }
         Ok(())
     }
@@ -350,9 +359,13 @@ impl Host {
         asked
     }
 
-    /// Whether a working Hermes pane still needs the fallback's periodic read.
+    /// Whether a working Hermes pane still needs the fallback's periodic read,
+    /// or a blocked pane may move on to its next question.
     async fn waiting_in_use(&self) -> bool {
         let fleet = self.fleet().await;
+        if !blocked_panes(&fleet).is_empty() {
+            return true;
+        }
         let waiting = self.lock_waiting();
         !waiting.overrides().is_empty() || waiting.any_due(&fleet, Instant::now())
     }
@@ -399,6 +412,22 @@ impl Host {
             .screen(&pane.0)
             .await
             .map_err(|error| format!("could not read {}: {error}", pane.0))?;
+        // the keys go to whatever the screen asks now, so an answer to a question
+        // the pane has moved past would land on the next one
+        let on_screen = adapter.question(&screen.view(), episode);
+        let moved_on = {
+            let state = self.state.read().await;
+            state
+                .asked
+                .current(pane)
+                .is_some_and(|shown| shown.episode == episode && on_screen.as_ref().is_some_and(|read| read != shown))
+        };
+        if moved_on {
+            if let Err(error) = self.refresh().await {
+                eprintln!("refresh after a stale answer failed: {error:#}");
+            }
+            return Err(format!("the question on {} changed before the answer arrived", pane.0));
+        }
         let actions = adapter.answer(&screen.view(), answer).map_err(|error| match error {
             AnswerError::NoQuestion => format!("no question readable on {} in episode {episode}", pane.0),
             AnswerError::Mismatch => format!("that answer does not fit the question on {}", pane.0),
@@ -407,11 +436,32 @@ impl Host {
             .await
             .map_err(|error| format!("sending the answer failed: {error}"))?;
         self.publish(ServerMsg::Resolved { pane: pane.clone(), episode });
-        self.state.write().await.asked.remove(pane);
+        self.state.write().await.asked.answered(pane, Instant::now());
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after an answer failed: {error:#}");
         }
         Ok(())
+    }
+
+    /// Watch a just-answered pane until its screen leaves that question, then
+    /// refresh, so the next question of a batch shows without waiting for the
+    /// periodic read.
+    async fn follow_answer(&self, pane: &PaneId) {
+        let Some(answered) = self.state.read().await.asked.current(pane).cloned() else { return };
+        let Some(adapter) = self.pane(pane).await.and_then(|(found, _)| adapters::for_pane(&found.kind)) else {
+            return;
+        };
+        let deadline = Instant::now() + FOLLOW_PATIENCE;
+        while Instant::now() < deadline {
+            tokio::time::sleep(FOLLOW_POLL).await;
+            let Ok(screen) = self.screen(&pane.0).await else { return };
+            if adapter.question(&screen.view(), answered.episode).as_ref() != Some(&answered) {
+                break;
+            }
+        }
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after following an answer failed: {error:#}");
+        }
     }
 
     /// Type a message into an agent. A shell, a pane this session no longer
@@ -901,14 +951,14 @@ fn apply_subagents(fleet: &mut Fleet, counts: &HashMap<PaneId, u32>) {
 }
 
 /// Published questions whose pane left that blocked episode, or left the session.
-fn resolved_questions(asked: &HashMap<PaneId, u64>, state: &Fleet) -> Vec<(PaneId, u64)> {
+fn resolved_questions(asked: &Asked, state: &Fleet) -> Vec<(PaneId, u64)> {
     asked
-        .iter()
+        .episodes()
         .filter(|(pane, episode)| match find_pane(state, pane) {
-            Some((pane, _)) => !is_blocked_episode(&pane.kind, **episode),
+            Some((pane, _)) => !is_blocked_episode(&pane.kind, *episode),
             None => true,
         })
-        .map(|(pane, episode)| (pane.clone(), *episode))
+        .map(|(pane, episode)| (pane.clone(), episode))
         .collect()
 }
 
@@ -1056,6 +1106,7 @@ async fn pump_events(host: Arc<Host>) {
 
 /// The fallback only learns from what it reads, so a silent waiting pane needs a
 /// nudge: refresh at the fallback's own pace while any Hermes pane is working.
+/// A blocked pane gets the same, since its next question comes with no herdr event.
 async fn pump_waiting(host: Arc<Host>) {
     let mut ticker = tokio::time::interval(waiting::POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1632,11 +1683,13 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                             let _ = worktree_tx.send((request, result));
                         });
                     }
-                    ClientMsg::Answer { pane, episode, answer } => {
-                        if let Err(reason) = host.answer(&pane, episode, &answer).await {
-                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
+                    ClientMsg::Answer { pane, episode, answer } => match host.answer(&pane, episode, &answer).await {
+                        Ok(()) => {
+                            let host = Arc::clone(&host);
+                            tokio::spawn(async move { host.follow_answer(&pane).await });
                         }
-                    }
+                        Err(reason) => write_message(&mut write, &ServerMsg::Refused { reason }).await?,
+                    },
                 }
             }
             Some((request, result)) = started_rx.recv() => {
@@ -1801,6 +1854,78 @@ mod tests {
     }
 
     /// A Hermes TUI screen whose composer holds `draft`.
+    /// A Hermes TUI clarify batch as it moves from one question to the next.
+    fn clarify_screen(question: &str) -> Value {
+        json!({ "read": { "text": format!(
+            " ask 1 question\n ▸ {question}\n   ▸ 1. small (Recommended)\n     2. large\n     3. Other (type your answer)\n 0/1 answered · ↑/↓ select · Enter confirm and continue · Esc/Ctrl+C cancel\n"
+        ) } })
+    }
+
+    fn batch_herdr(next: Arc<AtomicBool>) -> FakeHerdr {
+        FakeHerdr::start(Arc::new(move |method, _| match method {
+            "session.snapshot" => Reply::Result(snapshot_with(Some(hermes_agent("blocked", 3)))),
+            "agent.get" => Reply::Result(json!({ "agent": hermes_agent("blocked", 3) })),
+            "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
+            "pane.read" if next.load(Ordering::SeqCst) => Reply::Result(clarify_screen("Which size?")),
+            "pane.read" => Reply::Result(clarify_screen("Which colour?")),
+            _ => Reply::Result(json!({})),
+        }))
+    }
+
+    fn published(events: &mut broadcast::Receiver<ServerMsg>) -> Vec<String> {
+        let mut seen = Vec::new();
+        while let Ok(message) = events.try_recv() {
+            match message {
+                ServerMsg::Asked(question) => seen.push(format!("asked {} {}", question.episode, question.text)),
+                ServerMsg::Resolved { episode, .. } => seen.push(format!("resolved {episode}")),
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn the_next_question_of_a_batch_is_published_in_the_same_episode() {
+        let next = Arc::new(AtomicBool::new(false));
+        let fake = batch_herdr(Arc::clone(&next));
+        let host = host_with(&fake);
+        let mut events = host.events.subscribe();
+        host.refresh().await.expect("refresh");
+        host.refresh().await.expect("refresh");
+        assert_eq!(published(&mut events), vec!["asked 3 Which colour?"], "once, not per refresh");
+        next.store(true, Ordering::SeqCst);
+        host.refresh().await.expect("refresh");
+        assert_eq!(published(&mut events), vec!["asked 3 Which size?"]);
+    }
+
+    #[tokio::test]
+    async fn an_answered_question_still_on_screen_is_not_asked_again_at_once() {
+        let next = Arc::new(AtomicBool::new(false));
+        let fake = batch_herdr(Arc::clone(&next));
+        let host = host_with(&fake);
+        let mut events = host.events.subscribe();
+        host.refresh().await.expect("refresh");
+        host.answer(&pane(), 3, &Answer::Pick(1)).await.expect("answered");
+        assert_eq!(published(&mut events), vec!["asked 3 Which colour?", "resolved 3"]);
+        next.store(true, Ordering::SeqCst);
+        host.refresh().await.expect("refresh");
+        assert_eq!(published(&mut events), vec!["asked 3 Which size?"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_question_the_pane_moved_past_is_refused() {
+        let next = Arc::new(AtomicBool::new(false));
+        let fake = batch_herdr(Arc::clone(&next));
+        let host = host_with(&fake);
+        let mut events = host.events.subscribe();
+        host.refresh().await.expect("refresh");
+        next.store(true, Ordering::SeqCst);
+        let error = host.answer(&pane(), 3, &Answer::Pick(1)).await.expect_err("the phone showed Which colour?");
+        assert!(error.contains("changed before the answer arrived"), "{error}");
+        assert!(fake.typed().is_empty(), "no key may reach the next question: {:?}", fake.typed());
+        assert_eq!(published(&mut events), vec!["asked 3 Which colour?", "asked 3 Which size?"]);
+    }
+
     fn composer_screen(draft: &str) -> Value {
         json!({ "read": { "text": format!(" ─ ready │ opus 5.5 │ 4% │ 9m 59s      ─  Title\n atmedia ❯ {draft}\n") } })
     }
@@ -2295,8 +2420,8 @@ mod tests {
                 }],
             }],
         };
-        let mut asked = HashMap::new();
-        asked.insert(PaneId("w1:p1".into()), 9_u64);
+        let mut asked = Asked::default();
+        asked.show(Question { pane: PaneId("w1:p1".into()), episode: 9, text: "Allow?".into(), kind: at_proto::QuestionKind::Text });
         assert!(resolved_questions(&asked, &blocked).is_empty(), "still blocked in 9");
 
         let mut idle = blocked.clone();
