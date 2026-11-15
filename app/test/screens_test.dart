@@ -720,6 +720,75 @@ void main() {
     expect(find.bySemanticsLabel('Stop hermes 01'), findsOneWidget);
   });
 
+  testWidgets('Enter sweeps in from the box side and draws back, reversing mid-way (decision AO)', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var stops = 0;
+    final sent = <String>[];
+    final state = _state(extra: const [_turns, _hermesWorking, _workingBar]);
+    Widget screen({bool still = false}) => _frame(Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: still),
+            child: TerminalScreen(
+              state: state,
+              paneId: 'w1:p1',
+              native: FakeAtNative(),
+              initialView: TerminalView.zen,
+              openRaw: (_) async => throw StateError('the zen view never opens a session'),
+              onSend: (text) {
+                sent.add(text);
+                return true;
+              },
+              onResend: (_) {},
+              onAnswer: (_) {},
+              onStop: () => stops++,
+              onBack: () {},
+              onRetry: () {},
+              onSwitch: (_) {},
+            ),
+          ),
+        ));
+    // How much of the slot the ↵ fill covers, 0 (stop) to 1.
+    double fill() {
+      final clip = find.byType(SweepClip);
+      return clip.evaluate().isEmpty ? 0 : tester.widget<SweepClip>(clip).part;
+    }
+
+    await tester.pumpWidget(screen());
+    await tester.pumpAndSettle();
+    expect(fill(), 0);
+
+    await tester.enterText(find.byType(TextField), 'a');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final mid = fill();
+    expect(mid, inExclusiveRange(0, 1), reason: 'the fill is on its way in');
+
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(fill(), closeTo(mid, 0.05), reason: 'deleting at once turns it back from where it is');
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(fill(), inExclusiveRange(0, mid));
+    await tester.tapAt(tester.getCenter(find.bySemanticsLabel('Stop hermes 01')));
+    expect(stops, 1, reason: 'while it draws back, the slot is already stop');
+
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(fill(), 0);
+    expect(find.text('↵'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'go');
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.text('↵')));
+    expect(sent, ['go'], reason: '↵ takes a tap from the first frame of its sweep');
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(screen(still: true));
+    await tester.enterText(find.byType(TextField), 'a');
+    await tester.pump();
+    expect(fill(), 1, reason: 'reduced motion swaps in one frame');
+  });
+
   testWidgets('zen with nothing running has no bar and no stop', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;

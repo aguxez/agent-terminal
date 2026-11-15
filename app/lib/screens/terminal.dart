@@ -11,7 +11,14 @@ import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart'
-    show CustomSemanticsAction, RenderAbstractViewport, RenderBox, RenderRepaintBoundary, ScrollDirection;
+    show
+        ClipRectLayer,
+        CustomSemanticsAction,
+        RenderAbstractViewport,
+        RenderBox,
+        RenderProxyBox,
+        RenderRepaintBoundary,
+        ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -1700,14 +1707,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final idle = _voice == _Voice.idle;
     // Enter's look; while words are on their way it is grey and takes nothing.
     final waiting = _voice == _Voice.finishing || _voice == _Voice.transcribing;
-    final Widget enter = working && !_typed && _attached.isEmpty && !waiting
-        ? _StopButton(name: name, onTap: _stop)
-        : AtButton(
-            label: '↵',
-            small: true,
-            expand: false,
-            onPressed: trouble || waiting || (!_typed && _attached.isEmpty) ? null : _sendComposer,
-          );
+    final empty = !_typed && _attached.isEmpty;
+    final Widget enter = _EnterSlot(
+      stop: working && empty && !waiting,
+      name: name,
+      onStop: _stop,
+      onSend: trouble || waiting || empty ? null : _sendComposer,
+    );
     final box = Container(
       constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
       decoration: BoxDecoration(
@@ -2379,30 +2385,143 @@ String workingClock(int seconds) {
   return '${seconds ~/ 3600}h ${seconds ~/ 60 % 60}m';
 }
 
-/// Enter's slot while the agent works and the box is empty. Ink outline, not
-/// orange: stopping is not the app's main action.
-class _StopButton extends StatelessWidget {
-  const _StopButton({required this.name, required this.onTap});
+/// Enter's slot (decisions U, AO): stop while the agent works and the box is
+/// empty, ↵ once you type. One slot holds both: the ↵ fill sweeps in from the
+/// box side over the outlined stop and draws back the same way, so a letter
+/// typed and deleted at once reverses mid-way instead of jumping.
+class _EnterSlot extends StatefulWidget {
+  const _EnterSlot({
+    required this.stop,
+    required this.name,
+    required this.onStop,
+    required this.onSend,
+  });
 
+  final bool stop;
   final String name;
-  final VoidCallback onTap;
+  final VoidCallback onStop;
+
+  /// Null while ↵ can't send: the fill is grey.
+  final VoidCallback? onSend;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: 'Stop $name',
-    excludeSemantics: true,
-    child: Pressable(
-      onTap: onTap,
-      child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5)),
-        child: const SizedBox(width: 12, height: 12, child: ColoredBox(color: AtColors.ink)),
+  State<_EnterSlot> createState() => _EnterSlotState();
+}
+
+class _EnterSlotState extends State<_EnterSlot> with SingleTickerProviderStateMixin {
+  late final AnimationController _fill;
+
+  @override
+  void initState() {
+    super.initState();
+    _fill = AnimationController(vsync: this, value: widget.stop ? 0 : 1);
+  }
+
+  /// Reduced motion turned on mid-sweep lands it at once.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_fill.isAnimating && MediaQuery.disableAnimationsOf(context)) _fill.value = widget.stop ? 0 : 1;
+  }
+
+  @override
+  void didUpdateWidget(_EnterSlot old) {
+    super.didUpdateWidget(old);
+    if (old.stop == widget.stop) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _fill.value = widget.stop ? 0 : 1;
+    } else if (widget.stop) {
+      _fill.animateBack(0, duration: AtMotion.tExit, curve: AtMotion.easeOut);
+    } else {
+      _fill.animateTo(1, duration: AtMotion.tFade, curve: AtMotion.easeOut);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fill.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stop = widget.stop;
+    // Under the fill it changes at once, so no in-between colour shows.
+    final ring = stop ? AtColors.ink : widget.onSend == null ? AtColors.line : AtColors.acc;
+    final outline = DecoratedBox(
+      decoration: BoxDecoration(border: Border.all(color: ring, width: 1.5)),
+      child: const Center(child: SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))),
+    );
+    return SizedBox(
+      width: 48,
+      height: AtSizes.hit,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (stop)
+            Semantics(
+              container: true,
+              button: true,
+              label: 'Stop ${widget.name}',
+              excludeSemantics: true,
+              child: Pressable(onTap: widget.onStop, child: outline),
+            )
+          else
+            outline,
+          AnimatedBuilder(
+            animation: _fill,
+            builder: (context, fill) => stop && _fill.value == 0
+                ? const SizedBox.shrink()
+                : SweepClip(part: _fill.value, child: fill),
+            child: IgnorePointer(
+              ignoring: stop,
+              child: ExcludeSemantics(
+                excluding: stop,
+                child: AtButton(label: '↵', small: true, onPressed: widget.onSend),
+              ),
+            ),
+          ),
+        ],
       ),
-    ),
-  );
+    );
+  }
+}
+
+/// Paints the left [part] (0 to 1) of its child. Unlike a [ClipRect] it
+/// clips no taps, so ↵ takes one from the first frame of its sweep.
+class SweepClip extends SingleChildRenderObjectWidget {
+  const SweepClip({required this.part, required super.child, super.key});
+
+  final double part;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => RenderSweepClip(part);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderSweepClip renderObject) => renderObject.part = part;
+}
+
+class RenderSweepClip extends RenderProxyBox {
+  RenderSweepClip(this._part);
+
+  double _part;
+
+  set part(double value) {
+    if (value == _part) return;
+    _part = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & Size(size.width * _part.clamp(0, 1), size.height),
+      super.paint,
+      oldLayer: layer as ClipRectLayer?,
+    );
+  }
 }
 
 /// The agent waiting after this one, heading the foot (decision AG): `next`,
