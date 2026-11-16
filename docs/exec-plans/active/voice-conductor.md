@@ -1,0 +1,252 @@
+# Voice: talk to the fleet through a conductor on the host
+
+Last verified: 2026-11-16
+
+Status: drafting
+Owner: unassigned
+Final outcome:
+
+## Objective
+
+- Task: Miguel turns voice on from Redil's Home and runs the fleet by talking,
+  with the phone in his pocket and the screen off. He can start agents, prompt
+  them, answer their questions and stop them. A conductor on the host turns what
+  he says into the same calls the app makes, and answers in speech. It also
+  speaks up when an agent needs him or finishes.
+- Why: dictation (decision 32) only fills the zen message box, and only with
+  the app open. Driving several agents hands-free needs speech in both
+  directions and something on the host that knows the fleet.
+- Design: Open Design decision AS, step 15 (`app/sheet.html?demo=voice`,
+  `voiceon`, `voicelisten`, `voicespeak`, `voiceask`), the voice glyph and band
+  in `design-system/DESIGN.md` §6 and §7. A glyph above Home's foot turns voice
+  on or off. A band shows only while someone speaks (`listening…`, `speaking…`,
+  the level). No words of the conversation are drawn.
+- Non-goals: a wake word (activation is the glyph), voice inside the terminal
+  (dictation stays as it is), iOS in the first cut, and training any model
+  before the measured gaps below call for it.
+
+## Measured state (devbox, 2026-11-16)
+
+devbox is a Ryzen 5 2600 (12 threads, 30 GB). Its GTX 1650 Super has no NVIDIA
+driver, and installing one needs sudo, so everything below ran on the CPU. Load
+average was about 5 during the runs. Benchmarks used a scratch venv with the
+`sherpa-onnx` Python wheel.
+
+| Piece | Model | Result |
+| --- | --- | --- |
+| STT | Parakeet TDT 0.6B v3 int8 (the app's model) | 5.3 s of Spanish in 0.84 s at 4 threads (1.23 s at 2); 3.8 s of English in 0.69 s. Load 3 s. Transcripts correct. |
+| TTS | Piper `vits-piper-es_ES-davefx-medium` (79 MB) | 7.1 s of audio in 0.88 s at 2 threads. Not listened to yet. |
+
+- `sherpa-onnx` 2.0.1 (the app's major version) refuses Piper VITS models:
+  `phoneme_codepoints is empty, no lexicon, and no frontend available`.
+  1.12.40 works. Pin the version that works, or find the 2.x frontend config,
+  before relying on it.
+- tiny-voca (n4ze3m) was considered for TTS and rejected: English only, and
+  its phonemizer is a separate Python package.
+- End-to-end latency from the end of speech to the first sound back is an
+  estimate, 2 to 3.5 s: VAD hangover, STT, the conductor's first sentence, and
+  TTS of that sentence. Only STT and TTS are measured.
+
+## Architecture
+
+```
+ phone (Redil)                                    devbox
+ ┌──────────────────────────────┐   osewa link   ┌──────────────────────────────────────────┐
+ │ glyph (AS) → foreground      │                │ agent-terminal-voice (new user unit)     │
+ │ service, type microphone     │ forward(       │  ├ audio server 127.0.0.1:7463           │
+ │  ├ mic 16 kHz → VAD (Silero) │ "localhost",   │  ├ STT: Parakeet int8, per VAD segment   │
+ │  ├ speech segments → Opus    ├──7463)────────►│  ├ conductor: LLM turn loop + fleet tools│
+ │  ├ playback of the answer    │◄───────────────┤  ├ TTS: Piper, sentence by sentence      │
+ │  └ band: level from mic PCM  │                │  └ gateway client ("conductor")          │
+ │    or from playback          │                │        │ at-proto, 127.0.0.1:7461        │
+ └──────────────────────────────┘                │ agent-terminal-host (unchanged) → herdr  │
+                                                  └──────────────────────────────────────────┘
+```
+
+- **The conductor never talks to herdr.** It is a gateway client like the
+  phone. It sends `Hello { client: "conductor" }` and uses `Fleet`, `Changed`,
+  `Asked`, `Turns`, `Start`, `Send`, `Answer`, `Stop`, `Terminate`,
+  `CreateWorkspace`, `CreateWorktree` and `CloseWorkspace`. It gets the host's
+  guards for free: the answer's episode, the `confirm_sent` retry, safe Stop
+  keys per harness, and Esc Esc for Hermes. The host's `Runtime` boundary
+  (#68) keeps herdr versus herdr-core below the gateway, so the conductor does
+  not change when the backend does.
+- **A separate process, not a module in the host.** The models take about
+  1 GB. An LLM loop or ONNX crash must not take the phone's gateway down. It
+  needs its own `MemoryMax`, pin and Ansible role, next to `agent_terminal`.
+- **Audio has its own forward.** `OsewaLink.forward(host, port)` (`packages/at_native/lib/at_native.dart`) already opens
+  a loopback port to any server-side port, so 7463 needs no osewa change. Audio
+  never rides the JSON gateway, so a burst of audio can't delay fleet messages.
+- **Nothing about voice is stored on the phone or shown on screen.** The phone
+  draws only the state (decision AS). It computes the band's level locally:
+  from mic PCM for `listening…`, the way `app/lib/voice/voice_input.dart:81`
+  does for dictation, and from the playback buffer for `speaking…`.
+
+## Contracts
+
+### Audio stream (phone ↔ voice, port 7463)
+
+Length-prefixed frames over one TCP connection. Each frame is one byte of
+kind, a u32 length and the payload. Rust shapes live in a new `at-voice`
+crate, and the Dart side mirrors them in `app/lib/voice/`. Kinds:
+
+- phone → host: `hello { proto, device }`, `speech_start`, `audio` (Opus,
+  16 kHz mono, 20 ms packets), `speech_end`, `barge_in` (you started talking
+  over the answer), `bye`.
+- host → phone: `ready`, `thinking`, `say_start { turn }`, `audio` (Opus,
+  24 kHz mono), `say_end { turn }`, `error { reason }`.
+
+Opus keeps a segment at about 24 kbps. Whether Opus encoding on Android is
+worth its cost over 16-bit PCM (256 kbps) is decided in phase 2 with a
+measurement, not assumed. Auth: only the paired phone can reach 7463, through
+its own osewa link, the same trust as 7461. The port binds 127.0.0.1 only.
+
+### Fleet tools (the conductor's actions)
+
+These are served as an MCP server, so any agent (a Hermes pane, Claude) can
+drive the fleet by text with the same tools.
+
+| Tool | Gateway message | Confirmation |
+| --- | --- | --- |
+| `fleet()`: a short summary per workspace (repo, branch, agents and states) | reads `Fleet`/`Changed` | none |
+| `read(pane, last)`: the agent's last reply, shortened | `Watch` → `Turns` → `Unwatch` | none |
+| `tell(pane, text)` | `Send` | none |
+| `start(workspace, harness)` | `Start` | none |
+| `new_workspace(folder)`, `new_worktree(workspace, branch)` | `CreateWorkspace`, `CreateWorktree` | none |
+| `answer(pane, choice)` | `Answer` with the episode from the `Asked` it read | spoken "yes"/"allow" or the option named |
+| `stop(pane)` | `Stop` | spoken yes |
+| `terminate(pane)`, `close_workspace(workspace)` | `Terminate`, `CloseWorkspace` | spoken yes that names the pane or workspace |
+
+The conductor never sends `Opened`: only the app marks an agent seen.
+Ambiguous names ("the datfit one" with two agents there) get a question
+back, never a guess.
+
+## Conductor behaviour
+
+- **Event-driven, not a running loop.** The process stays up with models
+  loaded, but the LLM runs only on a trigger:
+  1. A VAD segment, after it is transcribed.
+  2. A fleet event that passes a fixed filter, not the LLM: blocked speaks now
+     (a template with the question's text), done gets one LLM sentence from
+     the agent's last reply, and working stays silent.
+- **One turn is bounded.** The loop is LLM → tool → result → LLM, up to about
+  5 steps, then text to speech, streamed sentence by sentence. A turn never
+  waits on an agent: `tell` ends when the host confirms the send, and the
+  agent's finish arrives later as an event.
+- **Concurrency.** One turn at a time. Events queue while you speak or while
+  a turn runs. `barge_in` cancels the LLM stream and TTS at once, and your
+  segment starts a new turn.
+- **Memory.** The conversation lives in memory for one voice session, from
+  the glyph on to the glyph off (or about 10 minutes idle). Each call gets a
+  fresh fleet summary instead of an old one in the history.
+- **Language.** It answers in the language you spoke. Parakeet v3 detects
+  Spanish and English itself. Technical words inside Spanish (branch names,
+  `push`, harness names) are a known TTS weakness (see Later).
+
+## Safety
+
+- Tests never touch session `pi`, the live host on 7461/7462, or the real
+  mint socket. Use a scratch herdr session and a scratch host on free ports
+  with `--device-name-prefix at-dev-`, as `AGENTS.md` requires. The voice
+  service takes its gateway address as a flag, so a test points it at the
+  scratch host.
+- The LLM key comes from the secret manager at use time (Proton Pass through
+  `pass-cli`). It is never written to a file, a unit file or a log.
+- Logs carry the state and the tool calls, never transcripts or audio. A
+  debug flag that writes transcripts writes them to the scratch dir only, and
+  is off in the deployed unit.
+- Destructive actions need the confirmations in the table. A confirmation is
+  its own spoken turn, never inferred from the request itself.
+
+## Phases
+
+Each phase lands as its own PR, with `cargo clippy --all-targets -- -D
+warnings`, `cargo test`, `flutter analyze` and `flutter test` green for what
+it touches.
+
+### Phase 0: the conductor by text (no audio)
+
+- Crate `crates/voice` (`agent-terminal-voice`), with the gateway client and
+  the fleet tools as plain Rust. An MCP server exposes the same tools.
+- Turn loop against one LLM provider, chosen in the open questions. The key
+  comes from `pass-cli`.
+- A text front end for testing: `agent-terminal-voice chat --gateway
+  127.0.0.1:<scratch port>`.
+- Done when, on a scratch herdr session with a scratch host, "start a hermes
+  in <scratch workspace> and ask it to create notes.md" starts the agent,
+  sends the prompt, and reports the finish when the agent ends. A blocked
+  approval is spoken as a template and answered with "yes" through `Answer`.
+  Everything is checked in the harness's store and with herdr's `pane read`.
+
+### Phase 1: speech on the host
+
+- Parakeet int8 and Piper `es_ES` (plus one English voice) through sherpa-onnx.
+  Bindings are decided here: the C API behind one FFI module (the only
+  `unsafe`), or an existing crate if one covers offline transducer + VITS.
+- Audio server on 127.0.0.1:7463 with the frame protocol above, plus a probe
+  client (`scripts/voice_probe.py`) that streams a wav and saves the answer.
+- Done when the probe gets a spoken answer for the Spanish and English test
+  wavs. The time from `speech_end` to the first `audio` frame is measured,
+  under the box's usual load, and written into this plan.
+
+### Phase 2: Redil
+
+- The glyph and band per decision AS on Home.
+- An Android foreground service of type `microphone|mediaPlayback`, started
+  from the glyph tap (allowed: the app is in front). Its ongoing notification
+  is `Redil · Voice on` with Stop (decision AL style: the OS draws it).
+- Silero VAD on the phone, encoding and playback, and the band's level from
+  the PCM. The audio connection is reopened when the link reconnects
+  (`forward` connections end then).
+- Done when, on Miguel's phone with the screen off, a spoken request starts an
+  agent on a scratch session and the answer plays. Battery drain over 30
+  minutes of voice on, mostly idle, is measured and written here.
+
+### Phase 3: deploy and live use
+
+- An Ansible role `agent_terminal_voice` in pi-remote-infra: build, pin, a
+  user unit with `MemoryMax`, model downloads with checksums, and the
+  `pass-cli` lookup at start. A row in `docs/pin-registry.md`.
+- Only now does the conductor point at session `pi`, and only with Miguel's
+  go.
+- Telegram via `devbox-notify` when the unit fails to start or the models are
+  missing.
+
+## Later, only if the measurements ask for it
+
+- **A Spanish/English TTS of our own.** Piper `es_ES` will likely mangle
+  `push`, `review-fix`, `datfit` and pane ids. The tiny-voca recipe (about
+  $9.56 of GPU, synthetic data from Qwen3-TTS) can be redone with sentences
+  drawn from Miguel's own vocabulary, a Spanish phonemizer and a lexicon for
+  the technical words. That is paid compute: name the stage and the ceiling
+  before launch.
+- **STT vocabulary.** First give the conductor the fleet's names as context
+  and let it correct. Fine-tune Parakeet only if that fails.
+- **GPU.** Installing the driver for the 1650 Super needs sudo. Only worth it
+  if phase 1's latency misses the target.
+
+## Open questions
+
+1. Which LLM and provider runs the conductor. It needs streaming text and tool
+   calls at low first-token latency. A Hermes run as the brain is the
+   alternative to an own loop, but it makes sentence-by-sentence speech and
+   barge-in harder.
+2. Does the conductor speak "done" for every finished agent, or only for ones
+   started or prompted by voice in this session? The proposal is the second,
+   plus every needs-you.
+3. Opus or PCM on the link (phase 2 measurement).
+4. Should the band's level come from the phone's playback when headphones are
+   on? It will, but check Bluetooth latency against the band.
+
+## Progress
+
+- 2026-11-16: design accepted in Open Design (decision AS); STT and TTS
+  measured on devbox; plan drafted.
+
+## Decision Log
+
+- 2026-11-16: speech recognition moves from the phone to the host for voice
+  mode, so the phone can run it in the background with only mic, VAD and
+  playback. Dictation (decision 32) keeps Parakeet on the phone.
+- 2026-11-16: the conductor is a separate gateway client, not a host module
+  and not a herdr client.
