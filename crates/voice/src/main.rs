@@ -2,16 +2,19 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::io::AsyncBufReadExt;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
+use redil_voice::audio::frame::SPEAKER_RATE;
+use redil_voice::audio::server::{forward, serve, ServeConfig, Speech};
+use redil_voice::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
 use redil_voice::brain::{Brain, BrainConfig, HermesBrain};
 use redil_voice::claude::{ClaudeBrain, ClaudeConfig};
 use redil_voice::conductor::{Conductor, Input, Voice};
-use redil_voice::fleet::FleetEvent;
 use redil_voice::gateway::Gateway;
 use redil_voice::session::SessionDir;
 
@@ -30,6 +33,27 @@ enum BrainKind {
     Hermes,
 }
 
+#[derive(Debug, Args)]
+struct BrainArgs {
+    #[arg(long, env = "REDIL_VOICE_GATEWAY", default_value = "127.0.0.1:7461")]
+    gateway: String,
+    /// Which agent thinks for the conductor.
+    #[arg(long, value_enum, default_value_t = BrainKind::Claude)]
+    brain: BrainKind,
+    /// The brain's model: Claude's defaults to opus, Hermes's to its profile's own.
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long, default_value = "medium")]
+    effort: String,
+    #[arg(long, default_value = "claude")]
+    claude: PathBuf,
+    #[arg(long, default_value = "hermes")]
+    hermes: PathBuf,
+    /// The folder the conductor and its fleet tools share.
+    #[arg(long)]
+    session_dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Print the fleet as the conductor sees it.
@@ -46,24 +70,24 @@ enum Command {
         session_dir: PathBuf,
     },
     /// Talk to the fleet from a terminal: type a line, read the answer on stdout.
-    Chat {
-        #[arg(long, env = "REDIL_VOICE_GATEWAY", default_value = "127.0.0.1:7461")]
-        gateway: String,
-        /// Which agent thinks for the conductor.
-        #[arg(long, value_enum, default_value_t = BrainKind::Claude)]
-        brain: BrainKind,
-        /// The brain's model: Claude's defaults to opus, Hermes's to its profile's own.
+    Chat(BrainArgs),
+    /// Voice: serve the phone's audio stream on 127.0.0.1.
+    Serve {
+        #[command(flatten)]
+        brain: BrainArgs,
+        #[arg(long, env = "REDIL_VOICE_AUDIO_PORT", default_value_t = 7463)]
+        audio_port: u16,
+        /// Where scripts/voice-models.sh put the speech models.
+        #[arg(long, env = "REDIL_VOICE_MODELS")]
+        models: Option<PathBuf>,
+    },
+    /// Read a sentence aloud into a 24 kHz wav, to hear a voice.
+    Speak {
+        text: String,
         #[arg(long)]
-        model: Option<String>,
-        #[arg(long, default_value = "medium")]
-        effort: String,
-        #[arg(long, default_value = "claude")]
-        claude: PathBuf,
-        #[arg(long, default_value = "hermes")]
-        hermes: PathBuf,
-        /// The folder the conductor and its fleet tools share.
-        #[arg(long)]
-        session_dir: Option<PathBuf>,
+        out: PathBuf,
+        #[arg(long, env = "REDIL_VOICE_MODELS")]
+        models: Option<PathBuf>,
     },
 }
 
@@ -71,16 +95,24 @@ enum Command {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Fleet { gateway } => {
-            let gateway = redil_voice::gateway::Gateway::connect(&gateway).await?;
+            let gateway = Gateway::connect(&gateway).await?;
             print!("{}", gateway.fleet().summary());
             Ok(())
         }
         Command::Mcp { gateway, session_dir } => {
-            let fleet = redil_voice::tools::Fleet::connect(&gateway, redil_voice::session::SessionDir::new(session_dir)).await?;
+            let fleet = redil_voice::tools::Fleet::connect(&gateway, SessionDir::new(session_dir)).await?;
             redil_voice::mcp::serve_stdio(fleet).await?;
             Ok(())
         }
-        Command::Chat { gateway, brain, model, effort, claude, hermes, session_dir } => chat(gateway, brain, model, effort, claude, hermes, session_dir).await,
+        Command::Chat(args) => chat(args).await,
+        Command::Serve { brain, audio_port, models } => voice(brain, audio_port, models.unwrap_or_else(default_models_dir)).await,
+        Command::Speak { text, out, models } => {
+            let mouth = Synthesizer::load(&models.unwrap_or_else(default_models_dir))?;
+            let samples = mouth.speak(&text, language(&text, Lang::Es))?;
+            let path = out.to_str().context("the wav path is not UTF-8")?;
+            anyhow::ensure!(sherpa_onnx::write(path, &samples, SPEAKER_RATE as i32), "writing {path}");
+            Ok(())
+        }
     }
 }
 
@@ -94,22 +126,35 @@ impl Voice for Speaker {
     }
 }
 
-async fn chat(gateway: String, kind: BrainKind, model: Option<String>, effort: String, claude: PathBuf, hermes: PathBuf, session_dir: Option<PathBuf>) -> Result<()> {
-    let dir = session_dir.unwrap_or_else(runtime_dir);
+/// The session folder, made private and emptied of any session before this one.
+fn open_session(dir: Option<PathBuf>) -> Result<SessionDir> {
+    let dir = dir.unwrap_or_else(runtime_dir);
     private_dir(&dir)?;
     let session = SessionDir::new(dir);
-    let host = Gateway::connect(&gateway).await?;
-    match kind {
-        BrainKind::Claude => {
-            let model = model.unwrap_or_else(|| "opus".to_owned());
-            converse(ClaudeBrain::new(ClaudeConfig { session: session.clone(), gateway, claude, model, effort }), host, session).await
-        }
+    session.clear()?;
+    Ok(session)
+}
+
+async fn chat(args: BrainArgs) -> Result<()> {
+    let session = open_session(args.session_dir.clone())?;
+    let host = Gateway::connect(&args.gateway).await?;
+    match args.brain {
+        BrainKind::Claude => converse(ClaudeBrain::new(claude_config(&args, session.clone())), host, session).await,
         BrainKind::Hermes => {
-            let config = BrainConfig { session: session.clone(), gateway, hermes, model, effort };
+            let config = hermes_config(&args, session.clone());
             HermesBrain::prepare(&config).await?;
             converse(HermesBrain::new(config), host, session).await
         }
     }
+}
+
+fn claude_config(args: &BrainArgs, session: SessionDir) -> ClaudeConfig {
+    let model = args.model.clone().unwrap_or_else(|| "opus".to_owned());
+    ClaudeConfig { session, gateway: args.gateway.clone(), claude: args.claude.clone(), model, effort: args.effort.clone() }
+}
+
+fn hermes_config(args: &BrainArgs, session: SessionDir) -> BrainConfig {
+    BrainConfig { session, gateway: args.gateway.clone(), hermes: args.hermes.clone(), model: args.model.clone(), effort: args.effort.clone() }
 }
 
 async fn converse<B: Brain + Send>(brain: B, host: Gateway, session: SessionDir) -> Result<()> {
@@ -119,6 +164,38 @@ async fn converse<B: Brain + Send>(brain: B, host: Gateway, session: SessionDir)
     tokio::spawn(read_lines(inputs, stop));
 
     Conductor::new(brain, host, Speaker, session).run(input_rx).await
+}
+
+async fn voice(args: BrainArgs, port: u16, models: PathBuf) -> Result<()> {
+    let session = open_session(args.session_dir.clone())?;
+    let started = std::time::Instant::now();
+    let (ears, mouth) = tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>((Transcriber::load(&models)?, Synthesizer::load(&models)?)))
+        .await
+        .context("loading the speech models")??;
+    eprintln!("[audio] models loaded in {} ms", started.elapsed().as_millis());
+    let speech = Speech { ears: Arc::new(ears), mouth: Arc::new(mouth) };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("binding 127.0.0.1:{port}"))?;
+    eprintln!("[audio] listening on 127.0.0.1:{port}");
+    let config = ServeConfig { gateway: args.gateway.clone(), session_dir: session.path().to_path_buf() };
+    match args.brain {
+        BrainKind::Claude => {
+            let args = Arc::new(args);
+            serve(listener, speech, config, move |session| {
+                let config = claude_config(&args, session);
+                async move { Ok(ClaudeBrain::new(config)) }
+            })
+            .await
+        }
+        BrainKind::Hermes => {
+            HermesBrain::prepare(&hermes_config(&args, session)).await?;
+            let args = Arc::new(args);
+            serve(listener, speech, config, move |session| {
+                let config = hermes_config(&args, session);
+                async move { Ok(HermesBrain::new(config)) }
+            })
+            .await
+        }
+    }
 }
 
 /// `$XDG_RUNTIME_DIR/redil-voice/session`: one voice session at a time, and the
@@ -132,20 +209,6 @@ fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(|| format!("opening {}", dir.display()))
-}
-
-/// The fleet's events become conductor inputs while the terminal is open.
-async fn forward(mut events: broadcast::Receiver<FleetEvent>, inputs: mpsc::Sender<Input>, mut stopped: oneshot::Receiver<()>) {
-    loop {
-        tokio::select! {
-            _ = &mut stopped => break,
-            event = events.recv() => match event {
-                Ok(event) => if inputs.send(Input::Fleet(event)).await.is_err() { break },
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-        }
-    }
 }
 
 /// Every terminal line is one thing Miguel said; the channel closes when stdin

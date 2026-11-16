@@ -38,9 +38,9 @@ average was about 5 during the runs. Benchmarks used a scratch venv with the
 | TTS | Piper `vits-piper-es_ES-davefx-medium` (79 MB) | 7.1 s of audio in 0.88 s at 2 threads. Not listened to yet. |
 
 - `sherpa-onnx` 2.0.1 (the app's major version) refuses Piper VITS models:
-  `phoneme_codepoints is empty, no lexicon, and no frontend available`.
-  1.12.40 works. Pin the version that works, or find the 2.x frontend config,
-  before relying on it.
+  `phoneme_codepoints is empty, no lexicon, and no frontend available`. 2.0
+  removed the bundled espeak-ng and expects phonemes from outside. The host
+  pins the Rust crate at 1.13.8, which still bundles it (phase 1).
 - tiny-voca (n4ze3m) was considered for TTS and rejected: English only, and
   its phonemizer is a separate Python package.
 - End-to-end latency from the end of speech to the first sound back is an
@@ -87,14 +87,35 @@ average was about 5 during the runs. Benchmarks used a scratch venv with the
 ### Audio stream (phone ↔ voice, port 7463)
 
 Length-prefixed frames over one TCP connection. Each frame is one byte of
-kind, a u32 length and the payload. Rust shapes live in a new `at-voice`
-crate, and the Dart side mirrors them in `app/lib/voice/`. Kinds:
+kind, a big-endian u32 length and the payload (at most 64 KiB). Control frames
+with fields carry JSON; audio frames carry one raw Opus packet. Rust shapes
+live in `crates/voice/src/audio/frame.rs` (`redil_voice::audio::frame`), and
+the Dart side mirrors them in `app/lib/voice/`. Kinds (phone's below 0x80,
+host's from 0x80):
 
-- phone → host: `hello { proto, device }`, `speech_start`, `audio` (Opus,
-  16 kHz mono, 20 ms packets), `speech_end`, `barge_in` (you started talking
-  over the answer), `bye`.
-- host → phone: `ready`, `thinking`, `say_start { turn }`, `audio` (Opus,
-  24 kHz mono), `say_end { turn }`, `error { reason }`.
+- phone → host: 0x01 `hello { proto: 1, device }`, 0x02 `speech_start`,
+  0x03 `audio` (Opus, 16 kHz mono, 20 ms packets), 0x04 `speech_end`, 0x05
+  `barge_in` (you started talking over the answer), 0x06 `bye`.
+- host → phone: 0x81 `ready`, 0x82 `thinking`, 0x83 `say_start { turn }`,
+  0x84 `audio` (Opus, 24 kHz mono, 20 ms packets), 0x85 `say_end { turn }`,
+  0x86 `error { reason }`.
+
+How the two ends use them (fixed in phase 1, the phone follows in phase 2):
+
+- A connection is a voice session only once it sends `hello` with proto 1,
+  within 5 s. Then a newer phone ends the older session; a connection that
+  never says hello (an HTTP probe hit the port within seconds of every start)
+  gets `error` and is dropped without touching the live one.
+- The host sends a sentence's audio as soon as it is made, not paced to real
+  time. `say_end` means no more audio for that run, not that playback ended:
+  the phone plays from its buffer and draws `speaking…` from it.
+- On `barge_in` the phone drops what it has buffered; the host stops making
+  audio at once, and the rest of that turn is never spoken. The brain still
+  finishes the turn unheard, so a cough never cuts an action in half; what
+  Miguel said then arrives as a new utterance and interrupts it if it is still
+  running.
+- `turn` counts the host's runs of speech in the connection; a template line
+  (an agent's question) is a run of its own.
 
 Opus keeps a segment at about 24 kbps. Whether Opus encoding on Android is
 worth its cost over 16-bit PCM (256 kbps) is decided in phase 2 with a
@@ -272,6 +293,63 @@ Phase 0 results (2026-11-16):
   wavs. The time from `speech_end` to the first `audio` frame is measured,
   under the box's usual load, and written into this plan.
 
+Phase 1 results (2026-11-16):
+
+- **Bindings: the `sherpa-onnx` crate, 1.13.8, linked static.** It covers the
+  offline transducer and VITS with a safe API, so the crate has no `unsafe` of
+  its own. Its build script downloads the prebuilt static libraries from the
+  sherpa-onnx GitHub release (phase 3 pins that archive with
+  `SHERPA_ONNX_ARCHIVE_DIR`). Opus is the `opus` crate, which builds libopus
+  from source. Licence note: the static libraries include espeak-ng, which is
+  GPL-3, so the `redil-voice` binary is GPL-3 as built. That is fine for a
+  binary that only runs on devbox; it matters if it is ever distributed.
+- **Voices:** `es_ES-davefx-medium` and `en_GB-cori-medium` (British, per
+  Miguel's spelling preference). Each sentence goes to the voice of its
+  language, picked from its words (accents and common words); a sentence with
+  no clue keeps the voice before it. Neither voice has been listened to by
+  Miguel yet: `redil-voice speak "texto" --out x.wav` makes a sample.
+- **Models:** `scripts/voice-models.sh` downloads the three archives, checks
+  each sha256 against GitHub's release digest and unpacks them into
+  `~/.local/share/redil-voice/models` (798 MB). It is idempotent.
+- **Process:** `redil-voice serve` loads the models once (5.3 to 5.6 s) and
+  holds about 1.2 GB RSS (1,234,732 KB measured after eight sessions). Each
+  connection gets its own gateway connection, brain and conductor; the
+  session folder is cleared when a session starts and when it ends.
+- **Probe:** `scripts/voice_probe.py` streams a wav in real time as one
+  segment, can barge in and send more segments, saves the answer and prints
+  the time from `speech_end` to the first audio frame. It needs only
+  `libopus.so.0`, through ctypes.
+- **Live, on the scratch herdr session and host (27461), audio port 27463:**
+  - "¿Qué hay abierto ahora?" (Spanish voice, synthetic wav) and "What is open
+    right now?" (English voice) were answered aloud in their own language.
+  - "Arranca un hermes en notes y pídele que cree voz.md con la palabra hola":
+    Parakeet heard "hermano", the brain still started a hermes, told it, and
+    `voz.md` holds `hola`; the finish was spoken when the agent ended.
+  - "Arranca un claude en notes…" hit Claude's folder trust prompt. The
+    template first read the whole prompt (30 s of audio); it now reads only
+    the sentence that asks. "Dile al claude de notes que sí, que confío en la
+    carpeta, y luego pídele que cree adios.md…" answered option 2 and sent
+    the task; `adiós.md` holds `adiós`.
+  - Barge-in 0.5 s into an answer: `say_end` came at once, the answer's second
+    sentence was never made, and the next question was answered.
+- **Latency, release build, load average about 4, Claude Opus 5.5 medium,
+  read-only question, speech_end → first audio frame:** 2.50, 2.67, 2.68,
+  2.76, 2.76, 2.81, 2.82 and 3.11 s (n=8, four Spanish and four English,
+  median 2.76 s). Split
+  from the log: STT 0.21 to 0.36 s, the brain's first sentence 2.0 to 2.8 s,
+  TTS of the first clause 0.25 to 0.35 s. The brain is three quarters of it.
+  Before reading clause by clause (debug build) the same runs took 2.8 to
+  4.1 s.
+- **An action is slower:** start plus tell took 14.8 s to the first sound,
+  because the brain wrote its sentence after both tools. The brief now has it
+  say what it is about to do first ("Vale, arranco un claude en notes…"), and
+  text that ends at a tool call is spoken at once: first sound 4.6 s, and
+  the result follows when the tools return (11 s for start, tell's send check
+  and settle).
+- **Not measured yet:** Parakeet on real speech from the phone's mic (all
+  input so far is Piper's own voice resampled to 16 kHz, which is easy for
+  STT), and Opus versus PCM (phase 2).
+
 ### Phase 2: Redil
 
 - The glyph and band per decision AS on Home.
@@ -316,6 +394,8 @@ Phase 0 results (2026-11-16):
 
 ## Progress
 
+- 2026-11-16: phase 1 built: `redil-voice serve`, speech in and out,
+  `scripts/voice-models.sh`, `scripts/voice_probe.py`. Results above.
 - 2026-11-16: phase 0 built (`crates/voice`, `redil-voice`): gateway client,
   fleet tools behind an MCP server with the confirmation gate, Claude Code and
   Hermes brains, sentence cutter, event filter, `chat`. Live check and model
@@ -330,6 +410,11 @@ Phase 0 results (2026-11-16):
   `redil_voice`); the existing `agent-terminal-host` keeps its name.
 - 2026-11-16: the conductor's brain is Claude Opus 5.5 medium, from the
   phase 0 eval. Hermes stays as `--brain hermes`.
+- 2026-11-16: sherpa-onnx pinned at 1.13.8 on the host for the bundled
+  espeak-ng; Rust frame shapes live in `redil_voice::audio::frame` rather than
+  a separate crate, since only the Dart side mirrors them.
+- 2026-11-16: barge-in silences the rest of the turn but lets the brain finish
+  it; only a new utterance interrupts the brain.
 - 2026-11-16: the confirmation gate lives in the tools, not the prompt: an
   action needs a spoken turn, and `confirm` must come on the very next spoken
   turn after the question.

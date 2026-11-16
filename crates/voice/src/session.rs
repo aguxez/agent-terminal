@@ -40,6 +40,20 @@ impl SessionDir {
         &self.0
     }
 
+    /// Forgets a voice session: its turn mark, the panes it touched and the
+    /// brain's tool config. Run when one starts and when it ends, so a new
+    /// session never speaks the finish of an agent an old one touched.
+    pub fn clear(&self) -> Result<()> {
+        for name in ["turn", "turn.tmp", "touched", "mcp.json"] {
+            match fs::remove_file(self.0.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error).with_context(|| format!("removing {name}")),
+            }
+        }
+        Ok(())
+    }
+
     /// Written by the conductor before each turn reaches the brain.
     pub fn mark_turn(&self, turn: Turn) -> Result<()> {
         let word = match turn.origin {
@@ -97,6 +111,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         SessionDir::new(dir)
+    }
+
+    #[test]
+    fn clearing_forgets_the_turn_and_the_touched_panes() {
+        let dir = scratch("clear");
+        dir.mark_turn(Turn { n: 3, origin: Origin::Speech }).expect("mark");
+        dir.touch(&PaneId("w1:p2".into())).expect("touch");
+        dir.clear().expect("clear");
+        assert_eq!(dir.turn().expect("read"), None);
+        assert!(dir.touched().expect("read").is_empty());
+        dir.clear().expect("clearing twice is fine");
     }
 
     #[test]

@@ -48,6 +48,10 @@ pub enum Trigger {
 /// Where sentences go: the speaker, or a line on a terminal.
 pub trait Voice {
     fn say(&mut self, sentence: &str);
+    /// A turn reached the brain; an answer is coming.
+    fn thinking(&mut self) {}
+    /// The turn, the template or the barge-in is over.
+    fn idle(&mut self) {}
 }
 
 /// What the conductor needs from its connection to the host.
@@ -82,7 +86,7 @@ fn subject(view: &FleetView, pane: &PaneId) -> String {
 
 fn blocked_line(question: &Question, view: &FleetView) -> String {
     let who = subject(view, &question.pane);
-    let asked = ends_sentence(&question.text);
+    let asked = ends_sentence(&spoken_question(&question.text));
     match &question.kind {
         QuestionKind::Approve { .. } => format!("{who} pregunta: {asked} Puedes aprobarlo o denegarlo."),
         QuestionKind::Choose { options } => {
@@ -99,6 +103,22 @@ fn blocked_line(question: &Question, view: &FleetView) -> String {
 fn spoken_option(option: &str) -> &str {
     let option = option.trim();
     option.strip_suffix("(Recommended)").map_or(option, str::trim_end)
+}
+
+/// A question as a harness draws it can be a screen of text (Claude's folder
+/// trust prompt is a path, a paragraph and then the question). Out loud it is
+/// the sentence that asks, else its first line, never a path, and short.
+fn spoken_question(text: &str) -> String {
+    const MAX: usize = 160;
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('/') && !line.starts_with('~')).collect();
+    let sentences: Vec<&str> = lines.iter().flat_map(|line| line.split_inclusive(['.', '?', '!'])).map(str::trim).filter(|s| !s.is_empty()).collect();
+    let pick = sentences.iter().rev().find(|s| s.ends_with('?')).or_else(|| lines.first()).copied().unwrap_or_default();
+    if pick.chars().count() <= MAX {
+        return pick.to_owned();
+    }
+    let cut: String = pick.chars().take(MAX).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{cut}…")
 }
 
 fn ends_sentence(text: &str) -> String {
@@ -204,6 +224,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
             if let Step::Barge(text) = self.step(input, &mut inputs).await? {
                 self.queue.push_front(Input::Utterance(text));
             }
+            self.voice.idle();
             eprintln!("[ready]");
         }
         self.brain.close().await;
@@ -268,6 +289,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         // before the brain can reach for one.
         self.session.mark_turn(TurnMark { n, origin })?;
         self.state = State::Thinking { turn: n, cutter: SentenceCutter::new() };
+        self.voice.thinking();
         self.brain.send(&body)?;
 
         let turn = match &self.state {
@@ -320,6 +342,16 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     }
                 }
                 Some(BrainEvent::ToolUse { name, input }) => {
+                    // The text before a tool call is a whole thought ("Vale, arranco un
+                    // hermes."); it is said now, while the tool runs, not after it.
+                    let said = match &mut self.state {
+                        State::Thinking { cutter, .. } => cutter.finish(),
+                        State::Idle => None,
+                    };
+                    if let Some(sentence) = said {
+                        first.get_or_insert(started.elapsed().as_millis());
+                        self.voice.say(&sentence);
+                    }
                     let input = input.map_or_else(|| "-".to_owned(), |input| input.to_string());
                     eprintln!("[tool] {name} {input}");
                 }
@@ -572,6 +604,17 @@ mod tests {
         Rig { voice, inputs, events, commands: command_rx, session }
     }
 
+    #[test]
+    fn a_long_question_is_cut_to_the_sentence_that_asks() {
+        let trust = "Accessing workspace:\n\n/home/u/notes\n\nQuick safety check: Is this a project you created or one you trust? (Like your own code.)\n\nClaude Code'll be able to read, edit, and execute files here.";
+        assert_eq!(spoken_question(trust), "Quick safety check: Is this a project you created or one you trust?");
+        assert_eq!(spoken_question("Run git push origin main?"), "Run git push origin main?");
+        assert_eq!(spoken_question("Pick a branch\n/home/u/x"), "Pick a branch");
+        let long = format!("{} end", "palabra ".repeat(40));
+        let spoken = spoken_question(&long);
+        assert!(spoken.chars().count() <= 161 && spoken.ends_with("palabra…"), "{spoken}");
+    }
+
     #[tokio::test]
     async fn a_blocked_agent_is_spoken_without_waking_the_brain() {
         let mut rig = rig("blocked", vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked)], None);
@@ -591,6 +634,22 @@ mod tests {
         assert!(text.ends_with("Miguel dijo: hola\n"), "{text}");
 
         rig.events.send(BrainEvent::TurnEnd { ok: true, error: None }).await.expect("end");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn what_the_brain_says_before_a_tool_call_is_spoken_before_the_tool_returns() {
+        let mut rig = rig("ack", vec![agent("w1:p1", "notes", 1, AgentStatus::Idle)], None);
+        rig.inputs.send(Input::Utterance("arranca un hermes".into())).await.expect("send");
+        let _ = rig.commands.recv().await;
+        rig.events.send(BrainEvent::Text("Vale, arranco un hermes en notes.".into())).await.expect("text");
+        rig.events.send(BrainEvent::ToolUse { name: "mcp__fleet__start".into(), input: None }).await.expect("tool");
+        let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks before the tool result").expect("a line");
+        assert_eq!(spoken, "Vale, arranco un hermes en notes.");
+        rig.events.send(BrainEvent::Text("Listo.".into())).await.expect("text");
+        rig.events.send(BrainEvent::TurnEnd { ok: true, error: None }).await.expect("end");
+        let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks").expect("a line");
+        assert_eq!(spoken, "Listo.");
         fs::remove_dir_all(rig.session.path()).expect("cleanup");
     }
 

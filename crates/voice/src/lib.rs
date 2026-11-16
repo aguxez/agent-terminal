@@ -2,6 +2,7 @@
 //! client like the phone and never talks to herdr, so every harness rule the
 //! host keeps (answer episodes, the send check, safe Stop keys) holds for it.
 
+pub mod audio;
 pub mod brain;
 pub mod claude;
 pub mod conductor;
