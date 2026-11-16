@@ -22,7 +22,16 @@ import 'voice_platform.dart';
 import 'voice_session.dart';
 
 /// Opens the audio stream to the host.
-typedef VoiceConnect = Future<Socket> Function();
+///
+/// [failed] is called whenever an attempt to open ends without a session (the
+/// socket threw, or the host never answered the hello), so the caller can drop
+/// the forwarded port it cached: a forward that produced no session is dead.
+final class VoiceConnect {
+  const VoiceConnect(this.open, {this.failed});
+
+  final Future<Socket> Function() open;
+  final void Function()? failed;
+}
 
 /// One 20 ms block at the mic rate, in bytes.
 const _blockBytes = micRate ~/ 50 * 2;
@@ -34,12 +43,17 @@ const _prerollBytes = _blockBytes * 10;
 /// The level of a quiet room, read as silence.
 const _floor = 0.07;
 
+/// How many playback levels are kept: 10 s of speech, past any sentence.
+const _levelWindow = 500;
+
 /// The phone's microphone: 16 kHz mono PCM16 little-endian, as it comes.
 abstract interface class VoiceMic {
   Future<bool> hasPermission();
 
-  /// Opens the mic and calls [onChunk] until [close].
-  Future<void> open(void Function(Uint8List pcm) onChunk);
+  /// Opens the mic and calls [onChunk] until [close]. [onLost] says the input
+  /// stopped on its own, without [close]: an interruption the platform did not
+  /// resume, a stream that errored, or a recorder that went quiet.
+  Future<void> open(void Function(Uint8List pcm) onChunk, {void Function()? onLost});
 
   /// Closes the mic. Idempotent.
   Future<void> close();
@@ -74,6 +88,8 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     required Future<SpeechDetector> Function() detector,
     required this.device,
     this.readyTimeout = const Duration(seconds: 10),
+    this.startTimeout = const Duration(seconds: 3),
+    this.micPatience = const Duration(seconds: 2),
     this.linkBudget = const Duration(seconds: 30),
     this.levelTick = const Duration(milliseconds: 50),
     this.retryDelays = const [
@@ -83,7 +99,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
       Duration(seconds: 4),
     ],
   }) : _openDetector = detector {
-    _stops = platform.stopTaps.listen((_) => unawaited(_stop(VoiceStop.notification)));
+    _platforms = platform.events.listen(_onPlatform);
   }
 
   /// The paired device's label, for the host's log.
@@ -92,6 +108,14 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   /// How long the host has to answer the hello before the start counts as
   /// unreachable.
   final Duration readyTimeout;
+
+  /// How long the foreground service has to report that it runs before voice
+  /// counts as unreachable.
+  final Duration startTimeout;
+
+  /// How long the mic may deliver nothing while voice is live before the
+  /// recorder is reopened. Zero turns the watchdog off.
+  final Duration micPatience;
 
   /// How long the link may stay down before voice goes off.
   final Duration linkBudget;
@@ -117,7 +141,21 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   StreamSubscription<Uint8List>? _reads;
   HostFrameReader _reader = HostFrameReader();
   Completer<VoiceStop?>? _ready;
-  StreamSubscription<void>? _stops;
+  StreamSubscription<VoicePlatformEvent>? _platforms;
+
+  /// Completed by the service's `started` event; null while none is awaited.
+  Completer<VoiceStop?>? _started;
+
+  /// Whether the audio the host sends now may be played. False from a barge-in
+  /// until the next `say_start`: the host sends a sentence unpaced, so frames
+  /// already on their way after a flush must not be heard over Miguel.
+  bool _accept = false;
+
+  /// Reopens of the recorder already spent on this session.
+  int _micLosses = 0;
+
+  /// When the mic last delivered samples, for the watchdog.
+  DateTime? _lastPcm;
 
   /// Null until the first start loads it; kept for the next one.
   SpeechDetector? _detector;
@@ -185,15 +223,36 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     if (epoch != _epoch) return null;
     if (!allowed) return VoiceStop.micBlocked;
 
+    final started = _started = Completer<VoiceStop?>();
     try {
       await platform.start();
+    } on PlatformException {
+      _started = null;
+      return VoiceStop.refused;
     } on Object {
+      _started = null;
       return VoiceStop.unreachable;
     }
+    if (epoch != _epoch) {
+      _started = null;
+      await _teardown();
+      return null;
+    }
+    // The service says whether it runs, whether Android refused it and whether
+    // there is a speaker; opening the link before that spends a session on a
+    // phone that cannot hear the answer anyway.
+    VoiceStop? refused;
+    try {
+      refused = await started.future.timeout(startTimeout);
+    } on TimeoutException {
+      refused = VoiceStop.unreachable;
+    }
+    if (identical(_started, started)) _started = null;
     if (epoch != _epoch) {
       await _teardown();
       return null;
     }
+    if (refused != null) return refused;
 
     try {
       await _open();
@@ -222,14 +281,19 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   Future<void> _startMic() async {
     _detector ??= await _loadDetector();
-    final detector = _detector!;
-    detector.reset();
+    _resetMicBuffers();
+    _micLosses = 0;
+    await mic.open(_onMic, onLost: _onMicLost);
+    _lastPcm = DateTime.now();
+  }
+
+  void _resetMicBuffers() {
     _speech = false;
     _carry = Uint8List(0);
     _vadCarry = Uint8List(0);
     _outCarry = Uint8List(0);
     _clearPreroll();
-    await mic.open(_onMic);
+    _detector?.reset();
   }
 
   Future<SpeechDetector> _loadDetector() async {
@@ -245,8 +309,9 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     final ready = _ready = Completer<VoiceStop?>();
     Socket socket;
     try {
-      socket = await connect();
+      socket = await connect.open();
     } on Object {
+      connect.failed?.call();
       _ready = null;
       throw const _LinkRefused(VoiceStop.unreachable);
     }
@@ -275,6 +340,8 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     if (why != null) {
       if (identical(_ready, ready)) _ready = null;
       await _dropLink(bye: false);
+      // A host that never answered answered through a forward that is dead.
+      if (why == VoiceStop.unreachable) connect.failed?.call();
       throw _LinkRefused(why);
     }
     if (!identical(_ready, ready) || !_core.state.running) {
@@ -320,7 +387,9 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
         _emit(RunBegan(turn));
 
       case HostAudio(:final pcm):
+        if (!_accept) break;
         _playLevels.add(pcmLevel(pcm));
+        if (_playLevels.length > _levelWindow) _playLevels.removeAt(0);
         unawaited(_play(pcm));
 
       case SayEnd(:final turn):
@@ -332,7 +401,38 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     }
   }
 
+  /// Everything the service decides on its own.
+  void _onPlatform(VoicePlatformEvent event) {
+    switch (event) {
+      case VoiceStarted():
+        final started = _started;
+        if (started != null && !started.isCompleted) started.complete(null);
+
+      case VoiceRefused(:final reason):
+        final why = reason == 'call' ? VoiceStop.call : VoiceStop.refused;
+        final started = _started;
+        if (started != null && !started.isCompleted) {
+          started.complete(why);
+        } else {
+          unawaited(_stop(why));
+        }
+
+      case VoiceNoSpeaker():
+      case VoicePlaybackLost():
+        final started = _started;
+        if (started != null && !started.isCompleted) {
+          started.complete(VoiceStop.noSpeaker);
+        } else {
+          unawaited(_stop(VoiceStop.noSpeaker));
+        }
+
+      case VoiceStopped():
+        unawaited(_stop(VoiceStop.notification));
+    }
+  }
+
   void _onMic(Uint8List chunk) {
+    _lastPcm = DateTime.now();
     if (_socket == null || !_core.state.live) return;
     _carry = _joined(_carry, chunk);
     var at = 0;
@@ -407,18 +507,62 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     if (at > 0) _outCarry = Uint8List.fromList(_outCarry.sublist(at));
   }
 
+  /// The recorder says it stopped: an interruption it could not resume, a
+  /// route change it could not follow, or a stream that errored. Silence on a
+  /// live mic is never the app's friend, so it is reopened once.
+  void _onMicLost() => unawaited(_recoverMic());
+
+  Future<void> _recoverMic() async {
+    if (!_core.state.live || _disposed) return;
+    if (_micLosses >= 1) {
+      await _stop(VoiceStop.micBlocked);
+      return;
+    }
+    _micLosses++;
+    // A sentence cut in half has no end coming, so the host is told.
+    if (_speech) _emit(const SpeechEnded());
+    _resetMicBuffers();
+    _lastPcm = DateTime.now();
+    final epoch = _epoch;
+    try {
+      await mic.close();
+      if (epoch != _epoch) return;
+      await mic.open(_onMic, onLost: _onMicLost);
+    } on Object {
+      await _stop(VoiceStop.micBlocked);
+    }
+  }
+
+  /// No samples for [micPatience] while voice is live means the recorder is
+  /// gone without saying so, which some phones do on an interruption.
+  void _watchMic() {
+    if (micPatience <= Duration.zero || !_core.state.live) return;
+    final last = _lastPcm;
+    if (last == null) return;
+    if (DateTime.now().difference(last) < micPatience) return;
+    _lastPcm = DateTime.now();
+    unawaited(_recoverMic());
+  }
+
   Future<void> _tick() async {
     if (!_core.state.running) return;
+    _watchMic();
+    final state = _core.state;
+    if (state.phase == VoicePhase.starting) {
+      _setLevel(0);
+      return;
+    }
+    // The mic sets the level while it listens; only a run of speech is
+    // sampled here, so a silent pocket costs no channel calls.
+    if (state.phase != VoicePhase.speaking) return;
     final pending = await _pending();
     if (!_core.state.running) return;
-    final state = _core.state;
-    if (state.phase == VoicePhase.speaking) {
-      _setLevel(_playhead(pending));
-    } else if (state.phase != VoicePhase.listening && state.phase != VoicePhase.on) {
-      _setLevel(0);
-    }
-    if (state.tail && pending == 0) {
+    final after = _core.state;
+    if (after.phase != VoicePhase.speaking) return;
+    _setLevel(_playhead(pending));
+    if (after.tail && pending == 0) {
       _playLevels.clear();
+      _setLevel(0);
       _emit(const PlaybackDrained());
     }
   }
@@ -456,12 +600,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     _reads = null;
     unawaited(reads?.cancel());
     socket.destroy();
-    _speech = false;
-    _carry = Uint8List(0);
-    _vadCarry = Uint8List(0);
-    _outCarry = Uint8List(0);
-    _clearPreroll();
-    _detector?.reset();
+    _resetMicBuffers();
 
     final ready = _ready;
     if (ready != null && !ready.isCompleted) {
@@ -540,13 +679,15 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   Future<void> _teardown() async {
     _ticker?.cancel();
     _ticker = null;
-    _speech = false;
-    _carry = Uint8List(0);
-    _vadCarry = Uint8List(0);
-    _outCarry = Uint8List(0);
-    _clearPreroll();
+    _accept = false;
+    _lastPcm = null;
+    _micLosses = 0;
+    _resetMicBuffers();
     _playLevels.clear();
     _setLevel(0);
+    final started = _started;
+    _started = null;
+    if (started != null && !started.isCompleted) started.complete(null);
     try {
       await mic.close();
     } on Object {
@@ -569,11 +710,13 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
           _send(frame);
         case DropPlayback():
           _playLevels.clear();
-          _outCarry = Uint8List(0);
           unawaited(_flush());
       }
     }
     final after = _core.state;
+    // Audio is only honest while a run is open: after a barge-in, a `say_end`
+    // or a dropped link, frames in flight are from speech already cut.
+    _accept = after.runOpen;
     if (before.phase != after.phase || before.about != after.about || before.stopped != after.stopped) {
       notifyListeners();
     }
@@ -611,10 +754,16 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   @override
   void dispose() {
+    // A disposed session that still reads as live is what leaves Home drawing
+    // a glyph for a mic nobody holds; it ends stopped.
+    _emit(const Closed(null));
     _disposed = true;
     _epoch++;
-    unawaited(_stops?.cancel());
-    _stops = null;
+    final started = _started;
+    _started = null;
+    if (started != null && !started.isCompleted) started.complete(null);
+    unawaited(_platforms?.cancel());
+    _platforms = null;
     _ticker?.cancel();
     _ticker = null;
     unawaited(_dropLink(bye: false));
@@ -666,6 +815,21 @@ double pcmLevel(Uint8List pcm) {
 final class RecordMic implements VoiceMic {
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _reads;
+  void Function()? _lost;
+
+  /// What the recorder is told to do when Android moves the audio under it:
+  /// the defaults pause on an interruption and never resume, which is how a
+  /// voice session went deaf after a notification or a headset change.
+  static const _config = RecordConfig(
+    encoder: AudioEncoder.pcm16bits,
+    sampleRate: micRate,
+    numChannels: 1,
+    echoCancel: true,
+    noiseSuppress: true,
+    audioInterruption: AudioInterruptionMode.pauseResume,
+    audioRouteChange: AudioRouteChangeMode.follow,
+    androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
+  );
 
   @override
   Future<bool> hasPermission() async {
@@ -677,20 +841,26 @@ final class RecordMic implements VoiceMic {
   }
 
   @override
-  Future<void> open(void Function(Uint8List pcm) onChunk) async {
-    final stream = await _recorder.startStream(const RecordConfig(
-      encoder: AudioEncoder.pcm16bits,
-      sampleRate: micRate,
-      numChannels: 1,
-      echoCancel: true,
-      noiseSuppress: true,
-      androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
-    ));
-    _reads = stream.listen(onChunk, onError: (Object _) {});
+  Future<void> open(void Function(Uint8List pcm) onChunk, {void Function()? onLost}) async {
+    _lost = onLost;
+    final stream = await _recorder.startStream(_config);
+    _reads = stream.listen(
+      onChunk,
+      onError: (Object _) => _gone(),
+      onDone: _gone,
+      cancelOnError: true,
+    );
+  }
+
+  void _gone() {
+    final lost = _lost;
+    _lost = null;
+    lost?.call();
   }
 
   @override
   Future<void> close() async {
+    _lost = null;
     final reads = _reads;
     _reads = null;
     try {

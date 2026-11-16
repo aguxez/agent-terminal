@@ -146,7 +146,14 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum QuestionKind {
-    Approve { command: Option<String> },
+    /// `more` holds the harness's other ways to allow (Hermes: `Allow this
+    /// session`, `Always allow`), answered with `Answer::Pick` into it;
+    /// `Answer::Allow` always means once (decision AM).
+    Approve {
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<String>,
+    },
     Choose { options: Vec<String> },
     Text,
     /// A password, secret or code the harness masks as it is typed. `need`

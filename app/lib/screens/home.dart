@@ -73,6 +73,11 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  /// How long the gateway may be down while the engine still rides it out. The
+  /// engine relinks for its own `linkBudget` (30 s) and stops voice itself; this
+  /// only catches a gateway that stays down without the audio link noticing.
+  static const _voiceGrace = Duration(seconds: 30);
+
   VoicePhase _phase = VoicePhase.off;
   String? _about;
   VoiceLight? _light;
@@ -82,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> {
   /// again on the way down does not ask twice.
   bool _stopped = false;
 
+  Timer? _grace;
+
   AppState get _state => widget.state;
 
   bool get _stale =>
@@ -89,7 +96,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Offline, reconnecting, or a host that never named a herdr session: there is
   /// nothing for voice to hear or act on, so the glyph is disabled.
-  bool get _voiceEnabled => _state.connection == Connection.live && _state.fleetKnown;
+  /// Down, the glyph still turns a running voice off (it rides the drop out
+  /// for a while), but never on.
+  bool get _voiceEnabled => !_down(_state) || _phase != VoicePhase.off;
 
   @override
   void initState() {
@@ -106,8 +115,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (_down(old.state) != _down(widget.state)) {
       if (_down(widget.state)) {
-        _stopVoice();
+        _armGrace();
       } else {
+        _grace?.cancel();
+        _grace = null;
         _stopped = false;
       }
     }
@@ -115,6 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _grace?.cancel();
     widget.voice?.removeListener(_onVoice);
     super.dispose();
   }
@@ -127,7 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _phase = voice.phase;
     _about = voice.about;
     voice.addListener(_onVoice);
-    if (_down(_state) && _phase != VoicePhase.off) _stopVoice();
+    if (_down(_state) && _phase != VoicePhase.off) _armGrace();
   }
 
   void _onVoice() {
@@ -142,7 +154,23 @@ class _HomeScreenState extends State<HomeScreen> {
         _light = voiceLightOf(_state, about, ++_mentions) ?? _light;
       }
     });
-    if (_down(_state) && _phase != VoicePhase.off) _stopVoice();
+    if (_phase == VoicePhase.off) {
+      _grace?.cancel();
+      _grace = null;
+    } else if (_down(_state)) {
+      _armGrace();
+    }
+  }
+
+  /// Voice keeps running through a dropped gateway: the engine holds the
+  /// session for its link budget, and a tunnel or a carrier flip is not a
+  /// reason to lose the mic. Only a gateway still down after that ends it.
+  void _armGrace() {
+    if (_grace != null || widget.voice == null || _phase == VoicePhase.off) return;
+    _grace = Timer(_voiceGrace, () {
+      _grace = null;
+      if (_down(_state)) _stopVoice();
+    });
   }
 
   /// Voice off from the glyph: on while it is off or coming up, off after.

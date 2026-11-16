@@ -1,18 +1,19 @@
 //! The fleet tools the brain calls, and the gate that keeps them honest: a
 //! fleet event may only read or ask, a destructive request waits for the next
-//! spoken turn after the one that asked (and for a question Miguel heard), and
-//! every id a tool names is checked against the fleet before anything is sent.
+//! spoken turn after the one that asked (and for a question Miguel heard), the
+//! words he said in that turn must be a yes, nothing an agent wrote may change
+//! the fleet on its own, and every id a tool names is checked against the fleet
+//! before anything is sent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use at_proto::{AgentStatus, Answer, Harness, PaneId, PaneKind, QuestionKind, Turn as Transcript, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::fleet::{harness_name, spoken_pane, spoken_workspace, FleetView};
+use crate::fleet::{agent_text, harness_name, spoken_command, spoken_pane, spoken_workspace, FleetView};
 use crate::gateway::Gateway;
 use crate::session::{Origin, SessionDir, Turn};
 
@@ -118,7 +119,9 @@ enum Refusal {
     Stale,
     /// Miguel talked over the turn that asked, so he never heard the question.
     Unheard,
-    /// The id is not waiting (never asked, or already confirmed).
+    /// His words this turn are not a yes, whatever the brain made of them.
+    NotAConfirmation,
+    /// The id is not waiting (never asked, or replaced by a newer request).
     Unknown(u64),
 }
 
@@ -130,7 +133,8 @@ impl Refusal {
             Refusal::BesideTheRequest => "A confirmation is its own spoken turn, after the one that asked. Wait for Miguel's next message before calling confirm.".to_owned(),
             Refusal::Stale => "That question was asked before Miguel's last message, so this is not his answer to it. Ask again with the same tool.".to_owned(),
             Refusal::Unheard => "Miguel never heard that question: he talked over the turn that asked it. Ask again with the same tool.".to_owned(),
-            Refusal::Unknown(id) => format!("There is no confirmation {id} waiting. stop, terminate and close_workspace each return an id to confirm on a later spoken turn."),
+            Refusal::NotAConfirmation => "Those are not Miguel's yes: he has to say \"sí, confirmo\", \"confirmo\" or \"adelante\" out loud, with no \"no\", \"espera\" or \"para\" in it. Do not confirm and do not act: ask again with the same tool and say its sentence, then wait one more turn.".to_owned(),
+            Refusal::Unknown(id) => format!("There is no confirmation {id} waiting: a newer request replaces the old one. Ask again with the same tool if he still wants it."),
         }
     }
 }
@@ -142,9 +146,10 @@ impl From<Refusal> for ToolError {
 }
 
 /// Whether this tool may run now, over the turn mark, the turns Miguel talked
-/// over and the requests waiting for a confirmation. Pure, so the table in the
-/// tests is the whole rule.
-fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending, cut: &BTreeSet<u64>) -> Result<(), Refusal> {
+/// over, the request waiting for a yes and the words he said this turn. Pure,
+/// so the tables in the tests are the whole rule. Revalidating the target
+/// against the fleet needs the fleet, so `act` does that.
+fn gate(tool: &Tool, turn: Option<Turn>, waiting: Option<&Waiting>, cut: &BTreeSet<u64>, said: Option<&str>) -> Result<(), Refusal> {
     if matches!(tool, Tool::Fleet | Tool::Read { .. }) {
         return Ok(());
     }
@@ -157,7 +162,7 @@ fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending, cut: &BTreeSet<u64>)
         return Err(Refusal::EventTurn);
     }
     if let Tool::Confirm { id } = tool {
-        let Some(asked) = pending.get(*id) else { return Err(Refusal::Unknown(*id)) };
+        let Some(asked) = waiting.filter(|asked| asked.id == *id) else { return Err(Refusal::Unknown(*id)) };
         if turn.n <= asked.turn {
             return Err(Refusal::BesideTheRequest);
         }
@@ -167,6 +172,9 @@ fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending, cut: &BTreeSet<u64>)
         if turn.spoken > asked.spoken + 1 {
             return Err(Refusal::Stale);
         }
+        if !said.is_some_and(is_confirmation) {
+            return Err(Refusal::NotAConfirmation);
+        }
     }
     Ok(())
 }
@@ -175,28 +183,83 @@ fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending, cut: &BTreeSet<u64>)
 /// words come through whole.
 const CONFIRM_HINT: &str = "Para hacerlo, di: sí, confirmo.";
 
+/// The words that are a yes when Miguel answers a question he just heard.
+const YES: [&str; 5] = ["confirmo", "confirm", "confirmado", "confirmed", "adelante"];
+
+/// Words that take the yes back, or hold it: an utterance with one of these is
+/// never a confirmation, whatever else is in it.
+const HOLD: [&str; 8] = ["no", "espera", "para", "dejalo", "cancela", "wait", "stop", "dont"];
+
+/// Whether what Miguel said this turn is a yes to the question he heard. A
+/// trailing word does not matter ("sí, confirmo, ciérralo"), a negation or a
+/// hold anywhere in it does.
+pub fn is_confirmation(said: &str) -> bool {
+    let words: Vec<String> = normalize(said).split_whitespace().map(str::to_owned).collect();
+    if words.iter().any(|word| HOLD.contains(&word.as_str())) {
+        return false;
+    }
+    words.iter().any(|word| YES.contains(&word.as_str()))
+}
+
+/// Lower case, no accents, no punctuation: what the ears and the model write
+/// as "Sí, confirmo!" and "si confirmo" are the same words.
+fn normalize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let plain = match ch {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            other => other,
+        };
+        match plain {
+            ch if ch.is_alphanumeric() => out.extend(ch.to_lowercase()),
+            '\'' | '’' => {}
+            _ => out.push(' '),
+        }
+    }
+    out
+}
+
 /// A change the fleet tools only make once Miguel has said yes to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Action {
-    Stop(PaneId),
-    Terminate(PaneId),
-    CloseWorkspace(WorkspaceId),
+    /// An agent's running turn, stopped by its harness's own keys.
+    Stop { pane: PaneId, harness: Harness },
+    /// An agent's pane, closed for good.
+    Terminate { pane: PaneId, harness: Harness },
+    /// A workspace and every pane in it.
+    CloseWorkspace { workspace: WorkspaceId },
+    /// An approval an agent is blocked on: `question` and `command` are what
+    /// the pane asked, so a different question is never approved by this yes.
+    Approve { pane: PaneId, episode: u64, question: String, command: Option<String> },
 }
 
 impl Action {
-    /// The sentence the brain asks Miguel out loud, naming the pane or
-    /// workspace the way he would, never by id.
+    /// The sentence the brain asks Miguel out loud, naming the pane, workspace
+    /// or command the way he would, never by id.
     fn ask(&self, view: &FleetView) -> String {
         match self {
-            Action::Stop(pane) => format!("¿Paro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
-            Action::Terminate(pane) => format!("¿Cierro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
-            Action::CloseWorkspace(workspace) => format!("¿Cierro {} con todo lo que tiene abierto? {CONFIRM_HINT}", spoken_workspace(view, workspace)),
+            Action::Stop { pane, .. } => format!("¿Paro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
+            Action::Terminate { pane, .. } => format!("¿Cierro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
+            Action::CloseWorkspace { workspace } => format!("¿Cierro {} con todo lo que tiene abierto? {CONFIRM_HINT}", spoken_workspace(view, workspace)),
+            Action::Approve { pane, command, .. } => match command {
+                Some(command) => format!("¿Dejo que {} ejecute {}? {CONFIRM_HINT}", spoken_pane(view, pane), spoken_command(command)),
+                None => format!("¿Dejo que {} lo haga? {CONFIRM_HINT}", spoken_pane(view, pane)),
+            },
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingAction {
+/// One request waiting for a spoken yes. It lives in the session folder, not in
+/// a process's memory: with the Hermes brain every turn is a new process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Waiting {
+    /// The id the request returned; a confirmation names it.
+    id: u64,
     action: Action,
     /// The turn that asked; a confirmation has to come after this one.
     turn: u64,
@@ -204,32 +267,14 @@ struct PendingAction {
     spoken: u64,
 }
 
-/// The requests waiting for a spoken yes, by the id the confirmation names.
-#[derive(Debug, Default)]
-struct Pending(BTreeMap<u64, PendingAction>);
-
-impl Pending {
-    fn get(&self, id: u64) -> Option<&PendingAction> {
-        self.0.get(&id)
-    }
-
-    fn insert(&mut self, id: u64, action: PendingAction) {
-        self.0.insert(id, action);
-    }
-
-    fn take(&mut self, id: u64) -> Option<PendingAction> {
-        self.0.remove(&id)
-    }
-}
-
 /// The fleet tools as one thing: the link to the host, the voice session's
-/// turn mark and touched list, and the confirmations still waiting.
+/// turn mark and touched list, and the one request waiting for a yes.
 pub struct Fleet {
     addr: String,
     link: tokio::sync::Mutex<Gateway>,
     session: SessionDir,
-    pending: Mutex<Pending>,
-    next_id: AtomicU64,
+    /// Serializes read-modify-write of the waiting request in the session folder.
+    waiting: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -239,7 +284,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Fleet {
     pub async fn connect(addr: &str, session: SessionDir) -> anyhow::Result<Self> {
         let gateway = Gateway::connect(addr).await?;
-        Ok(Self { addr: addr.to_owned(), link: tokio::sync::Mutex::new(gateway), session, pending: Mutex::new(Pending::default()), next_id: AtomicU64::new(1) })
+        Ok(Self { addr: addr.to_owned(), link: tokio::sync::Mutex::new(gateway), session, waiting: Mutex::new(()) })
     }
 
     /// The link, reconnected once if it had dropped: a voice session outlives
@@ -252,10 +297,33 @@ impl Fleet {
         Ok(link.clone())
     }
 
+    fn waiting(&self) -> Result<Option<Waiting>, ToolError> {
+        match self.session.pending() {
+            Ok(None) => Ok(None),
+            Ok(Some(text)) => serde_json::from_str(&text).map(Some).map_err(|error| ToolError::new(format!("cannot read the waiting request: {error}"))),
+            Err(error) => Err(ToolError::new(format!("cannot read the voice session: {error}"))),
+        }
+    }
+
+    fn put_waiting(&self, waiting: &Waiting) -> Result<(), ToolError> {
+        let text = serde_json::to_string(waiting).map_err(|error| ToolError::new(format!("cannot record the request: {error}")))?;
+        self.session.write_pending(&text).map_err(|error| ToolError::new(format!("cannot record the request: {error}")))
+    }
+
+    fn take_waiting(&self) -> Result<Option<Waiting>, ToolError> {
+        let waiting = self.waiting()?;
+        if waiting.is_some() {
+            self.session.forget_pending().map_err(|error| ToolError::new(format!("cannot clear the request: {error}")))?;
+        }
+        Ok(waiting)
+    }
+
     pub async fn run(&self, tool: Tool) -> Result<String, ToolError> {
         let turn = self.session.turn().map_err(|error| ToolError::new(format!("cannot read the voice session: {error}")))?;
         let cut = self.session.cut_turns().map_err(|error| ToolError::new(format!("cannot read the voice session: {error}")))?;
-        gate(&tool, turn, &lock(&self.pending), &cut)?;
+        let waiting = self.waiting()?;
+        let said = self.session.utterance().map_err(|error| ToolError::new(format!("cannot read the voice session: {error}")))?;
+        gate(&tool, turn, waiting.as_ref(), &cut, said.as_deref())?;
         let gateway = self.link().await?;
         let view = gateway.fleet();
         match tool {
@@ -298,7 +366,7 @@ impl Fleet {
             }
         }
         let header = if picked.len() == 1 { format!("{} says:", pane.0) } else { format!("{}, last {} replies:", pane.0, picked.len()) };
-        Ok(format!("{header}\n\n{out}"))
+        Ok(agent_text(&format!("{header}\n\n{out}")))
     }
 
     async fn act(&self, gateway: &Gateway, view: &FleetView, tool: Tool, turn: Turn) -> Result<String, ToolError> {
@@ -357,34 +425,53 @@ impl Fleet {
                     return Ok(format!("{} is not asking anything right now.", pane.0));
                 };
                 let answer = answer_for(&question.kind, &answer).map_err(|why| ToolError::new(format!("{why} ({} asks: {})", pane.0, question.text)))?;
+                if answer == Answer::Allow {
+                    // The spoken template already named the command and asked for
+                    // "sí, confirmo"; that yes, with nothing else waiting for one,
+                    // is the confirmation, or he would have to say it twice.
+                    let said = self.session.utterance().map_err(|error| ToolError::new(format!("cannot read the voice session: {error}")))?;
+                    if said.as_deref().is_some_and(is_confirmation) && self.waiting()?.is_none() {
+                        gateway.answer(&pane, question.episode, Answer::Allow).await.map_err(|error| ToolError::new(format!("the answer did not reach {}: {error}", pane.0)))?;
+                        return Ok(format!("Allowed once in {}.", pane.0));
+                    }
+                    // Otherwise an approval is a permission, not a preference: it
+                    // is asked out loud and confirmed like a stop or a close.
+                    let question = question.clone();
+                    return self.request(Action::Approve { pane, episode: question.episode, question: question.text, command: command_of(&question.kind) }, turn, view);
+                }
                 gateway.answer(&pane, question.episode, answer.clone()).await.map_err(|error| ToolError::new(format!("the answer did not reach {}: {error}", pane.0)))?;
                 Ok(format!("Answered {}: {}.", pane.0, answer_said(&answer)))
             }
             Tool::Stop { pane } => {
-                agent_name(view, &pane)?;
+                let harness = harness_of(view, &pane)?;
                 // The host refuses a stop with no turn running; asking first would waste his yes.
                 if !matches!(view.pane(&pane), Some((_, found)) if matches!(found.kind, PaneKind::Agent { status: AgentStatus::Working, .. })) {
                     return Err(ToolError::new(format!("{} is not running a turn, so there is nothing to stop.", pane.0)));
                 }
-                self.request(Action::Stop(pane), turn, view)
+                self.request(Action::Stop { pane, harness }, turn, view)
             }
             Tool::Terminate { pane } => {
                 // The host closes agents only; a shell would fail after the yes.
-                agent_name(view, &pane)?;
-                self.request(Action::Terminate(pane), turn, view)
+                let harness = harness_of(view, &pane)?;
+                self.request(Action::Terminate { pane, harness }, turn, view)
             }
             Tool::CloseWorkspace { workspace } => {
                 if view.workspace(&workspace).is_none() {
                     return Err(ToolError::new(format!("There is no workspace {}. Call fleet() to see what is open.", workspace.0)));
                 }
-                self.request(Action::CloseWorkspace(workspace), turn, view)
+                self.request(Action::CloseWorkspace { workspace }, turn, view)
             }
             Tool::Confirm { id } => {
-                let Some(pending) = lock(&self.pending).take(id) else { return Err(Refusal::Unknown(id).into()) };
-                match &pending.action {
-                    Action::Stop(pane) => gateway.stop(pane).await.map(|()| format!("Stopped {}.", pane.0)),
-                    Action::Terminate(pane) => gateway.terminate(pane).await.map(|()| format!("Closed {}.", pane.0)),
-                    Action::CloseWorkspace(workspace) => gateway.close_workspace(workspace).await.map(|()| format!("Closed workspace {}.", workspace.0)),
+                let Some(waiting) = self.take_waiting()?.filter(|waiting| waiting.id == id) else { return Err(Refusal::Unknown(id).into()) };
+                // What he said yes to has to still be there: an agent that
+                // finished, a closed pane or a newer question is not that.
+                revalidate(&waiting.action, view)?;
+                match &waiting.action {
+                    Action::Stop { pane, .. } => gateway.stop(pane).await.map(|()| format!("Stopped {}.", pane.0)),
+                    Action::Terminate { pane, .. } => gateway.terminate(pane).await.map(|()| format!("Closed {}.", pane.0)),
+                    Action::CloseWorkspace { workspace } => gateway.close_workspace(workspace).await.map(|()| format!("Closed workspace {}.", workspace.0)),
+                    // Allow once, never one of the ways to allow for good.
+                    Action::Approve { pane, episode, .. } => gateway.answer(pane, *episode, Answer::Allow).await.map(|()| format!("Allowed once in {}.", pane.0)),
                 }
                 .map_err(|error| ToolError::new(format!("Not done: {error}")))
             }
@@ -393,10 +480,62 @@ impl Fleet {
     }
 
     fn request(&self, action: Action, turn: Turn, view: &FleetView) -> Result<String, ToolError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ask = action.ask(view);
-        lock(&self.pending).insert(id, PendingAction { action, turn: turn.n, spoken: turn.spoken });
-        Ok(format!("Not done yet. Ask Miguel: \"{ask}\" Only after he says yes in his next message (\"sí, confirmo\", \"confirmo\", \"adelante\"), call confirm with id {id}."))
+        // One request at a time: a newer one replaces the old, whose id then
+        // stops working. Ids count up so the brain's id never means two things.
+        let _guard = lock(&self.waiting);
+        let id = self.waiting()?.map_or(1, |waiting| waiting.id + 1);
+        self.put_waiting(&Waiting { id, action, turn: turn.n, spoken: turn.spoken })?;
+        Ok(format!(r#"Not done yet. Ask Miguel: "{ask}" Only after he says yes in his next message ("sí, confirmo", "confirmo", "adelante"), call confirm with id {id}."#))
+    }
+}
+
+/// Whether what the request named is still there, and still the same thing.
+fn revalidate(action: &Action, view: &FleetView) -> Result<(), ToolError> {
+    let changed = |what: String| ToolError::new(format!("eso ha cambiado; pregúntalo otra vez ({what})"));
+    match action {
+        Action::Stop { pane, harness } => match view.pane(pane) {
+            Some((_, found)) => match &found.kind {
+                PaneKind::Agent { harness: now, status: AgentStatus::Working, .. } if now == harness => Ok(()),
+                PaneKind::Agent { .. } => Err(changed(format!("{} is no longer running that turn", pane.0))),
+                PaneKind::Shell => Err(changed(format!("{} is not an agent any more", pane.0))),
+            },
+            None => Err(changed(format!("{} is gone", pane.0))),
+        },
+        Action::Terminate { pane, harness } => match view.pane(pane) {
+            Some((_, found)) => match &found.kind {
+                PaneKind::Agent { harness: now, .. } if now == harness => Ok(()),
+                PaneKind::Agent { .. } => Err(changed(format!("{} is now another agent", pane.0))),
+                PaneKind::Shell => Err(changed(format!("{} is a shell now", pane.0))),
+            },
+            None => Err(changed(format!("{} is gone", pane.0))),
+        },
+        Action::CloseWorkspace { workspace } => match view.workspace(workspace) {
+            Some(_) => Ok(()),
+            None => Err(changed(format!("workspace {} is gone", workspace.0))),
+        },
+        Action::Approve { pane, episode, question, command } => match view.question(pane) {
+            Some(now) if now.episode == *episode || (now.text == *question && command_of(&now.kind) == *command) => Ok(()),
+            Some(_) => Err(changed(format!("{} asks something else now", pane.0))),
+            None => Err(changed(format!("{} is not asking that any more", pane.0))),
+        },
+    }
+}
+
+fn command_of(kind: &QuestionKind) -> Option<String> {
+    match kind {
+        QuestionKind::Approve { command, .. } => command.clone(),
+        _ => None,
+    }
+}
+
+fn harness_of(view: &FleetView, pane: &PaneId) -> Result<Harness, ToolError> {
+    let Some((_, target)) = view.pane(pane) else {
+        return Err(ToolError::new(format!("There is no pane {}. Call fleet() to see what is open.", pane.0)));
+    };
+    match &target.kind {
+        PaneKind::Agent { harness, .. } => Ok(harness.clone()),
+        PaneKind::Shell => Err(ToolError::new(format!("{} is a shell, not an agent.", pane.0))),
     }
 }
 
@@ -411,7 +550,8 @@ fn agent_name(view: &FleetView, pane: &PaneId) -> Result<String, ToolError> {
 }
 
 /// What Miguel said, as the answer the question kind accepts. Refuses a
-/// secret or an unreadable prompt: those belong on the phone.
+/// secret or an unreadable prompt (those belong on the phone), and an option
+/// that allows something for good: voice only ever allows once.
 fn answer_for(kind: &QuestionKind, said: &str) -> Result<Answer, String> {
     let said = said.trim();
     match kind {
@@ -421,16 +561,21 @@ fn answer_for(kind: &QuestionKind, said: &str) -> Result<Answer, String> {
             _ => Err("say allow or deny".to_owned()),
         },
         QuestionKind::Choose { options } => {
-            if let Ok(number) = said.parse::<usize>() {
+            let index = if let Ok(number) = said.parse::<usize>() {
                 if number == 0 || number > options.len() {
                     return Err(format!("there is no option {number}; say a number from 1 to {}", options.len()));
                 }
-                return Ok(Answer::Pick((number - 1) as u16));
+                number - 1
+            } else {
+                match options.iter().position(|option| option.trim().to_lowercase() == said.to_lowercase()) {
+                    Some(index) => index,
+                    None => return Err(format!("say a number from 1 to {} or one of the options", options.len())),
+                }
+            };
+            if standing_permission(&options[index]) {
+                return Err("eso solo desde el teléfono".to_owned());
             }
-            match options.iter().position(|option| option.trim().to_lowercase() == said.to_lowercase()) {
-                Some(index) => Ok(Answer::Pick(index as u16)),
-                None => Err(format!("say a number from 1 to {} or one of the options", options.len())),
-            }
+            Ok(Answer::Pick(index as u16))
         }
         QuestionKind::Text => {
             if said.is_empty() {
@@ -442,6 +587,14 @@ fn answer_for(kind: &QuestionKind, said: &str) -> Result<Answer, String> {
         QuestionKind::Secret { .. } => Err("that question asks for a secret; answer it on the phone".to_owned()),
         QuestionKind::Unreadable { .. } => Err("the screen does not show that question clearly; answer it on the phone".to_owned()),
     }
+}
+
+/// An option that grants permission past this answer. Hearing it once is not
+/// hearing "always", so voice never picks one of these.
+fn standing_permission(option: &str) -> bool {
+    const PERSISTENT: [&str; 7] = ["always", "this session", "dont ask again", "siempre", "esta sesion", "no vuelvas a preguntar", "durante esta sesion"];
+    let option = normalize(option);
+    PERSISTENT.iter().any(|phrase| option.contains(phrase))
 }
 
 fn answer_said(answer: &Answer) -> String {
@@ -596,7 +749,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "answer",
-            description: "Answer the question an agent is blocked on. Approve: \"allow\" or \"deny\". Choose: the option number (1-based, as fleet() numbers them) or the option's exact text. Text: what Miguel said. Secrets and unreadable prompts cannot be answered by voice.",
+            description: "Answer the question an agent is blocked on. Approve: \"allow\" or \"deny\" — \"allow\" does not act yet: it returns the sentence to ask Miguel and an id to confirm on a later spoken turn, and \"deny\" acts at once. Choose: the option number (1-based, as fleet() numbers them) or the option's exact text; an option that allows something for good (\"always\", \"this session\") can only be chosen on the phone. Text: what Miguel said. Secrets and unreadable prompts cannot be answered by voice.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -639,7 +792,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "confirm",
-            description: "Run the stop, terminate or close_workspace that was requested on an earlier spoken turn. Call it only after Miguel says yes out loud in a message after the request, never in the same turn.",
+            description: "Run the stop, terminate, close_workspace or approval that was requested on an earlier spoken turn, if Miguel said yes out loud in his next message. Only his own words \"sí, confirmo\", \"confirmo\" or \"adelante\" unlock it; anything else (\"no\", \"espera\", \"para\") and the request is refused, and you ask again with the same tool. Never in the same turn as the request.",
             input_schema: json!({
                 "type": "object",
                 "properties": {"id": {"type": "integer", "minimum": 1, "description": "the id the request returned"}},
@@ -671,52 +824,101 @@ mod tests {
         Tool::Tell { pane: PaneId("w1:p1".into()), text: "hola".into() }
     }
 
+    fn approve(command: Option<&str>) -> QuestionKind {
+        QuestionKind::Approve { command: command.map(str::to_owned), more: Vec::new() }
+    }
+
+    fn waiting(id: u64, turn: u64, spoken: u64) -> Waiting {
+        Waiting { id, action: Action::Terminate { pane: PaneId("w1:p1".into()), harness: Harness::Hermes }, turn, spoken }
+    }
+
     #[test]
-    fn the_gate_lets_a_spoken_turn_act_and_a_confirmation_only_on_the_next_one() {
-        let close = |turn, spoken| PendingAction { action: Action::Terminate(PaneId("w1:p1".into())), turn, spoken };
-        let mut pending = Pending::default();
-        pending.insert(3, close(2, 2));
-        pending.insert(6, close(4, 2));
-        pending.insert(7, close(6, 4));
+    fn the_gate_lets_a_spoken_turn_act_and_a_confirmation_only_on_the_next_one_with_his_yes() {
+        let close = waiting(3, 2, 2);
+        let asked_by_a_finish = waiting(6, 4, 2);
+        let talked_over = waiting(7, 6, 4);
         let cut = BTreeSet::from([6]);
-        type Case = (&'static str, Tool, Option<Turn>, Result<(), Refusal>);
+        let yes = Some("sí, confirmo");
+        type Case = (&'static str, Tool, Option<Turn>, Option<&'static str>, Option<Waiting>, Result<(), Refusal>);
         let cases: Vec<Case> = vec![
-            ("no mark refuses an action", tell(), None, Err(Refusal::NoTurn)),
-            ("an event turn refuses an action", tell(), event(1, 0), Err(Refusal::EventTurn)),
-            ("a spoken turn may act", tell(), speech(1, 1), Ok(())),
-            ("reading needs no turn", Tool::Fleet, None, Ok(())),
-            ("reading a pane needs no turn", Tool::Read { pane: PaneId("w1:p1".into()), last: None }, None, Ok(())),
-            ("a spoken turn may ask to stop", Tool::Stop { pane: PaneId("w1:p1".into()) }, speech(1, 1), Ok(())),
-            ("a finish may ask to close the agent", Tool::Terminate { pane: PaneId("w1:p1".into()) }, event(4, 2), Ok(())),
-            ("a finish may ask to close its workspace", Tool::CloseWorkspace { workspace: WorkspaceId("w1".into()) }, event(4, 2), Ok(())),
-            ("confirm in the asking turn refuses", Tool::Confirm { id: 3 }, speech(2, 2), Err(Refusal::BesideTheRequest)),
-            ("confirm in the next spoken turn runs", Tool::Confirm { id: 3 }, speech(3, 3), Ok(())),
-            ("a finish between the question and the yes is not another word", Tool::Confirm { id: 3 }, speech(4, 3), Ok(())),
-            ("confirm on an event turn refuses", Tool::Confirm { id: 3 }, event(3, 2), Err(Refusal::EventTurn)),
-            ("an unknown id is refused", Tool::Confirm { id: 4 }, speech(3, 3), Err(Refusal::Unknown(4))),
-            ("a yes after another spoken turn is not an answer", Tool::Confirm { id: 3 }, speech(4, 4), Err(Refusal::Stale)),
-            ("a question a finish asked is answered on the next spoken turn", Tool::Confirm { id: 6 }, speech(5, 3), Ok(())),
-            ("a question asked in a turn Miguel talked over was never heard", Tool::Confirm { id: 7 }, speech(7, 5), Err(Refusal::Unheard)),
+            ("no mark refuses an action", tell(), None, yes, None, Err(Refusal::NoTurn)),
+            ("an event turn refuses an action", tell(), event(1, 0), yes, None, Err(Refusal::EventTurn)),
+            ("a spoken turn may act", tell(), speech(1, 1), yes, None, Ok(())),
+            ("reading needs no turn", Tool::Fleet, None, None, None, Ok(())),
+            ("reading a pane needs no turn", Tool::Read { pane: PaneId("w1:p1".into()), last: None }, None, None, None, Ok(())),
+            ("a spoken turn may ask to stop", Tool::Stop { pane: PaneId("w1:p1".into()) }, speech(1, 1), yes, Some(close.clone()), Ok(())),
+            ("a finish may ask to close the agent", Tool::Terminate { pane: PaneId("w1:p1".into()) }, event(4, 2), None, Some(close.clone()), Ok(())),
+            ("a finish may ask to close its workspace", Tool::CloseWorkspace { workspace: WorkspaceId("w1".into()) }, event(4, 2), None, Some(close.clone()), Ok(())),
+            ("confirm in the asking turn refuses", Tool::Confirm { id: 3 }, speech(2, 2), yes, Some(close.clone()), Err(Refusal::BesideTheRequest)),
+            ("confirm in the next spoken turn runs", Tool::Confirm { id: 3 }, speech(3, 3), yes, Some(close.clone()), Ok(())),
+            ("a finish between the question and the yes is not another word", Tool::Confirm { id: 3 }, speech(4, 3), yes, Some(close.clone()), Ok(())),
+            ("confirm on an event turn refuses", Tool::Confirm { id: 3 }, event(3, 2), yes, Some(close.clone()), Err(Refusal::EventTurn)),
+            ("an unknown id is refused", Tool::Confirm { id: 4 }, speech(3, 3), yes, Some(close.clone()), Err(Refusal::Unknown(4))),
+            ("an id a newer request replaced is refused", Tool::Confirm { id: 3 }, speech(3, 3), yes, Some(waiting(4, 2, 2)), Err(Refusal::Unknown(3))),
+            ("a yes after another spoken turn is not an answer", Tool::Confirm { id: 3 }, speech(4, 4), yes, Some(close.clone()), Err(Refusal::Stale)),
+            ("a question a finish asked is answered on the next spoken turn", Tool::Confirm { id: 6 }, speech(5, 3), yes, Some(asked_by_a_finish.clone()), Ok(())),
+            ("a question asked in a turn Miguel talked over was never heard", Tool::Confirm { id: 7 }, speech(7, 5), yes, Some(talked_over.clone()), Err(Refusal::Unheard)),
+            ("a turn whose words are not a yes refuses, however the brain read them", Tool::Confirm { id: 3 }, speech(3, 3), Some("no, espera"), Some(close.clone()), Err(Refusal::NotAConfirmation)),
+            ("an unclear turn refuses", Tool::Confirm { id: 3 }, speech(3, 3), None, Some(close.clone()), Err(Refusal::NotAConfirmation)),
         ];
-        for (label, tool, turn, expected) in cases {
-            assert_eq!(gate(&tool, turn, &pending, &cut), expected, "{label}");
+        for (label, tool, turn, said, asked, expected) in cases {
+            assert_eq!(gate(&tool, turn, asked.as_ref(), &cut, said), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn only_his_own_yes_words_unlock_a_confirmation() {
+        type Case = (&'static str, &'static str, bool);
+        let cases: Vec<Case> = vec![
+            ("the sentence the tools ask for", "sí, confirmo", true),
+            ("no accent, as the ears write it", "si confirmo", true),
+            ("the word alone", "confirmo", true),
+            ("what he would say to go ahead", "adelante", true),
+            ("an English yes", "yes, confirm", true),
+            ("the English word alone", "confirm", true),
+            ("confirmed", "Confirmed.", true),
+            ("words after the yes do not matter", "sí, confirmo, ciérralo", true),
+            ("punctuation and case do not matter", "  ¡SÍ, CONFIRMO!  ", true),
+            ("a bare sí is the one the ears lose", "sí", false),
+            ("a negation anywhere takes it back", "no, no, confirmo", false),
+            ("a hold word takes it back", "espera, confirmo", false),
+            ("para is a stop, not a yes", "para, confirmado", false),
+            ("déjalo", "déjalo, adelante", false),
+            ("cancel it", "cancela, confirmo", false),
+            ("an English wait", "wait, yes confirm", false),
+            ("an English stop", "stop, confirm", false),
+            ("an English negation", "don't confirm", false),
+            ("something else entirely", "¿qué hay abierto?", false),
+            ("nothing", "", false),
+        ];
+        for (label, said, want) in cases {
+            assert_eq!(is_confirmation(said), want, "{label}: {said:?}");
         }
     }
 
     #[test]
     fn answers_map_per_question_kind_and_secrets_are_refused() {
-        let approve = QuestionKind::Approve { command: None };
+        let approve = approve(None);
         assert_eq!(answer_for(&approve, "allow"), Ok(Answer::Allow));
         assert_eq!(answer_for(&approve, " DENY "), Ok(Answer::Deny));
         assert!(answer_for(&approve, "yes").is_err());
 
-        let choose = QuestionKind::Choose { options: vec!["once".into(), "always".into()] };
+        let choose = QuestionKind::Choose { options: vec!["once".into(), "this session".into()] };
         assert_eq!(answer_for(&choose, "1"), Ok(Answer::Pick(0)));
-        assert_eq!(answer_for(&choose, "2"), Ok(Answer::Pick(1)));
-        assert_eq!(answer_for(&choose, "Always"), Ok(Answer::Pick(1)), "an option's own text");
+        assert_eq!(answer_for(&choose, "once"), Ok(Answer::Pick(0)), "an option's own text");
+        let error = answer_for(&choose, "2").expect_err("a standing permission is the phone's");
+        assert!(error.contains("eso solo desde el teléfono"), "{error}");
+        let error = answer_for(&choose, "this session").expect_err("by name too");
+        assert!(error.contains("eso solo desde el teléfono"), "{error}");
         assert!(answer_for(&choose, "0").is_err(), "options are 1-based");
         assert!(answer_for(&choose, "3").is_err());
         assert!(answer_for(&choose, "sometimes").is_err());
+
+        for persistent in ["Always allow", "Don't ask again", "siempre", "Está bien, durante esta sesión"] {
+            let kind = QuestionKind::Choose { options: vec!["once".into(), persistent.into()] };
+            let error = answer_for(&kind, "2").expect_err("a standing permission is the phone's");
+            assert!(error.contains("eso solo desde el teléfono"), "{persistent}: {error}");
+        }
 
         assert_eq!(answer_for(&QuestionKind::Text, "hola"), Ok(Answer::Reply("hola".into())));
         assert!(answer_for(&QuestionKind::Text, "  ").is_err());
@@ -895,7 +1097,123 @@ mod tests {
         let early = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("same turn");
         assert!(early.message().contains("its own spoken turn"), "{}", early.message());
         dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.write_utterance("sí, confirmo").expect("his yes");
         assert_eq!(fleet.run(Tool::Confirm { id: 1 }).await.expect("confirmed"), "Closed w1:p1.");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Terminate { pane, .. } if pane == PaneId("w1:p1".into())));
+    }
+
+    #[tokio::test]
+    async fn a_no_he_said_himself_never_closes_anything() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("noyes");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.write_utterance("no, espera, no lo cierres").expect("his words");
+        let refused = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("that is not a yes");
+        assert!(refused.message().contains("not Miguel's yes"), "{}", refused.message());
+        assert!(refused.message().contains("ask again with the same tool"), "{}", refused.message());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(seen.try_recv().is_err(), "nothing was sent to the host");
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_asked_out_loud_and_allowed_once_after_his_yes() {
+        let question = at_proto::Question {
+            pane: PaneId("w1:p1".into()),
+            episode: 9,
+            text: "Run this command?\n\nrm -rf build".into(),
+            kind: approve(Some("rm -rf build")),
+        };
+        let (addr, mut seen) = fake_host(vec![ServerMsg::Asked(question)]).await;
+        let dir = scratch("approval");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        let mut asked = Ok(String::new());
+        for _ in 0..50 {
+            asked = fleet.run(Tool::Answer { pane: PaneId("w1:p1".into()), answer: "allow".into() }).await;
+            if !matches!(&asked, Ok(text) if text.contains("not asking")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let asked = asked.expect("the approval is asked, not sent");
+        assert!(asked.contains("¿Dejo que el hermes de lab ejecute rm -rf build? Para hacerlo, di: sí, confirmo."), "{asked}");
+        assert!(asked.contains("confirm with id 1"), "{asked}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(seen.try_recv().is_err(), "allowing is never done on the brain's word alone");
+
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.write_utterance("sí, confirmo").expect("his yes");
+        assert_eq!(fleet.run(Tool::Confirm { id: 1 }).await.expect("allowed once"), "Allowed once in w1:p1.");
+        let ClientMsg::Answer { episode, answer, .. } = next(&mut seen).await else { panic!("expected an answer") };
+        assert_eq!((episode, answer), (9, Answer::Allow), "the episode it read, allow once and nothing more");
+    }
+
+    #[tokio::test]
+    async fn his_yes_to_the_spoken_template_allows_once_without_a_second_ask() {
+        let question = at_proto::Question { pane: PaneId("w1:p1".into()), episode: 5, text: "Run git push?".into(), kind: approve(Some("git push")) };
+        let (addr, mut seen) = fake_host(vec![ServerMsg::Asked(question)]).await;
+        let dir = scratch("templateyes");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        dir.write_utterance("sí, confirmo").expect("his yes to the template");
+        let mut allowed = Ok(String::new());
+        for _ in 0..50 {
+            allowed = fleet.run(Tool::Answer { pane: PaneId("w1:p1".into()), answer: "allow".into() }).await;
+            if !matches!(&allowed, Ok(text) if text.contains("not asking")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(allowed.expect("allowed"), "Allowed once in w1:p1.");
+        let ClientMsg::Answer { episode, answer, .. } = next(&mut seen).await else { panic!("expected an answer") };
+        assert_eq!((episode, answer), (5, Answer::Allow));
+    }
+
+    #[tokio::test]
+    async fn a_denial_is_sent_at_once() {
+        let question = at_proto::Question { pane: PaneId("w1:p1".into()), episode: 4, text: "Run git push?".into(), kind: approve(Some("git push")) };
+        let (addr, mut seen) = fake_host(vec![ServerMsg::Asked(question)]).await;
+        let dir = scratch("deny");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        let mut denied = Ok(String::new());
+        for _ in 0..50 {
+            denied = fleet.run(Tool::Answer { pane: PaneId("w1:p1".into()), answer: "deny".into() }).await;
+            if !matches!(&denied, Ok(text) if text.contains("not asking")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(denied.expect("denied").contains("Answered w1:p1: denied."));
+        let ClientMsg::Answer { answer, .. } = next(&mut seen).await else { panic!("expected an answer") };
+        assert_eq!(answer, Answer::Deny, "saying no needs no confirmation");
+        assert_eq!(dir.pending().expect("read"), None, "and leaves nothing waiting");
+    }
+
+    #[tokio::test]
+    async fn a_new_request_replaces_the_one_waiting() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("onepending");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
+        let again = fleet.run(Tool::Terminate { pane: PaneId("w1:p2".into()) }).await.expect_err("a shell cannot be closed");
+        assert!(again.message().contains("is a shell"), "{}", again.message());
+        let again = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks again");
+        assert!(again.contains("confirm with id 2"), "ids count up so an old id never means a new request: {again}");
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.write_utterance("sí, confirmo").expect("his yes");
+        let old = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("the old request is gone");
+        assert!(old.message().contains("no confirmation 1 waiting"), "{}", old.message());
+        assert_eq!(fleet.run(Tool::Confirm { id: 2 }).await.expect("the newer one runs"), "Closed w1:p1.");
         assert!(matches!(next(&mut seen).await, ClientMsg::Terminate { pane, .. } if pane == PaneId("w1:p1".into())));
     }
 
@@ -919,6 +1237,7 @@ mod tests {
         let fleet = Fleet::connect(&addr, dir).await.expect("connect");
         assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
         let text = fleet.run(Tool::Read { pane: PaneId("w1:p1".into()), last: Some(2) }).await.expect("read");
+        assert!(text.starts_with("<<agent_text\n") && text.ends_with("\nagent_text>>"), "what an agent said is fenced: {text}");
         assert!(text.contains("w1:p1, last 2 replies:"), "{text}");
         assert!(text.contains("Start with cargo test, then open the log and wait."), "{text}");
         assert!(!text.contains("**") && !text.contains('`') && !text.contains("example.com"), "{text}");
@@ -1004,5 +1323,54 @@ mod tests {
         }
         let error = error.expect("the question arrived");
         assert!(error.message().contains("on the phone"), "{}", error.message());
+    }
+
+    fn fleet_view(panes: Vec<Pane>, asked: Option<at_proto::Question>) -> FleetView {
+        let mut view = FleetView::default();
+        view.apply(&ServerMsg::Fleet(ProtoFleet {
+            revision: Revision(1),
+            workspaces: vec![Workspace {
+                id: WorkspaceId("w1".into()),
+                label: "lab".into(),
+                repo: None,
+                linked_worktree: false,
+                path: None,
+                panes,
+            }],
+        }));
+        if let Some(question) = asked {
+            view.apply(&ServerMsg::Asked(question));
+        }
+        view
+    }
+
+    #[test]
+    fn a_yes_for_something_that_changed_is_refused_rather_than_run() {
+        let question = at_proto::Question { pane: PaneId("w1:p1".into()), episode: 7, text: "Run rm -rf build?".into(), kind: approve(Some("rm -rf build")) };
+        let view = fleet_view(vec![hermes("w1:p1", "notes"), shell("w1:p2")], Some(question));
+        type Case = (&'static str, Action, bool);
+        let cases: Vec<Case> = vec![
+            ("a working agent of the same harness is still the one he meant to stop", Action::Stop { pane: PaneId("w1:p1".into()), harness: Harness::Hermes }, true),
+            ("another harness in that pane is not it", Action::Stop { pane: PaneId("w1:p1".into()), harness: Harness::Claude }, false),
+            ("a shell is not an agent any more", Action::Stop { pane: PaneId("w1:p2".into()), harness: Harness::Hermes }, false),
+            ("a pane that is gone", Action::Terminate { pane: PaneId("w9:p9".into()), harness: Harness::Hermes }, false),
+            ("the same agent can still be closed", Action::Terminate { pane: PaneId("w1:p1".into()), harness: Harness::Hermes }, true),
+            ("the workspace is still there", Action::CloseWorkspace { workspace: WorkspaceId("w1".into()) }, true),
+            ("a workspace that is gone", Action::CloseWorkspace { workspace: WorkspaceId("w9".into()) }, false),
+            ("the same question is the one he answered", Action::Approve { pane: PaneId("w1:p1".into()), episode: 7, question: "Run rm -rf build?".into(), command: Some("rm -rf build".into()) }, true),
+            ("a newer episode of the same question is still it", Action::Approve { pane: PaneId("w1:p1".into()), episode: 8, question: "Run rm -rf build?".into(), command: Some("rm -rf build".into()) }, true),
+            ("another question is not", Action::Approve { pane: PaneId("w1:p1".into()), episode: 6, question: "Run rm -rf /?".into(), command: Some("rm -rf /".into()) }, false),
+            ("a pane that stopped asking", Action::Approve { pane: PaneId("w1:p2".into()), episode: 7, question: "Run rm -rf build?".into(), command: Some("rm -rf build".into()) }, false),
+        ];
+        for (label, action, ok) in cases {
+            match revalidate(&action, &view) {
+                Ok(()) if ok => {}
+                Ok(()) => panic!("{label}: accepted"),
+                Err(error) => {
+                    assert!(!ok, "{label}: refused: {}", error.message());
+                    assert!(error.message().contains("eso ha cambiado; pregúntalo otra vez"), "{label}: {}", error.message());
+                }
+            }
+        }
     }
 }

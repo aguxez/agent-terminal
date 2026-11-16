@@ -49,6 +49,12 @@ android {
     }
 }
 
+dependencies {
+    // VoiceService keeps its route choice and playback accounting in plain
+    // functions so they can be tested on the JVM, without a phone.
+    testImplementation("junit:junit:4.13.2")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

@@ -95,7 +95,7 @@ fn run(path: &str) -> Result<(), String> {
 
 fn describe(question: &Question) -> String {
     match &question.kind {
-        QuestionKind::Approve { command } => format!(
+        QuestionKind::Approve { command, .. } => format!(
             "Approve({:?}) {:?}",
             command.as_deref().map(|command| redact(command, 40)),
             redact(&question.text, 80)

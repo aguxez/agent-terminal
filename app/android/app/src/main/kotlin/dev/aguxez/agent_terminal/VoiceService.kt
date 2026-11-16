@@ -5,17 +5,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -28,7 +34,6 @@ private const val TAG = "VoiceService"
 private const val CHANNEL_ID = "voice"
 private const val NOTIFICATION_ID = 1
 private const val STOP_ACTION = "dev.aguxez.agent_terminal.VOICE_STOP"
-private const val STOP_EVENT = "stop"
 private const val SAMPLE_RATE = 24_000
 private const val BYTES_PER_SAMPLE = 2
 private const val TRACK_BUFFER_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE / 2
@@ -42,61 +47,184 @@ private const val BLE_HEADSET = 26
 private val FOREGROUND_TYPES =
     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
 
+/// Where voice's audio goes, from the devices the phone has.
+internal enum class AudioRoute {
+    /// A headset is in: the answer belongs in it, not in the loudspeaker.
+    Keep,
+
+    /// Nothing two-way: the phone is in a hand or a pocket, so the answer goes
+    /// through the loudspeaker.
+    Speaker,
+}
+
+/// Devices that can carry a conversation: they have a microphone and an
+/// earpiece, so voice keeps whatever route Android gave them.
+private val TWO_WAY = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+    BLE_HEADSET,
+)
+
+/// The route for a set of output device types.
+///
+/// Bluetooth A2DP and plain wired headphones play but cannot listen, so they
+/// are not a two-way route; a wired pair still means the answer should not
+/// blast out of the phone, so it keeps the route too. With only A2DP, voice
+/// asks for the loudspeaker rather than sending speech down a link that is one
+/// way and a second behind.
+internal fun routeFor(deviceTypes: Collection<Int>): AudioRoute = when {
+    deviceTypes.any { it in TWO_WAY } -> AudioRoute.Keep
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES in deviceTypes -> AudioRoute.Keep
+    else -> AudioRoute.Speaker
+}
+
+/// Milliseconds of audio the speaker still owes: what the track has taken but
+/// not played, plus what is still queued behind it.
+internal fun pendingMillis(framesWritten: Long, headPosition: Long, queuedBytes: Int, sampleRate: Int): Int {
+    if (sampleRate <= 0) return 0
+    val inTrack = (framesWritten - headPosition).coerceAtLeast(0L)
+    val frames = inTrack + queuedBytes.toLong() / BYTES_PER_SAMPLE
+    return (frames * 1000 / sampleRate).toInt()
+}
+
 // Voice mode runs while the phone is in a pocket: the notification is what
-// keeps Android from killing the process, and its Stop is the only way back
-// out without opening the app.
+// keeps Android from killing the process, and its Stop, its swipe and a task
+// removal are the only ways back out without opening the app.
 class VoiceService : Service() {
-    override fun onCreate() {
-        super.onCreate()
-        VoiceRoute.take(this)
-        try {
-            VoicePlayback.open()
-        } catch (e: RuntimeException) {
-            // No speaker is a silent voice session, not a reason to lose the
-            // service and with it the mic.
-            Log.w(TAG, "the speaker did not open", e)
+    private val main = Handler(Looper.getMainLooper())
+    private var live = false
+    private var watching = false
+
+    private val devices = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = recheck()
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = recheck()
+    }
+
+    private val becomingNoisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) = recheck()
+    }
+
+    private val focusChange = AudioManager.OnAudioFocusChangeListener { change ->
+        // Something else wants the phone's audio: a call, a navigation prompt.
+        // The route is re-chosen, and a call that now owns the mode ends voice.
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            recheck()
+            // A call takes the mode a moment after it takes the focus.
+            main.postDelayed({ recheck() }, CALL_MODE_DELAY_MS)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP_ACTION) {
-            VoiceEvents.stopTapped()
+            VoiceEvents.stopped()
             shutDown()
             return START_NOT_STICKY
         }
-        goToForeground()
+        if (!live) boot()
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // The activity and the Flutter engine are gone, and with them the mic
+        // and the link: a service that keeps running would only keep a
+        // notification saying voice is on.
+        VoiceEvents.stopped()
+        shutDown()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        VoicePlayback.close()
-        VoiceRoute.release(this)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        release()
         super.onDestroy()
     }
 
-    private fun goToForeground() {
+    private fun boot() {
+        if (!goToForeground()) return
+        // A call already holds the phone's audio: taking the route would cut
+        // Miguel's call, and the answer would be inaudible anyway.
+        if (!VoiceRoute.take(this)) {
+            VoiceEvents.refused("call")
+            shutDown()
+            return
+        }
+        if (!VoicePlayback.open()) {
+            VoiceEvents.noSpeaker()
+            shutDown()
+            return
+        }
+        VoicePlayback.onLost = { main.post { playbackLost() } }
+        VoiceRoute.requestFocus(this, focusChange)
+        watchDevices()
+        live = true
+        VoiceEvents.started()
+    }
+
+    private fun goToForeground(): Boolean {
         val notification = voiceNotification()
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, FOREGROUND_TYPES)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (e: RuntimeException) {
             // API 34 refuses the microphone type when the start came from the
             // background: voice cannot run, so the service does not outlive it.
             Log.w(TAG, "Android refused the voice service", e)
+            VoiceEvents.refused("foreground")
+            shutDown()
+            false
+        }
+    }
+
+    private fun watchDevices() {
+        if (watching) return
+        watching = true
+        val audio = getSystemService(AudioManager::class.java) ?: return
+        audio.registerAudioDeviceCallback(devices, main)
+        registerReceiver(becomingNoisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+    }
+
+    /// A device came or went, the focus moved, or the output was pulled: pick
+    /// the route again, and end voice if a call owns the audio now.
+    private fun recheck() {
+        if (!live) return
+        if (!VoiceRoute.refresh(this)) {
+            VoiceEvents.refused("call")
             shutDown()
         }
     }
 
-    private fun shutDown() {
+    private fun playbackLost() {
+        if (!live) return
+        VoiceEvents.playbackLost()
+        shutDown()
+    }
+
+    private fun release() {
+        if (watching) {
+            watching = false
+            getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(devices)
+            try {
+                unregisterReceiver(becomingNoisy)
+            } catch (_: IllegalArgumentException) {
+                // It was never registered.
+            }
+        }
+        live = false
+        VoicePlayback.onLost = null
         VoicePlayback.close()
         VoiceRoute.release(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun shutDown() {
+        release()
         stopSelf()
     }
 
@@ -115,6 +243,14 @@ class VoiceService : Service() {
             Intent(this, VoiceService::class.java).setAction(STOP_ACTION),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Android 13 lets the user swipe this away; the swipe has to end voice,
+        // or the mic would keep running with nothing on screen saying so.
+        val dismiss = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, VoiceService::class.java).setAction(STOP_ACTION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_voice)
             .setContentTitle("Redil · Voice on")
@@ -122,6 +258,7 @@ class VoiceService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .setDeleteIntent(dismiss)
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, R.drawable.ic_stat_voice),
@@ -131,40 +268,43 @@ class VoiceService : Service() {
             )
             .build()
     }
+
+    private companion object {
+        const val CALL_MODE_DELAY_MS = 1_500L
+    }
 }
 
 // Voice-communication audio goes to the earpiece unless told otherwise, and the
 // phone is in a hand or on a table, not at an ear: while voice is on it plays
-// through the loudspeaker. A headset or Bluetooth device keeps the route
-// Android gave it.
+// through the loudspeaker unless a headset is in. The mode and the device
+// choice before voice are remembered and put back when it ends.
 internal object VoiceRoute {
-    private val HEADSETS = setOf(
-        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_USB_HEADSET,
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-        BLE_HEADSET,
-    )
-
     private var modeBefore: Int? = null
+    private var focus: AudioFocusRequest? = null
 
+    /// Takes the phone's audio for voice. False when a call already holds it.
     @Synchronized
-    fun take(context: Context) {
-        if (modeBefore != null) return
-        val audio = context.getSystemService(AudioManager::class.java) ?: return
-        modeBefore = audio.mode
+    fun take(context: Context): Boolean {
+        if (modeBefore != null) return true
+        val audio = context.getSystemService(AudioManager::class.java) ?: return true
+        val mode = audio.mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) return false
+        modeBefore = mode
         // The echo canceller and the communication route both key off this mode.
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
-        val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        if (outputs.any { it.type in HEADSETS }) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val speaker = audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            if (speaker == null || !audio.setCommunicationDevice(speaker)) Log.w(TAG, "the loudspeaker was not taken")
-        } else {
-            @Suppress("DEPRECATION")
-            audio.isSpeakerphoneOn = true
-        }
+        chooseDevice(audio)
+        return true
+    }
+
+    /// Picks the route again, for a device that came or went. False when a call
+    /// took the audio while voice held it.
+    @Synchronized
+    fun refresh(context: Context): Boolean {
+        if (modeBefore == null) return true
+        val audio = context.getSystemService(AudioManager::class.java) ?: return true
+        if (audio.mode == AudioManager.MODE_IN_CALL) return false
+        chooseDevice(audio)
+        return true
     }
 
     @Synchronized
@@ -172,6 +312,8 @@ internal object VoiceRoute {
         val before = modeBefore ?: return
         modeBefore = null
         val audio = context.getSystemService(AudioManager::class.java) ?: return
+        focus?.let { audio.abandonAudioFocusRequest(it) }
+        focus = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audio.clearCommunicationDevice()
         } else {
@@ -180,7 +322,46 @@ internal object VoiceRoute {
         }
         audio.mode = before
     }
+
+    @Synchronized
+    fun requestFocus(context: Context, listener: AudioManager.OnAudioFocusChangeListener) {
+        if (focus != null) return
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(voiceAttributes())
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(listener)
+            .build()
+        audio.requestAudioFocus(request)
+        focus = request
+    }
+
+    private fun chooseDevice(audio: AudioManager) {
+        val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        val toSpeaker = routeFor(types) == AudioRoute.Speaker
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (toSpeaker) {
+                val speaker = audio.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker == null || !audio.setCommunicationDevice(speaker)) {
+                    Log.w(TAG, "the loudspeaker was not taken")
+                }
+            } else {
+                audio.clearCommunicationDevice()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audio.isSpeakerphoneOn = toSpeaker
+        }
+    }
 }
+
+internal fun voiceAttributes(): AudioAttributes = AudioAttributes.Builder()
+    // Voice communication is the stream the echo canceller references, so what
+    // plays here is subtracted from the mic.
+    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
 
 // The speaker: one streaming AudioTrack per service lifetime, fed from a queue
 // on its own thread so an unpaced burst from the host never blocks the
@@ -205,9 +386,14 @@ internal object VoicePlayback {
     @Volatile
     private var generation = 0
 
+    /// Called once when the track stops taking audio with voice still on.
+    @Volatile
+    var onLost: (() -> Unit)? = null
+
+    /// Opens the speaker; false when the phone has no usable audio output.
     @Synchronized
-    fun open() {
-        if (track != null) return
+    fun open(): Boolean {
+        if (track != null) return true
         val buffer = maxOf(
             AudioTrack.getMinBufferSize(
                 SAMPLE_RATE,
@@ -216,28 +402,31 @@ internal object VoicePlayback {
             ),
             TRACK_BUFFER_BYTES,
         )
-        val opened = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    // Voice communication is the stream the echo canceller
-                    // references, so what plays here is subtracted from the mic.
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(buffer)
-            .build()
+        val opened = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(voiceAttributes())
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(buffer)
+                .build()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "no speaker to open", e)
+            return false
+        }
+        if (opened.state != AudioTrack.STATE_INITIALIZED) {
+            opened.release()
+            return false
+        }
         opened.play()
         track = opened
         writer = Thread({ drain(opened) }, "voice-playback").also { it.start() }
+        return true
     }
 
     @Synchronized
@@ -288,9 +477,12 @@ internal object VoicePlayback {
 
     fun pendingMs(): Int {
         val track = track ?: return 0
-        val inTrack = (framesWritten.get() - track.playbackHeadPosition.toLong()).coerceAtLeast(0L)
-        val frames = inTrack + queuedBytes.get().toLong() / BYTES_PER_SAMPLE
-        return (frames * 1000 / SAMPLE_RATE).toInt()
+        return pendingMillis(
+            framesWritten.get(),
+            track.playbackHeadPosition.toLong(),
+            queuedBytes.get(),
+            SAMPLE_RATE,
+        )
     }
 
     private fun drain(track: AudioTrack) {
@@ -301,9 +493,12 @@ internal object VoicePlayback {
                 var offset = 0
                 while (offset < chunk.size) {
                     val wrote = track.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-                    // A released track takes nothing more; the rest is noise
-                    // nobody can hear.
-                    if (wrote < 0) return
+                    // A released track takes nothing more, but one that fails
+                    // while voice is on is a speaker Miguel no longer has.
+                    if (wrote < 0) {
+                        lost()
+                        return
+                    }
                     if (wrote == 0) {
                         if (from != generation) break
                         // The track's buffer is full and drains as it plays.
@@ -318,6 +513,12 @@ internal object VoicePlayback {
         } catch (_: InterruptedException) {
             // close() interrupts the writer to end it.
         }
+    }
+
+    private fun lost() {
+        val callback = onLost ?: return
+        onLost = null
+        callback()
     }
 
     /** Counts bytes the track took, or says the flush got there first. */
@@ -381,9 +582,12 @@ internal class VoiceLink(private val context: Context) {
     }
 }
 
-// `redil/voice/events`: the notification's Stop reaches Dart. The service runs
-// in the same process, so one sink is all it takes.
+// `redil/voice/events`: what the service decides on its own reaches Dart. The
+// service runs in the same process, so one sink is all it takes. Every event is
+// posted to the main thread, which is where an EventSink may be called.
 internal object VoiceEvents : EventChannel.StreamHandler {
+    private val main = Handler(Looper.getMainLooper())
+
     @Volatile
     private var sink: EventChannel.EventSink? = null
 
@@ -395,7 +599,18 @@ internal object VoiceEvents : EventChannel.StreamHandler {
         sink = null
     }
 
-    fun stopTapped() {
-        sink?.success(STOP_EVENT)
+    fun started() = send("started")
+
+    fun refused(reason: String) = send("refused", reason)
+
+    fun noSpeaker() = send("noSpeaker")
+
+    fun playbackLost() = send("playback")
+
+    fun stopped() = send("stop")
+
+    private fun send(kind: String, reason: String? = null) {
+        val event = if (reason == null) mapOf("kind" to kind) else mapOf("kind" to kind, "reason" to reason)
+        main.post { sink?.success(event) }
     }
 }

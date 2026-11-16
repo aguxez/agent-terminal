@@ -1,7 +1,7 @@
 /// The Android side of voice mode, over the channels `voice_platform.dart`
 /// documents: `redil/voice` starts and stops the foreground service and feeds
-/// the speaker, `redil/voice/events` says when the notification's Stop was
-/// tapped. The native side is `VoiceService.kt`.
+/// the speaker, `redil/voice/events` carries what the service decides on its
+/// own. The native side is `VoiceService.kt`.
 library;
 
 import 'package:flutter/services.dart';
@@ -11,18 +11,26 @@ import 'voice_platform.dart';
 final class AndroidVoicePlatform implements VoicePlatform {
   static const _methods = MethodChannel('redil/voice');
   static const _events = EventChannel('redil/voice/events');
-  static const _stop = 'stop';
 
   /// Kept so the phone is listened to once, whatever subscribes here: the
   /// EventChannel's own stream is the only subscriber the service can reach.
-  Stream<void>? _stopTaps;
+  Stream<VoicePlatformEvent>? _eventsStream;
 
   @override
-  Stream<void> get stopTaps => _stopTaps ??= _events
-      .receiveBroadcastStream()
-      .cast<String>()
-      .where((event) => event == _stop)
-      .map<void>((_) {});
+  Stream<VoicePlatformEvent> get events => _eventsStream ??=
+      _events.receiveBroadcastStream().map(_event).where((event) => event != null).cast<VoicePlatformEvent>();
+
+  static VoicePlatformEvent? _event(Object? raw) {
+    if (raw is! Map) return null;
+    return switch (raw['kind']) {
+      'started' => const VoiceStarted(),
+      'refused' => VoiceRefused(raw['reason'] is String ? raw['reason'] as String : 'foreground'),
+      'noSpeaker' => const VoiceNoSpeaker(),
+      'playback' => const VoicePlaybackLost(),
+      'stop' => const VoiceStopped(),
+      _ => null,
+    };
+  }
 
   @override
   Future<void> start() => _methods.invokeMethod<void>('start');

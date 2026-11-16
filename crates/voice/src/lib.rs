@@ -8,6 +8,7 @@ pub mod claude;
 pub mod conductor;
 pub mod fleet;
 pub mod gateway;
+pub mod log;
 pub mod mcp;
 pub mod say;
 pub mod session;

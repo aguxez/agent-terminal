@@ -178,6 +178,15 @@ fn piper(models: &Path, (folder, onnx): (&str, &str)) -> Result<OfflineTts> {
     OfflineTts::create(&config).with_context(|| format!("sherpa-onnx refused the Piper voice {folder}"))
 }
 
+/// What one mic frame became: a whole segment's worth of speech is a stuck VAD,
+/// not something to keep waiting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intake {
+    Kept,
+    Over,
+    Corrupt,
+}
+
 /// The phone's audio frames back to samples, one segment at a time.
 pub struct MicDecoder {
     /// None for PCM, which needs no state.
@@ -196,25 +205,25 @@ impl MicDecoder {
 
     /// Adds one frame. A frame that does not decode is dropped: a gap of
     /// 20 ms costs less than the utterance.
-    pub fn push(&mut self, payload: &[u8]) -> bool {
+    pub fn push(&mut self, payload: &[u8]) -> Intake {
         if self.samples.len() >= MAX_SEGMENT_SECONDS * MIC_RATE as usize {
-            return false;
+            return Intake::Over;
         }
         let Some(decoder) = &mut self.decoder else {
             if !payload.len().is_multiple_of(2) {
-                return false;
+                return Intake::Corrupt;
             }
             self.samples.extend(payload.chunks_exact(2).map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0));
-            return true;
+            return Intake::Kept;
         };
         // 120 ms is Opus's longest packet.
         let mut buf = [0f32; (MIC_RATE as usize) * 120 / 1000];
         match decoder.decode_float(payload, &mut buf, false) {
             Ok(n) => {
                 self.samples.extend_from_slice(&buf[..n]);
-                true
+                Intake::Kept
             }
-            Err(_) => false,
+            Err(_) => Intake::Corrupt,
         }
     }
 
@@ -295,11 +304,23 @@ mod tests {
         let Ok(mut decoder) = MicDecoder::new(Codec::Opus) else { panic!("no decoder") };
         for _ in 0..10 {
             let Ok(packet) = mic.encode_vec_float(&[0.1f32; 320], 1500) else { panic!("no mic packet") };
-            assert!(decoder.push(&packet));
+            assert_eq!(decoder.push(&packet), Intake::Kept);
         }
-        assert!(!decoder.push(b"not opus at all, longer than one byte"), "a broken packet is dropped");
+        assert_eq!(decoder.push(b"not opus at all, longer than one byte"), Intake::Corrupt, "a broken packet is dropped");
         assert_eq!(decoder.take().len(), 3200);
         assert!(decoder.take().is_empty());
+    }
+
+    #[test]
+    fn a_segment_past_its_limit_takes_no_more_frames() {
+        let Ok(mut mic) = MicDecoder::new(Codec::Pcm16) else { panic!("no decoder") };
+        let frame = vec![0u8; 640];
+        let frames = MAX_SEGMENT_SECONDS * MIC_RATE as usize / 320;
+        for _ in 0..frames {
+            assert_eq!(mic.push(&frame), Intake::Kept);
+        }
+        assert_eq!(mic.push(&frame), Intake::Over, "a stuck VAD is not speech to keep");
+        assert_eq!(mic.take().len(), MAX_SEGMENT_SECONDS * MIC_RATE as usize);
     }
 
     #[test]
@@ -310,8 +331,8 @@ mod tests {
         assert_eq!(frames[0].len(), SPEAKER_PACKET * 2, "padded to 20 ms");
         assert_eq!(&frames[0][..6], &[0xff, 0x3f, 0x01, 0x80, 0xff, 0x7f], "0.5, -1 and a clipped 2");
         let Ok(mut mic) = MicDecoder::new(Codec::Pcm16) else { panic!("no decoder") };
-        assert!(mic.push(&[0x00, 0x40, 0x00, 0xc0]));
-        assert!(!mic.push(&[0x01]), "half a sample is not a frame");
+        assert_eq!(mic.push(&[0x00, 0x40, 0x00, 0xc0]), Intake::Kept);
+        assert_eq!(mic.push(&[0x01]), Intake::Corrupt, "half a sample is not a frame");
         assert_eq!(mic.take(), [0.5, -0.5]);
     }
 }

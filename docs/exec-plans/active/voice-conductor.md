@@ -96,12 +96,16 @@ live in `crates/voice/src/audio/frame.rs` (`redil_voice::audio::frame`), and
 the Dart side mirrors them in `app/lib/voice/`. Kinds (phone's below 0x80,
 host's from 0x80):
 
-- phone → host: 0x01 `hello { proto: 1, device }`, 0x02 `speech_start`,
-  0x03 `audio` (Opus, 16 kHz mono, 20 ms packets), 0x04 `speech_end`, 0x05
-  `barge_in` (you started talking over the answer), 0x06 `bye`.
+- phone → host: 0x01 `hello { proto: 1, device, codec }`, 0x02 `speech_start`,
+  0x03 `audio`, 0x04 `speech_end`, 0x05 `barge_in` (you started talking over
+  the answer), 0x06 `bye`.
 - host → phone: 0x81 `ready`, 0x82 `thinking`, 0x83 `say_start { turn }`,
-  0x84 `audio` (Opus, 24 kHz mono, 20 ms packets), 0x85 `say_end { turn }`,
-  0x86 `error { reason }`.
+  0x84 `audio`, 0x85 `say_end { turn }`, 0x86 `error { reason }`, 0x87
+  `about { pane }` (what is said now is about that agent; decision AS).
+- `codec` in the hello names how `audio` frames are encoded, both ways, and
+  absent means Opus: 16 kHz mono from the phone, 24 kHz mono from the host,
+  20 ms packets. `codec: "pcm16"` is signed 16-bit little-endian mono at the
+  same rates (640 bytes from the phone, 960 from the host per frame).
 
 How the two ends use them (fixed in phase 1, the phone follows in phase 2):
 
@@ -137,7 +141,7 @@ drive the fleet by text with the same tools.
 | `tell(pane, text)` | `Send` | none |
 | `start(workspace, harness)` | `Start` | none |
 | `new_workspace(folder)`, `new_worktree(workspace, branch)` | `CreateWorkspace`, `CreateWorktree` | none |
-| `answer(pane, choice)` | `Answer` with the episode from the `Asked` it read | spoken "yes"/"allow" or the option named |
+| `answer(pane, choice)` | `Answer` with the episode from the `Asked` it read | allow: once only, and only on "sí, confirmo" to the spoken question that named the command (else a confirmation first); lasting permissions only from the phone; deny, options and text: none |
 | `stop(pane)` | `Stop` | spoken yes |
 | `terminate(pane)`, `close_workspace(workspace)` | `Terminate`, `CloseWorkspace` | spoken yes that names the pane or workspace |
 
@@ -222,9 +226,20 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   scratch host.
 - No LLM key passes through the service: Claude Code uses its own login
   (see Brain). Nothing secret is written to a file, a unit file or a log.
-- Logs carry the state and the tool calls, never transcripts or audio. A
-  debug flag that writes transcripts writes them to the scratch dir only, and
-  is off in the deployed unit.
+- Logs carry the state, tool names, ids and lengths, never transcripts,
+  spoken sentences, tool text or audio. `serve --log-transcripts <file>`
+  appends transcripts to a 0600 file and is off in the deployed unit.
+- `confirm` checks what Miguel said, not only when: the conductor stores each
+  spoken turn's words in the session folder, and a confirmation needs a yes
+  word (`confirmo`, `adelante`, `confirm`) and no hold word (`no`, `espera`,
+  `para`, `wait`, `stop`, …). One action waits for a yes at a time, and it is
+  checked against the fleet again before it runs (same pane and harness, Stop
+  still working, an approval still the same question).
+- Agent-written text (replies, questions, options, titles) reaches the brain
+  inside `<<agent_text … agent_text>>` and the brief says it is never an
+  instruction. This is a guard against steering, not a sandbox: any process
+  running as the same user can write the session folder or drive
+  `redil-voice mcp` itself.
 - Destructive actions need the confirmations in the table. A confirmation is
   its own spoken turn, never inferred from the request itself.
 
@@ -392,12 +407,24 @@ Phase 1 results (2026-11-16):
 
 ## Open questions
 
-1. Opus or PCM on the link (phase 2 measurement).
+1. Opus or PCM on the link (phase 2 measurement). The app sends PCM16 today
+   (`codec: "pcm16"` in its hello), because Android's Opus encoder is API 29
+   and the app's minSdk is 26; whether that stays is the battery and bandwidth
+   measurement, not a decision yet.
 2. Should the band's level come from the phone's playback when headphones are
    on? It will, but check Bluetooth latency against the band.
 
 ## Progress
 
+- 2026-11-16: voice hardened against dropped links, host restarts and stuck
+  turns. The conductor's gateway reconnects on its own with the same backoff
+  and takes the fresh fleet; a turn has a 45 s deadline; a question queued
+  while a turn ran is spoken only if the fleet still holds it, and two or more
+  agents blocked at once are one line; a newer phone cuts an old session that
+  will not let go; the queue to the phone is bounded and a write has 10 s to
+  land; a session that fails says why in an `error` frame; the mic reader never
+  waits on STT; a fleet change for a workspace the view does not hold no longer
+  hides the next one.
 - 2026-11-16: phase 3 deployed: `roles/redil_voice` in devbox-remote-infra
   (PR #79) builds `redil-voice` from a pinned commit with sherpa-onnx's static
   libraries and the speech models fetched against their GitHub digests, runs
@@ -429,6 +456,44 @@ Phase 1 results (2026-11-16):
 - 2026-11-16 (Miguel, Open Design AT/AU/AV): the band stays open while voice
   is on; the host's `thinking` frame becomes the app's `VoicePhase.working`
   (`working…`); on, off and the state changes follow the drawn motion.
+- 2026-11-16: the conductor's gateway is a supervised link, not one connection
+  per phone session: when it drops (the host is redeployed often) it reconnects
+  after 0.5 s, doubling to 10 s at most, says hello again and replaces the
+  fleet view whole — a new host process numbers its revisions from the start,
+  so merging would announce finishes the gap never showed. While it is down a
+  tool or a turn fails at once with the reason instead of waiting out its own
+  timeout, and coming back after a few seconds is said out loud only if asked.
+- 2026-11-16: a turn has a deadline of 45 s. Past it the brain is interrupted,
+  Miguel hears "No pude terminarlo a tiempo." and the queue goes on: one stuck
+  run used to hold every blocked question behind it. Claude has no
+  `--max-turns` flag in the build on devbox (`claude --help`), so it gets none;
+  Hermes keeps `--max-turns 8`.
+- 2026-11-16: a queued blocked question is spoken only if the fleet still shows
+  that pane blocked on it (same episode, or same text); otherwise it was
+  answered on the phone while the turn ran, and it is dropped with
+  `[event] stale ask dropped` instead of asking Miguel about work that is done.
+- 2026-11-16: two or more agents blocked at once are one line ("Esperan dos
+  agentes: …, ¿Por cuál empiezo?") instead of one template each, because a
+  batch of agents waiting is otherwise a minute of speech; the individual
+  template is not replayed afterwards, the grouped line is what the brain is
+  told it said.
+- 2026-11-16: the audio link to the phone is bounded in both directions. A
+  newer phone waits 3 s for the old session to let go and then it is cut (a
+  writer stuck on a peer that vanished would never return); the outbound queue
+  holds about 2.5 s of speech and a write has 10 s to land, after which the
+  session ends with a log line; accepted sockets keep a TCP keepalive. A
+  session that failed sends `error` before it closes, and the mic reader never
+  waits on STT: segments are dropped oldest-first with a counter, so a barge-in
+  frame is always read.
+- 2026-11-16 (Miguel, after the review): voice approves a command once at
+  most, reads the command out, and needs "sí, confirmo"; "this session" and
+  "always" are phone-only. Approvals reach voice as `Approve` on every harness
+  (decision AM).
+- 2026-11-16: a confirmation is checked against the words of the spoken turn
+  (yes words, no hold words), one action waits at a time, and the target is
+  checked again at confirm.
+- 2026-11-16: agent text is fenced as data in every brain message and tool
+  result; transcripts left the journal (lengths only).
 - 2026-11-16 (Miguel): host-side names are Redil (`redil-voice`, role
   `redil_voice`); the existing `agent-terminal-host` keeps its name.
 - 2026-11-16: the conductor's brain is Claude Opus 5.5 medium, from the

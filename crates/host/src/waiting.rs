@@ -162,7 +162,7 @@ mod tests {
             pane: PaneId(pane.into()),
             episode,
             text: "Allow this command?".into(),
-            kind: QuestionKind::Approve { command: Some("rm -rf build".into()) },
+            kind: QuestionKind::Approve { command: Some("rm -rf build".into()), more: Vec::new() },
         }
     }
 

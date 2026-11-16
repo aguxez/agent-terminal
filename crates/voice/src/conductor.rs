@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use at_proto::{PaneId, Question, QuestionKind, Turn as GatewayTurn};
+use serde_json::Value;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
 use crate::brain::{Brain, BrainEvent};
-use crate::fleet::{spoken_pane, FleetEvent, FleetView};
+use crate::fleet::{agent_text, spoken_command, spoken_pane, FleetEvent, FleetView};
 use crate::gateway::Gateway;
+use crate::log;
 use crate::say::SentenceCutter;
 use crate::session::{Origin, SessionDir, Turn as TurnMark};
 
@@ -30,6 +32,16 @@ const UNCLEAR_LINE: &str = "No te he entendido, ¿me lo repites?";
 /// A voice session keeps its conversation this long without a word; past it,
 /// the brain starts fresh so an old thread can't steer a new one.
 const IDLE_RESET: Duration = Duration::from_secs(600);
+
+/// A turn that runs past this is stuck: the brain is interrupted and the queue
+/// goes on, so one hung run cannot hold every question behind it.
+pub const TURN_DEADLINE: Duration = Duration::from_secs(45);
+
+/// Said when the brain ran past the deadline.
+const GIVE_UP_LINE: &str = "No pude terminarlo a tiempo.";
+
+/// From this many questions waiting at once, one line names them all.
+const GROUP_AT: usize = 2;
 
 /// Something the conductor has to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +101,10 @@ fn blocked_line(question: &Question, view: &FleetView) -> String {
     let who = subject(view, &question.pane);
     let asked = ends_sentence(&spoken_question(&question.text));
     match &question.kind {
-        QuestionKind::Approve { .. } => format!("{who} pregunta: {asked} Puedes aprobarlo o denegarlo."),
+        QuestionKind::Approve { command, .. } => match command.as_deref().map(spoken_command) {
+            Some(command) => format!("{who} quiere ejecutar {command}. ¿Lo apruebo? Di: sí, confirmo; o deniégalo."),
+            None => format!("{who} pregunta: {asked} ¿Lo apruebo? Di: sí, confirmo; o deniégalo."),
+        },
         QuestionKind::Choose { options } => {
             let numbered: Vec<String> = options.iter().enumerate().map(|(at, option)| format!("{}. {}", at + 1, spoken_option(option))).collect();
             format!("{who} pregunta: {asked} Las opciones son: {}. Dime el número.", numbered.join(", "))
@@ -98,6 +113,33 @@ fn blocked_line(question: &Question, view: &FleetView) -> String {
         QuestionKind::Secret { need, .. } => format!("{who} necesita {need}; contéstale desde el teléfono."),
         QuestionKind::Unreadable { .. } => format!("{who} espera algo que no puedo leer; míralo en el teléfono."),
     }
+}
+
+/// A tool call as a log line: the tool and the ids it names, and only the size
+/// of any free text it carries. The unit's `OnFailure` sends the journal to
+/// Telegram, so the words never belong in it.
+fn tool_log(name: &str, input: Option<&Value>) -> String {
+    const FREE_TEXT: [&str; 5] = ["text", "answer", "branch", "folder", "label"];
+    let mut out = format!("[tool] {name}");
+    let Some(Value::Object(fields)) = input else { return out };
+    for key in ["pane", "workspace", "harness", "id", "last"] {
+        match fields.get(key) {
+            Some(Value::String(value)) => {
+                let _ = write!(out, " {key}={value}");
+            }
+            Some(Value::Number(value)) => {
+                let _ = write!(out, " {key}={value}");
+            }
+            _ => {}
+        }
+    }
+    for key in FREE_TEXT {
+        if let Some(value) = fields.get(key) {
+            let chars = serde_json::to_string(value).map_or(0, |text| text.chars().count());
+            let _ = write!(out, " ({chars} chars)");
+        }
+    }
+    out
 }
 
 /// Harnesses mark their default pick in the label; it is not part of the answer.
@@ -156,7 +198,7 @@ pub fn done_message(summary: &str, since: &Since, view: &FleetView, pane: &PaneI
     let _ = write!(out, "\n{} ({}) finished its turn.", subject(view, pane), pane.0);
     match reply {
         Some(text) => {
-            let _ = write!(out, " Its last reply:\n{text}\n");
+            let _ = writeln!(out, " Its last reply:\n{}", agent_text(text));
         }
         None => out.push_str(" Its last reply could not be read.\n"),
     }
@@ -198,6 +240,45 @@ impl FleetLink for Gateway {
     }
 }
 
+/// Keeps the question if the fleet still holds it, and drops it if it does not:
+/// a queued question that was answered on the phone while a turn ran is not
+/// work any more. One per pane, the newest episode, since herdr can move a
+/// still-unanswered question to a new one.
+fn waiting(view: &FleetView, asks: &mut Vec<Question>, question: Question) {
+    let held = view.question(&question.pane).is_some_and(|now| now.episode == question.episode || now.text == question.text);
+    if !held {
+        eprintln!("[event] stale ask dropped");
+        return;
+    }
+    match asks.iter_mut().find(|seen| seen.pane == question.pane) {
+        Some(seen) => *seen = question,
+        None => asks.push(question),
+    }
+}
+
+/// One line for all the agents stuck at once, instead of one template each.
+fn grouped_line(view: &FleetView, asks: &[Question]) -> String {
+    let names: Vec<String> = asks.iter().map(|question| spoken_pane(view, &question.pane)).collect();
+    let (head, last) = names.split_at(names.len() - 1);
+    let mut listed = head.join(", ");
+    if !listed.is_empty() {
+        listed.push_str(" y ");
+    }
+    listed.push_str(&last[0]);
+    format!("Esperan {} agentes: {listed}. ¿Por cuál empiezo?", counted(asks.len()))
+}
+
+/// Two to five as words: a voice that meets a digit may read it as a letter.
+fn counted(agents: usize) -> String {
+    match agents {
+        2 => "dos".to_owned(),
+        3 => "tres".to_owned(),
+        4 => "cuatro".to_owned(),
+        5 => "cinco".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 /// What one turn is about.
 enum Topic {
     Spoken(String),
@@ -227,26 +308,38 @@ pub struct Conductor<B, F, V> {
     since: Since,
     turns: u64,
     spoken: u64,
+    deadline: Duration,
 }
 
 impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
     pub fn new(brain: B, fleet: F, voice: V, session: SessionDir) -> Self {
-        Self { brain, fleet, voice, session, state: State::Idle, queue: VecDeque::new(), since: Since::default(), turns: 0, spoken: 0 }
+        Self { brain, fleet, voice, session, state: State::Idle, queue: VecDeque::new(), since: Since::default(), turns: 0, spoken: 0, deadline: TURN_DEADLINE }
+    }
+
+    /// A shorter deadline, for a front end that cannot wait as long as the phone.
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Answers inputs until the front end closes the channel, then frees what
-    /// the brain left on disk.
+    /// the brain left on disk. A failure frees it too: the unit's `OnFailure`
+    /// ships the journal, not a session nobody will delete.
     pub async fn run(mut self, mut inputs: Receiver<Input>) -> Result<()> {
-        self.brain.warm()?;
-        while let Some(input) = self.next_input(&mut inputs).await? {
-            if let Step::Barge(text) = self.step(input, &mut inputs).await? {
-                self.queue.push_front(Input::Utterance(text));
+        let outcome = async {
+            self.brain.warm()?;
+            while let Some(input) = self.next_input(&mut inputs).await? {
+                if let Step::Barge(text) = self.step(input, &mut inputs).await? {
+                    self.queue.push_front(Input::Utterance(text));
+                }
+                self.voice.idle();
+                log::line("[ready]");
             }
-            self.voice.idle();
-            eprintln!("[ready]");
+            Ok(())
         }
+        .await;
         self.brain.close().await;
-        Ok(())
+        outcome
     }
 
     /// The next thing to answer: queued first, then what arrives. Idle is the
@@ -260,10 +353,14 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 Ok(Some(input)) => return Ok(Some(input)),
                 Ok(None) => return Ok(None),
                 Err(_) => {
-                    eprintln!("[memory] {} min without a word: starting a fresh conversation", IDLE_RESET.as_secs() / 60);
+                    log::line(format!("[memory] {} min without a word: starting a fresh conversation", IDLE_RESET.as_secs() / 60));
                     self.brain.reset()?;
                     self.brain.warm()?;
                     self.since = Since::default();
+                    // A fresh conversation remembers no agents and answers no
+                    // question asked in the old one.
+                    self.session.reset()?;
+                    log::line("[memory] the touched agents, the last words and the question waiting for a yes are forgotten");
                 }
             }
         }
@@ -277,23 +374,54 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 self.voice.say(UNCLEAR_LINE);
                 return Ok(Step::Next);
             }
-            Input::Fleet(event) => {
-                let touched = self.session.touched()?;
-                match trigger(&event, &touched, &self.fleet.view()) {
-                    None => return Ok(Step::Next),
-                    Some(Trigger::Say(line)) => {
-                        if let FleetEvent::Blocked(question) = &event {
-                            self.voice.about(&question.pane);
-                        }
-                        self.since.heard.push(line.clone());
-                        self.voice.say(&line);
-                        return Ok(Step::Next);
-                    }
-                    Some(Trigger::Ask(pane)) => Topic::Finished(pane),
-                }
+            Input::Fleet(FleetEvent::Blocked(question)) => {
+                self.announce(question, inputs);
+                return Ok(Step::Next);
             }
+            // A blocked question never reaches here: `announce` speaks it.
+            Input::Fleet(event) => match trigger(&event, &self.session.touched()?, &self.fleet.view()) {
+                Some(Trigger::Ask(pane)) => Topic::Finished(pane),
+                _ => return Ok(Step::Next),
+            },
         };
         self.turn(topic, inputs).await
+    }
+
+    /// Speaks what is waiting to be answered: one template, or one line naming
+    /// every agent that is stuck at once. A question the fleet no longer holds
+    /// was answered on the phone while a turn ran, so it is not read out.
+    fn announce(&mut self, question: Question, inputs: &mut Receiver<Input>) {
+        let view = self.fleet.view();
+        let mut asks: Vec<Question> = Vec::new();
+        waiting(&view, &mut asks, question);
+        // Two agents block within a second of each other: the second one is
+        // already on its way, and holding both in separate templates is a
+        // minute of speech for one question each.
+        let mut behind = VecDeque::new();
+        while let Some(input) = self.queue.pop_front() {
+            match input {
+                Input::Fleet(FleetEvent::Blocked(other)) => waiting(&view, &mut asks, other),
+                other => behind.push_back(other),
+            }
+        }
+        while let Ok(input) = inputs.try_recv() {
+            match input {
+                Input::Fleet(FleetEvent::Blocked(other)) => waiting(&view, &mut asks, other),
+                other => behind.push_back(other),
+            }
+        }
+        self.queue = behind;
+        if asks.is_empty() {
+            return;
+        }
+        let line = if asks.len() < GROUP_AT {
+            self.voice.about(&asks[0].pane);
+            blocked_line(&asks[0], &view)
+        } else {
+            grouped_line(&view, &asks)
+        };
+        self.since.heard.push(line.clone());
+        self.voice.say(&line);
     }
 
     async fn turn(&mut self, topic: Topic, inputs: &mut Receiver<Input>) -> Result<Step> {
@@ -318,6 +446,13 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         if let Topic::Finished(pane) = &topic {
             self.voice.about(pane);
         }
+        // His own words go on disk before the mark, so a confirmation the brain
+        // asks for in this turn can be weighed against what he actually said. A
+        // fleet event writes none, and leaves none behind.
+        match &topic {
+            Topic::Spoken(text) => self.session.write_utterance(text)?,
+            Topic::Finished(_) => self.session.forget_utterance()?,
+        }
         // The mark is what lets the fleet tools act at all, and it must exist
         // before the brain can reach for one.
         self.session.mark_turn(TurnMark { n, origin, spoken: self.spoken })?;
@@ -330,11 +465,13 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
             State::Idle => n,
         };
         let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + self.deadline;
         let mut first: Option<u128> = None;
         let mut open = true;
         let mut calls: Vec<String> = Vec::new();
         loop {
             let mut barge = None;
+            let mut late = false;
             let mut queued: Vec<FleetEvent> = Vec::new();
             let wake: Option<Option<BrainEvent>> = if open {
                 tokio::select! {
@@ -347,9 +484,13 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                         None => { open = false; continue }
                     },
                     event = self.brain.next() => Some(event),
+                    _ = tokio::time::sleep_until(deadline) => { late = true; None }
                 }
             } else {
-                Some(self.brain.next().await)
+                tokio::select! {
+                    event = self.brain.next() => Some(event),
+                    _ = tokio::time::sleep_until(deadline) => { late = true; None }
+                }
             };
             for event in queued {
                 self.queue.push_back(Input::Fleet(event));
@@ -361,14 +502,21 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 self.session.cut(turn)?;
                 self.since.cut_calls = calls;
                 self.state = State::Idle;
-                eprintln!("[turn {turn}] interrupted after {} ms", started.elapsed().as_millis());
+                log::line(format!("[turn {turn}] interrupted after {} ms", started.elapsed().as_millis()));
                 return Ok(Step::Barge(text));
+            }
+            if late {
+                self.brain.interrupt()?;
+                self.state = State::Idle;
+                eprintln!("[turn {turn}] over the deadline");
+                self.voice.say(GIVE_UP_LINE);
+                return Ok(Step::Next);
             }
             let Some(event) = wake else { continue };
             match event {
                 None => {
                     self.state = State::Idle;
-                    eprintln!("[turn {turn}] the brain's turn ended without a result");
+                    log::line(format!("[turn {turn}] the brain's turn ended without a result"));
                     return Ok(Step::Next);
                 }
                 Some(BrainEvent::Text(delta)) => {
@@ -395,14 +543,14 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     if let Some(pane) = input.as_ref().and_then(|input| input.get("pane")).and_then(|pane| pane.as_str()) {
                         self.voice.about(&PaneId(pane.to_owned()));
                     }
-                    let input = input.map_or_else(|| "-".to_owned(), |input| input.to_string());
-                    eprintln!("[tool] {name} {input}");
-                    calls.push(format!("{name} {input}"));
+                    calls.push(format!("{name} {}", input.as_ref().map_or_else(|| "-".to_owned(), Value::to_string)));
+                    log::line(tool_log(&name, input.as_ref()));
                 }
                 Some(BrainEvent::ToolResult { name, is_error, output }) => {
                     if is_error {
-                        let why = output.lines().next().unwrap_or_default();
-                        eprintln!("[tool] {name} failed: {why}");
+                        // The reason can quote an agent's question; the size is
+                        // what a log may carry.
+                        log::line(format!("[tool] {name} failed ({} chars)", output.chars().count()));
                     }
                 }
                 Some(BrainEvent::TurnEnd { ok, error }) => {
@@ -415,10 +563,10 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                         self.voice.say(&sentence);
                     }
                     let end = started.elapsed().as_millis();
-                    eprintln!("[turn {turn}] first sentence {} ms, end {end} ms", first.map_or_else(|| "none".to_owned(), |ms| ms.to_string()));
+                    log::line(format!("[turn {turn}] first sentence {} ms, end {end} ms", first.map_or_else(|| "none".to_owned(), |ms| ms.to_string())));
                     self.state = State::Idle;
                     if !ok {
-                        eprintln!("[turn {turn}] failed: {}", error.as_deref().unwrap_or("no reason given"));
+                        log::line(format!("[turn {turn}] failed: {}", error.as_deref().unwrap_or("no reason given")));
                         self.voice.say("No pude completarlo ahora mismo.");
                     }
                     return Ok(Step::Next);
@@ -432,6 +580,8 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
 mod tests {
     use super::*;
     use std::fs;
+
+    use std::sync::{Arc, Mutex};
 
     use at_proto::{AgentStatus, Fleet, Harness, Pane, PaneKind, Revision, Workspace, WorkspaceId};
     use tokio::sync::mpsc::{self, UnboundedSender};
@@ -475,6 +625,11 @@ mod tests {
         FleetEvent::Blocked(Question { pane: PaneId(pane.into()), episode: 3, text: text.into(), kind })
     }
 
+    /// One place that knows how an `Approve` question is built.
+    fn approve(command: Option<&str>) -> QuestionKind {
+        QuestionKind::Approve { command: command.map(str::to_owned), more: Vec::new() }
+    }
+
     fn asked(event: &FleetEvent, touched: &[&str], view: &FleetView) -> Option<Trigger> {
         let touched: BTreeSet<PaneId> = touched.iter().map(|id| PaneId((*id).into())).collect();
         trigger(event, &touched, view)
@@ -483,15 +638,34 @@ mod tests {
     #[test]
     fn anyone_blocked_is_spoken_but_only_a_touched_agent_finishing_is_a_turn() {
         let seen = view(vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked), agent("w1:p2", "datfit", 2, AgentStatus::Working)]);
-        let question = blocked("w1:p1", "¿Ejecuto git push?", QuestionKind::Approve { command: Some("git push".into()) });
+        let question = blocked("w1:p1", "¿Ejecuto git push?", approve(Some("git push")));
         assert_eq!(
             asked(&question, &[], &seen),
-            Some(Trigger::Say("El hermes de lab, pestaña 1 pregunta: ¿Ejecuto git push? Puedes aprobarlo o denegarlo.".to_owned())),
+            Some(Trigger::Say("El hermes de lab, pestaña 1 quiere ejecutar git push. ¿Lo apruebo? Di: sí, confirmo; o deniégalo.".to_owned())),
             "an agent voice never started still asks out loud"
         );
         let done = FleetEvent::Done { pane: PaneId("w1:p2".into()) };
         assert_eq!(asked(&done, &["w1:p2"], &seen), Some(Trigger::Ask(PaneId("w1:p2".into()))));
         assert_eq!(asked(&done, &[], &seen), None, "an agent voice never touched stays quiet");
+    }
+
+    #[test]
+    fn an_approval_is_spoken_with_the_command_it_would_run() {
+        let seen = view(vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked)]);
+        let event = blocked("w1:p1", "Run this command?\n\nchmod -R 777 /srv/datos", approve(Some("chmod -R 777\n/srv/datos")));
+        let Some(Trigger::Say(line)) = asked(&event, &[], &seen) else { panic!("expected a template") };
+        assert!(line.contains("quiere ejecutar chmod -R 777 /srv/datos."), "the command is what he is agreeing to: {line}");
+        assert!(line.contains("Di: sí, confirmo; o deniégalo."), "{line}");
+        assert!(!line.contains("Run this command?"), "the question's own text would only bury it: {line}");
+
+        let long = format!("deploy --force\n{}\n\ny con esto", "argumento ".repeat(30));
+        let spoken = spoken_command(&long);
+        assert!(spoken.chars().count() <= 121, "short enough to hear: {spoken}");
+        assert!(spoken.ends_with('…'), "it says it is cut: {spoken}");
+        assert!(!spoken.contains("  ") && !spoken.contains('\n'), "newlines and runs of spaces are one space: {spoken}");
+        let event = blocked("w1:p1", "¿Lo lanzo?", approve(Some(&long)));
+        let Some(Trigger::Say(line)) = asked(&event, &[], &seen) else { panic!("expected a template") };
+        assert!(line.contains(&spoken), "{line}");
     }
 
     #[test]
@@ -520,7 +694,7 @@ mod tests {
     #[test]
     fn two_agents_of_one_harness_in_a_workspace_are_told_apart_by_their_tab() {
         let seen = view(vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked), agent("w1:p2", "notes", 4, AgentStatus::Blocked)]);
-        let event = blocked("w1:p2", "¿Sigo?", QuestionKind::Approve { command: None });
+        let event = blocked("w1:p2", "¿Sigo?", approve(None));
         let Some(Trigger::Say(line)) = asked(&event, &[], &seen) else { panic!("expected a template") };
         assert!(line.starts_with("El hermes de lab, pestaña 4 pregunta:"), "{line}");
         let alone = view(vec![agent("w1:p2", "⚠ Crear notes.md · claude-opus-5-5 · …/notes", 4, AgentStatus::Blocked)]);
@@ -547,7 +721,7 @@ mod tests {
         let seen = view(vec![agent("w1:p1", "notes", 1, AgentStatus::Done)]);
         let message = done_message("workspace w1", &Since::default(), &seen, &PaneId("w1:p1".into()), Some("Corrí los tests, todo verde."));
         assert!(message.contains("El hermes de lab (w1:p1) finished its turn."), "{message}");
-        assert!(message.contains("Its last reply:\nCorrí los tests, todo verde."), "{message}");
+        assert!(message.contains("Its last reply:\n<<agent_text\nCorrí los tests, todo verde.\nagent_text>>"), "{message}");
         let lost = done_message("workspace w1", &Since::default(), &seen, &PaneId("w1:p1".into()), None);
         assert!(lost.contains("could not be read"), "{lost}");
     }
@@ -566,7 +740,7 @@ mod tests {
     }
 
     enum Cmd {
-        Sent { text: String, mark: Option<TurnMark> },
+        Sent { text: String, mark: Option<TurnMark>, said: Option<String> },
         Interrupted,
         Closed,
     }
@@ -580,7 +754,8 @@ mod tests {
     impl Brain for FakeBrain {
         fn send(&mut self, message: &str) -> Result<()> {
             let mark = self.session.turn().ok().flatten();
-            let _ = self.commands.send(Cmd::Sent { text: message.to_owned(), mark });
+            let said = self.session.utterance().ok().flatten();
+            let _ = self.commands.send(Cmd::Sent { text: message.to_owned(), mark, said });
             Ok(())
         }
 
@@ -603,13 +778,13 @@ mod tests {
     }
 
     struct FakeFleet {
-        view: FleetView,
+        view: Arc<Mutex<FleetView>>,
         reply: Option<String>,
     }
 
     impl FleetLink for FakeFleet {
         fn view(&self) -> FleetView {
-            self.view.clone()
+            self.view.lock().expect("the fleet view").clone()
         }
 
         async fn last_reply(&self, _pane: &PaneId) -> Option<String> {
@@ -631,22 +806,44 @@ mod tests {
         events: mpsc::Sender<BrainEvent>,
         commands: mpsc::UnboundedReceiver<Cmd>,
         session: SessionDir,
+        fleet: Arc<Mutex<FleetView>>,
+    }
+
+    impl Rig {
+        /// Puts a question in the fleet, as an `Asked` from the host does: a
+        /// queued one is checked against this before it is read out.
+        fn ask(&self, pane: &str, text: &str, kind: QuestionKind) -> Question {
+            let question = Question { pane: PaneId(pane.into()), episode: 3, text: text.into(), kind };
+            self.fleet.lock().expect("the fleet view").apply(&at_proto::ServerMsg::Asked(question.clone()));
+            question
+        }
+
+        /// Miguel answered it on the phone while the conductor was busy.
+        fn answered(&self, pane: &str, episode: u64) {
+            self.fleet.lock().expect("the fleet view").apply(&at_proto::ServerMsg::Resolved { pane: PaneId(pane.into()), episode });
+        }
     }
 
     fn rig(name: &str, panes: Vec<Pane>, reply: Option<&str>) -> Rig {
+        rig_with(name, panes, reply, TURN_DEADLINE)
+    }
+
+    fn rig_with(name: &str, panes: Vec<Pane>, reply: Option<&str>, deadline: Duration) -> Rig {
         let session = scratch(name);
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::channel(8);
         let (spoken, voice) = mpsc::unbounded_channel();
         let (inputs, input_rx) = mpsc::channel(8);
+        let fleet = Arc::new(Mutex::new(view(panes)));
         let conductor = Conductor::new(
             FakeBrain { commands, events: event_rx, session: session.clone() },
-            FakeFleet { view: view(panes), reply: reply.map(str::to_owned) },
+            FakeFleet { view: Arc::clone(&fleet), reply: reply.map(str::to_owned) },
             TerminalVoice(spoken),
             session.clone(),
-        );
+        )
+        .with_deadline(deadline);
         tokio::spawn(conductor.run(input_rx));
-        Rig { voice, inputs, events, commands: command_rx, session }
+        Rig { voice, inputs, events, commands: command_rx, session, fleet }
     }
 
     #[test]
@@ -663,7 +860,8 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_agent_is_spoken_without_waking_the_brain() {
         let mut rig = rig("blocked", vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked)], None);
-        rig.inputs.send(Input::Fleet(blocked("w1:p1", "¿Ejecuto push?", QuestionKind::Approve { command: None }))).await.expect("send");
+        let question = rig.ask("w1:p1", "¿Ejecuto push?", approve(None));
+        rig.inputs.send(Input::Fleet(FleetEvent::Blocked(question))).await.expect("send");
         let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks").expect("a line");
         assert!(spoken.contains("pregunta: ¿Ejecuto push?"), "{spoken}");
         assert!(rig.commands.try_recv().is_err(), "no brain turn for a template");
@@ -684,11 +882,24 @@ mod tests {
     async fn an_utterance_is_marked_and_sent_as_one_turn() {
         let mut rig = rig("utterance", vec![agent("w1:p1", "notes", 1, AgentStatus::Working)], None);
         rig.inputs.send(Input::Utterance("hola".into())).await.expect("send");
-        let Cmd::Sent { text, mark } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
+        let Cmd::Sent { text, mark, said } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
         assert_eq!(mark, Some(TurnMark { n: 1, origin: Origin::Speech, spoken: 1 }), "marked before the brain saw it");
+        assert_eq!(said.as_deref(), Some("hola"), "his own words are on disk before the tools can look for them");
         assert!(text.ends_with("Miguel dijo: hola\n"), "{text}");
 
         rig.events.send(BrainEvent::TurnEnd { ok: true, error: None }).await.expect("end");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_finish_leaves_no_words_of_his_behind() {
+        let mut rig = rig("eventwords", vec![agent("w1:p1", "notes", 1, AgentStatus::Done)], Some("Listo."));
+        rig.session.write_utterance("sí, confirmo").expect("a previous spoken turn");
+        rig.session.touch(&PaneId("w1:p1".into())).expect("touch");
+        rig.inputs.send(Input::Fleet(FleetEvent::Done { pane: PaneId("w1:p1".into()) })).await.expect("send");
+        let Cmd::Sent { said, .. } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
+        assert_eq!(said, None, "a turn nobody spoke has no words to confirm with");
+        assert_eq!(rig.session.utterance().expect("read"), None, "and the words of the turn before it are gone");
         fs::remove_dir_all(rig.session.path()).expect("cleanup");
     }
 
@@ -722,7 +933,7 @@ mod tests {
         while rig.voice.try_recv().is_ok() {}
         rig.inputs.send(Input::Utterance("para, otra cosa".into())).await.expect("send");
         assert!(matches!(rig.commands.recv().await, Some(Cmd::Interrupted)), "the turn is cut");
-        let Cmd::Sent { text, mark } = rig.commands.recv().await.expect("the next turn") else { panic!("expected a message") };
+        let Cmd::Sent { text, mark, .. } = rig.commands.recv().await.expect("the next turn") else { panic!("expected a message") };
         assert!(text.ends_with("Miguel dijo: para, otra cosa\n"), "{text}");
         assert!(text.contains("Miguel talked over your last turn") && text.contains("- mcp__fleet__terminate {\"pane\":\"w1:p1\"}"), "the next turn knows what the cut one did: {text}");
         assert_eq!(mark, Some(TurnMark { n: 2, origin: Origin::Speech, spoken: 2 }));
@@ -736,9 +947,9 @@ mod tests {
         let mut rig = rig("finish", vec![agent("w1:p1", "notes", 1, AgentStatus::Done)], Some("Todo verde."));
         rig.session.touch(&PaneId("w1:p1".into())).expect("touch");
         rig.inputs.send(Input::Fleet(FleetEvent::Done { pane: PaneId("w1:p1".into()) })).await.expect("send");
-        let Cmd::Sent { text, mark } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
+        let Cmd::Sent { text, mark, .. } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
         assert_eq!(mark, Some(TurnMark { n: 1, origin: Origin::Event, spoken: 0 }), "a finish is nobody's turn to act");
-        assert!(text.contains("Its last reply:\nTodo verde."), "{text}");
+        assert!(text.contains("Its last reply:\n<<agent_text\nTodo verde.\nagent_text>>"), "{text}");
         fs::remove_dir_all(rig.session.path()).expect("cleanup");
     }
 
@@ -749,6 +960,102 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(rig.commands.try_recv().is_err(), "no turn, no message");
         assert!(rig.voice.try_recv().is_err(), "and nothing said");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_question_answered_on_the_phone_while_a_turn_ran_is_not_read_out() {
+        let mut rig = rig("stale", vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked)], None);
+        let question = rig.ask("w1:p1", "¿Ejecuto push?", approve(None));
+        rig.inputs.send(Input::Utterance("hola".into())).await.expect("send");
+        let Cmd::Sent { .. } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
+        rig.inputs.send(Input::Fleet(FleetEvent::Blocked(question))).await.expect("send");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rig.answered("w1:p1", 3);
+        rig.events.send(BrainEvent::TurnEnd { ok: true, error: None }).await.expect("end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rig.voice.try_recv().is_err(), "the question is gone, so there is nothing to ask");
+        assert!(rig.commands.try_recv().is_err(), "and no turn about it");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn agents_blocked_at_once_are_named_in_one_line() {
+        let mut rig = rig("group", vec![agent("w1:p1", "notes", 1, AgentStatus::Blocked), agent("w1:p2", "datfit", 2, AgentStatus::Blocked)], None);
+        let first = rig.ask("w1:p1", "¿Ejecuto push?", approve(None));
+        let second = rig.ask("w1:p2", "¿Sigo con el despliegue?", QuestionKind::Choose { options: vec!["sí".into()] });
+        rig.inputs.send(Input::Fleet(FleetEvent::Blocked(first))).await.expect("send");
+        rig.inputs.send(Input::Fleet(FleetEvent::Blocked(second))).await.expect("send");
+        let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks").expect("a line");
+        assert!(spoken.starts_with("Esperan dos agentes: "), "{spoken}");
+        assert!(spoken.contains("pestaña 1") && spoken.contains("pestaña 2"), "both are named: {spoken}");
+        assert!(spoken.ends_with("¿Por cuál empiezo?"), "{spoken}");
+        assert!(rig.voice.try_recv().is_err(), "one line, not one template each");
+        assert!(rig.commands.try_recv().is_err(), "no turn to group them");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_turn_past_its_deadline_is_cut_and_what_waited_is_answered() {
+        let mut rig = rig_with("late", vec![agent("w1:p1", "notes", 1, AgentStatus::Working), agent("w1:p2", "datfit", 2, AgentStatus::Blocked)], None, Duration::from_millis(120));
+        let question = rig.ask("w1:p2", "¿Sigo?", approve(None));
+        rig.inputs.send(Input::Utterance("hola".into())).await.expect("send");
+        let Cmd::Sent { .. } = rig.commands.recv().await.expect("a turn") else { panic!("expected a message") };
+        rig.inputs.send(Input::Fleet(FleetEvent::Blocked(question))).await.expect("send");
+        let cut = tokio::time::timeout(Duration::from_secs(5), rig.commands.recv()).await.expect("the deadline comes for it");
+        assert!(matches!(cut, Some(Cmd::Interrupted)), "a brain that never ends its run is interrupted");
+        assert_eq!(rig.voice.recv().await.as_deref(), Some(GIVE_UP_LINE));
+        let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("the queue goes on").expect("a line");
+        assert!(spoken.contains("pregunta: ¿Sigo?"), "{spoken}");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn no_log_line_ever_carries_what_was_said() {
+        let secret = "abre la caja fuerte con la clave 4711";
+        let mut rig = rig("logs", vec![agent("w1:p1", "notes", 1, AgentStatus::Working)], None);
+        crate::log::capture();
+        rig.inputs.send(Input::Utterance(secret.into())).await.expect("send");
+        let _ = rig.commands.recv().await.expect("a turn");
+        rig.events
+            .send(BrainEvent::ToolUse { name: "mcp__fleet__tell".into(), input: Some(serde_json::json!({"pane": "w1:p1", "text": secret})) })
+            .await
+            .expect("tool");
+        rig.events
+            .send(BrainEvent::ToolResult { name: "mcp__fleet__tell".into(), is_error: true, output: format!("not sent: {secret}") })
+            .await
+            .expect("result");
+        rig.events.send(BrainEvent::Text("Vale.".into())).await.expect("text");
+        rig.events.send(BrainEvent::TurnEnd { ok: false, error: Some("it failed".into()) }).await.expect("end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let lines = crate::log::captured();
+        crate::log::stop();
+        assert!(!lines.is_empty(), "a turn logs something");
+        for line in &lines {
+            assert!(!line.contains("caja fuerte") && !line.contains("4711"), "a log line carries words that were said: {line}");
+        }
+        let quoted = serde_json::to_string(secret).expect("quote");
+        assert!(lines.iter().any(|line| line == &format!("[tool] mcp__fleet__tell pane=w1:p1 ({} chars)", quoted.chars().count())), "the size and the id are there: {lines:?}");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_reset_forgets_the_touched_agents_the_words_and_the_waiting_question() {
+        let rig = rig("idle", vec![agent("w1:p1", "notes", 1, AgentStatus::Working)], None);
+        rig.session.touch(&PaneId("w1:p1".into())).expect("touch");
+        rig.session.write_utterance("sí, confirmo").expect("utterance");
+        rig.session.write_pending("{}").expect("pending");
+        crate::log::capture();
+        tokio::time::sleep(IDLE_RESET + Duration::from_secs(1)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let lines = crate::log::captured();
+        crate::log::stop();
+        assert!(rig.session.touched().expect("read").is_empty(), "a fresh conversation speaks no finish of an old agent");
+        assert_eq!(rig.session.utterance().expect("read"), None, "and keeps none of his words");
+        assert_eq!(rig.session.pending().expect("read"), None, "nor a question asked in it");
+        assert!(lines.iter().any(|line| line.contains("are forgotten")), "{lines:?}");
         fs::remove_dir_all(rig.session.path()).expect("cleanup");
     }
 }

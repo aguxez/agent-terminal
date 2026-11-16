@@ -5,14 +5,23 @@
 //! rule, `Chat about this`, which the phone does not offer. The folder trust
 //! prompt is the same list without numbers.
 
+use at_harness::approval::{Approval, Ask, Row};
+use at_harness::choices::Choices;
 use at_harness::list::{self, CursorList, REDRAW};
 use at_harness::{screen, text, AnswerError, KeyAction};
 use at_proto::{Answer, QuestionKind};
 
 pub(crate) struct Asked {
     pub text: String,
-    pub kind: QuestionKind,
     list: CursorList,
+    /// What the screen asks, with the choices every answer lands on.
+    ask: Ask,
+}
+
+impl Asked {
+    pub fn kind(&self) -> QuestionKind {
+        self.ask.kind()
+    }
 }
 
 const CURSOR: [char; 1] = ['❯'];
@@ -21,12 +30,14 @@ const CHAT_ROW: &str = "Chat about this";
 
 pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     let lines = crate::subagents::without_dock(screen::lines(screen_text));
-    let footer = footer(&lines)?;
+    let (footer, said) = footer(&lines)?;
     let rules: Vec<usize> = (0..footer).filter(|&at| is_rule(&lines[at], '─')).collect();
     let tops = rules.iter().rev().map(|rule| rule + 1).chain(std::iter::once(0));
     let Some((top, list)) = tops.into_iter().find_map(|top| Some((top, list::read(&lines, top, footer, &CURSOR)?))) else {
         return Some(unreadable(&lines, footer));
     };
+    // `AskUserQuestion` lists say `Enter to select`; approvals and the trust prompt do not.
+    let not_a_question = !said.contains("Enter to select");
     // A multi-select ticks rows and confirms on a `Submit` row; the phone
     // cannot drive that, so the user answers it in raw.
     if list.rows.iter().any(|row| is_checkbox(row)) {
@@ -39,29 +50,40 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     // Approval choices have no descriptions under them, so their wrapped rows
     // are the label's own; a question's description rows sit at the same
     // column and cannot be told apart, so its labels keep their first row.
-    if !paragraph(&lines, footer).contains("Enter to select") {
+    if not_a_question {
         list.rows = wrapped_labels(&lines[list.first_line..footer], &list.rows);
     }
-    let options: Vec<String> = list.rows.iter().filter(|row| row.as_str() != CHAT_ROW).cloned().collect();
+    // The phone's choices are the rows it can pick; `Chat about this` moves
+    // the ask along without answering it, so it is not one.
+    let offered = Choices::skipping(&list.rows, CHAT_ROW);
     let (text, command) = heading(&lines[top..list.first_line], text::width(&lines));
+    // Read over every row: one the reader does not know (`Chat about this`)
+    // keeps the list a choice rather than hiding it behind Allow / Deny.
+    let approval = if not_a_question && (is_yes_no(offered.labels()) || text.contains("Do you want to")) {
+        Approval::read(&list.rows, approval_row)
+    } else {
+        None
+    };
     // With the cursor on `Type something.` keys type into that row, so the
     // phone shows a reply field, as Hermes does once `Other` opens.
-    let kind = if list.rows.get(list.cursor).is_some_and(|row| row == TYPE_ROW) {
-        QuestionKind::Text
-    } else if is_yes_no(&options) {
-        QuestionKind::Approve { command }
+    let ask = if list.rows.get(list.cursor).is_some_and(|row| row == TYPE_ROW) {
+        Ask::Kind(QuestionKind::Text)
+    } else if let Some(approval) = approval {
+        Ask::Approve { approval, choices: Choices::rows(&list.rows), command }
     } else {
-        QuestionKind::Choose { options }
+        Ask::Choose(offered)
     };
-    Some(Asked { text, kind, list })
+    Some(Asked { text, list, ask })
 }
 
 /// The first row of the footer, the screen's last paragraph, which names
-/// `Esc to cancel`: below ~48 columns Ink wraps it over two or three rows.
-fn footer(lines: &[String]) -> Option<usize> {
+/// `Esc to cancel`, and what it says: below ~48 columns Ink wraps it over two
+/// or three rows.
+fn footer(lines: &[String]) -> Option<(usize, String)> {
     let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
     let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
-    (last - first < 4 && paragraph(lines, first).contains("Esc to cancel")).then_some(first)
+    let said = paragraph(lines, first);
+    (last - first < 4 && said.contains("Esc to cancel")).then_some((first, said))
 }
 
 /// The paragraph that starts at `first`, its rows joined by spaces.
@@ -141,7 +163,7 @@ fn unwrapped(list: CursorList) -> CursorList {
 fn unreadable(lines: &[String], footer: usize) -> Asked {
     let tail = text::tail(lines, footer, 8);
     let list = CursorList { rows: Vec::new(), cursor: 0, first_line: footer };
-    Asked { text: String::new(), kind: QuestionKind::Unreadable { tail }, list }
+    Asked { text: String::new(), list, ask: Ask::Kind(QuestionKind::Unreadable { tail }) }
 }
 
 /// The lines above the list as the question, and the command between `╌` rules.
@@ -207,27 +229,45 @@ fn is_yes_no(options: &[String]) -> bool {
     matches!(options, [yes, no] if yes == "Yes" && no == "No")
 }
 
+/// A tool approval's rows (decision AM): `Yes`, the `Yes, and …` ways to
+/// allow (don't ask again for …, switch to auto mode), `No`.
+fn approval_row(label: &str) -> Option<Row> {
+    match label {
+        "Yes" => Some(Row::Once),
+        other if other.starts_with("Yes, and ") => Some(Row::More),
+        other if denies(other) => Some(Row::Deny),
+        _ => None,
+    }
+}
+
+/// Claude's deny row and what a pane too narrow for the list leaves of it:
+/// `No`, `No, …`, and a cut word painted over it (`Nor you`, `Nossion
+/// (shift+tab)`). A row that opens a word of its own after `No` (`Not now`)
+/// is a different row, so the list stays a choice and keeps showing it.
+fn denies(label: &str) -> bool {
+    let Some(rest) = label.strip_prefix("No") else { return false };
+    rest.is_empty() || rest.starts_with(',') || !rest.starts_with("t ")
+}
+
 pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-    let rows = &asked.list.rows;
-    let row_of = |label: &str| rows.iter().position(|row| row == label);
-    match (&asked.kind, answer) {
-        (QuestionKind::Approve { .. }, Answer::Allow) => Ok(asked.list.choose(row_of("Yes").ok_or(AnswerError::Mismatch)?)),
-        (QuestionKind::Approve { .. }, Answer::Deny) => Ok(asked.list.choose(row_of("No").ok_or(AnswerError::Mismatch)?)),
-        (QuestionKind::Choose { options }, Answer::Pick(index)) => {
-            let label = options.get(usize::from(*index)).ok_or(AnswerError::Mismatch)?;
-            let row = row_of(label).ok_or(AnswerError::Mismatch)?;
+    match (&asked.ask, answer) {
+        (Ask::Approve { approval, choices, .. }, _) => Ok(asked.list.choose(approval.pick(answer, choices)?)),
+        (Ask::Choose(choices), Answer::Pick(index)) => {
+            let (row, label) = choices.choice(usize::from(*index)).ok_or(AnswerError::Mismatch)?;
             // The free-text row takes its answer as typing; picked bare, it only gets the cursor.
             if label == TYPE_ROW {
                 return Ok(asked.list.walk(row));
             }
             Ok(asked.list.choose(row))
         }
-        (QuestionKind::Choose { .. } | QuestionKind::Text, Answer::Reply(reply)) => {
-            let row = row_of(TYPE_ROW).ok_or(AnswerError::Mismatch)?;
+        (Ask::Choose(choices), Answer::Reply(reply)) => {
+            let row = choices.pick_of(TYPE_ROW).ok_or(AnswerError::Mismatch)?;
             let mut actions = asked.list.walk(row);
             actions.extend(prompt(reply));
             Ok(actions)
         }
+        // The cursor sits on `Type something.` already, so keys type into it.
+        (Ask::Kind(QuestionKind::Text), Answer::Reply(reply)) => Ok(prompt(reply)),
         _ => Err(AnswerError::Mismatch),
     }
 }
@@ -253,26 +293,28 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_approval_is_a_choice_with_the_command_in_its_text() {
+    fn a_tool_approval_is_an_approval_with_its_other_ways_to_allow() {
         let asked = read(&fixture("approval")).expect("an approval");
-        let QuestionKind::Choose { options } = &asked.kind else { panic!("{:?}", asked.kind) };
-        assert_eq!(options.len(), 4);
-        assert_eq!(options[0], "Yes");
-        assert_eq!(options[3], "No");
+        let QuestionKind::Approve { command, more } = asked.kind() else { panic!("{:?}", asked.kind()) };
+        assert_eq!(command, Some("curl -sI https://example.com | head -1".to_owned()));
+        assert_eq!(more.len(), 2);
+        assert!(more[0].starts_with("Yes, and don"), "{more:?}");
+        assert!(more[1].starts_with("Yes, and switch to auto mode"), "{more:?}");
         assert_eq!(
             asked.text,
             "Bash command\nFetch HTTP status line from example.com\ncurl -sI https://example.com | head -1\nThis command requires approval\n\nDo you want to proceed?"
         );
-        assert_eq!(actions(&asked, &Answer::Pick(3)), Ok(vec![keys(&["down", "down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Allow), Err(AnswerError::Mismatch));
+        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down", "down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
+        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(actions(&asked, &Answer::Pick(2)), Err(AnswerError::Mismatch));
     }
 
     #[test]
     fn ask_user_question_lists_choices_and_the_free_text_row_but_not_chat() {
         let asked = read(&fixture("ask")).expect("a question");
         assert_eq!(asked.text, "Which colour do you prefer?");
-        assert_eq!(asked.kind, QuestionKind::Choose { options: vec!["Red".into(), "Green".into(), "Blue".into(), TYPE_ROW.into()] });
+        assert_eq!(asked.kind(), QuestionKind::Choose { options: vec!["Red".into(), "Green".into(), "Blue".into(), TYPE_ROW.into()] });
         assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
         assert_eq!(
             actions(&asked, &Answer::Reply("mango".into())),
@@ -302,7 +344,7 @@ mod tests {
 
         let asked = read(&fixture("ask-type-row")).expect("a question");
         assert_eq!(asked.text, "Which fruit do you prefer?");
-        assert_eq!(asked.kind, QuestionKind::Text);
+        assert_eq!(asked.kind(), QuestionKind::Text);
         assert_eq!(
             actions(&asked, &Answer::Reply("mango".into())),
             Ok(vec![KeyAction::Text("mango".into()), KeyAction::Wait(REDRAW), keys(&["enter"])])
@@ -313,7 +355,7 @@ mod tests {
     #[test]
     fn folder_trust_is_an_unnumbered_list() {
         let asked = read(&fixture("trust")).expect("the trust prompt");
-        assert_eq!(asked.kind, QuestionKind::Choose { options: vec!["No, exit".into(), "Yes, I trust this folder".into()] });
+        assert_eq!(asked.kind(), QuestionKind::Choose { options: vec!["No, exit".into(), "Yes, I trust this folder".into()] });
         assert!(asked.text.starts_with("Accessing workspace:\n\n/home/aguxez/.hermes/cache/scratch/at-agents/proj\n\nQuick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project,"), "{}", asked.text);
         assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
@@ -329,7 +371,39 @@ mod tests {
     fn a_plain_yes_no_is_an_approval() {
         let screen = "────────────────────\n Edit file\n Do you want to make this edit?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel";
         let asked = read(screen).expect("an approval");
-        assert_eq!(asked.kind, QuestionKind::Approve { command: None });
+        assert_eq!(asked.kind(), QuestionKind::Approve { command: None, more: Vec::new() });
+        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
+    }
+
+    /// Two options whose painted first row reads the same answer by their
+    /// row, not by their words: a pick is the row it was read from.
+    #[test]
+    fn a_choice_with_a_twin_label_answers_by_its_row() {
+        let screen = "────────────────────\n Which label?\n ❯ 1. Team\n   2. Team\n\n Esc to cancel";
+        let asked = read(screen).expect("a question");
+        assert_eq!(asked.kind(), QuestionKind::Choose { options: vec!["Team".into(), "Team".into()] });
+        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+    }
+
+    /// A row that merely starts with `No` is not a denial: only Claude's own
+    /// deny wordings are, so a row the reader does not know keeps the list a
+    /// choice and every row stays on the phone.
+    #[test]
+    fn a_no_row_that_is_not_claudes_own_keeps_the_list_a_choice() {
+        let screen = "────────────────────\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. Not now\n\n Esc to cancel";
+        let asked = read(screen).expect("a question");
+        assert_eq!(asked.kind(), QuestionKind::Choose { options: vec!["Yes".into(), "Not now".into()] });
+        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+    }
+
+    /// At 40 columns Claude paints a wrapped row over `No` (`4. Nor you`):
+    /// the row still denies, and answers go by row.
+    #[test]
+    fn a_row_painted_over_no_still_denies() {
+        let screen = "────────────────────\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. Nor you\n\n Esc to cancel";
+        let asked = read(screen).expect("an approval");
+        assert_eq!(asked.kind(), QuestionKind::Approve { command: None, more: Vec::new() });
         assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
         assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
     }
@@ -337,7 +411,7 @@ mod tests {
     #[test]
     fn an_ask_with_no_list_it_knows_goes_to_raw() {
         let asked = read("──────────\n Something new\n [ ] a\n\n Esc to cancel").expect("an ask");
-        assert_eq!(asked.kind, QuestionKind::Unreadable { tail: vec!["──────────".into(), " Something new".into(), " [ ] a".into(), " Esc to cancel".into()] });
+        assert_eq!(asked.kind(), QuestionKind::Unreadable { tail: vec!["──────────".into(), " Something new".into(), " [ ] a".into(), " Esc to cancel".into()] });
         assert_eq!(actions(&asked, &Answer::Pick(0)), Err(AnswerError::Mismatch));
     }
 
@@ -356,7 +430,7 @@ mod tests {
             asked.text,
             "Which database should the checkout service use for the new orders table in staging, given the 40 ms p99 budget?"
         );
-        let QuestionKind::Choose { options } = &asked.kind else { panic!("{:?}", asked.kind) };
+        let QuestionKind::Choose { options } = asked.kind() else { panic!("{:?}", asked.kind()) };
         assert_eq!(options.len(), 5);
         assert_eq!(options[4], TYPE_ROW);
         assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
@@ -368,7 +442,7 @@ mod tests {
     #[test]
     fn a_multi_select_question_goes_to_raw() {
         let asked = read(&fixture("ask-multi")).expect("an ask");
-        assert!(matches!(asked.kind, QuestionKind::Unreadable { .. }), "{:?}", asked.kind);
+        assert!(matches!(asked.kind(), QuestionKind::Unreadable { .. }), "{:?}", asked.kind());
         assert_eq!(actions(&asked, &Answer::Pick(0)), Err(AnswerError::Mismatch));
     }
 }

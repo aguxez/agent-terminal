@@ -7,6 +7,8 @@
 //! icon names the state, so a box with no live icon or hint line under it is
 //! history from an answered prompt, not a question.
 
+use at_harness::approval::{Approval, Ask, Row};
+use at_harness::choices::Choices;
 use at_proto::QuestionKind;
 
 use crate::{Asked, Front};
@@ -74,8 +76,8 @@ fn question(panel: &Panel) -> Option<Asked> {
 }
 
 fn approval(panel: &Panel) -> Option<Asked> {
-    let options = choices(&panel.rows);
-    if options.len() < 2 {
+    let choices = choices(&panel.rows);
+    if choices.len() < 2 {
         return None;
     }
     let command = command(panel);
@@ -83,33 +85,40 @@ fn approval(panel: &Panel) -> Option<Asked> {
         Some(command) => format!("Run this command?\n\n{command}"),
         None => "Run this command?".to_owned(),
     };
-    let kind = if is_plain_approval(&options) {
-        QuestionKind::Approve { command }
-    } else {
-        QuestionKind::Choose { options }
-    };
-    Some(Asked { text, kind, front: Front::Cli })
+    Some(approval_box(text, choices, command, Front::Cli))
 }
 
 fn clarify(panel: &Panel) -> Option<Asked> {
     let text = active_question(&panel.rows)?;
-    let options = choices(&panel.rows);
+    let choices = choices(&panel.rows);
     let typing = matches!(panel.hint, Some(Hint::ClarifyText))
         || matches!(panel.icon, Some(Icon::ClarifyText))
-        || options.last().is_some_and(|label| is_other_typing(label));
-    let kind = if typing || options.is_empty() {
-        QuestionKind::Text
+        || choices.last().is_some_and(|(_, label)| is_other_typing(label));
+    let ask = if typing || choices.is_empty() {
+        Ask::Kind(QuestionKind::Text)
     } else {
-        QuestionKind::Choose { options }
+        Ask::Choose(choices)
     };
-    Some(Asked { text, kind, front: Front::Cli })
+    Some(Asked { text, front: Front::Cli, ask })
 }
 
-/// A bare yes/no: exactly `Allow once` and `Deny`, in that order.
-pub(crate) fn is_plain_approval(options: &[String]) -> bool {
-    options.len() == 2
-        && choice_kind(&options[0]) == Some(ChoiceKind::AllowOnce)
-        && choice_kind(&options[1]) == Some(ChoiceKind::Deny)
+/// An approval box's rows in the shared approval shape (decision AM); `Show
+/// full command` is none of them, so that box stays a choice.
+pub(crate) fn approval_box(text: String, choices: Choices, command: Option<String>, front: Front) -> Asked {
+    let ask = match Approval::read(choices.labels(), approval_row) {
+        Some(approval) => Ask::Approve { approval, choices, command },
+        None => Ask::Choose(choices),
+    };
+    Asked { text, front, ask }
+}
+
+pub(crate) fn approval_row(label: &str) -> Option<Row> {
+    match choice_kind(label)? {
+        ChoiceKind::AllowOnce => Some(Row::Once),
+        ChoiceKind::AllowSession | ChoiceKind::AllowAlways => Some(Row::More),
+        ChoiceKind::Deny => Some(Row::Deny),
+        ChoiceKind::View | ChoiceKind::Other => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,9 +141,9 @@ fn choice_kind(label: &str) -> Option<ChoiceKind> {
     let text = text.trim();
     if text.starts_with("allow once") {
         Some(ChoiceKind::AllowOnce)
-    } else if text.starts_with("allow for this session") {
+    } else if text.starts_with("allow for this session") || text.starts_with("allow this session") {
         Some(ChoiceKind::AllowSession)
-    } else if text.starts_with("add to permanent allowlist") {
+    } else if text.starts_with("add to permanent allowlist") || text.starts_with("always allow") {
         Some(ChoiceKind::AllowAlways)
     } else if text.starts_with("deny") {
         Some(ChoiceKind::Deny)
@@ -151,13 +160,14 @@ fn is_other_typing(label: &str) -> bool {
     label.to_lowercase().contains("type below")
 }
 
-/// The numbered rows, with wrapped continuations folded back onto their label.
-pub(crate) fn choices(rows: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The numbered rows, with wrapped continuations folded back onto their
+/// label, each with the number the panel painted beside it.
+pub(crate) fn choices(rows: &[String]) -> Choices {
+    let mut out: Vec<(u16, String)> = Vec::new();
     let mut open = false;
     for row in rows {
-        if let Some(label) = option_start(row) {
-            out.push(label.to_owned());
+        if let Some((number, label)) = option_start(row) {
+            out.push((number, label.to_owned()));
             open = true;
             continue;
         }
@@ -169,12 +179,12 @@ pub(crate) fn choices(rows: &[String]) -> Vec<String> {
             open = false;
             continue;
         }
-        if let Some(last) = out.last_mut() {
+        if let Some((_, last)) = out.last_mut() {
             last.push(' ');
             last.push_str(trimmed);
         }
     }
-    out
+    Choices::new(out.into_iter().map(|(number, label)| (usize::from(number), label)))
 }
 
 /// The command rows of an approval panel, unwrapped, or nothing when absent.
@@ -242,8 +252,9 @@ fn question_marker(row: &str) -> Option<char> {
     ['▸', '✓', '·'].into_iter().find(|marker| row.starts_with(*marker))
 }
 
-/// The label of a numbered row: `❯ 1. Allow once`, `▸ 1. red`, `[2] Yes`, `  3. Other`.
-pub(crate) fn option_start(row: &str) -> Option<&str> {
+/// The number and label of a numbered row: `❯ 1. Allow once`, `▸ 1. red`,
+/// `[2] Yes`, `  3. Other`.
+pub(crate) fn option_start(row: &str) -> Option<(u16, &str)> {
     let mut text = row.trim_start();
     if let Some(rest) = text.strip_prefix('❯').or_else(|| text.strip_prefix('▸')) {
         text = rest.trim_start();
@@ -255,22 +266,22 @@ pub(crate) fn option_start(row: &str) -> Option<&str> {
     }
     if let Some(rest) = text.strip_prefix('[') {
         let (number, tail) = rest.split_once(']')?;
-        number.trim().parse::<u16>().ok()?;
+        let number = number.trim().parse::<u16>().ok()?;
         let label = tail.trim_start();
-        return if label.is_empty() { None } else { Some(label.trim_end()) };
+        return if label.is_empty() { None } else { Some((number, label.trim_end())) };
     }
     let digits = text.chars().take_while(char::is_ascii_digit).count();
     if digits == 0 || digits > 2 {
         return None;
     }
     let (number, tail) = text.split_at(digits);
-    number.parse::<u16>().ok()?;
+    let number = number.parse::<u16>().ok()?;
     let rest = tail.strip_prefix('.')?;
     let label = rest.strip_prefix(' ').unwrap_or(rest);
     if label.is_empty() {
         None
     } else {
-        Some(label.trim_end())
+        Some((number, label.trim_end()))
     }
 }
 

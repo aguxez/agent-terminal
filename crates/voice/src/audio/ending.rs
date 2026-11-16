@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
 use crate::conductor::Input;
+use crate::log;
 
 /// How long a sentence left open waits for the rest once Miguel is quiet.
 pub const GRACE: Duration = Duration::from_secs(1);
@@ -91,7 +92,7 @@ pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>,
                 next = heard.recv() => next,
                 () = sleep_until(deadline) => {
                     if let Some(text) = utterance.close() {
-                        eprintln!("[ear] left open, sent after {} ms: {text:?}", grace.as_millis());
+                        log::line(format!("[ear] left open, sent after {} ms ({} chars)", grace.as_millis(), text.chars().count()));
                         if inputs.send(Input::Utterance(text)).await.is_err() {
                             return;
                         }
@@ -132,7 +133,7 @@ pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>,
             Some(Heard::Text(text)) => {
                 let ready = utterance.heard(&text);
                 if let Some(joined) = ready.as_deref().filter(|joined| *joined != text.trim()) {
-                    eprintln!("[ear] joined: {joined:?}");
+                    log::line(format!("[ear] joined: {} chars", joined.chars().count()));
                 }
                 if utterance.waiting() {
                     deadline = Instant::now() + grace;

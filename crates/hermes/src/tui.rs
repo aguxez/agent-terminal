@@ -18,9 +18,11 @@
 //! an `Other (type your answer)` row last, or a `>` text field, and a footer
 //! `0/1 answered · …`. A settled ask leaves neither shape in the transcript.
 
+use at_harness::approval::Ask;
+use at_harness::choices::Choices;
 use at_proto::QuestionKind;
 
-use crate::panel::{choices, is_plain_approval, join, option_start};
+use crate::panel::{approval_box, choices, join, option_start};
 use crate::{Asked, Front};
 
 pub(crate) fn approval(lines: &[String]) -> Option<Asked> {
@@ -35,8 +37,8 @@ pub(crate) fn approval(lines: &[String]) -> Option<Asked> {
     if !rows.first()?.trim_start().starts_with('⚠') {
         return None;
     }
-    let options = choices(&rows);
-    if options.len() < 2 {
+    let choices = choices(&rows);
+    if choices.len() < 2 {
         return None;
     }
     let first_choice = rows.iter().position(|row| option_start(row).is_some())?;
@@ -46,12 +48,7 @@ pub(crate) fn approval(lines: &[String]) -> Option<Asked> {
         Some(command) => format!("Run this command?\n\n{command}"),
         None => "Run this command?".to_owned(),
     };
-    let kind = if is_plain_approval(&options) {
-        QuestionKind::Approve { command }
-    } else {
-        QuestionKind::Choose { options }
-    };
-    Some(Asked { text, kind, front: Front::Tui { multi: false } })
+    Some(approval_box(text, choices, command, Front::Tui { multi: false }))
 }
 
 /// Reads the ask by column, never by what its words look like: question text
@@ -108,16 +105,16 @@ fn ask(block: &[String], base: usize, count: u16) -> Option<Asked> {
     if text.is_empty() {
         return None;
     }
-    let (kind, multi) = match field {
-        Field::Typing => (QuestionKind::Text, false),
-        Field::Choices { options, multi } => (QuestionKind::Choose { options }, multi),
+    let (ask, multi) = match field {
+        Field::Typing => (Ask::Kind(QuestionKind::Text), false),
+        Field::Choices { choices, multi } => (Ask::Choose(choices), multi),
     };
-    Some(Asked { text, kind, front: Front::Tui { multi } })
+    Some(Asked { text, front: Front::Tui { multi }, ask })
 }
 
 enum Field {
     Typing,
-    Choices { options: Vec<String>, multi: bool },
+    Choices { choices: Choices, multi: bool },
 }
 
 /// Where the active question's field starts, and what it is: its numbered
@@ -126,19 +123,23 @@ enum Field {
 fn field(block: &[String], base: usize) -> Option<(usize, Field)> {
     let runs = choice_runs(block, base);
     let typing = block.iter().rposition(|line| indent_of(line) == base + 2 && is_text_field(line.trim()));
-    let other = runs.iter().rev().find(|run| run.options.last().is_some_and(|label| is_other(label)));
+    let other = runs.iter().rposition(|run| run.options.last().is_some_and(|(_, label)| is_other(label)));
     // Without an `Other` row, a numbered list in the question can look like
     // choices; the field is whatever comes last under it.
-    let run = other.or_else(|| runs.last().filter(|run| typing.is_none_or(|at| run.start > at)));
-    match run {
-        Some(run) => Some((run.start, Field::Choices { options: run.options.clone(), multi: run.multi })),
-        None => Some((typing?, Field::Typing)),
-    }
+    let at = match other {
+        Some(at) => Some(at),
+        None => runs.len().checked_sub(1).filter(|&at| typing.is_none_or(|typing| runs[at].start > typing)),
+    };
+    let Some(at) = at else { return Some((typing?, Field::Typing)) };
+    let run = runs.into_iter().nth(at)?;
+    let choices = Choices::new(run.options.into_iter().map(|(number, label)| (usize::from(number), label)));
+    Some((run.start, Field::Choices { choices, multi: run.multi }))
 }
 
 struct Run {
     start: usize,
-    options: Vec<String>,
+    /// Each choice's label with the number Ink painted beside it.
+    options: Vec<(u16, String)>,
     multi: bool,
 }
 
@@ -153,19 +154,19 @@ fn choice_runs(block: &[String], base: usize) -> Vec<Run> {
         match row {
             Some(Choice { number, label, checkbox, .. }) if next == Some(usize::from(number)) => {
                 if let Some(run) = runs.last_mut() {
-                    run.options.push(label.to_owned());
+                    run.options.push((number, label.to_owned()));
                     run.multi |= checkbox;
                 }
             }
             // Inside a run a `1.` is a wrapped label's text, unless the cursor is on it.
             Some(Choice { number: 1, label, checkbox, cursor }) if !open || cursor => {
-                runs.push(Run { start: index, options: vec![label.to_owned()], multi: checkbox });
+                runs.push(Run { start: index, options: vec![(1, label.to_owned())], multi: checkbox });
                 open = true;
             }
             // Ink can leave a blank row inside a label it cut mid-word.
             _ if open && line.trim().is_empty() => {}
             _ if open && indent_of(line) >= base + 2 => {
-                if let Some(label) = runs.last_mut().and_then(|run| run.options.last_mut()) {
+                if let Some((_, label)) = runs.last_mut().and_then(|run| run.options.last_mut()) {
                     if !label.is_empty() {
                         label.push(' ');
                     }
@@ -284,7 +285,7 @@ mod tests {
         assert_eq!(asked.text, "Which checks should run before the merge?");
         assert_eq!(asked.front, Front::Tui { multi: true });
         assert_eq!(
-            asked.kind,
+            asked.kind(),
             QuestionKind::Choose {
                 options: vec!["lint".to_owned(), "test".to_owned(), "Other (type your answer)".to_owned()]
             }
@@ -295,7 +296,7 @@ mod tests {
     fn an_open_question_is_text() {
         let screen = " ask 1 question\n ▸ Name the release?\n   >\n 0/1 answered · Enter confirm and continue · Esc/Ctrl+C cancel\n";
         let asked = read_screen(screen).expect("a question");
-        assert_eq!(asked.kind, QuestionKind::Text);
+        assert_eq!(asked.kind(), QuestionKind::Text);
     }
 
     #[test]

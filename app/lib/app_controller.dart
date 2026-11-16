@@ -142,15 +142,19 @@ final class AppController extends ChangeNotifier {
     final voiceEngine = this.voiceEngine;
     if (voiceEngine != null) {
       Future<int>? audioPort;
-      _voice = voiceEngine(() async {
-        final local = audioPort ??= link.forward('localhost', voicePort);
-        try {
-          return await Socket.connect('127.0.0.1', await local);
-        } on Object {
-          audioPort = null;
-          rethrow;
-        }
-      }, pairing.deviceName);
+      void dropAudioPort() => audioPort = null;
+      _voice = voiceEngine(
+        VoiceConnect(
+          () async {
+            final local = audioPort ??= link.forward('localhost', voicePort);
+            return await Socket.connect('127.0.0.1', await local);
+          },
+          // A failed open (a throw or a host that never said ready) leaves the
+          // forward dead, so the next attempt asks osewa for a new one.
+          failed: dropAudioPort,
+        ),
+        pairing.deviceName,
+      );
     }
     _messages = gateway.messages.listen(_onServerMsg);
     _statuses = gateway.statuses.listen(_onStatus);

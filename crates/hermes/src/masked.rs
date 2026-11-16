@@ -12,6 +12,7 @@
 //! read as `Secret`, naming what is needed where the wording says it. The
 //! answer is typed into the field like any reply; it is never echoed.
 
+use at_harness::approval::Ask;
 use at_proto::QuestionKind;
 
 use crate::{Asked, Front};
@@ -43,7 +44,7 @@ fn secret(lines: Vec<String>, front: Front) -> Asked {
     let hint = lines.get(1).map(String::as_str).unwrap_or_default();
     let need = need(first, label, hint);
     let text = if front == Front::Cli { need.clone() } else { label.to_owned() };
-    Asked { text, kind: QuestionKind::Secret { need, lines }, front }
+    Asked { text, front, ask: Ask::Kind(QuestionKind::Secret { need, lines }) }
 }
 
 /// What the prompt asks for, as a title says it: `hermes needs <need>`.
@@ -89,7 +90,7 @@ mod tests {
     use crate::screen;
 
     fn needs(screen_text: &str) -> String {
-        match read(&screen::lines(screen_text)).expect("a masked prompt").kind {
+        match read(&screen::lines(screen_text)).expect("a masked prompt").kind() {
             QuestionKind::Secret { need, .. } => need,
             other => panic!("not a secret: {other:?}"),
         }
@@ -101,7 +102,7 @@ mod tests {
         let asked = read(&screen::lines(screen)).expect("a masked prompt");
         assert_eq!(asked.text, "OpenRouter API key");
         assert_eq!(
-            asked.kind,
+            asked.kind(),
             QuestionKind::Secret {
                 need: "a secret for OPENROUTER_API_KEY".to_owned(),
                 lines: vec!["🔑 OpenRouter API key".to_owned(), "for OPENROUTER_API_KEY".to_owned()],
@@ -123,7 +124,7 @@ mod tests {
     fn the_cli_icon_prompt_is_a_secret() {
         let screen = "  $ sudo -v\n\n🔐 ❯\n";
         let asked = read(&screen::lines(screen)).expect("a masked prompt");
-        assert_eq!(asked.kind, QuestionKind::Secret { need: "a password".to_owned(), lines: vec!["🔐 ❯".to_owned()] });
+        assert_eq!(asked.kind(), QuestionKind::Secret { need: "a password".to_owned(), lines: vec!["🔐 ❯".to_owned()] });
         assert_eq!(asked.front, Front::Cli);
     }
 

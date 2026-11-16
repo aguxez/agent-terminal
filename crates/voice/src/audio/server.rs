@@ -7,25 +7,30 @@
 //! (sentences to Opus, cut short by a barge-in). The conductor's loop runs on
 //! the connection's own task and is the same one `chat` drives from a terminal.
 
+use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
-use tokio::net::tcp::OwnedReadHalf;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufWriter};
+use tokio::net::TcpStream;
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, oneshot, Notify};
+use tokio::time::timeout;
 
 use super::ending::{join, Heard, GRACE};
 use super::frame::{About, Codec, Failure, FrameError, FromHost, FromPhone, Hello, SayMark, PROTO};
-use super::speech::{clauses, language, Lang, MicDecoder, Synthesizer, Transcriber, VoiceEncoder};
+use super::speech::{clauses, language, Lang, Intake, MicDecoder, Synthesizer, Transcriber, VoiceEncoder, MAX_SEGMENT_SECONDS};
 use crate::brain::Brain;
 use crate::conductor::{Conductor, Input, Voice};
 use crate::fleet::FleetEvent;
 use crate::gateway::Gateway;
+use crate::log;
 use crate::session::SessionDir;
 
 /// What turns text into the conductor's samples; Piper in the server, a tone in tests.
@@ -54,6 +59,46 @@ impl<S> Clone for Speech<S> {
 pub struct ServeConfig {
     pub gateway: String,
     pub session_dir: PathBuf,
+    /// Where what was heard and said may be written, when a flag asks for it.
+    pub transcripts: Arc<Transcripts>,
+}
+
+/// The words themselves, for the one file `--log-transcripts` names. Nothing
+/// here touches stderr: a journal line must never carry what was said.
+pub struct Transcripts {
+    file: Option<Mutex<std::fs::File>>,
+}
+
+impl Transcripts {
+    pub fn open(path: Option<&Path>) -> Result<Self> {
+        let Some(path) = path else { return Ok(Self { file: None }) };
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("opening {} for transcripts", path.display()))?;
+        Ok(Self { file: Some(Mutex::new(file)) })
+    }
+
+    pub fn writes(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn heard(&self, text: &str) {
+        self.append("stt", text);
+    }
+
+    fn said(&self, text: &str) {
+        self.append("say", text);
+    }
+
+    fn append(&self, kind: &str, text: &str) {
+        let Some(file) = &self.file else { return };
+        let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writeln!(file, "[{kind}] {text}");
+        let _ = file.flush();
+    }
 }
 
 /// The connection that owns the voice session now.
@@ -64,14 +109,33 @@ struct Live {
 
 /// A connection that sent a valid `hello`: only that is a phone.
 struct Greeted {
-    reader: OwnedReadHalf,
-    out: mpsc::UnboundedSender<FromHost>,
+    reader: tokio::net::tcp::OwnedReadHalf,
+    out: mpsc::Sender<FromHost>,
     writing: tokio::task::JoinHandle<()>,
+    /// Why the writer stopped, when it stopped on its own.
+    died: oneshot::Receiver<String>,
     hello: Hello,
 }
 
 /// A phone has this long to say hello before the connection is dropped.
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
+
+/// The phone plays 20 ms packets at their own pace; this long without one going
+/// through means it stopped reading, and the session ends rather than wait.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Frames waiting for the phone: about two and a half seconds of speech.
+const OUT_QUEUE: usize = 128;
+
+/// A newer phone waits this long for the old session to clear up, then it is cut.
+const TAKEOVER: Duration = Duration::from_secs(3);
+
+/// Segments waiting for the ears. The mic reader never waits on STT, so a
+/// transcriber that falls behind loses the oldest segment, not the newest frame.
+const BACKLOG: usize = 4;
+
+/// A phone that leaves without closing its socket is only noticed by a probe.
+const KEEPALIVE: Duration = Duration::from_secs(30);
 
 /// Accepts phones until the process ends. A new phone ends the session before
 /// it, and waits for it to clear the session folder, so one voice session owns
@@ -100,18 +164,25 @@ where
         if let Some(live) = current.take() {
             eprintln!("[audio] a newer phone takes over");
             let _ = live.end.send(());
-            let _ = live.task.await;
+            retire(live.task).await;
         }
-        let (end, ended) = oneshot::channel();
         let speech = speech.clone();
         let brain = Arc::clone(&brain);
         let gateway = config.gateway.clone();
+        let transcripts = Arc::clone(&config.transcripts);
         let session = SessionDir::new(config.session_dir.clone());
+        // The new session must not inherit the old one's marks, whether or not
+        // that one had the time to clear them.
+        if let Err(error) = session.clear() {
+            eprintln!("[audio] clearing the session: {error:#}");
+        }
+        let (end, ended) = oneshot::channel();
         let task = tokio::spawn(async move {
-            if let Err(error) = connection(phone, speech, gateway, session.clone(), ended, brain.as_ref()).await {
+            let cleared = session.clone();
+            if let Err(error) = connection(phone, speech, gateway, session, ended, brain.as_ref(), transcripts).await {
                 eprintln!("[audio] connection ended: {error:#}");
             }
-            if let Err(error) = session.clear() {
+            if let Err(error) = cleared.clear() {
                 eprintln!("[audio] clearing the session: {error:#}");
             }
             eprintln!("[audio] voice off");
@@ -129,13 +200,15 @@ async fn greet(stream: TcpStream, peer: std::net::SocketAddr, phones: mpsc::Send
         eprintln!("[audio] {peer}: {error}");
         return;
     }
+    keepalive(&stream, peer);
     let (mut reader, writer) = stream.into_split();
-    let (out, out_rx) = mpsc::unbounded_channel::<FromHost>();
-    let writing = tokio::spawn(write_frames(BufWriter::new(writer), out_rx));
-    let reason = match tokio::time::timeout(HELLO_WITHIN, FromPhone::read(&mut reader)).await {
+    let (out, out_rx) = mpsc::channel::<FromHost>(OUT_QUEUE);
+    let (died, died_rx) = oneshot::channel();
+    let writing = tokio::spawn(write_frames(BufWriter::new(writer), out_rx, died));
+    let reason = match timeout(HELLO_WITHIN, FromPhone::read(&mut reader)).await {
         Ok(Ok(FromPhone::Hello(hello))) if hello.proto == PROTO => {
             eprintln!("[audio] voice on from {:?} at {peer}", hello.device);
-            let _ = phones.send(Greeted { reader, out, writing, hello }).await;
+            let _ = phones.send(Greeted { reader, out, writing, died: died_rx, hello }).await;
             return;
         }
         Ok(Ok(FromPhone::Hello(hello))) => format!("audio protocol {PROTO} here, {} from the phone", hello.proto),
@@ -147,14 +220,23 @@ async fn greet(stream: TcpStream, peer: std::net::SocketAddr, phones: mpsc::Send
     let _ = refuse(out, writing, reason).await;
 }
 
-async fn connection<S, B, F, Fut>(phone: Greeted, speech: Speech<S>, gateway: String, session: SessionDir, ended: oneshot::Receiver<()>, brain: &F) -> Result<()>
+/// Ten minutes of silence still proves the peer gone: a phone that walked out
+/// of range never sends a `bye`.
+fn keepalive(stream: &TcpStream, peer: std::net::SocketAddr) {
+    let probe = socket2::TcpKeepalive::new().with_time(KEEPALIVE).with_interval(KEEPALIVE);
+    if let Err(error) = socket2::SockRef::from(stream).set_tcp_keepalive(&probe) {
+        eprintln!("[audio] {peer}: no keepalive: {error}");
+    }
+}
+
+async fn connection<S, B, F, Fut>(phone: Greeted, speech: Speech<S>, gateway: String, session: SessionDir, ended: oneshot::Receiver<()>, brain: &F, transcripts: Arc<Transcripts>) -> Result<()>
 where
     S: Speak,
     B: Brain + Send,
     F: Fn(SessionDir) -> Fut,
     Fut: Future<Output = Result<B>>,
 {
-    let Greeted { reader, out, writing, hello } = phone;
+    let Greeted { reader, out, writing, died, hello } = phone;
     let host = match Gateway::connect(&gateway).await {
         Ok(host) => host,
         Err(error) => return refuse(out, writing, format!("the fleet is not reachable: {error:#}")).await,
@@ -167,51 +249,84 @@ where
     let (inputs, input_rx) = mpsc::channel(32);
     let (say, say_rx) = mpsc::unbounded_channel();
     let barges = Arc::new(AtomicU64::new(0));
-    let (segments, segment_rx) = mpsc::channel(4);
+    let segments = Arc::new(Backlog::new(BACKLOG));
     let (heard, heard_rx) = mpsc::channel(8);
     let (stop_events, events_stopped) = oneshot::channel();
 
     tokio::spawn(forward(host.events(), inputs.clone(), events_stopped));
-    tokio::spawn(transcribe(Arc::clone(&speech.ears), segment_rx, heard));
+    tokio::spawn(transcribe(Arc::clone(&speech.ears), Arc::clone(&segments), heard, Arc::clone(&transcripts)));
     tokio::spawn(join(heard_rx, inputs, GRACE));
     let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), hello.codec, say_rx, out.clone(), Arc::clone(&barges)));
-    let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, ended));
-    let _ = out.send(FromHost::Ready);
+    let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, ended, died));
+    let _ = out.send(FromHost::Ready).await;
 
     // The conductor ends when every input sender is gone: the mic reader's goes
     // with the transcriber when the phone leaves, the fleet's with `stop_events`.
-    let conductor = Conductor::new(brain, host, PhoneVoice { say }, session).run(input_rx);
+    let conductor = Conductor::new(brain, host, PhoneVoice { say, transcripts }, session).run(input_rx);
     let stopper = async {
         let _ = listening.await;
         let _ = stop_events.send(());
     };
     let (result, ()) = tokio::join!(conductor, stopper);
     let _ = speaking.await;
+    let result = failed(result, &out).await;
     drop(out);
     let _ = writing.await;
     eprintln!("[audio] {:?} left", hello.device);
     result
 }
 
-async fn refuse(out: mpsc::UnboundedSender<FromHost>, writing: tokio::task::JoinHandle<()>, reason: String) -> Result<()> {
-    let _ = out.send(FromHost::Error(Failure { reason: reason.clone() }));
+/// A session that failed says why before the phone is let go: on the other side
+/// a silent close looks like the microphone's fault.
+async fn failed(result: Result<()>, out: &mpsc::Sender<FromHost>) -> Result<()> {
+    if let Err(error) = &result {
+        let _ = out.send(FromHost::Error(Failure { reason: format!("{error:#}") })).await;
+    }
+    result
+}
+
+async fn refuse(out: mpsc::Sender<FromHost>, writing: tokio::task::JoinHandle<()>, reason: String) -> Result<()> {
+    let _ = out.send(FromHost::Error(Failure { reason: reason.clone() })).await;
     // The writer ends, after the error frame, once its last sender is gone.
     drop(out);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writing).await;
+    let _ = timeout(Duration::from_secs(2), writing).await;
     anyhow::bail!(reason)
 }
 
-async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut frames: mpsc::UnboundedReceiver<FromHost>) {
-    while let Some(frame) = frames.recv().await {
-        if frame.write(&mut writer).await.is_err() {
-            return;
-        }
-        // Audio comes in bursts of packets; flush once the burst is written.
-        if frames.is_empty() && writer.flush().await.is_err() {
-            return;
-        }
+/// Ends the session the last phone left. It has a few seconds to clear up on
+/// its own; one stuck writing to a peer that vanished never would.
+async fn retire(mut task: tokio::task::JoinHandle<()>) {
+    if timeout(TAKEOVER, &mut task).await.is_err() {
+        eprintln!("[audio] the last session did not let go within {} s: cutting it", TAKEOVER.as_secs());
+        task.abort();
     }
-    let _ = writer.flush().await;
+}
+
+/// Frames to the phone. A phone that stops reading ends the session: the queue
+/// is bounded, so waiting on it forever would stall the speaker and the conductor.
+async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut frames: mpsc::Receiver<FromHost>, died: oneshot::Sender<String>) {
+    let reason = loop {
+        let Some(frame) = frames.recv().await else { break None };
+        let written = timeout(WRITE_TIMEOUT, async {
+            frame.write(&mut writer).await?;
+            // Audio comes in bursts of packets; flush once the burst is written.
+            if frames.is_empty() {
+                writer.flush().await?;
+            }
+            Ok::<(), std::io::Error>(())
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => break Some(format!("writing to the phone: {error}")),
+            Err(_) => break Some(format!("the phone did not read for {} s", WRITE_TIMEOUT.as_secs())),
+        }
+    };
+    let _ = timeout(WRITE_TIMEOUT, writer.flush()).await;
+    if let Some(reason) = reason {
+        eprintln!("[audio] {reason}");
+        let _ = died.send(reason);
+    }
 }
 
 /// One VAD segment, closed by `speech_end`, and when that frame arrived.
@@ -226,9 +341,94 @@ enum Mic {
     Segment(Segment),
 }
 
-/// Frames from the phone until it says bye, the stream breaks, or a newer
-/// phone takes over.
-async fn listen(mut reader: OwnedReadHalf, codec: Codec, segments: mpsc::Sender<Mic>, say: mpsc::UnboundedSender<Say>, barges: Arc<AtomicU64>, mut ended: oneshot::Receiver<()>) {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Segments on their way to the ears, bounded: the mic reader never blocks on
+/// STT, so a barge-in frame behind a full queue is still read at once.
+struct Backlog {
+    segments: Mutex<VecDeque<Mic>>,
+    wake: Notify,
+    cap: usize,
+    dropped: AtomicU64,
+    closed: AtomicBool,
+}
+
+impl Backlog {
+    fn new(cap: usize) -> Self {
+        Self { segments: Mutex::new(VecDeque::new()), wake: Notify::new(), cap, dropped: AtomicU64::new(0), closed: AtomicBool::new(false) }
+    }
+
+    fn push(&self, mic: Mic) {
+        let overflowed = {
+            let mut segments = lock(&self.segments);
+            let overflowed = segments.len() >= self.cap;
+            if overflowed {
+                segments.pop_front();
+            }
+            segments.push_back(mic);
+            overflowed
+        };
+        if overflowed {
+            let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+            eprintln!("[stt] the ears are behind: {dropped} segments dropped");
+        }
+        self.wake.notify_one();
+    }
+
+    async fn pop(&self) -> Option<Mic> {
+        loop {
+            // Registered before the queue is read: a push between the two would
+            // otherwise be a wake-up nobody was waiting for.
+            let mut wake = std::pin::pin!(self.wake.notified());
+            wake.as_mut().enable();
+            if let Some(mic) = lock(&self.segments).pop_front() {
+                return Some(mic);
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return None;
+            }
+            wake.await;
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+        let dropped = self.dropped();
+        if dropped > 0 {
+            eprintln!("[stt] {dropped} segments were never transcribed");
+        }
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// Closes the backlog however the mic reader ends, so the ears and the joiner
+/// go with it and the conductor's channel closes.
+struct Closing(Arc<Backlog>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Frames from the phone until it says bye, the stream breaks, a newer phone
+/// takes over, or the phone stops reading what the conductor says.
+async fn listen<R: AsyncRead + Unpin>(
+    mut reader: R,
+    codec: Codec,
+    segments: Arc<Backlog>,
+    say: mpsc::UnboundedSender<Say>,
+    barges: Arc<AtomicU64>,
+    mut ended: oneshot::Receiver<()>,
+    mut died: oneshot::Receiver<String>,
+) {
+    let _closing = Closing(Arc::clone(&segments));
     let mut mic = match MicDecoder::new(codec) {
         Ok(mic) => mic,
         Err(error) => {
@@ -237,10 +437,15 @@ async fn listen(mut reader: OwnedReadHalf, codec: Codec, segments: mpsc::Sender<
         }
     };
     let mut open = false;
+    let mut over = 0u64;
     loop {
         let frame = tokio::select! {
             _ = &mut ended => {
                 eprintln!("[audio] a newer connection took over");
+                return;
+            }
+            why = &mut died => {
+                eprintln!("[audio] {}", why.unwrap_or_else(|_| "the link to the phone closed".to_owned()));
                 return;
             }
             frame = FromPhone::read(&mut reader) => frame,
@@ -250,19 +455,21 @@ async fn listen(mut reader: OwnedReadHalf, codec: Codec, segments: mpsc::Sender<
                 eprintln!("[mic] speech start");
                 mic.take();
                 open = true;
-                if segments.send(Mic::Start).await.is_err() {
-                    return;
-                }
+                segments.push(Mic::Start);
             }
             Ok(FromPhone::Audio(packet)) => {
-                if open {
-                    mic.push(&packet);
+                if open && mic.push(&packet) == Intake::Over {
+                    over += 1;
                 }
             }
             Ok(FromPhone::SpeechEnd) => {
                 let samples = mic.take();
-                if open && !samples.is_empty() && segments.send(Mic::Segment(Segment { samples, ended: Instant::now() })).await.is_err() {
-                    return;
+                if over > 0 {
+                    eprintln!("[mic] {over} frames dropped past {MAX_SEGMENT_SECONDS} s");
+                    over = 0;
+                }
+                if open && !samples.is_empty() {
+                    segments.push(Mic::Segment(Segment { samples, ended: Instant::now() }));
                 }
                 open = false;
             }
@@ -287,8 +494,8 @@ const UNCLEAR_SECONDS: f32 = 0.5;
 
 /// Segments to text, one at a time so it reaches the joiner in the order
 /// Miguel spoke it.
-async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Mic>, heard: mpsc::Sender<Heard>) {
-    while let Some(mic) = segments.recv().await {
+async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::Sender<Heard>, transcripts: Arc<Transcripts>) {
+    while let Some(mic) = backlog.pop().await {
         let segment = match mic {
             Mic::Start => {
                 if heard.send(Heard::Start).await.is_err() {
@@ -307,7 +514,8 @@ async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Mic>, h
                 continue;
             }
         };
-        eprintln!("[stt] {seconds:.1} s in {} ms: {text:?}", segment.ended.elapsed().as_millis());
+        log::line(format!("[stt] {seconds:.1} s in {} ms ({} chars)", segment.ended.elapsed().as_millis(), text.chars().count()));
+        transcripts.heard(&text);
         let heard_now = if text.is_empty() && seconds >= UNCLEAR_SECONDS { Heard::Unclear } else { Heard::Text(text) };
         if heard.send(heard_now).await.is_err() {
             return;
@@ -330,11 +538,13 @@ pub enum Say {
 
 struct PhoneVoice {
     say: mpsc::UnboundedSender<Say>,
+    transcripts: Arc<Transcripts>,
 }
 
 impl Voice for PhoneVoice {
     fn say(&mut self, sentence: &str) {
-        eprintln!("» {sentence}");
+        log::line(format!("» {} chars", sentence.chars().count()));
+        self.transcripts.said(sentence);
         let _ = self.say.send(Say::Sentence(sentence.to_owned()));
     }
 
@@ -355,7 +565,7 @@ impl Voice for PhoneVoice {
 /// `say_end`. After a barge-in the rest of that turn is dropped unspoken: the
 /// brain still finishes it (a cough must not lose the answer's tool calls), but
 /// Miguel is talking.
-pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::UnboundedSender<FromHost>, barges: Arc<AtomicU64>) {
+pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::Sender<FromHost>, barges: Arc<AtomicU64>) {
     let mut encoder = match VoiceEncoder::new(codec) {
         Ok(encoder) => encoder,
         Err(error) => {
@@ -375,7 +585,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
             Say::Thinking => {
                 muted = false;
                 unanswered = true;
-                let _ = out.send(FromHost::Thinking);
+                let _ = out.send(FromHost::Thinking).await;
             }
             Say::Sentence(sentence) => {
                 if muted {
@@ -412,11 +622,15 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                         run += 1;
                         speaking = true;
                         unanswered = false;
-                        let _ = out.send(FromHost::SayStart(SayMark { turn: run }));
+                        if out.send(FromHost::SayStart(SayMark { turn: run })).await.is_err() {
+                            return;
+                        }
                         eprintln!("[say] first audio of run {run}");
                     }
                     for packet in packets {
-                        let _ = out.send(FromHost::Audio(packet));
+                        if out.send(FromHost::Audio(packet)).await.is_err() {
+                            return;
+                        }
                     }
                 }
             }
@@ -429,17 +643,17 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                 if speaking || unanswered {
                     speaking = false;
                     unanswered = false;
-                    let _ = out.send(FromHost::SayEnd(SayMark { turn: run }));
+                    let _ = out.send(FromHost::SayEnd(SayMark { turn: run })).await;
                 }
             }
             Say::About(pane) => {
-                let _ = out.send(FromHost::About(About { pane }));
+                let _ = out.send(FromHost::About(About { pane })).await;
             }
             Say::Cut => {
                 muted = true;
                 if speaking {
                     speaking = false;
-                    let _ = out.send(FromHost::SayEnd(SayMark { turn: run }));
+                    let _ = out.send(FromHost::SayEnd(SayMark { turn: run })).await;
                 }
             }
         }
@@ -463,6 +677,7 @@ pub async fn forward(mut events: broadcast::Receiver<FleetEvent>, inputs: mpsc::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     struct Tone;
 
@@ -485,7 +700,7 @@ mod tests {
 
     async fn run(said: Vec<Say>) -> Vec<FromHost> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (out, mut frames) = mpsc::unbounded_channel();
+        let (out, mut frames) = mpsc::channel(64);
         let barges = Arc::new(AtomicU64::new(0));
         let task = tokio::spawn(speak(Arc::new(Tone), Codec::Opus, rx, out, barges));
         for say in said {
@@ -527,6 +742,71 @@ mod tests {
         assert_eq!(got.hello.codec, Codec::Pcm16);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_never_ends_does_not_hold_the_next_phone() {
+        let (end, _ended) = oneshot::channel();
+        let (held, mut gone) = mpsc::channel::<()>(1);
+        let stuck = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        });
+        let _ = end.send(());
+        let started = tokio::time::Instant::now();
+        timeout(Duration::from_secs(10), retire(stuck)).await.expect("a newer phone is not made to wait for it");
+        assert!(started.elapsed() >= TAKEOVER, "it gives the old session its few seconds");
+        tokio::task::yield_now().await;
+        assert!(gone.try_recv().is_err_and(|error| error == mpsc::error::TryRecvError::Disconnected), "and then cuts it");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_that_stops_reading_ends_the_session() {
+        let (phone, _plug) = tokio::io::duplex(64);
+        let (out, frames) = mpsc::channel(8);
+        let (died, why) = oneshot::channel();
+        let writing = tokio::spawn(write_frames(phone, frames, died));
+        for _ in 0..8 {
+            let _ = out.try_send(FromHost::Audio(vec![0u8; 600]));
+        }
+        let reason = timeout(Duration::from_secs(20), why).await.expect("the writer gives up").expect("a reason");
+        assert!(reason.contains("did not read"), "{reason}");
+        let _ = writing.await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_tells_the_phone_why() {
+        let (out, mut frames) = mpsc::channel(8);
+        let result = failed(Err(anyhow::anyhow!("the brain did not start")), &out).await;
+        assert!(result.is_err());
+        assert!(matches!(frames.try_recv(), Ok(FromHost::Error(Failure { reason })) if reason.contains("the brain did not start")));
+
+        let (quiet, mut nothing) = mpsc::channel(8);
+        assert!(failed(Ok(()), &quiet).await.is_ok());
+        assert!(nothing.try_recv().is_err(), "a session that ended on its own says nothing");
+    }
+
+    #[tokio::test]
+    async fn the_ears_falling_behind_drop_the_oldest_segment_and_not_the_barge_in() {
+        let (phone, host) = tokio::io::duplex(64 * 1024);
+        let mut phone = phone;
+        let (say, mut said) = mpsc::unbounded_channel();
+        let (end, ended) = oneshot::channel();
+        let (died, died_rx) = oneshot::channel();
+        let segments = Arc::new(Backlog::new(1));
+        let task = tokio::spawn(listen(host, Codec::Pcm16, Arc::clone(&segments), say, Arc::new(AtomicU64::new(0)), ended, died_rx));
+        for _ in 0..4 {
+            phone.write_all(&FromPhone::SpeechStart.encode()).await.expect("start");
+            phone.write_all(&FromPhone::Audio(vec![0u8; 640]).encode()).await.expect("audio");
+            phone.write_all(&FromPhone::SpeechEnd.encode()).await.expect("end");
+        }
+        phone.write_all(&FromPhone::BargeIn.encode()).await.expect("barge");
+        assert_eq!(timeout(Duration::from_secs(2), said.recv()).await.expect("reading goes on").expect("a say"), Say::Cut);
+        assert!(segments.dropped() > 0, "the segments nobody could transcribe were dropped");
+        drop(phone);
+        let _ = task.await;
+        let _ = end.send(());
+        let _ = died.send(String::new());
+    }
+
     #[tokio::test]
     async fn a_turn_is_thinking_then_one_bracketed_run_of_audio() {
         let frames = run(vec![Say::Thinking, Say::Sentence("ab".into()), Say::Sentence("c".into()), Say::Idle]).await;
@@ -552,5 +832,41 @@ mod tests {
     async fn a_template_while_idle_is_its_own_run() {
         let frames = run(vec![Say::Sentence("q".into()), Say::Idle]).await;
         assert_eq!(kinds(&frames), ["SayStart(SayMark { turn: 1 })", "audio", "SayEnd(SayMark { turn: 1 })"]);
+    }
+
+    #[tokio::test]
+    async fn the_voice_logs_the_size_of_a_sentence_and_the_phone_still_gets_the_words() {
+        let (say, mut said) = mpsc::unbounded_channel();
+        let transcripts = Arc::new(Transcripts::open(None).expect("no file asked for"));
+        let mut voice = PhoneVoice { say, transcripts };
+        crate::log::capture();
+        voice.say("Hola, señor.");
+        let lines = crate::log::captured();
+        crate::log::stop();
+        assert_eq!(lines, ["» 12 chars"], "the journal carries the size, never the sentence");
+        assert_eq!(said.recv().await, Some(Say::Sentence("Hola, señor.".into())));
+    }
+
+    #[test]
+    fn a_transcript_file_is_private_and_only_written_when_a_flag_names_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("redil-voice-transcripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("words.log");
+
+        let quiet = Transcripts::open(None).expect("off by default");
+        assert!(!quiet.writes());
+        quiet.said("nada");
+        assert!(!path.exists());
+
+        let log = Transcripts::open(Some(&path)).expect("open");
+        assert!(log.writes());
+        log.heard("sí, confirmo");
+        log.said("Listo.");
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "only its owner reads the transcript file");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "[stt] sí, confirmo\n[say] Listo.\n");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

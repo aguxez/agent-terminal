@@ -2,11 +2,13 @@
 //!
 //! Claude Code runs the fleet tools as its own MCP child, so the two are
 //! separate processes. They share one folder and never write the same file:
-//! the conductor writes `turn` and `cut`, the tools append to `touched`.
+//! the conductor writes `turn`, `cut` and `utterance`, the tools append to
+//! `touched` and keep the one request waiting for a yes in `pending`.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -43,11 +45,12 @@ impl SessionDir {
         &self.0
     }
 
-    /// Forgets a voice session: its turn mark, the panes it touched and the
-    /// brain's tool config. Run when one starts and when it ends, so a new
-    /// session never speaks the finish of an agent an old one touched.
+    /// Forgets a voice session: its turn mark, the panes it touched, the words
+    /// of its last turn and the brain's tool config. Run when one starts and
+    /// when it ends, so a new session never speaks the finish of an agent an old
+    /// one touched.
     pub fn clear(&self) -> Result<()> {
-        for name in ["turn", "turn.tmp", "touched", "cut", "mcp.json"] {
+        for name in ["turn", "turn.tmp", "touched", "cut", "mcp.json", "utterance", "utterance.tmp", "pending", "pending.tmp", "query.txt"] {
             match fs::remove_file(self.0.join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -57,15 +60,90 @@ impl SessionDir {
         Ok(())
     }
 
+    /// Forgets what a fresh conversation has no business remembering: the panes
+    /// this session touched, the words of its last turn and the request waiting
+    /// for a yes. The turn marks stay, so a tool can still tell which turn it is
+    /// in.
+    pub fn reset(&self) -> Result<()> {
+        for name in ["touched", "utterance", "utterance.tmp", "pending", "pending.tmp"] {
+            match fs::remove_file(self.0.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error).with_context(|| format!("removing {name}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `name` whole through a temp file, so a reader in another process
+    /// never sees half of it. Private to the owner, like the folder itself.
+    fn write_whole(&self, name: &str, text: &str) -> Result<()> {
+        let tmp = self.0.join(format!("{name}.tmp"));
+        let _ = fs::remove_file(&tmp);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        file.write_all(text.as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
+        fs::rename(&tmp, self.0.join(name)).with_context(|| format!("publishing {name}"))
+    }
+
+    fn read_whole(&self, name: &str) -> Result<Option<String>> {
+        match fs::read_to_string(self.0.join(name)) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("reading {name}")),
+        }
+    }
+
     /// Written by the conductor before each turn reaches the brain.
     pub fn mark_turn(&self, turn: Turn) -> Result<()> {
         let word = match turn.origin {
             Origin::Speech => "speech",
             Origin::Event => "event",
         };
-        let tmp = self.0.join("turn.tmp");
-        fs::write(&tmp, format!("{} {word} {}\n", turn.n, turn.spoken)).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, self.0.join("turn")).context("publishing the turn mark")
+        self.write_whole("turn", &format!("{} {word} {}\n", turn.n, turn.spoken))
+    }
+
+    /// What Miguel said in the turn the mark names: the tools read it to know
+    /// whether a `confirm` is his yes. Written by the conductor, never by them.
+    pub fn write_utterance(&self, text: &str) -> Result<()> {
+        self.write_whole("utterance", text)
+    }
+
+    pub fn utterance(&self) -> Result<Option<String>> {
+        self.read_whole("utterance")
+    }
+
+    /// A turn nobody spoke leaves no words behind.
+    pub fn forget_utterance(&self) -> Result<()> {
+        match fs::remove_file(self.0.join("utterance")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("removing the utterance"),
+        }
+    }
+
+    /// The one request waiting for a spoken yes, as the fleet tools serialize
+    /// it. Kept here, not in one process's memory: the Hermes brain spawns a
+    /// tool server per turn.
+    pub fn write_pending(&self, text: &str) -> Result<()> {
+        self.write_whole("pending", text)
+    }
+
+    pub fn pending(&self) -> Result<Option<String>> {
+        self.read_whole("pending")
+    }
+
+    pub fn forget_pending(&self) -> Result<()> {
+        match fs::remove_file(self.0.join("pending")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("removing the pending request"),
+        }
     }
 
     /// None before the first turn.
@@ -138,11 +216,47 @@ mod tests {
         dir.mark_turn(Turn { n: 3, origin: Origin::Speech, spoken: 2 }).expect("mark");
         dir.touch(&PaneId("w1:p2".into())).expect("touch");
         dir.cut(3).expect("cut");
+        dir.write_utterance("sí, confirmo").expect("utterance");
+        dir.write_pending("{}").expect("pending");
+        fs::write(dir.path().join("query.txt"), "Miguel dijo: hola").expect("query");
         dir.clear().expect("clear");
         assert_eq!(dir.turn().expect("read"), None);
         assert!(dir.touched().expect("read").is_empty());
         assert!(dir.cut_turns().expect("read").is_empty());
+        assert_eq!(dir.utterance().expect("read"), None);
+        assert_eq!(dir.pending().expect("read"), None);
+        assert!(!dir.path().join("query.txt").exists(), "the brain's brief and his words go with the session");
         dir.clear().expect("clearing twice is fine");
+    }
+
+    #[test]
+    fn a_reset_forgets_the_panes_the_words_and_the_waiting_request_but_keeps_the_turn_mark() {
+        let dir = scratch("reset");
+        dir.mark_turn(Turn { n: 3, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.touch(&PaneId("w1:p2".into())).expect("touch");
+        dir.write_utterance("sí, confirmo").expect("utterance");
+        dir.write_pending("{}").expect("pending");
+        dir.reset().expect("reset");
+        assert!(dir.touched().expect("read").is_empty());
+        assert_eq!(dir.utterance().expect("read"), None);
+        assert_eq!(dir.pending().expect("read"), None);
+        assert_eq!(dir.turn().expect("read"), Some(Turn { n: 3, origin: Origin::Speech, spoken: 2 }), "a tool still knows where in the session it is");
+        fs::remove_dir_all(dir.path()).expect("cleanup");
+    }
+
+    #[test]
+    fn the_words_of_a_turn_are_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("utterance");
+        assert_eq!(dir.utterance().expect("read"), None, "nothing before the first spoken turn");
+        dir.write_utterance("sí, confirmo, ciérralo").expect("write");
+        assert_eq!(dir.utterance().expect("read").as_deref(), Some("sí, confirmo, ciérralo"));
+        let mode = fs::metadata(dir.path().join("utterance")).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "only its owner reads what he said");
+        dir.forget_utterance().expect("forget");
+        assert_eq!(dir.utterance().expect("read"), None);
+        dir.forget_utterance().expect("forgetting twice is fine");
+        fs::remove_dir_all(dir.path()).expect("cleanup");
     }
 
     #[test]

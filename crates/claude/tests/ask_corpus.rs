@@ -96,7 +96,10 @@ fn check(case: &Case, screen: &str) -> Option<String> {
     }
     let options = match &question.kind {
         QuestionKind::Choose { options } => options.iter().map(|option| words(option)).collect::<Vec<_>>(),
-        QuestionKind::Approve { .. } => vec!["Yes".to_owned(), "No".to_owned()],
+        QuestionKind::Approve { more, .. } => std::iter::once("Yes".to_owned())
+            .chain(more.iter().map(|way| words(way)))
+            .chain(["No".to_owned()])
+            .collect::<Vec<_>>(),
         other => return Some(format!("kind {other:?}")),
     };
     let want = strings(&expect["options"]);
@@ -111,13 +114,30 @@ fn check(case: &Case, screen: &str) -> Option<String> {
             return Some(format!("options {options:?} lack {want:?}"));
         }
     }
-    if expect["cursor"].as_u64() == Some(0) && matches!(question.kind, QuestionKind::Choose { .. }) {
-        let first = Claude.answer(&view(screen), &Answer::Pick(0));
+    if expect["cursor"].as_u64() == Some(0) && matches!(question.kind, QuestionKind::Choose { .. } | QuestionKind::Approve { .. }) {
+        let cursor_row = if matches!(question.kind, QuestionKind::Approve { .. }) { Answer::Allow } else { Answer::Pick(0) };
+        let first = Claude.answer(&view(screen), &cursor_row);
         if first != Ok(vec![KeyAction::Keys(vec!["enter".to_owned()])]) {
             return Some(format!("picking the cursor row sends {first:?}"));
         }
     }
     None
+}
+
+/// Decision AM: every captured approval, at every width, is an approval, so
+/// the phone and the notification answer it with Allow / Deny.
+#[test]
+fn every_captured_approval_reads_as_an_approval() {
+    let approvals: Vec<&Case> = corpus().iter().filter(|case| case.name.starts_with("approval")).collect();
+    assert!(approvals.len() >= 40, "the corpus has {} approvals", approvals.len());
+    let missed: Vec<String> = approvals
+        .iter()
+        .filter_map(|case| {
+            let kind = Claude.question(&view(&case.screen), 1).map(|question| question.kind);
+            (!matches!(kind, Some(QuestionKind::Approve { .. }))).then(|| format!("{}: {kind:?}", case.name))
+        })
+        .collect();
+    assert!(missed.is_empty(), "{} approvals did not read as one:\n{}", missed.len(), missed.join("\n"));
 }
 
 #[test]

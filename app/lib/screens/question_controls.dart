@@ -43,6 +43,9 @@ class _QuestionControlsState extends State<QuestionControls> {
   final _focus = FocusNode();
   bool _canSend = false;
 
+  /// Decision AM: the approval's other ways to allow, unfolded.
+  bool _moreOpen = false;
+
   bool get _secret => widget.question.kind is SecretQuestion;
 
   @override
@@ -53,6 +56,14 @@ class _QuestionControlsState extends State<QuestionControls> {
       final can = _secret ? _reply.text.isNotEmpty : _reply.text.trim().isNotEmpty;
       if (can != _canSend) setState(() => _canSend = can);
     });
+  }
+
+  @override
+  void didUpdateWidget(QuestionControls old) {
+    super.didUpdateWidget(old);
+    final was = old.question;
+    final now = widget.question;
+    if (was.pane != now.pane || was.episode != now.episode) _moreOpen = false;
   }
 
   @override
@@ -113,22 +124,44 @@ class _QuestionControlsState extends State<QuestionControls> {
                   )),
                   const SizedBox(height: 16),
                   switch (kind) {
-                    ApproveQuestion() => Row(
+                    ApproveQuestion(:final more) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: AtButton(
-                              label: 'Deny',
+                          Row(
+                            children: [
+                              Expanded(
+                                child: AtButton(
+                                  label: 'Deny',
+                                  look: ButtonLook.ghost,
+                                  onPressed: widget.live ? () => widget.onAnswer(const DenyAnswer()) : null,
+                                ),
+                              ),
+                              const SizedBox(width: AtSpace.space2),
+                              Expanded(
+                                child: AtButton(
+                                  label: 'Allow',
+                                  onPressed: widget.live ? () => widget.onAnswer(const AllowAnswer()) : null,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (more.isNotEmpty && !_moreOpen) ...[
+                            const SizedBox(height: AtSpace.space2),
+                            AtButton(
+                              label: 'More ways to allow',
                               look: ButtonLook.ghost,
-                              onPressed: widget.live ? () => widget.onAnswer(const DenyAnswer()) : null,
+                              onPressed: widget.live ? () => setState(() => _moreOpen = true) : null,
                             ),
-                          ),
-                          const SizedBox(width: AtSpace.space2),
-                          Expanded(
-                            child: AtButton(
-                              label: 'Allow',
-                              onPressed: widget.live ? () => widget.onAnswer(const AllowAnswer()) : null,
-                            ),
-                          ),
+                          ],
+                          if (_moreOpen)
+                            for (var i = 0; i < more.length; i++)
+                              Padding(
+                                padding: const EdgeInsets.only(top: AtSpace.space2),
+                                child: _OptionRow(
+                                  text: more[i],
+                                  onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
+                                ),
+                              ),
                         ],
                       ),
                     ChooseQuestion(:final options) => Column(
@@ -310,9 +343,10 @@ class _Unreadable extends StatelessWidget {
 }
 
 class _OptionRow extends StatelessWidget {
-  const _OptionRow({required this.number, required this.text, this.onTap});
+  const _OptionRow({required this.text, this.onTap, this.number});
 
-  final int number;
+  /// Null for a row with no number: an approval's other ways to allow.
+  final int? number;
   final String text;
   final VoidCallback? onTap;
 
@@ -325,10 +359,11 @@ class _OptionRow extends StatelessWidget {
           decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
           child: Row(
             children: [
-              SizedBox(
-                width: 28,
-                child: Text('$number', style: AtText.mono.copyWith(color: AtColors.mu)),
-              ),
+              if (number case final number?)
+                SizedBox(
+                  width: 28,
+                  child: Text('$number', style: AtText.mono.copyWith(color: AtColors.mu)),
+                ),
               Expanded(child: Text(text, style: onTap == null ? AtText.ui.copyWith(color: AtColors.mu) : AtText.ui)),
             ],
           ),

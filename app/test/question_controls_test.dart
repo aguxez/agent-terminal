@@ -108,17 +108,21 @@ Future<List<Answer>> _pumpTerminal(
   Harness harness, {
   double keyboard = _keyboard,
   AgentStatus status = AgentStatus.blocked,
+  Connection connection = Connection.live,
 }) async {
   tester.view.physicalSize = _phone;
   tester.view.devicePixelRatio = 1;
   tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
   addTearDown(tester.view.reset);
   final answers = <Answer>[];
-  final state = _state(
-    question,
-    harness: harness,
-    status: status,
-    title: '⚠️ Añadir gastos de materiales… · claude-opus-5-5 · …space/nails-development',
+  final state = reduce(
+    _state(
+      question,
+      harness: harness,
+      status: status,
+      title: '⚠️ Añadir gastos de materiales… · claude-opus-5-5 · …space/nails-development',
+    ),
+    ConnectionEvent(connection),
   );
   await tester.pumpWidget(MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -297,5 +301,67 @@ void main() {
       find.ancestor(of: find.text('Run the tests?'), matching: find.byType(Scrollable)).first,
     );
     expect(scrollable.position.maxScrollExtent, 0);
+  });
+
+  testWidgets("an approval's other ways to allow fold behind one button, then answer by their index", (tester) async {
+    final answers = await _pumpSheet(
+      tester,
+      const Question(
+        pane: _paneId,
+        episode: 0,
+        text: 'Run this command?',
+        kind: ApproveQuestion('chmod -R 755 ./dist', more: ['Allow this session', 'Always allow']),
+      ),
+    );
+    expect(find.text('Deny'), findsOneWidget);
+    expect(find.text('Allow'), findsOneWidget);
+    expect(find.text('Allow this session'), findsNothing, reason: 'folded until asked for');
+
+    await tester.tap(find.text('More ways to allow'));
+    await tester.pump();
+    expect(find.text('More ways to allow'), findsNothing, reason: 'the button gives way to the rows');
+    expect(find.text('Allow this session'), findsOneWidget);
+    expect(find.text('1'), findsNothing, reason: 'the rows carry no number');
+
+    await tester.tap(find.text('Always allow'));
+    await tester.tap(find.text('Allow'));
+    expect(answers.map((a) => a.toJson()), [
+      {'kind': 'pick', 'value': 1},
+      {'kind': 'allow'},
+    ]);
+  });
+
+  testWidgets('a plain approval has no fold', (tester) async {
+    await _pumpSheet(tester, const Question(pane: _paneId, episode: 0, text: 'Run it?', kind: ApproveQuestion('ls')));
+    expect(find.text('More ways to allow'), findsNothing);
+  });
+
+  // Decision AN: nothing is answered while devbox is away, the fold's button
+  // and the rows it gives way to included.
+  testWidgets("an approval's other ways to allow wait for devbox like every other answer", (tester) async {
+    const question = Question(
+      pane: _paneId,
+      episode: 0,
+      text: 'Run this command?',
+      kind: ApproveQuestion('chmod -R 755 ./dist', more: ['Allow this session', 'Always allow']),
+    );
+    final answers = await _pumpTerminal(tester, question, const HermesHarness(), connection: Connection.offline);
+    expect(tester.widget<AtButton>(find.widgetWithText(AtButton, 'More ways to allow')).onPressed, isNull);
+    await tester.tap(find.text('More ways to allow'));
+    await tester.pump();
+    expect(find.text('Always allow'), findsNothing, reason: 'nothing folds open while devbox is away');
+    expect(answers, isEmpty);
+
+    await _pumpTerminal(tester, question, const HermesHarness());
+    await tester.tap(find.text('More ways to allow'));
+    await tester.pump();
+    expect(find.text('Always allow'), findsOneWidget);
+
+    // The connection drops with the ways already shown: every one waits too.
+    await _pumpTerminal(tester, question, const HermesHarness(), connection: Connection.offline);
+    await tester.tap(find.text('Always allow'));
+    await tester.tap(find.text('Allow'));
+    expect(tester.widget<AtButton>(find.widgetWithText(AtButton, 'Allow')).onPressed, isNull);
+    expect(answers, isEmpty);
   });
 }

@@ -1,8 +1,9 @@
 //! An answer as the keys Hermes takes for it.
 //!
 //! Both front ends confirm a numbered choice the moment its digit arrives, so a
-//! pick is the digit alone, never a digit plus Enter. `1`-`9` pick items 1-9
-//! and `0` picks the tenth (the CLI's `_num_prefix`). They differ on the
+//! pick is the digit alone, never a digit plus Enter, and it is the number the
+//! panel painted beside that choice, not its place in the list: `1`-`9` pick
+//! items 1-9 and `0` picks the tenth (the CLI's `_num_prefix`). They differ on the
 //! clarify `Other` row, always last: the CLI takes its digit and switches to
 //! free text; the TUI ignores that digit, so the cursor walks down to it (it
 //! stops on the last row) and Enter opens the text field. A TUI multi-select
@@ -10,40 +11,41 @@
 
 use std::time::Duration;
 
+use at_harness::approval::Ask;
+use at_harness::choices::Choices;
 use at_harness::{AnswerError, KeyAction};
 use at_proto::{Answer, QuestionKind};
 
 use crate::{Asked, Front};
 
 pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-    match (&asked.kind, answer) {
-        (QuestionKind::Approve { .. }, Answer::Allow) => Ok(vec![key(digit(0)?)]),
-        (QuestionKind::Approve { .. }, Answer::Deny) => Ok(vec![key(digit(1)?)]),
-        (QuestionKind::Choose { options }, Answer::Pick(index)) => {
-            let index = usize::from(*index);
-            if index >= options.len() {
-                return Err(AnswerError::Mismatch);
+    match (&asked.ask, answer) {
+        (Ask::Approve { approval, choices, .. }, _) => Ok(vec![key(digit(approval.pick(answer, choices)?)?)]),
+        (Ask::Choose(choices), Answer::Pick(index)) => {
+            let at = usize::from(*index);
+            let (number, label) = choices.choice(at).ok_or(AnswerError::Mismatch)?;
+            if at + 1 == choices.len() && is_other(label) {
+                return open_other(asked.front, choices);
             }
-            if index + 1 == options.len() && is_other(&options[index]) {
-                return open_other(asked.front, options.len());
-            }
-            let mut actions = vec![key(digit(index)?)];
+            let mut actions = vec![key(digit(number)?)];
             if asked.front == (Front::Tui { multi: true }) {
                 actions.push(key("enter"));
             }
             Ok(actions)
         }
-        (QuestionKind::Choose { options }, Answer::Reply(text)) => {
-            if !options.last().is_some_and(|label| is_other(label)) {
+        (Ask::Choose(choices), Answer::Reply(text)) => {
+            if !choices.last().is_some_and(|(_, label)| is_other(label)) {
                 return Err(AnswerError::Mismatch);
             }
-            let mut actions = open_other(asked.front, options.len())?;
+            let mut actions = open_other(asked.front, choices)?;
             actions.extend(prompt(text));
             Ok(actions)
         }
-        (QuestionKind::Text, Answer::Reply(text)) => Ok(prompt(text)),
+        (Ask::Kind(QuestionKind::Text), Answer::Reply(text)) => Ok(prompt(text)),
         // a line break would submit the field early with part of the secret
-        (QuestionKind::Secret { .. }, Answer::Reply(secret)) if !secret.contains(['\n', '\r']) => Ok(prompt(secret)),
+        (Ask::Kind(QuestionKind::Secret { .. }), Answer::Reply(secret)) if !secret.contains(['\n', '\r']) => {
+            Ok(prompt(secret))
+        }
         _ => Err(AnswerError::Mismatch),
     }
 }
@@ -57,11 +59,13 @@ pub(crate) fn prompt(text: &str) -> Vec<KeyAction> {
     vec![KeyAction::Text(text.to_owned()), KeyAction::Wait(REDRAW), key("enter")]
 }
 
-/// The keys that turn the `Other` row, the last of `rows`, into a text field.
-fn open_other(front: Front, rows: usize) -> Result<Vec<KeyAction>, AnswerError> {
+/// The keys that turn the `Other` row, the last of `choices`, into a text field.
+fn open_other(front: Front, choices: &Choices) -> Result<Vec<KeyAction>, AnswerError> {
     match front {
-        Front::Cli => Ok(vec![key(digit(rows - 1)?)]),
-        Front::Tui { .. } => Ok((1..rows).map(|_| key("down")).chain([key("enter"), KeyAction::Wait(REDRAW)]).collect()),
+        Front::Cli => Ok(vec![key(digit(choices.last().ok_or(AnswerError::Mismatch)?.0)?)]),
+        Front::Tui { .. } => {
+            Ok((1..choices.len()).map(|_| key("down")).chain([key("enter"), KeyAction::Wait(REDRAW)]).collect())
+        }
     }
 }
 
@@ -72,10 +76,11 @@ fn key(name: &str) -> KeyAction {
     KeyAction::Keys(vec![name.to_owned()])
 }
 
-/// The key that picks `index`, as the panel labels it.
-fn digit(index: usize) -> Result<&'static str, AnswerError> {
+/// The key that picks the number a panel painted, as it labels it: `1`-`9` for
+/// 1-9, `0` for the tenth.
+fn digit(number: usize) -> Result<&'static str, AnswerError> {
     const DIGITS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
-    DIGITS.get(index).copied().ok_or(AnswerError::Mismatch)
+    number.checked_sub(1).and_then(|at| DIGITS.get(at).copied()).ok_or(AnswerError::Mismatch)
 }
 
 fn is_other(label: &str) -> bool {
@@ -89,13 +94,23 @@ mod tests {
 
     const TUI: Front = Front::Tui { multi: false };
 
-    fn asked(kind: QuestionKind, front: Front) -> Asked {
-        Asked { text: "Which?".to_owned(), kind, front }
+    fn asked(ask: Ask, front: Front) -> Asked {
+        Asked { text: "Which?".to_owned(), front, ask }
+    }
+
+    /// The digits a panel paints beside `labels`: 1, 2, 3…
+    fn choices(labels: &[String]) -> Choices {
+        Choices::new(labels.iter().enumerate().map(|(at, label)| (at + 1, label.clone())))
     }
 
     fn choose(labels: &[&str], front: Front) -> Asked {
-        let options = labels.iter().map(|label| (*label).to_owned()).collect();
-        asked(QuestionKind::Choose { options }, front)
+        let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+        asked(Ask::Choose(choices(&labels)), front)
+    }
+
+    fn approve(command: Option<String>, more: Vec<String>, front: Front) -> Asked {
+        let labels: Vec<String> = std::iter::once("Allow once".to_owned()).chain(more).chain(["Deny".to_owned()]).collect();
+        crate::panel::approval_box("Which?".to_owned(), choices(&labels), command, front)
     }
 
     fn keys(names: &[&str]) -> Vec<KeyAction> {
@@ -115,6 +130,14 @@ mod tests {
         }
     }
 
+    /// A panel numbers its rows as it likes: a choice is pressed by the number
+    /// painted beside it, not by its place in the list.
+    #[test]
+    fn a_choice_presses_the_number_the_panel_painted() {
+        let choices = Choices::new([(1, "staging".to_owned()), (3, "production".to_owned())]);
+        assert_eq!(actions(&asked(Ask::Choose(choices), Front::Cli), &Answer::Pick(1)), Ok(keys(&["3"])));
+    }
+
     #[test]
     fn the_tenth_choice_sends_zero() {
         let labels = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
@@ -131,7 +154,7 @@ mod tests {
     #[test]
     fn allow_and_deny_send_the_first_two_digits() {
         for front in [Front::Cli, TUI] {
-            let question = asked(QuestionKind::Approve { command: Some("rm -rf build".to_owned()) }, front);
+            let question = approve(Some("rm -rf build".to_owned()), Vec::new(), front);
             assert_eq!(actions(&question, &Answer::Allow), Ok(keys(&["1"])));
             assert_eq!(actions(&question, &Answer::Deny), Ok(keys(&["2"])));
         }
@@ -140,7 +163,7 @@ mod tests {
     #[test]
     fn a_free_text_answer_and_the_composer_send_the_text_then_enter() {
         let expected = vec![KeyAction::Text("nightly".to_owned()), KeyAction::Wait(REDRAW), key("enter")];
-        assert_eq!(actions(&asked(QuestionKind::Text, TUI), &reply("nightly")), Ok(expected.clone()));
+        assert_eq!(actions(&asked(Ask::Kind(QuestionKind::Text), TUI), &reply("nightly")), Ok(expected.clone()));
         assert_eq!(prompt("nightly"), expected);
     }
 
@@ -177,14 +200,14 @@ mod tests {
 
     #[test]
     fn answers_that_do_not_fit_the_question_are_refused() {
-        let approve = asked(QuestionKind::Approve { command: None }, Front::Cli);
+        let approval = approve(None, Vec::new(), Front::Cli);
         let choose_question = choose(&["yes", "no"], Front::Cli);
-        let text = asked(QuestionKind::Text, Front::Cli);
-        let unreadable = asked(QuestionKind::Unreadable { tail: vec!["last line".to_owned()] }, TUI);
-        let secret = asked(QuestionKind::Secret { need: "your sudo password".to_owned(), lines: Vec::new() }, TUI);
+        let text = asked(Ask::Kind(QuestionKind::Text), Front::Cli);
+        let unreadable = asked(Ask::Kind(QuestionKind::Unreadable { tail: vec!["last line".to_owned()] }), TUI);
+        let secret = asked(Ask::Kind(QuestionKind::Secret { need: "your sudo password".to_owned(), lines: Vec::new() }), TUI);
 
-        assert_eq!(actions(&approve, &Answer::Pick(0)), Err(AnswerError::Mismatch));
-        assert_eq!(actions(&approve, &reply("yes")), Err(AnswerError::Mismatch));
+        assert_eq!(actions(&approval, &Answer::Pick(0)), Err(AnswerError::Mismatch));
+        assert_eq!(actions(&approval, &reply("yes")), Err(AnswerError::Mismatch));
         assert_eq!(actions(&choose_question, &Answer::Allow), Err(AnswerError::Mismatch));
         assert_eq!(actions(&choose_question, &Answer::Deny), Err(AnswerError::Mismatch));
         assert_eq!(actions(&text, &Answer::Pick(0)), Err(AnswerError::Mismatch));

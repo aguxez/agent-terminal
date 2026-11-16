@@ -1,4 +1,5 @@
 import 'package:agent_terminal/voice/voice_native.dart';
+import 'package:agent_terminal/voice/voice_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -6,8 +7,8 @@ const _methods = MethodChannel('redil/voice');
 const _events = 'redil/voice/events';
 final _messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-/// What the service does when its notification's Stop is tapped.
-Future<void> _tapped(String event) =>
+/// What the service says on its own channel.
+Future<void> _report(Object? event) =>
     _messenger.handlePlatformMessage(_events, const StandardMethodCodec().encodeSuccessEnvelope(event), (_) {});
 
 void main() {
@@ -65,39 +66,56 @@ void main() {
     );
   });
 
-  test('stopTaps hears each Stop, and only Stop', () async {
-    final taps = <void>[];
-    final subscription = AndroidVoicePlatform().stopTaps.listen((_) => taps.add(null));
+  test('the service events are read as what they mean', () async {
+    final heard = <VoicePlatformEvent>[];
+    final subscription = AndroidVoicePlatform().events.listen(heard.add);
     await pumpEventQueue();
     expect(eventCalls, ['listen'], reason: 'one subscription on the phone');
 
-    await _tapped('stop');
+    await _report(const {'kind': 'started'});
+    await _report(const {'kind': 'refused', 'reason': 'call'});
+    await _report(const {'kind': 'noSpeaker'});
+    await _report(const {'kind': 'playback'});
+    await _report(const {'kind': 'stop'});
+    await _report(const {'kind': 'something else'});
     await pumpEventQueue();
-    expect(taps, hasLength(1));
 
-    await _tapped('something else');
-    await pumpEventQueue();
-    expect(taps, hasLength(1), reason: 'only the Stop action is a tap');
-
-    await _tapped('stop');
-    await pumpEventQueue();
-    expect(taps, hasLength(2));
+    expect(heard, [
+      isA<VoiceStarted>(),
+      isA<VoiceRefused>().having((event) => event.reason, 'reason', 'call'),
+      isA<VoiceNoSpeaker>(),
+      isA<VoicePlaybackLost>(),
+      isA<VoiceStopped>(),
+    ]);
 
     await subscription.cancel();
     await pumpEventQueue();
     expect(eventCalls, ['listen', 'cancel'], reason: 'nobody is left to tell');
   });
 
-  test('two listeners share one event stream, so both hear the same tap', () async {
+  test('a refusal without a reason reads as the foreground', () async {
+    final heard = <VoicePlatformEvent>[];
+    final subscription = AndroidVoicePlatform().events.listen(heard.add);
+    await pumpEventQueue();
+
+    await _report(const {'kind': 'refused'});
+    await pumpEventQueue();
+
+    expect(heard.single, isA<VoiceRefused>().having((event) => event.reason, 'reason', 'foreground'));
+
+    await subscription.cancel();
+  });
+
+  test('two listeners share one event stream, so both hear the same event', () async {
     final platform = AndroidVoicePlatform();
     var first = 0;
     var second = 0;
-    final a = platform.stopTaps.listen((_) => first++);
-    final b = platform.stopTaps.listen((_) => second++);
+    final a = platform.events.listen((_) => first++);
+    final b = platform.events.listen((_) => second++);
     await pumpEventQueue();
     expect(eventCalls, ['listen'], reason: 'the getter keeps one stream');
 
-    await _tapped('stop');
+    await _report(const {'kind': 'stop'});
     await pumpEventQueue();
     expect([first, second], [1, 1]);
 

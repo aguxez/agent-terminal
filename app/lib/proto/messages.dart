@@ -399,7 +399,10 @@ sealed class QuestionKind {
   const QuestionKind();
 
   factory QuestionKind.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
-        'approve' => ApproveQuestion(jsonOptStr(m, 'command')),
+        'approve' => ApproveQuestion(
+            jsonOptStr(m, 'command'),
+            more: m['more'] == null ? const [] : jsonStrList(m, 'more'),
+          ),
         'choose' => ChooseQuestion(jsonStrList(m, 'options')),
         'text' => const TextQuestion(),
         'secret' => SecretQuestion(need: jsonStr(m, 'need'), lines: jsonStrList(m, 'lines')),
@@ -411,12 +414,17 @@ sealed class QuestionKind {
 }
 
 final class ApproveQuestion extends QuestionKind {
-  const ApproveQuestion(this.command);
+  const ApproveQuestion(this.command, {this.more = const []});
 
   final String? command;
 
+  /// The harness's other ways to allow (Hermes: `Allow this session`,
+  /// `Always allow`), answered with a [PickAnswer] into this list; Allow
+  /// always means once (decision AM).
+  final List<String> more;
+
   @override
-  Map<String, Object?> toJson() => {'kind': 'approve', 'command': command};
+  Map<String, Object?> toJson() => {'kind': 'approve', 'command': command, if (more.isNotEmpty) 'more': more};
 }
 
 final class ChooseQuestion extends QuestionKind {

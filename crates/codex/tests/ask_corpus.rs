@@ -81,7 +81,7 @@ fn check(case: &Case, screen: &str) -> Option<String> {
         }
     }
     match (&question.kind, expect["approve"].as_str()) {
-        (QuestionKind::Approve { command }, Some(want)) => {
+        (QuestionKind::Approve { command, .. }, Some(want)) => {
             if command.as_deref().map(squashed) != Some(squashed(want)) {
                 return Some(format!("command {command:?}, want {want:?}"));
             }
@@ -92,12 +92,46 @@ fn check(case: &Case, screen: &str) -> Option<String> {
                 return Some(format!("options {options:?}, want {want:?}"));
             }
         }
+        (QuestionKind::Approve { more, .. }, None) => {
+            let want = strings(&expect["options"]);
+            let middle = want.get(1..want.len().saturating_sub(1)).unwrap_or_default();
+            let fits = want.len() >= 2
+                && want.first().is_some_and(|row| row.starts_with("Yes"))
+                && want.last().is_some_and(|row| row.starts_with("No"))
+                && more.iter().map(|way| squashed(way)).collect::<Vec<_>>() == middle.iter().map(|way| squashed(way)).collect::<Vec<_>>();
+            if !fits {
+                return Some(format!("approval with more {more:?}, want rows {want:?}"));
+            }
+        }
         (kind, want) => return Some(format!("kind {kind:?}, want approve {want:?}")),
     }
     let cursor = expect["cursor"].as_u64().and_then(|cursor| u16::try_from(cursor).ok()).unwrap_or(0);
-    let answer = if expect["approve"].is_string() { Answer::Allow } else { Answer::Pick(cursor) };
+    let answer = match &question.kind {
+        QuestionKind::Approve { more, .. } => match usize::from(cursor) {
+            0 => Answer::Allow,
+            row if row > more.len() => Answer::Deny,
+            _ => Answer::Pick(cursor.saturating_sub(1)),
+        },
+        _ => Answer::Pick(cursor),
+    };
     let keys = Codex.answer(&view(screen), &answer);
     (keys != Ok(vec![KeyAction::Keys(vec!["enter".to_owned()])])).then(|| format!("answering the cursor row sends {keys:?}"))
+}
+
+/// Decision AM: every captured approval, at every width, is an approval, so
+/// the phone and the notification answer it with Allow / Deny.
+#[test]
+fn every_captured_approval_reads_as_an_approval() {
+    let approvals: Vec<&Case> = corpus().iter().filter(|case| case.name.starts_with("approval")).collect();
+    assert!(approvals.len() >= 40, "the corpus has {} approvals", approvals.len());
+    let missed: Vec<String> = approvals
+        .iter()
+        .filter_map(|case| {
+            let kind = Codex.question(&view(&case.screen), 1).map(|question| question.kind);
+            (!matches!(kind, Some(QuestionKind::Approve { .. }))).then(|| format!("{}: {kind:?}", case.name))
+        })
+        .collect();
+    assert!(missed.is_empty(), "{} approvals did not read as one:\n{}", missed.len(), missed.join("\n"));
 }
 
 #[test]

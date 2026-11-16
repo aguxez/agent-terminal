@@ -20,6 +20,8 @@ serde = { workspace = true }
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "sync", "time", "fs", "process", "signal"] }
 opus = "0.4"
+# Keepalive on the phone's sockets: a peer that walks away leaves no FIN.
+socket2 = { version = "0.6", features = ["all"] }
 # 1.13, not 2.x: 2.0 dropped the bundled espeak-ng that Piper voices read text with.
 sherpa-onnx = "=1.13.8"
 

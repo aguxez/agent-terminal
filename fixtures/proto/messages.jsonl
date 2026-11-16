@@ -3,6 +3,7 @@
 {"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}}
 {"type":"gone","revision":5,"pane":"w1:p3"}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push"}}
+{"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"chmod -R 755 ./dist","more":["Allow this session","Always allow"]}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"choose","options":["Allow once","Allow for this session","Deny"]}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"text"}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}

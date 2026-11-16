@@ -163,6 +163,17 @@ impl HermesBrain {
         if let Some(mut turn) = self.turn.take() {
             let _ = turn.child.start_kill();
         }
+        forget_query(self.cfg.session.path());
+    }
+}
+
+/// The run reads its message once, at start; what he said does not stay in the
+/// session folder after that.
+fn forget_query(session: &Path) {
+    match fs::remove_file(session.join("query.txt")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("redil-voice: could not remove query.txt: {error}"),
     }
 }
 
@@ -197,6 +208,7 @@ impl Brain for HermesBrain {
             turn.child.start_kill().context("stopping the brain's turn")?;
         }
         self.drain_stderr();
+        forget_query(self.cfg.session.path());
         Ok(())
     }
 
@@ -240,6 +252,7 @@ impl Brain for HermesBrain {
                 Frame::Result { session_id, ok, error, text } => {
                     remember(&mut self.session_id, &mut self.sessions, &session_id);
                     turn.finished = true;
+                    forget_query(self.cfg.session.path());
                     // A failed run's text is Hermes's own error notice; the conductor says that it failed.
                     if ok && !turn.said && !text.is_empty() {
                         turn.pending.push_back(BrainEvent::Text(text));
@@ -622,6 +635,18 @@ mod tests {
         brain.send("Miguel dijo: sigue").expect("send");
         let args = tokio::time::timeout(Duration::from_secs(5), wait_for(&dir.path().join("args.txt"))).await.expect("the second turn starts");
         assert!(args.lines().any(|arg| arg == "s-1"), "the session survives the kill: {args}");
+        fs::remove_dir_all(dir.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn what_he_said_does_not_stay_in_the_session_folder() {
+        let dir = scratch("query");
+        let hermes = body(&dir, &format!("printf '%s\\n' '{}' '{}'", line("init"), line("result")));
+        let mut brain = HermesBrain::new(config(&dir, hermes));
+        brain.send("Miguel dijo: hola").expect("send");
+        assert!(dir.path().join("query.txt").is_file(), "the run reads its message once");
+        while tokio::time::timeout(Duration::from_secs(5), brain.next()).await.expect("ends").is_some() {}
+        assert!(!dir.path().join("query.txt").exists(), "and the words are gone once the turn is over");
         fs::remove_dir_all(dir.path()).expect("cleanup");
     }
 

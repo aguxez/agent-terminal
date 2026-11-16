@@ -7,7 +7,7 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 | Path | Owner | What |
 | --- | --- | --- |
 | `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
-| `crates/harness` (`at-harness`) | orchestrator | The adapter contract: `Adapter`, `PaneView`, `KeyAction`. Every harness action the host performs is a method here; `docs/HARNESSES.md` records what each harness draws for it. |
+| `crates/harness` (`at-harness`) | orchestrator | The adapter contract: `Adapter`, `PaneView`, `KeyAction`, and the shared shapes every adapter reads into (`approval::Approval`, `list::CursorList`). Every harness action the host performs is a method here; `docs/HARNESSES.md` records what each harness draws for it. |
 | `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter (`Hermes: Adapter`), classic CLI and TUI. New screen shapes come with a captured fixture. |
 | `crates/host` | host work | `agent-terminal-host`: `serve`, `pair`, `mirror`. |
 | `app/` | flutter app work | The Flutter app (Android first). |
@@ -17,6 +17,10 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 ## Build environment
 
 `. scripts/env.sh` sets JDK 17, the Android SDK/NDK, zig 0.15.2 (for libghostty-vt) and Flutter (`~/.local/share/agent-terminal-toolchains/flutter`). Emulators: create your own AVD named `at-<wp>`, run it headless, always `adb -s <serial>`, never touch other emulators (e.g. `savry-sample`), delete your AVD when done.
+
+## Harness parity
+
+A change made for one harness is made for every harness that has the same thing, in the same change: if Hermes's approvals gain a way to answer, so do Claude Code's and Codex's. Put the shape in `at-harness` (a type every adapter reads into, like `approval::Approval`), have each adapter only say what its own screen means, and test each adapter against its captured fixtures and corpus. A harness that truly has no such thing is named in `docs/HARNESSES.md` with why. Don't ask whether the others should follow: they should.
 
 ## Code style
 

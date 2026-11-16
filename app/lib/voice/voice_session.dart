@@ -35,10 +35,19 @@ enum VoiceStop {
   /// The audio stream could not open or broke and could not reopen.
   unreachable,
 
-  /// The host refused the session (its `error` frame).
+  /// The host refused the session (its `error` frame), or Android refused the
+  /// foreground service.
   refused,
 
-  /// Stop in the ongoing notification.
+  /// Another app is in a call and holds the phone's audio: voice cannot take
+  /// it without stealing the call's route.
+  call,
+
+  /// The phone had no speaker to play the answer through.
+  noSpeaker,
+
+  /// Stop in the ongoing notification, a swipe on it, or Android removing the
+  /// app's task.
   notification,
 }
 

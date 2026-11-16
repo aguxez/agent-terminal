@@ -472,7 +472,7 @@ void main() {
     expect(_lit(tester, 'w2'), isTrue, reason: 'a stale pane keeps the last light where it was');
   });
 
-  testWidgets('offline, reconnecting or no herdr session disables the glyph and ends voice',
+  testWidgets('a dropped link keeps voice for its grace, then ends it; the glyph only turns it off',
       (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
@@ -489,17 +489,45 @@ void main() {
       final before = voice.offs;
       voice.speak(VoicePhase.on);
       await tester.pumpWidget(_frame(_home(down, voice: voice)));
+      await tester.pump(const Duration(seconds: 29));
+      expect(voice.offs, before, reason: 'a drop the engine can ride out keeps the mic');
+      expect(voice.phase, VoicePhase.on);
+      await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
-      expect(voice.offs, before + 1, reason: 'voice goes off with the link');
+      expect(voice.offs, before + 1, reason: 'still down past the grace: voice goes off');
       expect(voice.phase, VoicePhase.off);
       expect(find.bySemanticsLabel('Voice off'), findsOneWidget);
       expect(_band(tester), 0);
       await tester.tap(find.byType(VoiceGlyph));
       await tester.pumpAndSettle();
-      expect(voice.ons, 0, reason: 'a disabled glyph takes no tap');
-      expect(voice.offs, before + 1, reason: 'and asks nothing twice');
+      expect(voice.ons, 0, reason: 'down, the glyph never turns voice on');
+      await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+      await tester.pumpAndSettle();
     }
+
+    voice.speak(VoicePhase.listening);
+    await tester.pumpWidget(_frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
+    await tester.pump();
+    final before = voice.offs;
+    await tester.tap(find.byType(VoiceGlyph));
+    await tester.pumpAndSettle();
+    expect(voice.offs, before + 1, reason: 'while it rides the drop out, a tap still turns it off');
+    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpAndSettle();
     semantics.dispose();
+  });
+
+  testWidgets('a link that comes back within the grace keeps voice on', (tester) async {
+    _phone(tester);
+    final voice = _Voice(phase: VoicePhase.listening);
+    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pump(const Duration(seconds: 40));
+    expect(voice.offs, 0);
+    expect(voice.phase, VoicePhase.listening);
   });
 
   testWidgets('a session that ends on its own takes the edge all the way out', (tester) async {

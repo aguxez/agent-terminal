@@ -4,6 +4,7 @@
 //! zone). The adapter reads both and answers each with its own keys. Pure: the
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
+use at_harness::approval::Ask;
 use at_harness::{Adapter, AnswerError, Failure, Interrupt, KeyAction, PaneView};
 use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Subagents, Turn};
 
@@ -32,8 +33,15 @@ pub struct Hermes;
 /// A question as one front end drew it; the front end decides the keys.
 pub(crate) struct Asked {
     pub text: String,
-    pub kind: QuestionKind,
     pub front: Front,
+    /// What the panel asks, with the number each choice is drawn with.
+    pub ask: Ask,
+}
+
+impl Asked {
+    pub fn kind(&self) -> QuestionKind {
+        self.ask.kind()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,12 +77,8 @@ impl Adapter for Hermes {
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = asked(view.screen)?;
-        Some(Question {
-            pane: PaneId(view.pane_id.to_owned()),
-            episode,
-            text: asked.text,
-            kind: asked.kind,
-        })
+        let kind = asked.kind();
+        Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind })
     }
 
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {

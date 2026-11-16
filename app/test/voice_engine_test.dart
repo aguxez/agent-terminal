@@ -153,14 +153,33 @@ final class FakeHost {
 final class FakePlatform implements VoicePlatform {
   final calls = <String>[];
   final played = <Uint8List>[];
-  final _stops = StreamController<void>.broadcast();
+
+  /// Every `play` ever asked for, which a flush does not undo the count of.
+  int plays = 0;
+  final _events = StreamController<VoicePlatformEvent>.broadcast();
   int pendingMs = 0;
   bool failStart = false;
+
+  /// What the service reports once asked to start: the refusal's reason, or
+  /// [speaker] false for a phone with no audio output, or nothing at all when
+  /// [silent].
+  String? refusal;
+  bool speaker = true;
+  bool silent = false;
+
+  /// Sends an event as the service would: from the platform thread, after the
+  /// start call has returned.
+  void report(VoicePlatformEvent event) => Future<void>.microtask(() => _events.add(event));
 
   @override
   Future<void> start() async {
     calls.add('start');
     if (failStart) throw const _Boom();
+    final refusal = this.refusal;
+    if (silent) return;
+    if (refusal != null) return report(VoiceRefused(refusal));
+    if (!speaker) return report(const VoiceNoSpeaker());
+    report(const VoiceStarted());
   }
 
   @override
@@ -173,6 +192,7 @@ final class FakePlatform implements VoicePlatform {
   @override
   Future<void> play(Uint8List pcm) async {
     calls.add('play');
+    plays++;
     played.add(pcm);
     pendingMs += 20;
   }
@@ -185,14 +205,17 @@ final class FakePlatform implements VoicePlatform {
   }
 
   @override
-  Future<int> pending() async => pendingMs;
+  Future<int> pending() async {
+    calls.add('pending');
+    return pendingMs;
+  }
 
   @override
-  Stream<void> get stopTaps => _stops.stream;
+  Stream<VoicePlatformEvent> get events => _events.stream;
 
-  void tapStop() => _stops.add(null);
+  void tapStop() => report(const VoiceStopped());
 
-  Future<void> dispose() => _stops.close();
+  Future<void> dispose() => _events.close();
 }
 
 final class _Boom implements Exception {
@@ -203,7 +226,9 @@ final class FakeMic implements VoiceMic {
   bool allowed = true;
   bool listening = false;
   Completer<void>? hold;
+  int opens = 0;
   void Function(Uint8List pcm)? _onChunk;
+  void Function()? _onLost;
 
   @override
   Future<bool> hasPermission() async {
@@ -213,8 +238,10 @@ final class FakeMic implements VoiceMic {
   }
 
   @override
-  Future<void> open(void Function(Uint8List pcm) onChunk) async {
+  Future<void> open(void Function(Uint8List pcm) onChunk, {void Function()? onLost}) async {
+    opens++;
     _onChunk = onChunk;
+    _onLost = onLost;
     listening = true;
   }
 
@@ -222,12 +249,20 @@ final class FakeMic implements VoiceMic {
   Future<void> close() async {
     listening = false;
     _onChunk = null;
+    _onLost = null;
   }
 
   void feed(Uint8List pcm) {
     final onChunk = _onChunk;
     if (onChunk == null) throw StateError('the mic is closed');
     onChunk(pcm);
+  }
+
+  /// The recorder stopping on its own: an interruption, or a stream error.
+  void lose() {
+    final onLost = _onLost;
+    if (onLost == null) throw StateError('nobody is listening for a loss');
+    onLost();
   }
 }
 
@@ -265,16 +300,24 @@ VoiceEngine _engine(
   FakeMic? mic,
   SpeechDetector? detector,
   Duration readyTimeout = const Duration(seconds: 10),
+  Duration startTimeout = const Duration(seconds: 3),
+  Duration micPatience = const Duration(seconds: 2),
   Duration linkBudget = const Duration(seconds: 30),
   List<Duration> retryDelays = const [Duration(milliseconds: 20)],
+  void Function()? failed,
 }) =>
     VoiceEngine(
-      connect: () => Socket.connect(InternetAddress.loopbackIPv4, host.port),
+      connect: VoiceConnect(
+        () => Socket.connect(InternetAddress.loopbackIPv4, host.port),
+        failed: failed,
+      ),
       platform: platform ?? FakePlatform(),
       mic: mic ?? FakeMic(),
       detector: () async => detector ?? LoudnessDetector(),
       device: 'pixel-7',
       readyTimeout: readyTimeout,
+      startTimeout: startTimeout,
+      micPatience: micPatience,
       linkBudget: linkBudget,
       levelTick: const Duration(milliseconds: 10),
       retryDelays: retryDelays,
@@ -676,6 +719,246 @@ void main() {
     await _until(() => engine.level.value == 0, reason: 'the crest is drawn, not the playhead');
 
     engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });  test('audio the host sent before a barge-in is never played after it', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic);
+    await engine.turnOn();
+
+    host.send(_sayStart(1));
+    host.send(_audio(Uint8List(960)));
+    await _until(() => platform.played.length == 1);
+
+    mic.feed(_speech(300));
+    await _until(() => platform.calls.contains('flush'));
+    final heard = platform.plays;
+
+    // The host streams a sentence unpaced: these were made before it knew
+    // about the barge-in.
+    host.send(_audio(Uint8List(960)));
+    host.send(_audio(Uint8List(960)));
+    await _settle(const Duration(milliseconds: 60));
+
+    expect(platform.plays, heard, reason: 'nothing plays over Miguel');
+    expect(engine.phase, VoicePhase.listening);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a run that starts again is played again', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic);
+    await engine.turnOn();
+
+    host.send(_sayStart(1));
+    host.send(_audio(Uint8List(960)));
+    await _until(() => platform.plays == 1);
+    mic.feed(_speech(300));
+    await _until(() => platform.calls.contains('flush'));
+    mic.feed(_silence(400));
+    await _until(() => engine.phase == VoicePhase.on);
+
+    host.send(_sayStart(2));
+    host.send(_audio(Uint8List(960)));
+    await _until(() => platform.plays == 2, reason: 'the next answer is heard');
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a recorder that stops is reopened once, then voice ends as micBlocked', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic);
+    await engine.turnOn();
+    expect(mic.opens, 1);
+
+    mic.lose();
+    await _until(() => mic.opens == 2, reason: 'the recorder is reopened');
+    expect(engine.phase, VoicePhase.on);
+
+    mic.feed(_silence(300));
+    mic.lose();
+    await _until(() => engine.phase == VoicePhase.off);
+    expect(engine.stopped, VoiceStop.micBlocked);
+    expect(mic.opens, 2, reason: 'only one reopen per session');
+    await _until(() => platform.calls.contains('stop'));
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a mic that sends nothing while live is reopened by the watchdog', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic, micPatience: const Duration(milliseconds: 80));
+    await engine.turnOn();
+
+    mic.feed(_silence(60));
+    await _until(() => mic.opens == 2, reason: 'a silent recorder is not a quiet room');
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a service that reports it started opens the link', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+
+    await engine.turnOn();
+
+    expect(engine.phase, VoicePhase.on);
+    expect(host.accepted, 1);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a service that never reports ending as unreachable', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform()..silent = true;
+    final engine = _engine(host, platform: platform, startTimeout: const Duration(milliseconds: 80));
+
+    await engine.turnOn();
+
+    expect(engine.phase, VoicePhase.off);
+    expect(engine.stopped, VoiceStop.unreachable);
+    expect(host.accepted, 0, reason: 'no session is spent on a phone that cannot speak');
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a call holding the phone audio refuses voice as call', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform()..refusal = 'call';
+    final engine = _engine(host, platform: platform);
+
+    await engine.turnOn();
+
+    expect(engine.phase, VoicePhase.off);
+    expect(engine.stopped, VoiceStop.call);
+    expect(host.accepted, 0);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a phone with no speaker never opens the link', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform()..speaker = false;
+    final engine = _engine(host, platform: platform);
+
+    await engine.turnOn();
+
+    expect(engine.phase, VoicePhase.off);
+    expect(engine.stopped, VoiceStop.noSpeaker);
+    expect(host.accepted, 0);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a speaker that dies while voice is on ends it as noSpeaker', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+    await engine.turnOn();
+
+    platform.report(const VoicePlaybackLost());
+
+    await _until(() => engine.phase == VoicePhase.off);
+    expect(engine.stopped, VoiceStop.noSpeaker);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a call taken while voice is on ends it as call', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+    await engine.turnOn();
+
+    platform.report(const VoiceRefused('call'));
+
+    await _until(() => engine.phase == VoicePhase.off);
+    expect(engine.stopped, VoiceStop.call);
+    await _until(() => host.frames.whereType<Bye>().isNotEmpty);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a forward that produced no session is dropped', () async {
+    final host = await FakeHost.start(ready: false);
+    final platform = FakePlatform();
+    var dropped = 0;
+    final engine = _engine(
+      host,
+      platform: platform,
+      readyTimeout: const Duration(milliseconds: 80),
+      failed: () => dropped++,
+    );
+
+    await engine.turnOn();
+
+    expect(engine.stopped, VoiceStop.unreachable);
+    expect(dropped, 1, reason: 'the cached port is gone with the session');
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('silence costs no speaker calls', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic, micPatience: Duration.zero);
+    await engine.turnOn();
+
+    for (var i = 0; i < 20; i++) {
+      mic.feed(_silence(20));
+    }
+    await _settle(const Duration(milliseconds: 100));
+
+    expect(platform.calls.where((call) => call == 'pending'), isEmpty);
+    expect(engine.phase, VoicePhase.on);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a disposed engine reads as off', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+    await engine.turnOn();
+
+    engine.dispose();
+
+    expect(engine.phase, VoicePhase.off);
     await platform.dispose();
     await host.close();
   });

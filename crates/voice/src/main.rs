@@ -10,7 +10,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
 use redil_voice::audio::frame::SPEAKER_RATE;
-use redil_voice::audio::server::{forward, serve, ServeConfig, Speech};
+use redil_voice::audio::server::{forward, serve, ServeConfig, Speech, Transcripts};
 use redil_voice::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
 use redil_voice::brain::{Brain, BrainConfig, HermesBrain};
 use redil_voice::claude::{ClaudeBrain, ClaudeConfig};
@@ -80,6 +80,10 @@ enum Command {
         /// Where scripts/voice-models.sh put the speech models.
         #[arg(long, env = "REDIL_VOICE_MODELS")]
         models: Option<PathBuf>,
+        /// Append what was heard and said to this file (created 0600). Off by
+        /// default: stderr carries sizes only, and the unit ships its journal.
+        #[arg(long)]
+        log_transcripts: Option<PathBuf>,
     },
     /// Read a sentence aloud into a 24 kHz wav, to hear a voice.
     Speak {
@@ -105,7 +109,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Chat(args) => chat(args).await,
-        Command::Serve { brain, audio_port, models } => voice(brain, audio_port, models.unwrap_or_else(default_models_dir)).await,
+        Command::Serve { brain, audio_port, models, log_transcripts } => {
+            voice(brain, audio_port, models.unwrap_or_else(default_models_dir), log_transcripts).await
+        }
         Command::Speak { text, out, models } => {
             let mouth = Synthesizer::load(&models.unwrap_or_else(default_models_dir))?;
             let samples = mouth.speak(&text, language(&text, Lang::Es))?;
@@ -166,7 +172,7 @@ async fn converse<B: Brain + Send>(brain: B, host: Gateway, session: SessionDir)
     Conductor::new(brain, host, Speaker, session).run(input_rx).await
 }
 
-async fn voice(args: BrainArgs, port: u16, models: PathBuf) -> Result<()> {
+async fn voice(args: BrainArgs, port: u16, models: PathBuf, log_transcripts: Option<PathBuf>) -> Result<()> {
     let session = open_session(args.session_dir.clone())?;
     let started = std::time::Instant::now();
     let (ears, mouth) = tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>((Transcriber::load(&models)?, Synthesizer::load(&models)?)))
@@ -176,7 +182,11 @@ async fn voice(args: BrainArgs, port: u16, models: PathBuf) -> Result<()> {
     let speech = Speech { ears: Arc::new(ears), mouth: Arc::new(mouth) };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("binding 127.0.0.1:{port}"))?;
     eprintln!("[audio] listening on 127.0.0.1:{port}");
-    let config = ServeConfig { gateway: args.gateway.clone(), session_dir: session.path().to_path_buf() };
+    let transcripts = Transcripts::open(log_transcripts.as_deref())?;
+    if transcripts.writes() {
+        eprintln!("[audio] transcripts go to {}", log_transcripts.map_or_else(String::new, |path| path.display().to_string()));
+    }
+    let config = ServeConfig { gateway: args.gateway.clone(), session_dir: session.path().to_path_buf(), transcripts: Arc::new(transcripts) };
     match args.brain {
         BrainKind::Claude => {
             let args = Arc::new(args);

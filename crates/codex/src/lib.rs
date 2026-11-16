@@ -36,7 +36,8 @@ impl Adapter for Codex {
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
-        Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind: asked.kind })
+        let kind = asked.kind();
+        Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind })
     }
 
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
