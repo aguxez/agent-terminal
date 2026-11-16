@@ -110,6 +110,120 @@ Switch when both of these hold:
 Switch earlier if the TUI stops being maintained in practice: no release and
 no fix for a bug that affects us for about two months.
 
+## Implementation plan
+
+Each phase lands as its own PR with `cargo clippy --all-targets -- -D
+warnings` and `cargo test` green, and leaves the host shippable on the TUI.
+
+### Phase A: the `Runtime` boundary (pure move)
+
+Today `herdr.rs` holds the socket client and herdr's JSON shapes (`Snapshot`,
+`PaneInfo`, `AgentInfo`, `WorkspaceInfo`), and `fleet.rs`, `serve.rs` and
+`mirror.rs` read those shapes directly.
+
+1. Name the host's own data: `RuntimeFleet` (workspaces, panes, agent,
+   status, `episode`), `RuntimeEvent` (changed, resolved,
+   closed, missed) and `Episode(u64)`. `fleet.rs` turns these into proto, so
+   proto never sees a backend type.
+2. Define `trait Runtime` from what the host does, not from herdr's method
+   names: `fleet()`, `events()`, `pane(id)`, `read_screen(id)`,
+   `read_history(id)`, `type_text(id, guard)`, `press_keys(id, guard)`,
+   `start(kind, place)`, `close_pane(id)`, and the workspace ops
+   (`create_workspace`, `create_worktree`, `close_workspace`) behind a
+   `Workspaces` capability, because core has none of them.
+3. `TuiRuntime` wraps today's `herdr::Client` and is the only code that reads
+   herdr's JSON. `fake_herdr.rs` becomes `FakeRuntime`.
+4. Done when every existing test passes unchanged in meaning and `grep -rn
+   "herdr::" crates/host/src` lists only `tui_runtime.rs` and `main.rs`.
+
+### Phase B: Hermes reports OSC 7501
+
+Step 1 above. Done when a capture in `docs/HARNESSES.md` shows each state
+from a real Hermes run inside a scratch `hc` core, and the TUI host still
+reads Hermes as before.
+
+### Phase C: `CoreRuntime` behind a flag
+
+1. `serve --runtime tui|core` (default `tui`), `--hc-socket <path>`; same for
+   `mirror`. The flag lives in the systemd unit, so flipping it is a one-line
+   Ansible change.
+2. Mapping:
+   - Terminal → pane. Agent kind comes from the launch (`terminal.run` argv)
+     or from 7501 `app=`.
+   - Status → proto `AgentStatus` from 7501 `state`; `kind` gives the
+     question kind.
+   - Episode: the `seq` of the event that turned the terminal blocked. This is
+     one counter for the whole core, as decision 33 needs. Confirm in the
+     spike that `seq` never repeats across a core restart; if it can, prefix
+     it with core's start time.
+   - The answer guard (decision 27): re-read `terminal.get` and compare the
+     episode before sending, the same as today. `terminal.send`'s own
+     blocked refusal is a second check, not a replacement.
+   - Raw view: `mirror` attaches with `terminal.attach` and writes the bytes
+     to its PTY, replacing the repaint and `recent` alignment. Keep the
+     repaint path for `tui`.
+   - Adapters keep reading the screen (`terminal.read`) for question text,
+     the working bar and subagents. 7501 replaces only the status rule.
+   - Workspaces and worktrees: the answer to open question 2. Until then
+     `CoreRuntime` reports one workspace per cwd and refuses workspace ops
+     with a reason, which the phone already shows (`Refused`).
+3. A contract test suite runs against `FakeRuntime` in CI and against a
+   scratch core (`cargo test -- --ignored`) on devbox, with the same cases for
+   both: fleet, blocked → answer → resolved, stale episode refused, send to a
+   shell refused, close.
+4. No proto change is planned. If the phone needs to know which runtime it is
+   on (e.g. to hide New worktree), add it to `Hello` through the orchestrator.
+
+### Phase D: end-to-end on a scratch stack
+
+A host on a scratch core with `--device-name-prefix at-dev-` and its own
+ports, an emulator AVD `at-herdr-core`, and Claude, Codex and Hermes agents.
+Run the decision 27 cases, Next order, Stop, raw scroll, reattach after an app
+restart, and a core restart with `--keep`. Record the results here.
+
+## Migration plan
+
+Panes do not move between the TUI server and core: an agent started in one
+never appears in the other. So the migration moves where new work starts and
+lets old work finish. Nothing in it kills a running agent.
+
+1. **Preconditions.**
+   - The switch conditions hold.
+   - Phases A–D are merged and verified.
+   - Miguel has picked his desktop (open question 3).
+   - `hc` is pinned and deployed by pi-remote-infra as a user-level unit, next
+     to `herdr.service`.
+2. **Start new work in core.** From cutover day Miguel starts agents in core
+   (Herdr app or Moshi). Agents already in session `pi` keep running there and
+   stay reachable from Moshi, which reads both.
+3. **Cutover of Redil's host.** Change the unit to `--runtime core`, deploy
+   with Ansible and restart only `agent-terminal-host`. Pairing and
+   `~/.config/osewa/devices` do not depend on the runtime: no re-pairing, and
+   no edit to the devices file.
+4. **Read-back check right after the cutover.**
+   - The phone's fleet lists core terminals.
+   - A send, an answer and a Stop land on a scratch agent in core.
+   - The raw view scrolls.
+   - The host log has no runtime errors.
+
+   Report the evidence, not "it should work".
+5. **Rollback.** Flip the unit back to `--runtime tui` and restart the host.
+   Core agents keep running and stay in Moshi. Old osewa sessions tagged
+   `pane:<id>` from the other runtime are left for the phone to treat as gone
+   panes; check that path during phase D.
+6. **Drain the TUI.** Miguel ends his session `pi` agents when their work is
+   done. Stopping `herdr.service` is his call, made as a pi-remote-infra
+   change, never an ad-hoc `systemctl`.
+7. **Delete the old path.** After one stable release on core, remove
+   `TuiRuntime`, the repaint mirror and the screen-status workarounds for
+   Hermes (decision 9), and update `docs/ARCHITECTURE.md`. Mark the
+   superseded decisions in `docs/DECISIONS.md`.
+
+Alternative, not recommended: a composite runtime that shows TUI and core
+panes on the phone together during the drain. It avoids using Moshi for old
+agents, but it is code written to be deleted, and pane ids from the two
+backends would have to be namespaced across the proto.
+
 ## Open questions
 
 1. Does core's event `seq` give a per-terminal episode strong enough for
@@ -122,6 +236,7 @@ no fix for a bug that affects us for about two months.
 ## Progress
 
 - 2026-11-15: drafted from a conversation with Miguel; nothing built.
+- 2026-11-15: added the implementation (phases A–D) and migration plans.
 
 ## Decision Log
 
