@@ -127,8 +127,9 @@ back, never a guess.
   loaded, but the LLM runs only on a trigger:
   1. A VAD segment, after it is transcribed.
   2. A fleet event that passes a fixed filter, not the LLM: blocked speaks now
-     (a template with the question's text), done gets one LLM sentence from
-     the agent's last reply, and working stays silent.
+     (a template with the question's text) for every agent; done gets one LLM
+     sentence from the agent's last reply, but only for agents started or
+     prompted by voice in this voice session; working stays silent.
 - **One turn is bounded.** The loop is LLM → tool → result → LLM, up to about
   5 steps, then text to speech, streamed sentence by sentence. A turn never
   waits on an agent: `tell` ends when the host confirms the send, and the
@@ -143,6 +144,45 @@ back, never a guess.
   Spanish and English itself. Technical words inside Spanish (branch names,
   `push`, harness names) are a known TTS weakness (see Later).
 
+## Brain: Claude Code, headless (decided 2026-11-16)
+
+The conductor's LLM is Claude Code run as one long-lived headless process per
+voice session, not a hand-written API loop:
+
+```
+claude -p --input-format stream-json --output-format stream-json --verbose
+       --include-partial-messages --model <model> --effort medium
+       --mcp-config <fleet.json> --strict-mcp-config
+       --allowedTools 'mcp__fleet__*' --settings '{"disableAllHooks":true}'
+```
+
+- Each trigger (a transcript, or an event that passed the filter) is one
+  user message on stdin. Partial text streams back on stdout, and the voice
+  service cuts it into sentences for TTS as it arrives.
+- Its only tools are the fleet MCP server's. Built-in tools (shell, file
+  edits, web) are not allowed. No user `CLAUDE.md` is loaded. Hooks are off,
+  or `moshi-hook`'s SessionStart fires.
+- Barge-in sends an interrupt control request on stdin. If that is not fast
+  enough (measured in phase 0), the process is killed and the session resumed.
+- **Model: Sonnet 5.5 medium against Opus 5.5 medium, decided by a phase 0
+  eval.** The conductor's work is routing: map "the datfit one" to a pane id,
+  pick one tool, ask when names are ambiguous, and confirm destructive steps.
+  That plays to a fast model, and time to the first sentence is what you hear.
+  Opus stays if Sonnet gets actions wrong. The model is a flag, so changing it
+  needs no build.
+- **Auth:** it uses the Claude Code login that already exists on devbox,
+  never a token copied into a file. From a plain shell `claude auth status`
+  answers `loggedIn: false` (2026-11-16); the login lives under the profile the
+  `claude()` launcher selects. Phase 0 finds which config dir the service runs
+  with, and whether that login is plan quota or billed per call (the banner
+  says `Claude API` when billed). Live runs need Miguel's OK, as `AGENTS.md`
+  says for Claude.
+- **Transcripts on disk:** Claude Code writes every session to
+  `<config dir>/projects/`. That would store what Miguel said. The service
+  gives Claude its own `CLAUDE_CONFIG_DIR` under the unit's state dir and
+  deletes the session files when voice turns off. Phase 0 checks that nothing
+  else under the config dir keeps them (`history.jsonl`).
+
 ## Safety
 
 - Tests never touch session `pi`, the live host on 7461/7462, or the real
@@ -150,8 +190,8 @@ back, never a guess.
   with `--device-name-prefix at-dev-`, as `AGENTS.md` requires. The voice
   service takes its gateway address as a flag, so a test points it at the
   scratch host.
-- The LLM key comes from the secret manager at use time (Proton Pass through
-  `pass-cli`). It is never written to a file, a unit file or a log.
+- No LLM key passes through the service: Claude Code uses its own login
+  (see Brain). Nothing secret is written to a file, a unit file or a log.
 - Logs carry the state and the tool calls, never transcripts or audio. A
   debug flag that writes transcripts writes them to the scratch dir only, and
   is off in the deployed unit.
@@ -168,8 +208,16 @@ it touches.
 
 - Crate `crates/voice` (`agent-terminal-voice`), with the gateway client and
   the fleet tools as plain Rust. An MCP server exposes the same tools.
-- Turn loop against one LLM provider, chosen in the open questions. The key
-  comes from `pass-cli`.
+- The headless Claude Code process from Brain, with the fleet MCP server,
+  plus the sentence cutter that will feed TTS.
+- **Model eval:** a fixed script of about 25 requests in Spanish and English,
+  phrased as speech ("pon un codex en datfit", "what did the nails one say",
+  "para el de screens"). It covers ambiguous names, two-step asks, a blocked
+  approval and every destructive tool. Run it against the scratch fleet with
+  Sonnet 5.5 medium and Opus 5.5 medium. Score right tool and arguments,
+  wrong or unconfirmed destructive actions (must be 0), and time from the
+  message to the first complete sentence. Pick Sonnet if it ties on
+  correctness. Results and the pick go into this plan.
 - A text front end for testing: `agent-terminal-voice chat --gateway
   127.0.0.1:<scratch port>`.
 - Done when, on a scratch herdr session with a scratch host, "start a hermes
@@ -227,15 +275,8 @@ it touches.
 
 ## Open questions
 
-1. Which LLM and provider runs the conductor. It needs streaming text and tool
-   calls at low first-token latency. A Hermes run as the brain is the
-   alternative to an own loop, but it makes sentence-by-sentence speech and
-   barge-in harder.
-2. Does the conductor speak "done" for every finished agent, or only for ones
-   started or prompted by voice in this session? The proposal is the second,
-   plus every needs-you.
-3. Opus or PCM on the link (phase 2 measurement).
-4. Should the band's level come from the phone's playback when headphones are
+1. Opus or PCM on the link (phase 2 measurement).
+2. Should the band's level come from the phone's playback when headphones are
    on? It will, but check Bluetooth latency against the band.
 
 ## Progress
@@ -250,3 +291,8 @@ it touches.
   playback. Dictation (decision 32) keeps Parakeet on the phone.
 - 2026-11-16: the conductor is a separate gateway client, not a host module
   and not a herdr client.
+- 2026-11-16 (Miguel): the brain is Claude Code. Opus 5.5 medium is his
+  default unless Sonnet 5.5 medium orchestrates as well; the phase 0 eval
+  decides.
+- 2026-11-16 (Miguel): "done" is spoken only for agents started or prompted
+  by voice in the current voice session; needs-you is spoken for every agent.
