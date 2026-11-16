@@ -2,7 +2,7 @@
 //!
 //! Claude Code runs the fleet tools as its own MCP child, so the two are
 //! separate processes. They share one folder and never write the same file:
-//! the conductor writes `turn`, the tools append to `touched`.
+//! the conductor writes `turn` and `cut`, the tools append to `touched`.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -26,6 +26,9 @@ pub struct Turn {
     /// Counts up from 1 within one voice session.
     pub n: u64,
     pub origin: Origin,
+    /// Spoken turns so far, this one included: a confirmation answers the
+    /// question only on the next spoken turn, whatever events came between.
+    pub spoken: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -44,7 +47,7 @@ impl SessionDir {
     /// brain's tool config. Run when one starts and when it ends, so a new
     /// session never speaks the finish of an agent an old one touched.
     pub fn clear(&self) -> Result<()> {
-        for name in ["turn", "turn.tmp", "touched", "mcp.json"] {
+        for name in ["turn", "turn.tmp", "touched", "cut", "mcp.json"] {
             match fs::remove_file(self.0.join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -61,7 +64,7 @@ impl SessionDir {
             Origin::Event => "event",
         };
         let tmp = self.0.join("turn.tmp");
-        fs::write(&tmp, format!("{} {word}\n", turn.n)).with_context(|| format!("writing {}", tmp.display()))?;
+        fs::write(&tmp, format!("{} {word} {}\n", turn.n, turn.spoken)).with_context(|| format!("writing {}", tmp.display()))?;
         fs::rename(&tmp, self.0.join("turn")).context("publishing the turn mark")
     }
 
@@ -72,14 +75,30 @@ impl SessionDir {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("reading the turn mark"),
         };
-        let Some((n, word)) = text.trim().split_once(' ') else { bail!("turn mark {text:?} is not `<n> <origin>`") };
+        let [n, word, spoken] = text.split_whitespace().collect::<Vec<_>>()[..] else { bail!("turn mark {text:?} is not `<n> <origin> <spoken>`") };
         let n = n.parse().with_context(|| format!("turn number {n:?}"))?;
+        let spoken = spoken.parse().with_context(|| format!("spoken turn count {spoken:?}"))?;
         let origin = match word {
             "speech" => Origin::Speech,
             "event" => Origin::Event,
             other => bail!("turn origin {other:?}"),
         };
-        Ok(Some(Turn { n, origin }))
+        Ok(Some(Turn { n, origin, spoken }))
+    }
+
+    /// Written by the conductor when Miguel talks over a turn: what it said
+    /// after that point was never heard, a confirmation question included.
+    pub fn cut(&self, n: u64) -> Result<()> {
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(self.0.join("cut")).context("opening the cut list")?;
+        writeln!(file, "{n}").context("appending to the cut list")
+    }
+
+    pub fn cut_turns(&self) -> Result<BTreeSet<u64>> {
+        match fs::read_to_string(self.0.join("cut")) {
+            Ok(text) => text.lines().filter(|l| !l.is_empty()).map(|l| l.parse().with_context(|| format!("cut turn {l:?}"))).collect(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(error) => Err(error).context("reading the cut list"),
+        }
     }
 
     /// Written by the fleet tools when voice starts or prompts an agent, so
@@ -114,13 +133,15 @@ mod tests {
     }
 
     #[test]
-    fn clearing_forgets_the_turn_and_the_touched_panes() {
+    fn clearing_forgets_the_turn_the_cuts_and_the_touched_panes() {
         let dir = scratch("clear");
-        dir.mark_turn(Turn { n: 3, origin: Origin::Speech }).expect("mark");
+        dir.mark_turn(Turn { n: 3, origin: Origin::Speech, spoken: 2 }).expect("mark");
         dir.touch(&PaneId("w1:p2".into())).expect("touch");
+        dir.cut(3).expect("cut");
         dir.clear().expect("clear");
         assert_eq!(dir.turn().expect("read"), None);
         assert!(dir.touched().expect("read").is_empty());
+        assert!(dir.cut_turns().expect("read").is_empty());
         dir.clear().expect("clearing twice is fine");
     }
 
@@ -128,9 +149,19 @@ mod tests {
     fn the_turn_mark_reads_back_and_is_absent_before_the_first_turn() {
         let dir = scratch("turn");
         assert_eq!(dir.turn().expect("read"), None);
-        dir.mark_turn(Turn { n: 3, origin: Origin::Event }).expect("mark");
-        dir.mark_turn(Turn { n: 4, origin: Origin::Speech }).expect("mark");
-        assert_eq!(dir.turn().expect("read"), Some(Turn { n: 4, origin: Origin::Speech }));
+        dir.mark_turn(Turn { n: 3, origin: Origin::Event, spoken: 2 }).expect("mark");
+        dir.mark_turn(Turn { n: 4, origin: Origin::Speech, spoken: 3 }).expect("mark");
+        assert_eq!(dir.turn().expect("read"), Some(Turn { n: 4, origin: Origin::Speech, spoken: 3 }));
+        fs::remove_dir_all(dir.path()).expect("cleanup");
+    }
+
+    #[test]
+    fn cut_turns_accumulate() {
+        let dir = scratch("cut");
+        assert!(dir.cut_turns().expect("read").is_empty());
+        dir.cut(2).expect("cut");
+        dir.cut(5).expect("cut");
+        assert_eq!(dir.cut_turns().expect("read").into_iter().collect::<Vec<_>>(), [2, 5]);
         fs::remove_dir_all(dir.path()).expect("cleanup");
     }
 

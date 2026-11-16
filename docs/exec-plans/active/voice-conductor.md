@@ -439,6 +439,19 @@ Phase 1 results (2026-11-16):
 - 2026-11-16: the confirmation gate lives in the tools, not the prompt: an
   action needs a spoken turn, and `confirm` must come on the very next spoken
   turn after the question.
+- 2026-11-16: closing by voice never reached the tools (the live log has no
+  `terminate`, `close_workspace` or `confirm` call): after a finish the brain
+  could not call `terminate` on the event turn, so it asked "¿lo cierro?" in
+  its own words and the yes then needed a second one. The gate now lets the
+  three requests run on event turns (they only ask; `confirm` still needs
+  Miguel's voice), counts "the next spoken turn" in spoken turns only (the
+  turn mark carries the count, so a finish in between no longer turns his yes
+  stale), and refuses a confirmation whose question was in a turn he talked
+  over (the conductor records cut turns in the session folder; the next turn
+  is told which tools the cut one called). The question names the target the
+  way the templates do, without ids or titles; `terminate` refuses shells and
+  `stop` refuses an agent with no turn running before asking, as the host
+  would after the yes.
 
 - 2026-11-16: speech recognition moves from the phone to the host for voice
   mode, so the phone can run it in the background with only mic, VAD and

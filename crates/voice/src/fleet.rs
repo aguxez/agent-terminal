@@ -172,6 +172,32 @@ fn finished(old: Option<&Pane>, new: &Pane) -> Option<FleetEvent> {
     }
 }
 
+/// How an agent is named out loud: `el hermes de notes`, with the tab when
+/// the workspace holds two of that harness. Never its pane id or its title
+/// (a title is the harness's status line, not a name).
+pub fn spoken_pane(view: &FleetView, pane: &PaneId) -> String {
+    let Some((workspace, found)) = view.pane(pane) else { return "un agente".to_owned() };
+    let PaneKind::Agent { harness, .. } = &found.kind else { return "un terminal".to_owned() };
+    let twins = workspace.panes.iter().filter(|other| matches!(&other.kind, PaneKind::Agent { harness: h, .. } if h == harness)).count();
+    let harness = harness_name(harness).to_lowercase();
+    if twins > 1 {
+        format!("el {harness} de {}, pestaña {}", workspace.label, found.tab)
+    } else {
+        format!("el {harness} de {}", workspace.label)
+    }
+}
+
+/// A workspace out loud: its label, else its folder's name, never its id.
+pub fn spoken_workspace(view: &FleetView, workspace: &WorkspaceId) -> String {
+    let Some(found) = view.workspace(workspace) else { return "ese workspace".to_owned() };
+    let folder = found.path.as_deref().and_then(|path| path.trim_end_matches('/').rsplit('/').next()).filter(|name| !name.is_empty());
+    match (found.label.trim(), folder) {
+        ("", Some(folder)) => format!("el workspace {folder}"),
+        ("", None) => "ese workspace".to_owned(),
+        (label, _) => format!("el workspace {label}"),
+    }
+}
+
 pub fn harness_name(harness: &Harness) -> &str {
     match harness {
         Harness::Hermes => "hermes",
