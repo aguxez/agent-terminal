@@ -281,6 +281,10 @@ async fn listen(mut reader: OwnedReadHalf, codec: Codec, segments: mpsc::Sender<
     }
 }
 
+/// A segment at least this long that comes back with no words was speech the
+/// ears missed, not a cough or a click.
+const UNCLEAR_SECONDS: f32 = 0.5;
+
 /// Segments to text, one at a time so it reaches the joiner in the order
 /// Miguel spoke it.
 async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Mic>, heard: mpsc::Sender<Heard>) {
@@ -304,7 +308,8 @@ async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Mic>, h
             }
         };
         eprintln!("[stt] {seconds:.1} s in {} ms: {text:?}", segment.ended.elapsed().as_millis());
-        if heard.send(Heard::Text(text)).await.is_err() {
+        let heard_now = if text.is_empty() && seconds >= UNCLEAR_SECONDS { Heard::Unclear } else { Heard::Text(text) };
+        if heard.send(heard_now).await.is_err() {
             return;
         }
     }

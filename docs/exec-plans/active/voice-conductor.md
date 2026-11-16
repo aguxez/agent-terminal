@@ -452,6 +452,14 @@ Phase 1 results (2026-11-16):
   way the templates do, without ids or titles; `terminate` refuses shells and
   `stop` refuses an agent with no turn running before asking, as the host
   would after the yes.
+- 2026-11-16: a bare "sí" does not survive Parakeet: on the phone it came
+  back empty twice (`[stt] 1.0 s … ""`, dropped in silence), and Piper's own
+  "Sí." reads as `See.`/`S.` at every level, while "sí, confirmo",
+  "confirmo", "adelante" and "sí, páralo" come through whole. Destructive
+  questions now end with "Para hacerlo, di: sí, confirmo.", the brain re-asks
+  through the tool on anything unclear, and a segment of 0.5 s or more with
+  no words is answered "No te he entendido, ¿me lo repites?" without a brain
+  turn (so the repeat is still the next spoken turn); mid-turn it is ignored.
 
 - 2026-11-16: speech recognition moves from the phone to the host for voice
   mode, so the phone can run it in the background with only mic, VAD and

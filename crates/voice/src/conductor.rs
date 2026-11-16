@@ -23,6 +23,10 @@ use crate::gateway::Gateway;
 use crate::say::SentenceCutter;
 use crate::session::{Origin, SessionDir, Turn as TurnMark};
 
+/// Said when the ears heard speech but no words, so a missed "sí" is not met
+/// with silence.
+const UNCLEAR_LINE: &str = "No te he entendido, ¿me lo repites?";
+
 /// A voice session keeps its conversation this long without a word; past it,
 /// the brain starts fresh so an old thread can't steer a new one.
 const IDLE_RESET: Duration = Duration::from_secs(600);
@@ -34,6 +38,8 @@ pub enum Input {
     Utterance(String),
     /// The fleet changed.
     Fleet(FleetEvent),
+    /// Miguel said something the ears could not make out.
+    Unclear,
 }
 
 /// What a fleet event is worth, as the filter decides it before any model runs.
@@ -266,6 +272,11 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
     async fn step(&mut self, input: Input, inputs: &mut Receiver<Input>) -> Result<Step> {
         let topic = match input {
             Input::Utterance(text) => Topic::Spoken(text),
+            Input::Unclear => {
+                self.since.heard.push(UNCLEAR_LINE.to_owned());
+                self.voice.say(UNCLEAR_LINE);
+                return Ok(Step::Next);
+            }
             Input::Fleet(event) => {
                 let touched = self.session.touched()?;
                 match trigger(&event, &touched, &self.fleet.view()) {
@@ -331,6 +342,8 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     input = inputs.recv() => match input {
                         Some(Input::Utterance(text)) => { barge = Some(text); None }
                         Some(Input::Fleet(event)) => { queued.push(event); None }
+                        // Mid-turn a miss is noise or an echo of the answer; the turn goes on.
+                        Some(Input::Unclear) => None,
                         None => { open = false; continue }
                     },
                     event = self.brain.next() => Some(event),
@@ -654,6 +667,16 @@ mod tests {
         let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks").expect("a line");
         assert!(spoken.contains("pregunta: ¿Ejecuto push?"), "{spoken}");
         assert!(rig.commands.try_recv().is_err(), "no brain turn for a template");
+        fs::remove_dir_all(rig.session.path()).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn words_the_ears_missed_are_answered_without_waking_the_brain() {
+        let mut rig = rig("unclear", vec![agent("w1:p1", "notes", 1, AgentStatus::Idle)], None);
+        rig.inputs.send(Input::Unclear).await.expect("send");
+        let spoken = tokio::time::timeout(Duration::from_secs(2), rig.voice.recv()).await.expect("speaks").expect("a line");
+        assert_eq!(spoken, UNCLEAR_LINE);
+        assert!(rig.commands.try_recv().is_err(), "no brain turn, so a repeated yes is still the next spoken turn");
         fs::remove_dir_all(rig.session.path()).expect("cleanup");
     }
 

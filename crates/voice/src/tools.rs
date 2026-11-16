@@ -171,6 +171,10 @@ fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending, cut: &BTreeSet<u64>)
     Ok(())
 }
 
+/// A bare "sí" is one syllable the ears turn into "See." or nothing; these
+/// words come through whole.
+const CONFIRM_HINT: &str = "Para hacerlo, di: sí, confirmo.";
+
 /// A change the fleet tools only make once Miguel has said yes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
@@ -184,9 +188,9 @@ impl Action {
     /// workspace the way he would, never by id.
     fn ask(&self, view: &FleetView) -> String {
         match self {
-            Action::Stop(pane) => format!("¿Paro {}?", spoken_pane(view, pane)),
-            Action::Terminate(pane) => format!("¿Cierro {}?", spoken_pane(view, pane)),
-            Action::CloseWorkspace(workspace) => format!("¿Cierro {} con todo lo que tiene abierto?", spoken_workspace(view, workspace)),
+            Action::Stop(pane) => format!("¿Paro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
+            Action::Terminate(pane) => format!("¿Cierro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
+            Action::CloseWorkspace(workspace) => format!("¿Cierro {} con todo lo que tiene abierto? {CONFIRM_HINT}", spoken_workspace(view, workspace)),
         }
     }
 }
@@ -392,7 +396,7 @@ impl Fleet {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ask = action.ask(view);
         lock(&self.pending).insert(id, PendingAction { action, turn: turn.n, spoken: turn.spoken });
-        Ok(format!("Not done yet. Ask Miguel: \"{ask}\" Only after he says yes in his next message, call confirm with id {id}."))
+        Ok(format!("Not done yet. Ask Miguel: \"{ask}\" Only after he says yes in his next message (\"sí, confirmo\", \"confirmo\", \"adelante\"), call confirm with id {id}."))
     }
 }
 
@@ -860,7 +864,7 @@ mod tests {
         let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
         dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
         let workspace = fleet.run(Tool::CloseWorkspace { workspace: WorkspaceId("w1".into()) }).await.expect("asks");
-        assert!(workspace.contains("Ask Miguel: \"¿Cierro el workspace lab con todo lo que tiene abierto?\""), "{workspace}");
+        assert!(workspace.contains("Ask Miguel: \"¿Cierro el workspace lab con todo lo que tiene abierto? Para hacerlo, di: sí, confirmo.\""), "{workspace}");
         let shell = fleet.run(Tool::Terminate { pane: PaneId("w1:p2".into()) }).await.expect_err("the host closes agents only");
         assert!(shell.message().contains("is a shell"), "{}", shell.message());
         let stop = fleet.run(Tool::Stop { pane: PaneId("w1:p1".into()) }).await.expect("a working agent can be stopped");
@@ -886,7 +890,7 @@ mod tests {
         dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
         let asked = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
         assert!(asked.contains("Not done yet"), "{asked}");
-        assert!(asked.contains("Ask Miguel: \"¿Cierro el hermes de lab?\""), "named the way he says it, no id or title: {asked}");
+        assert!(asked.contains("Ask Miguel: \"¿Cierro el hermes de lab? Para hacerlo, di: sí, confirmo.\""), "named the way he says it, no id or title: {asked}");
         assert!(asked.contains("confirm with id 1"), "{asked}");
         let early = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("same turn");
         assert!(early.message().contains("its own spoken turn"), "{}", early.message());

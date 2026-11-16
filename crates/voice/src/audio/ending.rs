@@ -20,6 +20,9 @@ pub enum Heard {
     Start,
     /// A segment's transcript, possibly empty.
     Text(String),
+    /// A segment long enough to hold words came back with none: Miguel said
+    /// something the ears missed (a bare "sí" often comes back empty).
+    Unclear,
 }
 
 /// Whether a transcript reads as said to the end. Parakeet writes a voice
@@ -60,6 +63,10 @@ impl Utterance {
             self.open = Some(joined);
             None
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// Whether the open sentence waits on the clock rather than on speech.
@@ -104,6 +111,22 @@ pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>,
             }
             Some(Heard::Start) => {
                 utterance.started();
+                None
+            }
+            // Missed words inside a sentence keep it open, like a silent segment.
+            Some(Heard::Unclear) if !utterance.is_open() => {
+                utterance.heard("");
+                eprintln!("[ear] heard speech but no words");
+                if inputs.send(Input::Unclear).await.is_err() {
+                    return;
+                }
+                None
+            }
+            Some(Heard::Unclear) => {
+                utterance.heard("");
+                if utterance.waiting() {
+                    deadline = Instant::now() + grace;
+                }
                 None
             }
             Some(Heard::Text(text)) => {
@@ -195,6 +218,20 @@ mod tests {
         let at = Instant::now();
         assert_eq!(said(out.recv().await), "Bueno");
         assert_eq!(at.elapsed(), GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_the_ears_missed_are_said_to_be_missed_unless_a_sentence_is_open() {
+        let (tx, rx) = mpsc::channel(8);
+        let (inputs, mut out) = mpsc::channel(8);
+        tokio::spawn(join(rx, inputs, GRACE));
+        tx.send(Heard::Start).await.unwrap();
+        tx.send(Heard::Unclear).await.unwrap();
+        assert_eq!(out.recv().await, Some(Input::Unclear));
+
+        tx.send(Heard::Text("Dile al hermes que".into())).await.unwrap();
+        tx.send(Heard::Unclear).await.unwrap();
+        assert_eq!(said(out.recv().await), "Dile al hermes que", "the open half goes after the grace, the miss adds nothing");
     }
 
     #[tokio::test(start_paused = true)]
