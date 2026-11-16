@@ -10,7 +10,7 @@ use at_proto::{
 };
 
 use crate::adapters;
-use crate::herdr::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
+use crate::runtime::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
 
 /// herdr's per-pane agent state for `pane_id`, when herdr recognised an agent there.
 pub fn agent_of<'a>(snapshot: &'a Snapshot, pane_id: &str) -> Option<&'a AgentInfo> {

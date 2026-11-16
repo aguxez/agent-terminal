@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthChar;
 
+use crate::hc;
 use crate::herdr::{Client as Herdr, PaneInfo, RECENT_LINES};
 
 const POLL: Duration = Duration::from_millis(40);
@@ -332,6 +333,70 @@ impl History {
         self.count = Some(count);
         self.synced = Instant::now();
         Ok(reseed)
+    }
+}
+
+/// How often a core mirror checks its own terminal's size.
+const SIZE_POLL: Duration = Duration::from_millis(250);
+
+/// Mirror one herdr-core terminal: core sends the program's own bytes (a first
+/// paint, then live output), so nothing is repainted here. Keys go back as
+/// they arrive, and the client's size follows it as RESIZE.
+pub async fn run_core(socket: std::path::PathBuf, terminal: &str) -> Result<()> {
+    let core = hc::Client::new(socket);
+    // Fail early and loudly if the terminal is gone, before seizing the terminal.
+    let found = core.get(terminal).await.with_context(|| format!("terminal {terminal} is not readable"))?;
+    let mut size = pty_grid().unwrap_or(Grid { cols: found.cols, rows: found.rows });
+    let mut attached = core.attach(terminal, size.cols, size.rows).await?;
+
+    let _raw = RawMode::enable()?;
+    let (sender, mut input) = mpsc::channel::<Vec<u8>>(64);
+    spawn_stdin_relay(sender);
+    let mut out = std::io::stdout();
+    let mut ticker = tokio::time::interval(SIZE_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            bytes = input.recv() => {
+                let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+                    let _ = attached.write(hc::FRAME_CLOSE, &[]).await;
+                    return Ok(());
+                };
+                attached.write(hc::FRAME_DATA, &bytes).await?;
+            }
+            frame = attached.frames.recv() => {
+                let Some(frame) = frame else {
+                    eprintln!("mirror: herdr-core hung up on {terminal}");
+                    return Ok(());
+                };
+                if frame.channel != attached.channel {
+                    continue;
+                }
+                match frame.kind {
+                    hc::FRAME_DATA => {
+                        out.write_all(&frame.payload)?;
+                        out.flush()?;
+                        let consumed = u32::try_from(frame.payload.len()).unwrap_or(u32::MAX);
+                        attached.write(hc::FRAME_CREDIT, &consumed.to_le_bytes()).await?;
+                    }
+                    hc::FRAME_CLOSE => {
+                        eprintln!("mirror: {terminal} ended");
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            _ = ticker.tick() => {
+                if let Some(now) = pty_grid().filter(|now| *now != size) {
+                    size = now;
+                    let mut payload = Vec::with_capacity(4);
+                    payload.extend_from_slice(&size.cols.to_le_bytes());
+                    payload.extend_from_slice(&size.rows.to_le_bytes());
+                    attached.write(hc::FRAME_RESIZE, &payload).await?;
+                }
+            }
+        }
     }
 }
 

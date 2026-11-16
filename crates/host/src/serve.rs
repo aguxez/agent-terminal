@@ -12,7 +12,6 @@ use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Media, Pane, PaneId, PaneKind, Question,
     Revision, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
 };
-use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock, Semaphore};
@@ -22,7 +21,9 @@ use crate::asked::Asked;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
-use crate::herdr::{code_of, AgentInfo, Client as Herdr, Snapshot, AGENT_NAME_TAKEN, AGENT_PANE_BUSY};
+use crate::herdr::Client as Herdr;
+use crate::hc;
+use crate::runtime::{code_of, AgentInfo, Core, Runtime, Snapshot, AGENT_NAME_TAKEN, AGENT_PANE_BUSY};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::sent_media::SentMedia;
 use crate::failures::{Failures, Read};
@@ -85,6 +86,8 @@ pub struct ServeOptions {
     pub addr: String,
     pub pair_url: String,
     pub socket: Option<PathBuf>,
+    /// The session lives in herdr-core rather than the Herdr TUI server.
+    pub core: bool,
     pub mint_socket: Option<PathBuf>,
     pub osewa_bin: Option<PathBuf>,
     pub server_key: Option<String>,
@@ -134,7 +137,7 @@ impl Default for State {
 }
 
 pub struct Host {
-    herdr: Herdr,
+    runtime: Runtime,
     session: String,
     host_name: String,
     mirror_argv: Vec<String>,
@@ -162,11 +165,11 @@ pub struct Host {
 }
 
 impl Host {
-    fn new(herdr: Herdr, session: String, host_name: String, uploads: Uploads) -> Self {
+    fn new(runtime: Runtime, session: String, host_name: String, uploads: Uploads) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
-            herdr,
-            mirror_argv: mirror_argv(&session),
+            mirror_argv: mirror_argv(&session, &runtime),
+            runtime,
             session,
             host_name,
             revision: AtomicU64::new(0),
@@ -206,8 +209,8 @@ impl Host {
 
     /// Read a pane into something an adapter can look at.
     async fn screen(&self, pane_id: &str) -> Result<Screen> {
-        let pane = self.herdr.pane(pane_id).await?;
-        let text = self.herdr.pane_text(pane_id).await?;
+        let pane = self.runtime.pane(pane_id).await?;
+        let text = self.runtime.screen(pane_id).await?;
         let (agent_name, session) = {
             let state = self.state.read().await;
             let agent = state.snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
@@ -222,7 +225,7 @@ impl Host {
             .or(pane.terminal_title)
             .or(pane.label)
             .unwrap_or_default();
-        Ok(Screen { herdr_session: self.session.clone(), pane_id: pane.pane_id, cwd, agent_name, session, title, text })
+        Ok(Screen { herdr_session: self.runtime.scope(&self.session), pane_id: pane.pane_id, cwd, agent_name, session, title, text })
     }
 
     async fn fleet(&self) -> Fleet {
@@ -238,7 +241,7 @@ impl Host {
     /// Fetch a snapshot, rebuild the fleet, publish deltas, questions and resolutions.
     pub async fn refresh(&self) -> Result<()> {
         let _guard = self.refreshing.lock().await;
-        let snapshot = self.herdr.snapshot().await?;
+        let snapshot = self.runtime.snapshot().await?;
         let revision = self.next_revision();
         let mut built = fleet::build(&snapshot, &self.seen_snapshot(), revision);
         self.checkouts.fill(&mut built).await;
@@ -389,9 +392,9 @@ impl Host {
     async fn run_actions(&self, pane: &PaneId, actions: Vec<KeyAction>) -> Result<()> {
         for action in actions {
             match action {
-                KeyAction::Text(text) => self.herdr.send_text(&pane.0, &text).await?,
-                KeyAction::Keys(keys) => self.herdr.send_keys(&pane.0, &keys).await?,
-                KeyAction::Paste(text) => self.herdr.send_input(&pane.0, &format!("\x1b[200~{text}\x1b[201~")).await?,
+                KeyAction::Text(text) => self.runtime.type_raw(&pane.0, &text).await?,
+                KeyAction::Keys(keys) => self.runtime.press(&pane.0, &keys).await?,
+                KeyAction::Paste(text) => self.runtime.type_input(&pane.0, &format!("\x1b[200~{text}\x1b[201~")).await?,
                 KeyAction::Wait(pause) => tokio::time::sleep(pause).await,
             }
         }
@@ -495,7 +498,7 @@ impl Host {
                 self.lock_sent_media().sent(pane, text, &sent);
                 Ok(())
             }
-            None => self.herdr.prompt_agent(&pane.0, &with_hints(text, &files)).await,
+            None => self.runtime.prompt(&pane.0, &with_hints(text, &files)).await,
         }
     }
 
@@ -517,7 +520,7 @@ impl Host {
                 }
             }
             if again {
-                self.herdr.send_keys(&pane.0, &["enter".to_owned()]).await?;
+                self.runtime.press(&pane.0, &["enter".to_owned()]).await?;
             }
         }
         bail!("the message is still in {}'s composer: the agent did not take Enter", pane.0)
@@ -526,9 +529,9 @@ impl Host {
     /// The pane's kind as herdr reports it now, not as the last snapshot did.
     /// Refusals name what herdr has instead, because the phone shows the reason.
     async fn live_kind(&self, pane: &PaneId) -> Result<PaneKind, String> {
-        match self.herdr.agent(&pane.0).await {
+        match self.runtime.agent(&pane.0).await {
             Ok(Some(agent)) => Ok(fleet::kind_of(&agent)),
-            Ok(None) => Err(match self.herdr.pane(&pane.0).await {
+            Ok(None) => Err(match self.runtime.pane(&pane.0).await {
                 Ok(_) => format!("{} is a shell, not an agent; shells open raw", pane.0),
                 Err(_) => format!("{} is not in this session", pane.0),
             }),
@@ -639,7 +642,7 @@ impl Host {
     /// shell here means the phone's picture is stale.
     async fn terminate(&self, pane: &PaneId) -> Result<(), String> {
         terminable(self.pane(pane).await.map(|(found, _)| found.kind).as_ref(), pane)?;
-        self.herdr
+        self.runtime
             .close_pane(&pane.0)
             .await
             .map_err(|error| format!("closing {} failed: {error:#}", pane.0))?;
@@ -650,7 +653,7 @@ impl Host {
     }
 
     async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), String> {
-        self.herdr.close_workspace(&workspace.0).await
+        self.runtime.close_workspace(&workspace.0).await
             .map_err(|error| format!("closing {} failed: {error:#}", workspace.0))?;
         self.refresh().await.map_err(|error| format!("refresh after closing {} failed: {error:#}", workspace.0))?;
         Ok(())
@@ -663,7 +666,7 @@ impl Host {
         let folder = workspace_folder(cwd, home.as_deref(), &self.host_name)?;
         let label = label.map(str::trim).filter(|label| !label.is_empty());
         let id = self
-            .herdr
+            .runtime
             .create_workspace(&folder.to_string_lossy(), label)
             .await
             .map_err(|error| format!("{error:#}"))?;
@@ -705,7 +708,7 @@ impl Host {
             }
         }
         let (made, pane) = self
-            .herdr
+            .runtime
             .create_worktree(&workspace.0, branch, base)
             .await
             .map_err(|error| format!("{error:#}"))?;
@@ -777,13 +780,13 @@ impl Host {
             let _serial = self.starting.lock().await;
             let taken = self.taken_names().await;
             let (tab, pane) = self
-                .herdr
+                .runtime
                 .create_tab(&workspace.0, path.as_deref(), kind)
                 .await
                 .map_err(|error| format!("could not open a tab: {error:#}"))?;
             if let Err(error) = self.start_when_shell_ready(kind, &pane, &launcher.args, taken).await {
                 // an empty tab left behind would read as a stray shell on Home
-                if let Err(close) = self.herdr.close_tab(&tab).await {
+                if let Err(close) = self.runtime.close_tab(&tab).await {
                     eprintln!("closing tab {tab} after a failed start failed: {close:#}");
                 }
                 return Err(format!("{kind} did not start: {error:#}"));
@@ -807,7 +810,7 @@ impl Host {
 
     /// Every agent name in the session, as herdr has them now.
     async fn taken_names(&self) -> Vec<String> {
-        self.herdr
+        self.runtime
             .snapshot()
             .await
             .map(|snapshot| snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect())
@@ -829,7 +832,7 @@ impl Host {
         let mut collisions = 0;
         loop {
             let name = launch::free_name(kind, taken.iter().map(String::as_str));
-            match self.herdr.start_agent(&name, kind, pane, args).await {
+            match self.runtime.start_agent(&name, kind, pane, args).await {
                 Ok(()) => return Ok(name),
                 Err(error) if code_of(&error) == Some(AGENT_PANE_BUSY) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
@@ -851,7 +854,7 @@ impl Host {
         let deadline = Instant::now() + START_READY_TIMEOUT;
         loop {
             let ready = self
-                .herdr
+                .runtime
                 .snapshot()
                 .await
                 .ok()
@@ -963,41 +966,15 @@ fn resolved_questions(asked: &Asked, state: &Fleet) -> Vec<(PaneId, u64)> {
 }
 
 /// osewa runs sessions with a minimal PATH, so the mirror argv is absolute.
-fn mirror_argv(session: &str) -> Vec<String> {
+fn mirror_argv(session: &str, runtime: &Runtime) -> Vec<String> {
     let exe = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "agent-terminal-host".to_owned());
-    vec![exe, "mirror".to_owned(), "{pane}".to_owned(), "--session".to_owned(), session.to_owned()]
-}
-
-/// One subscription set: workspace and pane topology for the session, plus a
-/// status stream per pane (herdr wants an explicit pane on that event).
-pub fn subscription_set(pane_ids: &[String]) -> Vec<Value> {
-    let mut subscriptions: Vec<Value> = [
-        "workspace.created",
-        "workspace.updated",
-        "workspace.closed",
-        "workspace.renamed",
-        "workspace.moved",
-        "workspace.reordered",
-        "tab.created",
-        "tab.closed",
-        "tab.renamed",
-        "tab.moved",
-        "pane.created",
-        "pane.closed",
-        "pane.updated",
-        "pane.moved",
-        "pane.exited",
-        "pane.agent_detected",
-    ]
-    .iter()
-    .map(|event| json!({ "type": event }))
-    .collect();
-    for pane_id in pane_ids {
-        subscriptions.push(json!({ "type": "pane.agent_status_changed", "pane_id": pane_id }));
+    let mut argv = vec![exe, "mirror".to_owned(), "{pane}".to_owned(), "--session".to_owned(), session.to_owned()];
+    if let Runtime::Core(_) = runtime {
+        argv.extend(["--runtime".to_owned(), "core".to_owned(), "--socket".to_owned(), runtime.scope(session)]);
     }
-    subscriptions
+    argv
 }
 
 /// Reconnect pacing for the event stream. A herdr that stops answering must
@@ -1051,8 +1028,7 @@ async fn pump_events(host: Arc<Host>) {
             let state = host.state.read().await;
             state.snapshot.panes.iter().map(|pane| pane.pane_id.clone()).collect()
         };
-        let subscriptions = subscription_set(&subscribed.iter().cloned().collect::<Vec<_>>());
-        let stream = match host.herdr.subscribe(subscriptions).await {
+        let stream = match host.runtime.subscribe(&subscribed.iter().cloned().collect::<Vec<_>>()).await {
             Ok(stream) => stream,
             Err(error) => {
                 // The set came from the last snapshot: a pane that closed
@@ -1182,9 +1158,11 @@ async fn read_commands(host: &Host) -> Catalog {
 
 /// Run the gateway and pairing servers against one herdr session.
 pub async fn run(options: ServeOptions) -> Result<()> {
-    let herdr = match &options.socket {
-        Some(socket) => Herdr::new(socket.clone()),
-        None => Herdr::for_session(&options.session)?,
+    let runtime = match (&options.socket, options.core) {
+        (Some(socket), false) => Runtime::Tui(Herdr::new(socket.clone())),
+        (None, false) => Runtime::Tui(Herdr::for_session(&options.session)?),
+        (Some(socket), true) => Runtime::Core(Core::new(hc::Client::new(socket.clone()))),
+        (None, true) => Runtime::Core(Core::new(hc::Client::new(hc::socket_path(&options.session)?))),
     };
     // osewa writes its key on the first enrollment or on its own start, so a
     // host that starts before either runs has none yet: the pairing code then
@@ -1224,7 +1202,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
-    let host = Arc::new(Host::new(herdr, options.session.clone(), options.host_name.clone(), uploads));
+    let host = Arc::new(Host::new(runtime, options.session.clone(), options.host_name.clone(), uploads));
 
     // Bind before reading herdr. herdr is its own unit and may still be coming up,
     // and a start that exited because its socket was a second late would restart
@@ -1754,10 +1732,11 @@ mod tests {
     use crate::fake_herdr::{FakeHerdr, Reply};
     use crate::herdr::AGENT_NOT_FOUND;
     use std::sync::atomic::AtomicBool;
+    use serde_json::{json, Value};
 
     fn host_with(fake: &FakeHerdr) -> Host {
         Host::new(
-            fake.client(),
+            Runtime::Tui(fake.client()),
             "at-hh".into(),
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
@@ -2337,23 +2316,16 @@ mod tests {
 
     #[test]
     fn mirror_argv_is_absolute_and_names_the_pane_slot() {
-        let argv = mirror_argv("at-test");
+        let argv = mirror_argv("at-test", &Runtime::Tui(Herdr::new("/nowhere".into())));
         assert!(argv[0].starts_with('/'), "{}", argv[0]);
         assert_eq!(argv[1], "mirror");
         assert_eq!(argv[2], "{pane}");
         assert_eq!(argv[3], "--session");
         assert_eq!(argv[4], "at-test");
-    }
-
-    #[test]
-    fn subscriptions_include_every_pane_status_stream() {
-        let subscriptions = subscription_set(&["w1:p1".into(), "w1:p2".into()]);
-        let status: Vec<&Value> = subscriptions
-            .iter()
-            .filter(|value| value["type"] == json!("pane.agent_status_changed"))
-            .collect();
-        assert_eq!(status.len(), 2);
-        assert_eq!(status[0]["pane_id"], json!("w1:p1"));
+        assert_eq!(argv.len(), 5, "a TUI host's mirror needs no runtime flag");
+        let core = Runtime::Core(Core::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into())));
+        let argv = mirror_argv("s", &core);
+        assert_eq!(argv[5..], ["--runtime", "core", "--socket", "/run/user/1/herdr-core/s.sock"]);
     }
 
     #[test]

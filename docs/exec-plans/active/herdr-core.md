@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-15
 
-Status: drafting
+Status: active (no migration until Miguel says so)
 Owner: unassigned
 Final outcome:
 
@@ -152,10 +152,8 @@ reads Hermes as before.
      or from 7501 `app=`.
    - Status → proto `AgentStatus` from 7501 `state`; `kind` gives the
      question kind.
-   - Episode: the `seq` of the event that turned the terminal blocked. This is
-     one counter for the whole core, as decision 33 needs. Confirm in the
-     spike that `seq` never repeats across a core restart; if it can, prefix
-     it with core's start time.
+   - Episode: the terminal's `status_ms` (see Spike results: `seq` restarts
+     with the core).
    - The answer guard (decision 27): re-read `terminal.get` and compare the
      episode before sending, the same as today. `terminal.send`'s own
      blocked refusal is a second check, not a replacement.
@@ -224,22 +222,78 @@ panes on the phone together during the drain. It avoids using Moshi for old
 agents, but it is code written to be deleted, and pane ids from the two
 backends would have to be namespaced across the proto.
 
+## Spike results (2026-11-15, hc 0.1.21, scratch core `HC_SESSION=at-spike`)
+
+Release tarball `herdr-core-linux-x86_64.tar.gz`, sha256 `78424755…41c1`
+checked against `releases.herdr.dev/core/latest.json`. The source build needs
+the ghostty submodule; the install script restarts a core, so neither was used.
+
+- **7501 wire format:** `ESC ] 7501 ; state=blocked:kind=question:msg=<base64> ESC \`.
+  Fields are separated by `:`, and `title` and `msg` are base64. A record with
+  `;` separators or a plain-text `msg` is silently dropped, and `terminal.send`
+  then types into the unreported question.
+- **Guard:** `terminal.send` to a blocked terminal answers `-32000 "t2 is
+  blocked (question)"` with `data.kind = "blocked"`. With 7501 reported it is
+  the decision 27 guard for free.
+- **Episode:** each terminal's `turn` goes up whenever the status leaves
+  `working` (blocked q1 → 1, working, blocked q2 → 2). The event `seq` is
+  global but **restarts at 1 when the core restarts**, while `turn` and
+  `status_ms` survive it. So the proto `episode` for core is `status_ms`
+  (milliseconds when the status word last changed): it orders Next across
+  terminals like `state_change_seq`, and it survives restarts.
+- **Keys:** `terminal.keys` took 60 ms, both on a quiet terminal and under a
+  spinner. Raw bytes (an adapter's `KeyAction::Text` with control bytes, the
+  mirror's relay) have no plain-mode method: they go as DATA on an attach
+  channel, which needs framed mode
+  (`[channel u32 LE][kind u8][len u32 LE][payload]`).
+- **Reading:** `terminal.read` gives text only (no ANSI). With `lines` above
+  the screen on a full-screen app it may "stitch" by scrolling the app, the
+  same trap as herdr's text reads, so the host reads the screen only.
+- **Hermes:** the TUI runs its agent in one shared gateway process with no
+  terminal (`ps`: python + node `ui-tui` per pane, the agent in a tty-less
+  gateway). A Hermes plugin's hooks fire in that gateway, so a plugin cannot
+  write 7501 into the right pane. Core has no RPC to report status: 7501 only
+  travels in the terminal's output. So:
+  - Hermes reporting 7501 itself means changing `ui-tui` upstream
+    (NousResearch/hermes-agent). That is a public PR, and it needs Miguel's go.
+  - Redil does not need to wait for it: on core, the host derives a Hermes
+    pane's status from its screen, which the adapter already reads (asks, the
+    working bar). Moshi would still see no Hermes status until upstream ships.
+
 ## Open questions
 
-1. Does core's event `seq` give a per-terminal episode strong enough for
-   decision 27's guard, or do we keep our own?
-2. Where do workspaces live after the switch: core's `doc`, using the Herdr
+1. Where do workspaces live after the switch: core's `doc`, using the Herdr
    app's own document (shared with Moshi and the desktop app), or Redil's own?
-3. Does Miguel move his desktop to the Herdr app, or stay on Moshi Desktop
+2. Does Miguel move his desktop to the Herdr app, or stay on Moshi Desktop
    over a bare core?
 
 ## Progress
 
 - 2026-11-15: drafted from a conversation with Miguel; nothing built.
 - 2026-11-15: added the implementation (phases A–D) and migration plans.
+- 2026-11-15: spike on a scratch core (results above); phase A started.
+- 2026-11-15: phase A done (`Runtime` in `crates/host/src/runtime.rs`, TUI
+  behaviour unchanged, 347 workspace tests green). Phase C built:
+  `serve --runtime core`, `hc.rs`, derived Hermes status, mirror through
+  attach. Checked live against a scratch core (`HC_SESSION=at-spike`, test
+  host on 27471/27472, `at-dev-` prefix, `/bin/false` osewa):
+  - create_workspace, then start Hermes: `started` in 1.7 s;
+  - a send: working at +3.3 s (core's quiet wait), idle at +4.8 s, and zen
+    turns read from the right Hermes session through `HC_TERMINAL_*`;
+  - a clarify: asked with episode = `status_ms`, pick 1 answered `kiwi`;
+  - guards: a send while blocked gets `send_failed`, a stale episode gets
+    `refused`, the right one `resolved`, and nothing extra was typed;
+  - mirror in a pty: first paint 6 KB, typing reaches the program, and the
+    terminal follows the pty from 100x30 to 120x40.
+  Not done yet: phase D on a phone or emulator, Claude and Codex on core (live
+  runs need Miguel's OK), and Hermes emitting 7501 upstream (needs Miguel's go
+  for a public PR).
 
 ## Decision Log
 
+- 2026-11-15: keep herdr's method names in `Runtime` where core can express
+  them (a tab is a shell terminal, start types the launcher into it) and
+  reshape only where it cannot. A smaller diff, the same seam.
 - 2026-11-15: stay on the TUI for now. Hermes reporting OSC 7501 and the
   `Runtime` boundary come first, because both pay off whether or not we
   switch.

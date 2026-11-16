@@ -525,6 +525,36 @@ impl Client {
     }
 }
 
+/// One subscription set: workspace and pane topology for the session, plus a
+/// status stream per pane (herdr wants an explicit pane on that event).
+pub fn subscription_set(pane_ids: &[String]) -> Vec<Value> {
+    let mut subscriptions: Vec<Value> = [
+        "workspace.created",
+        "workspace.updated",
+        "workspace.closed",
+        "workspace.renamed",
+        "workspace.moved",
+        "workspace.reordered",
+        "tab.created",
+        "tab.closed",
+        "tab.renamed",
+        "tab.moved",
+        "pane.created",
+        "pane.closed",
+        "pane.updated",
+        "pane.moved",
+        "pane.exited",
+        "pane.agent_detected",
+    ]
+    .iter()
+    .map(|event| json!({ "type": event }))
+    .collect();
+    for pane_id in pane_ids {
+        subscriptions.push(json!({ "type": "pane.agent_status_changed", "pane_id": pane_id }));
+    }
+    subscriptions
+}
+
 /// A live event subscription.
 pub struct EventStream {
     reader: BufReader<UnixStream>,
@@ -616,5 +646,16 @@ mod tests {
     fn socket_path_is_under_the_session_config_dir() {
         let path = socket_path("pi").expect("path");
         assert!(path.ends_with("herdr/sessions/pi/herdr.sock"), "{}", path.display());
+    }
+
+    #[test]
+    fn subscriptions_include_every_pane_status_stream() {
+        let subscriptions = subscription_set(&["w1:p1".into(), "w1:p2".into()]);
+        let status: Vec<&Value> = subscriptions
+            .iter()
+            .filter(|value| value["type"] == json!("pane.agent_status_changed"))
+            .collect();
+        assert_eq!(status.len(), 2);
+        assert_eq!(status[0]["pane_id"], json!("w1:p1"));
     }
 }

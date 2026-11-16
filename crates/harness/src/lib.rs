@@ -22,7 +22,8 @@ pub mod transcript;
 
 /// What the host read about one pane.
 pub struct PaneView<'a> {
-    /// The herdr session the pane lives in; pane ids repeat across sessions.
+    /// Where the pane lives: the herdr session name, or the herdr-core socket
+    /// path. Pane ids repeat across sessions and cores.
     pub herdr_session: &'a str,
     pub pane_id: &'a str,
     pub cwd: &'a str,

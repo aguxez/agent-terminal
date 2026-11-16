@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use at_host::{mirror, pair, serve};
+use at_host::{hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// osewa listens on the tailnet address; the phone dials this.
 const DEFAULT_ADDR: &str = "100.89.161.105:7322";
@@ -49,6 +49,9 @@ struct ServeArgs {
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Which terminal runtime the session lives in.
+    #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
+    runtime: RuntimeArg,
     /// Local-only token socket, instead of $XDG_RUNTIME_DIR/agent-terminal-host/pair.sock.
     #[arg(long)]
     mint_socket: Option<PathBuf>,
@@ -62,6 +65,14 @@ struct ServeArgs {
     /// (e.g. `at-dev-`). Env: AT_DEVICE_NAME_PREFIX.
     #[arg(long = "device-name-prefix", env = "AT_DEVICE_NAME_PREFIX", value_name = "PREFIX")]
     device_prefix: Option<String>,
+}
+
+/// `tui`: the Herdr TUI server (`--session` names it). `core`: herdr-core
+/// (`--session` is its HC_SESSION; `--socket` or HC_SOCKET overrides).
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RuntimeArg {
+    Tui,
+    Core,
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +100,9 @@ struct MirrorArgs {
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Which terminal runtime the pane lives in.
+    #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
+    runtime: RuntimeArg,
 }
 
 fn main() -> Result<()> {
@@ -106,6 +120,7 @@ fn main() -> Result<()> {
                 addr: args.addr,
                 pair_url: args.pair_url,
                 socket: args.socket,
+                core: matches!(args.runtime, RuntimeArg::Core),
                 mint_socket: args.mint_socket,
                 osewa_bin: args.osewa_bin,
                 server_key: args.server_key,
@@ -125,7 +140,16 @@ fn main() -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            runtime.block_on(mirror::run(&args.session, &args.pane, args.socket))
+            match args.runtime {
+                RuntimeArg::Tui => runtime.block_on(mirror::run(&args.session, &args.pane, args.socket)),
+                RuntimeArg::Core => {
+                    let socket = match args.socket {
+                        Some(socket) => socket,
+                        None => hc::socket_path(&args.session)?,
+                    };
+                    runtime.block_on(mirror::run_core(socket, &args.pane))
+                }
+            }
         }
     }
 }
