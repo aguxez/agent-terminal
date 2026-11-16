@@ -52,6 +52,8 @@ pub trait Voice {
     fn thinking(&mut self) {}
     /// The turn, the template or the barge-in is over.
     fn idle(&mut self) {}
+    /// What is said now is about this agent (decision AS: its row takes the light).
+    fn about(&mut self, _pane: &PaneId) {}
 }
 
 /// What the conductor needs from its connection to the host.
@@ -220,6 +222,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
     /// Answers inputs until the front end closes the channel, then frees what
     /// the brain left on disk.
     pub async fn run(mut self, mut inputs: Receiver<Input>) -> Result<()> {
+        self.brain.warm()?;
         while let Some(input) = self.next_input(&mut inputs).await? {
             if let Step::Barge(text) = self.step(input, &mut inputs).await? {
                 self.queue.push_front(Input::Utterance(text));
@@ -244,6 +247,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 Err(_) => {
                     eprintln!("[memory] {} min without a word: starting a fresh conversation", IDLE_RESET.as_secs() / 60);
                     self.brain.reset()?;
+                    self.brain.warm()?;
                     self.heard.clear();
                 }
             }
@@ -258,6 +262,9 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 match trigger(&event, &touched, &self.fleet.view()) {
                     None => return Ok(Step::Next),
                     Some(Trigger::Say(line)) => {
+                        if let FleetEvent::Blocked(question) = &event {
+                            self.voice.about(&question.pane);
+                        }
                         self.heard.push(line.clone());
                         self.voice.say(&line);
                         return Ok(Step::Next);
@@ -285,6 +292,9 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
             }
         };
         self.heard.clear();
+        if let Topic::Finished(pane) = &topic {
+            self.voice.about(pane);
+        }
         // The mark is what lets the fleet tools act at all, and it must exist
         // before the brain can reach for one.
         self.session.mark_turn(TurnMark { n, origin })?;
@@ -351,6 +361,9 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     if let Some(sentence) = said {
                         first.get_or_insert(started.elapsed().as_millis());
                         self.voice.say(&sentence);
+                    }
+                    if let Some(pane) = input.as_ref().and_then(|input| input.get("pane")).and_then(|pane| pane.as_str()) {
+                        self.voice.about(&PaneId(pane.to_owned()));
                     }
                     let input = input.map_or_else(|| "-".to_owned(), |input| input.to_string());
                     eprintln!("[tool] {name} {input}");

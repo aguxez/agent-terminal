@@ -60,6 +60,11 @@ pub trait Brain {
     fn next(&mut self) -> impl Future<Output = Option<BrainEvent>> + Send;
     /// Frees what the run left behind (Hermes keeps every turn in a session file).
     fn close(&mut self) -> impl Future<Output = ()> + Send;
+    /// Gets ready for a first message that is on its way, so its turn does not
+    /// also pay for the start-up.
+    fn warm(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]

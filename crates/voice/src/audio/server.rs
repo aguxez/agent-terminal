@@ -1,8 +1,9 @@
 //! The audio server: one phone at a time on 127.0.0.1:7463, each connection a
 //! voice session with its own conductor, brain and gateway connection.
 //!
-//! Three tasks per connection: the mic reader (frames in, segments out, barge-in
-//! at once), the transcriber (segments to utterances, in order) and the speaker
+//! Four tasks per connection: the mic reader (frames in, segments out, barge-in
+//! at once), the transcriber (segments to text, in order), the joiner (text to
+//! utterances, holding a sentence left open; see `ending`) and the speaker
 //! (sentences to Opus, cut short by a barge-in). The conductor's loop runs on
 //! the connection's own task and is the same one `chat` drives from a terminal.
 
@@ -18,7 +19,8 @@ use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::frame::{Failure, FrameError, FromHost, FromPhone, Hello, SayMark, PROTO};
+use super::ending::{join, Heard, GRACE};
+use super::frame::{About, Codec, Failure, FrameError, FromHost, FromPhone, Hello, SayMark, PROTO};
 use super::speech::{clauses, language, Lang, MicDecoder, Synthesizer, Transcriber, VoiceEncoder};
 use crate::brain::Brain;
 use crate::conductor::{Conductor, Input, Voice};
@@ -166,12 +168,14 @@ where
     let (say, say_rx) = mpsc::unbounded_channel();
     let barges = Arc::new(AtomicU64::new(0));
     let (segments, segment_rx) = mpsc::channel(4);
+    let (heard, heard_rx) = mpsc::channel(8);
     let (stop_events, events_stopped) = oneshot::channel();
 
     tokio::spawn(forward(host.events(), inputs.clone(), events_stopped));
-    tokio::spawn(transcribe(Arc::clone(&speech.ears), segment_rx, inputs));
-    let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), say_rx, out.clone(), Arc::clone(&barges)));
-    let listening = tokio::spawn(listen(reader, segments, say.clone(), barges, ended));
+    tokio::spawn(transcribe(Arc::clone(&speech.ears), segment_rx, heard));
+    tokio::spawn(join(heard_rx, inputs, GRACE));
+    let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), hello.codec, say_rx, out.clone(), Arc::clone(&barges)));
+    let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, ended));
     let _ = out.send(FromHost::Ready);
 
     // The conductor ends when every input sender is gone: the mic reader's goes
@@ -216,10 +220,16 @@ struct Segment {
     ended: Instant,
 }
 
+/// The mic reader's output: speech starting, then the segment it became.
+enum Mic {
+    Start,
+    Segment(Segment),
+}
+
 /// Frames from the phone until it says bye, the stream breaks, or a newer
 /// phone takes over.
-async fn listen(mut reader: OwnedReadHalf, segments: mpsc::Sender<Segment>, say: mpsc::UnboundedSender<Say>, barges: Arc<AtomicU64>, mut ended: oneshot::Receiver<()>) {
-    let mut mic = match MicDecoder::new() {
+async fn listen(mut reader: OwnedReadHalf, codec: Codec, segments: mpsc::Sender<Mic>, say: mpsc::UnboundedSender<Say>, barges: Arc<AtomicU64>, mut ended: oneshot::Receiver<()>) {
+    let mut mic = match MicDecoder::new(codec) {
         Ok(mic) => mic,
         Err(error) => {
             eprintln!("[audio] {error:#}");
@@ -237,8 +247,12 @@ async fn listen(mut reader: OwnedReadHalf, segments: mpsc::Sender<Segment>, say:
         };
         match frame {
             Ok(FromPhone::SpeechStart) => {
+                eprintln!("[mic] speech start");
                 mic.take();
                 open = true;
+                if segments.send(Mic::Start).await.is_err() {
+                    return;
+                }
             }
             Ok(FromPhone::Audio(packet)) => {
                 if open {
@@ -247,12 +261,13 @@ async fn listen(mut reader: OwnedReadHalf, segments: mpsc::Sender<Segment>, say:
             }
             Ok(FromPhone::SpeechEnd) => {
                 let samples = mic.take();
-                if open && !samples.is_empty() && segments.send(Segment { samples, ended: Instant::now() }).await.is_err() {
+                if open && !samples.is_empty() && segments.send(Mic::Segment(Segment { samples, ended: Instant::now() })).await.is_err() {
                     return;
                 }
                 open = false;
             }
             Ok(FromPhone::BargeIn) => {
+                eprintln!("[mic] barge-in");
                 barges.fetch_add(1, Ordering::SeqCst);
                 let _ = say.send(Say::Cut);
             }
@@ -266,10 +281,19 @@ async fn listen(mut reader: OwnedReadHalf, segments: mpsc::Sender<Segment>, say:
     }
 }
 
-/// Segments to utterances, one at a time so they reach the conductor in the
-/// order Miguel spoke them.
-async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Segment>, inputs: mpsc::Sender<Input>) {
-    while let Some(segment) = segments.recv().await {
+/// Segments to text, one at a time so it reaches the joiner in the order
+/// Miguel spoke it.
+async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Mic>, heard: mpsc::Sender<Heard>) {
+    while let Some(mic) = segments.recv().await {
+        let segment = match mic {
+            Mic::Start => {
+                if heard.send(Heard::Start).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            Mic::Segment(segment) => segment,
+        };
         let ears = Arc::clone(&ears);
         let seconds = segment.samples.len() as f32 / super::frame::MIC_RATE as f32;
         let text = match tokio::task::spawn_blocking(move || ears.transcribe(&segment.samples)).await {
@@ -280,10 +304,7 @@ async fn transcribe(ears: Arc<Transcriber>, mut segments: mpsc::Receiver<Segment
             }
         };
         eprintln!("[stt] {seconds:.1} s in {} ms: {text:?}", segment.ended.elapsed().as_millis());
-        if text.is_empty() {
-            continue;
-        }
-        if inputs.send(Input::Utterance(text)).await.is_err() {
+        if heard.send(Heard::Text(text)).await.is_err() {
             return;
         }
     }
@@ -298,6 +319,8 @@ pub enum Say {
     Idle,
     /// Miguel talked over the answer: drop what is left of it.
     Cut,
+    /// What follows is about this pane.
+    About(String),
 }
 
 struct PhoneVoice {
@@ -317,14 +340,18 @@ impl Voice for PhoneVoice {
     fn idle(&mut self) {
         let _ = self.say.send(Say::Idle);
     }
+
+    fn about(&mut self, pane: &at_proto::PaneId) {
+        let _ = self.say.send(Say::About(pane.0.clone()));
+    }
 }
 
 /// Sentences to audio frames. A run of speech is bracketed by `say_start` and
 /// `say_end`. After a barge-in the rest of that turn is dropped unspoken: the
 /// brain still finishes it (a cough must not lose the answer's tool calls), but
 /// Miguel is talking.
-pub async fn speak<S: Speak>(mouth: Arc<S>, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::UnboundedSender<FromHost>, barges: Arc<AtomicU64>) {
-    let mut encoder = match VoiceEncoder::new() {
+pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::UnboundedSender<FromHost>, barges: Arc<AtomicU64>) {
+    let mut encoder = match VoiceEncoder::new(codec) {
         Ok(encoder) => encoder,
         Err(error) => {
             eprintln!("[tts] {error:#}");
@@ -376,6 +403,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, mut said: mpsc::UnboundedReceiver<Sa
                         run += 1;
                         speaking = true;
                         let _ = out.send(FromHost::SayStart(SayMark { turn: run }));
+                        eprintln!("[say] first audio of run {run}");
                     }
                     for packet in packets {
                         let _ = out.send(FromHost::Audio(packet));
@@ -388,6 +416,9 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, mut said: mpsc::UnboundedReceiver<Sa
                     speaking = false;
                     let _ = out.send(FromHost::SayEnd(SayMark { turn: run }));
                 }
+            }
+            Say::About(pane) => {
+                let _ = out.send(FromHost::About(About { pane }));
             }
             Say::Cut => {
                 muted = true;
@@ -441,7 +472,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let (out, mut frames) = mpsc::unbounded_channel();
         let barges = Arc::new(AtomicU64::new(0));
-        let task = tokio::spawn(speak(Arc::new(Tone), rx, out, barges));
+        let task = tokio::spawn(speak(Arc::new(Tone), Codec::Opus, rx, out, barges));
         for say in said {
             let _ = tx.send(say);
             tokio::task::yield_now().await;
@@ -474,10 +505,11 @@ mod tests {
         let Ok(mut phone) = TcpStream::connect(addr).await else { panic!("connect") };
         let Ok((stream, peer)) = listener.accept().await else { panic!("accept") };
         tokio::spawn(greet(stream, peer, phones));
-        let hello = FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into() });
+        let hello = FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16 });
         let _ = phone.write_all(&hello.encode()).await;
         let Ok(Some(got)) = tokio::time::timeout(Duration::from_secs(2), greeted.recv()).await else { panic!("a phone") };
         assert_eq!(got.hello.device, "pixel");
+        assert_eq!(got.hello.codec, Codec::Pcm16);
     }
 
     #[tokio::test]

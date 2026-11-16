@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:at_native/at_native.dart';
@@ -18,6 +19,9 @@ import 'proto/pair.dart';
 import 'state/app_state.dart';
 import 'state/media.dart';
 import 'state/settings.dart';
+import 'voice/voice_engine.dart';
+import 'voice/voice_frames.dart';
+import 'voice/voice_session.dart';
 
 final class AppController extends ChangeNotifier {
   AppController({
@@ -27,6 +31,7 @@ final class AppController extends ChangeNotifier {
     this.deviceName = 'Phone',
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
+    this.voiceEngine,
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -37,6 +42,13 @@ final class AppController extends ChangeNotifier {
   final String deviceName;
   final PairStore pairStore;
   final SettingsStore settingsStore;
+
+  /// Builds voice mode over a link's connection to the host's audio port;
+  /// null leaves Home without the glyph.
+  final VoiceEngine Function(VoiceConnect connect, String device)? voiceEngine;
+
+  VoiceEngine? _voice;
+  VoiceSession? get voice => _voice;
   final PairingService _pairingService;
 
   AppState _state = const AppState();
@@ -127,6 +139,19 @@ final class AppController extends ChangeNotifier {
       resume: () => [for (final pane in _watched) Watch(pane)],
     );
     _gateway = gateway;
+    final voiceEngine = this.voiceEngine;
+    if (voiceEngine != null) {
+      Future<int>? audioPort;
+      _voice = voiceEngine(() async {
+        final local = audioPort ??= link.forward('localhost', voicePort);
+        try {
+          return await Socket.connect('127.0.0.1', await local);
+        } on Object {
+          audioPort = null;
+          rethrow;
+        }
+      }, pairing.deviceName);
+    }
     _messages = gateway.messages.listen(_onServerMsg);
     _statuses = gateway.statuses.listen(_onStatus);
     gateway.start();
@@ -646,6 +671,8 @@ final class AppController extends ChangeNotifier {
     _linkStates = null;
     _gateway?.dispose();
     _gateway = null;
+    _voice?.dispose();
+    _voice = null;
     _link?.close();
     _link = null;
   }

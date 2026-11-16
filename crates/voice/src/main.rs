@@ -40,7 +40,7 @@ struct BrainArgs {
     /// Which agent thinks for the conductor.
     #[arg(long, value_enum, default_value_t = BrainKind::Claude)]
     brain: BrainKind,
-    /// The brain's model: Claude's defaults to opus, Hermes's to its profile's own.
+    /// The brain's model: Claude's defaults to sonnet, Hermes's to its profile's own.
     #[arg(long)]
     model: Option<String>,
     #[arg(long, default_value = "medium")]
@@ -149,7 +149,7 @@ async fn chat(args: BrainArgs) -> Result<()> {
 }
 
 fn claude_config(args: &BrainArgs, session: SessionDir) -> ClaudeConfig {
-    let model = args.model.clone().unwrap_or_else(|| "opus".to_owned());
+    let model = args.model.clone().unwrap_or_else(|| "sonnet".to_owned());
     ClaudeConfig { session, gateway: args.gateway.clone(), claude: args.claude.clone(), model, effort: args.effort.clone() }
 }
 

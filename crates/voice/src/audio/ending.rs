@@ -1,0 +1,210 @@
+//! When Miguel has finished saying something. The phone ends a segment at a
+//! short pause, and people pause mid-sentence; Parakeet punctuates what it
+//! hears, so a transcript with no closing mark is held for a moment in case
+//! the rest is on its way, and joined to it when it comes.
+
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::{sleep_until, Instant};
+
+use crate::conductor::Input;
+
+/// How long a sentence left open waits for the rest once Miguel is quiet.
+pub const GRACE: Duration = Duration::from_secs(1);
+
+/// What the ears pass on, in the order Miguel spoke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// The phone heard speech start; a transcript follows.
+    Start,
+    /// A segment's transcript, possibly empty.
+    Text(String),
+}
+
+/// Whether a transcript reads as said to the end. Parakeet writes a voice
+/// that trails off as an ellipsis.
+pub fn finished(text: &str) -> bool {
+    let text = text.trim_end();
+    text.ends_with(['.', '?', '!']) && !text.ends_with("...") && !text.ends_with('…')
+}
+
+/// The open sentence, and whether more of it is being spoken now.
+#[derive(Debug, Default)]
+pub struct Utterance {
+    open: Option<String>,
+    speaking: bool,
+}
+
+impl Utterance {
+    pub fn started(&mut self) {
+        self.speaking = true;
+    }
+
+    /// The sentence to answer, if this transcript closes it.
+    pub fn heard(&mut self, text: &str) -> Option<String> {
+        self.speaking = false;
+        let text = text.trim();
+        let joined = match (self.open.take(), text.is_empty()) {
+            (None, true) => return None,
+            (Some(open), true) => {
+                self.open = Some(open);
+                return None;
+            }
+            (None, false) => text.to_owned(),
+            (Some(open), false) => format!("{open} {text}"),
+        };
+        if finished(&joined) {
+            Some(joined)
+        } else {
+            self.open = Some(joined);
+            None
+        }
+    }
+
+    /// Whether the open sentence waits on the clock rather than on speech.
+    pub fn waiting(&self) -> bool {
+        self.open.is_some() && !self.speaking
+    }
+
+    /// The open sentence, as it stands.
+    pub fn close(&mut self) -> Option<String> {
+        self.open.take()
+    }
+}
+
+/// Transcripts to utterances: a closed sentence goes at once, an open one when
+/// Miguel has been quiet for `grace` or the ears stop.
+pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>, grace: Duration) {
+    let mut utterance = Utterance::default();
+    let mut deadline = Instant::now();
+    loop {
+        let next = if utterance.waiting() {
+            tokio::select! {
+                next = heard.recv() => next,
+                () = sleep_until(deadline) => {
+                    if let Some(text) = utterance.close() {
+                        eprintln!("[ear] left open, sent after {} ms: {text:?}", grace.as_millis());
+                        if inputs.send(Input::Utterance(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else {
+            heard.recv().await
+        };
+        let ready = match next {
+            None => {
+                if let Some(text) = utterance.close() {
+                    let _ = inputs.send(Input::Utterance(text)).await;
+                }
+                return;
+            }
+            Some(Heard::Start) => {
+                utterance.started();
+                None
+            }
+            Some(Heard::Text(text)) => {
+                let ready = utterance.heard(&text);
+                if let Some(joined) = ready.as_deref().filter(|joined| *joined != text.trim()) {
+                    eprintln!("[ear] joined: {joined:?}");
+                }
+                if utterance.waiting() {
+                    deadline = Instant::now() + grace;
+                }
+                ready
+            }
+        };
+        if let Some(text) = ready {
+            if inputs.send(Input::Utterance(text)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(input: Option<Input>) -> String {
+        match input {
+            Some(Input::Utterance(text)) => text,
+            other => panic!("expected an utterance, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn punctuation_closes_a_sentence() {
+        assert!(finished("Who needs my attention?"));
+        assert!(finished("Actually. "));
+        assert!(!finished("Ask that agent to"));
+        assert!(!finished("Será porque"));
+        assert!(!finished("Dile a la gente de notas que..."));
+        assert!(!finished("y luego…"));
+        assert!(!finished(""));
+    }
+
+    #[test]
+    fn halves_join_into_one_sentence() {
+        let mut utterance = Utterance::default();
+        assert_eq!(utterance.heard("me gustaría que le mandaras un mensaje para"), None);
+        utterance.started();
+        assert!(!utterance.waiting(), "more is being said");
+        assert_eq!(utterance.heard(""), None, "a segment with no words keeps it open");
+        assert!(utterance.waiting());
+        assert_eq!(utterance.heard("compactar la conversación."), Some("me gustaría que le mandaras un mensaje para compactar la conversación.".to_owned()));
+        assert!(!utterance.waiting());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_sentence_goes_at_once() {
+        let (tx, rx) = mpsc::channel(8);
+        let (inputs, mut out) = mpsc::channel(8);
+        tokio::spawn(join(rx, inputs, GRACE));
+        tx.send(Heard::Start).await.unwrap();
+        tx.send(Heard::Text("Who needs my attention?".into())).await.unwrap();
+        let at = Instant::now();
+        assert_eq!(said(out.recv().await), "Who needs my attention?");
+        assert_eq!(at.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rest_spoken_in_time_joins_the_open_half() {
+        let (tx, rx) = mpsc::channel(8);
+        let (inputs, mut out) = mpsc::channel(8);
+        tokio::spawn(join(rx, inputs, GRACE));
+        tx.send(Heard::Text("Ask that agent to".into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        tx.send(Heard::Start).await.unwrap();
+        // the rest takes longer than the grace to say; speech holds the clock
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(out.try_recv().is_err(), "nothing goes while Miguel is still talking");
+        tx.send(Heard::Text("run the tests.".into())).await.unwrap();
+        assert_eq!(said(out.recv().await), "Ask that agent to run the tests.");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_half_goes_alone_after_the_grace() {
+        let (tx, rx) = mpsc::channel(8);
+        let (inputs, mut out) = mpsc::channel(8);
+        tokio::spawn(join(rx, inputs, GRACE));
+        tx.send(Heard::Text("Bueno".into())).await.unwrap();
+        let at = Instant::now();
+        assert_eq!(said(out.recv().await), "Bueno");
+        assert_eq!(at.elapsed(), GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_ears_stopping_sends_what_is_open() {
+        let (tx, rx) = mpsc::channel(8);
+        let (inputs, mut out) = mpsc::channel(8);
+        tokio::spawn(join(rx, inputs, GRACE));
+        tx.send(Heard::Text("Para".into())).await.unwrap();
+        tx.send(Heard::Start).await.unwrap();
+        drop(tx);
+        assert_eq!(said(out.recv().await), "Para");
+    }
+}

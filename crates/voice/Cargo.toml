@@ -22,3 +22,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 opus = "0.4"
 # 1.13, not 2.x: 2.0 dropped the bundled espeak-ng that Piper voices read text with.
 sherpa-onnx = "=1.13.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

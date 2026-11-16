@@ -11,7 +11,7 @@ use sherpa_onnx::{
     GenerationConfig, LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts, OfflineTtsConfig,
 };
 
-use super::frame::{MIC_RATE, SPEAKER_PACKET, SPEAKER_RATE};
+use super::frame::{Codec, MIC_RATE, SPEAKER_PACKET, SPEAKER_RATE};
 
 /// The archives `scripts/voice-models.sh` unpacks, by their folder names.
 const STT: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
@@ -178,27 +178,38 @@ fn piper(models: &Path, (folder, onnx): (&str, &str)) -> Result<OfflineTts> {
     OfflineTts::create(&config).with_context(|| format!("sherpa-onnx refused the Piper voice {folder}"))
 }
 
-/// The phone's Opus packets back to samples, one segment at a time.
+/// The phone's audio frames back to samples, one segment at a time.
 pub struct MicDecoder {
-    decoder: opus::Decoder,
+    /// None for PCM, which needs no state.
+    decoder: Option<opus::Decoder>,
     samples: Vec<f32>,
 }
 
 impl MicDecoder {
-    pub fn new() -> Result<Self> {
-        let decoder = opus::Decoder::new(MIC_RATE, opus::Channels::Mono).context("creating the Opus decoder")?;
+    pub fn new(codec: Codec) -> Result<Self> {
+        let decoder = match codec {
+            Codec::Opus => Some(opus::Decoder::new(MIC_RATE, opus::Channels::Mono).context("creating the Opus decoder")?),
+            Codec::Pcm16 => None,
+        };
         Ok(Self { decoder, samples: Vec::new() })
     }
 
-    /// Adds one packet. A packet that does not decode is dropped: a gap of
+    /// Adds one frame. A frame that does not decode is dropped: a gap of
     /// 20 ms costs less than the utterance.
-    pub fn push(&mut self, packet: &[u8]) -> bool {
+    pub fn push(&mut self, payload: &[u8]) -> bool {
         if self.samples.len() >= MAX_SEGMENT_SECONDS * MIC_RATE as usize {
             return false;
         }
+        let Some(decoder) = &mut self.decoder else {
+            if !payload.len().is_multiple_of(2) {
+                return false;
+            }
+            self.samples.extend(payload.chunks_exact(2).map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0));
+            return true;
+        };
         // 120 ms is Opus's longest packet.
         let mut buf = [0f32; (MIC_RATE as usize) * 120 / 1000];
-        match self.decoder.decode_float(packet, &mut buf, false) {
+        match decoder.decode_float(payload, &mut buf, false) {
             Ok(n) => {
                 self.samples.extend_from_slice(&buf[..n]);
                 true
@@ -209,30 +220,39 @@ impl MicDecoder {
 
     pub fn take(&mut self) -> Vec<f32> {
         // A new segment must not carry the last one's prediction state.
-        let _ = self.decoder.reset_state();
+        if let Some(decoder) = &mut self.decoder {
+            let _ = decoder.reset_state();
+        }
         std::mem::take(&mut self.samples)
     }
 }
 
-/// The conductor's samples into 20 ms Opus packets.
+/// The conductor's samples into 20 ms audio frames.
 pub struct VoiceEncoder {
-    encoder: opus::Encoder,
+    /// None for PCM.
+    encoder: Option<opus::Encoder>,
 }
 
 impl VoiceEncoder {
-    pub fn new() -> Result<Self> {
-        let encoder = opus::Encoder::new(SPEAKER_RATE, opus::Channels::Mono, opus::Application::Voip).context("creating the Opus encoder")?;
+    pub fn new(codec: Codec) -> Result<Self> {
+        let encoder = match codec {
+            Codec::Opus => Some(opus::Encoder::new(SPEAKER_RATE, opus::Channels::Mono, opus::Application::Voip).context("creating the Opus encoder")?),
+            Codec::Pcm16 => None,
+        };
         Ok(Self { encoder })
     }
 
-    /// The last packet is padded with silence to a whole 20 ms.
+    /// The last frame is padded with silence to a whole 20 ms.
     pub fn packets(&mut self, samples: &[f32]) -> Result<Vec<Vec<u8>>> {
         samples
             .chunks(SPEAKER_PACKET)
             .map(|chunk| {
                 let mut frame = [0f32; SPEAKER_PACKET];
                 frame[..chunk.len()].copy_from_slice(chunk);
-                self.encoder.encode_vec_float(&frame, 1500).context("Opus encoding")
+                match &mut self.encoder {
+                    Some(encoder) => encoder.encode_vec_float(&frame, 1500).context("Opus encoding"),
+                    None => Ok(frame.iter().flat_map(|sample| ((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect()),
+                }
             })
             .collect()
     }
@@ -267,12 +287,12 @@ mod tests {
 
     #[test]
     fn opus_carries_a_tone_both_ways() {
-        let Ok(mut encoder) = VoiceEncoder::new() else { panic!("no encoder") };
+        let Ok(mut encoder) = VoiceEncoder::new(Codec::Opus) else { panic!("no encoder") };
         let tone: Vec<f32> = (0..SPEAKER_PACKET * 5 + 100).map(|n| (n as f32 * 0.05).sin() * 0.3).collect();
         let Ok(packets) = encoder.packets(&tone) else { panic!("no packets") };
         assert_eq!(packets.len(), 6, "five whole packets and one padded");
         let Ok(mut mic) = opus::Encoder::new(MIC_RATE, opus::Channels::Mono, opus::Application::Voip) else { panic!("no mic encoder") };
-        let Ok(mut decoder) = MicDecoder::new() else { panic!("no decoder") };
+        let Ok(mut decoder) = MicDecoder::new(Codec::Opus) else { panic!("no decoder") };
         for _ in 0..10 {
             let Ok(packet) = mic.encode_vec_float(&[0.1f32; 320], 1500) else { panic!("no mic packet") };
             assert!(decoder.push(&packet));
@@ -280,5 +300,18 @@ mod tests {
         assert!(!decoder.push(b"not opus at all, longer than one byte"), "a broken packet is dropped");
         assert_eq!(decoder.take().len(), 3200);
         assert!(decoder.take().is_empty());
+    }
+
+    #[test]
+    fn pcm_frames_carry_samples_as_little_endian_i16() {
+        let Ok(mut encoder) = VoiceEncoder::new(Codec::Pcm16) else { panic!("no encoder") };
+        let Ok(frames) = encoder.packets(&[0.5, -1.0, 2.0]) else { panic!("no frames") };
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), SPEAKER_PACKET * 2, "padded to 20 ms");
+        assert_eq!(&frames[0][..6], &[0xff, 0x3f, 0x01, 0x80, 0xff, 0x7f], "0.5, -1 and a clipped 2");
+        let Ok(mut mic) = MicDecoder::new(Codec::Pcm16) else { panic!("no decoder") };
+        assert!(mic.push(&[0x00, 0x40, 0x00, 0xc0]));
+        assert!(!mic.push(&[0x01]), "half a sample is not a frame");
+        assert_eq!(mic.take(), [0.5, -0.5]);
     }
 }

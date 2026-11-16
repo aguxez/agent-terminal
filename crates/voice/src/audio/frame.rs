@@ -28,6 +28,29 @@ pub struct Hello {
     pub proto: u32,
     /// The paired device's label, for the log only.
     pub device: String,
+    /// How `audio` frames are encoded, both ways. Absent means Opus.
+    #[serde(default)]
+    pub codec: Codec,
+}
+
+/// The audio frames' encoding for one connection. Opus is what the plan
+/// specified; raw PCM is what a phone without an Opus encoder can send (the
+/// app's minSdk 26 predates Android's Opus encoder, API 29).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    /// One Opus packet per frame: 16 kHz from the phone, 24 kHz from the host.
+    #[default]
+    Opus,
+    /// 20 ms of signed 16-bit little-endian mono samples per frame, at the
+    /// same rates: 640 bytes from the phone, 960 from the host.
+    Pcm16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct About {
+    /// The pane the conductor is talking about now, as the gateway names it.
+    pub pane: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +90,8 @@ pub enum FromHost {
     Audio(Vec<u8>),
     SayEnd(SayMark),
     Error(Failure),
+    /// What is said now is about this agent: its row takes the light (decision AS).
+    About(About),
 }
 
 #[derive(Debug)]
@@ -111,6 +136,7 @@ mod kind {
     pub const AUDIO_OUT: u8 = 0x84;
     pub const SAY_END: u8 = 0x85;
     pub const ERROR: u8 = 0x86;
+    pub const ABOUT: u8 = 0x87;
 }
 
 impl FromPhone {
@@ -152,6 +178,7 @@ impl FromHost {
             Self::Audio(packet) => frame(kind::AUDIO_OUT, packet),
             Self::SayEnd(mark) => frame(kind::SAY_END, &json(mark)),
             Self::Error(failure) => frame(kind::ERROR, &json(failure)),
+            Self::About(about) => frame(kind::ABOUT, &json(about)),
         }
     }
 
@@ -163,6 +190,7 @@ impl FromHost {
             kind::AUDIO_OUT => Self::Audio(payload),
             kind::SAY_END => Self::SayEnd(parse(kind, &payload)?),
             kind::ERROR => Self::Error(parse(kind, &payload)?),
+            kind::ABOUT => Self::About(parse(kind, &payload)?),
             other => return Err(FrameError::Kind(other)),
         })
     }
@@ -217,7 +245,7 @@ mod tests {
     #[tokio::test]
     async fn every_frame_reads_back_as_itself() {
         let phone = [
-            FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into() }),
+            FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16 }),
             FromPhone::SpeechStart,
             FromPhone::Audio(vec![1, 2, 3]),
             FromPhone::SpeechEnd,
@@ -231,6 +259,7 @@ mod tests {
             FromHost::Audio(vec![9; 60]),
             FromHost::SayEnd(SayMark { turn: 4 }),
             FromHost::Error(Failure { reason: "no models".into() }),
+            FromHost::About(About { pane: "w1:p2".into() }),
         ];
         let bytes: Vec<u8> = phone.iter().flat_map(FromPhone::encode).collect();
         let mut reader = bytes.as_slice();
@@ -243,6 +272,14 @@ mod tests {
         for want in &host {
             assert_eq!(&FromHost::read(&mut reader).await.ok().unwrap_or(FromHost::Ready), want);
         }
+    }
+
+    #[tokio::test]
+    async fn a_hello_without_a_codec_means_opus() {
+        let bare = [&[0x01, 0, 0, 0, 26][..], br#"{"proto":1,"device":"old"}"#].concat();
+        assert!(matches!(FromPhone::read(&mut bare.as_slice()).await, Ok(FromPhone::Hello(Hello { codec: Codec::Opus, .. }))));
+        let pcm = FromPhone::Hello(Hello { proto: 1, device: "p".into(), codec: Codec::Pcm16 }).encode();
+        assert!(String::from_utf8_lossy(&pcm).contains(r#""codec":"pcm16""#));
     }
 
     #[tokio::test]

@@ -104,6 +104,11 @@ impl ClaudeBrain {
 }
 
 impl Brain for ClaudeBrain {
+    fn warm(&mut self) -> Result<()> {
+        // A cold claude takes about two seconds to load before it reads stdin.
+        self.spawn().map(|_| ())
+    }
+
     fn send(&mut self, message: &str) -> Result<()> {
         self.spawn()?;
         let line = json!({"type": "user", "message": {"role": "user", "content": message}});

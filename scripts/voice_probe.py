@@ -33,7 +33,7 @@ opus.opus_encode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ct
 opus.opus_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_int16), ctypes.c_int, ctypes.c_int]
 OPUS_APPLICATION_VOIP = 2048
 
-KINDS = {0x81: "ready", 0x82: "thinking", 0x83: "say_start", 0x84: "audio", 0x85: "say_end", 0x86: "error"}
+KINDS = {0x81: "ready", 0x82: "thinking", 0x83: "say_start", 0x84: "audio", 0x85: "say_end", 0x86: "error", 0x87: "about"}
 
 
 def frame(kind, payload=b""):
@@ -94,12 +94,13 @@ def main():
     parser.add_argument("--out", default="answer.wav")
     parser.add_argument("--listen", type=float, default=30, help="seconds of quiet after say_end before hanging up")
     parser.add_argument("--barge-after", type=float, help="talk over the first answer this many seconds into it")
+    parser.add_argument("--codec", choices=["opus", "pcm16"], default="opus")
     args = parser.parse_args()
 
     sock = socket.create_connection(("127.0.0.1", args.port))
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     reader = sock.makefile("rb")
-    sock.sendall(frame(0x01, json.dumps({"proto": 1, "device": "voice-probe"}).encode()))
+    sock.sendall(frame(0x01, json.dumps({"proto": 1, "device": "voice-probe", "codec": args.codec}).encode()))
     first = read_frame(reader)
     if first is None or first[0] != 0x81:
         sys.exit(f"expected ready, got {first!r}")
@@ -132,9 +133,12 @@ def main():
                     if waiting_first and marks["speech_end"] is not None:
                         marks["first_audio"].append(now - marks["speech_end"])
                         waiting_first = False
-                    n = opus.opus_decode(dec, payload, len(payload), out, len(out), 0)
-                    if n > 0:
-                        pcm_out.extend(out[:n])
+                    if args.codec == "pcm16":
+                        pcm_out.frombytes(payload)
+                    else:
+                        n = opus.opus_decode(dec, payload, len(payload), out, len(out), 0)
+                        if n > 0:
+                            pcm_out.extend(out[:n])
                     continue
                 marks["events"].append((now, name, payload.decode(errors="replace")))
             print(f"{name} {payload.decode(errors='replace')}", flush=True)
@@ -152,7 +156,9 @@ def main():
         pcm = load_pcm16k(path)
         sock.sendall(frame(0x02))
         start = time.time()
-        for n, packet in enumerate(packets(enc, pcm)):
+        size = MIC_RATE * PACKET_MS // 1000
+        chunks = packets(enc, pcm) if args.codec == "opus" else (pcm[at:at + size].tobytes() for at in range(0, len(pcm), size))
+        for n, packet in enumerate(chunks):
             target = start + n * PACKET_MS / 1000
             delay = target - time.time()
             if delay > 0:

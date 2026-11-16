@@ -1,6 +1,8 @@
 /// Home: one row per project, agent icons on the right, detail in the sheet.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -12,8 +14,10 @@ import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart';
 import '../state/settings.dart';
+import '../voice/voice_session.dart';
+import 'voice_glyph.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({
     required this.state,
     required this.settings,
@@ -28,6 +32,7 @@ class HomeScreen extends StatelessWidget {
     this.onNext,
     this.freshWorkspace,
     this.priority = const {},
+    this.voice,
     super.key,
   });
 
@@ -60,14 +65,113 @@ class HomeScreen extends StatelessWidget {
   /// A workspace the Home menu just made; its row settles from the tile colour once.
   final String? freshWorkspace;
 
+  /// Voice mode (decision AS); null draws no glyph at all.
+  final VoiceSession? voice;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  VoicePhase _phase = VoicePhase.off;
+  String? _about;
+  VoiceLight? _light;
+  int _mentions = 0;
+
+  /// Voice was already asked to stop for this session, so the link dropping
+  /// again on the way down does not ask twice.
+  bool _stopped = false;
+
+  AppState get _state => widget.state;
+
   bool get _stale =>
-      state.connection == Connection.offline || state.connection == Connection.reconnecting;
+      _state.connection == Connection.offline || _state.connection == Connection.reconnecting;
+
+  /// Offline, reconnecting, or a host that never named a herdr session: there is
+  /// nothing for voice to hear or act on, so the glyph is disabled.
+  bool get _voiceEnabled => _state.connection == Connection.live && _state.fleetKnown;
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  @override
+  void didUpdateWidget(HomeScreen old) {
+    super.didUpdateWidget(old);
+    if (old.voice != widget.voice) {
+      old.voice?.removeListener(_onVoice);
+      _listen();
+    }
+    if (_down(old.state) != _down(widget.state)) {
+      if (_down(widget.state)) {
+        _stopVoice();
+      } else {
+        _stopped = false;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.voice?.removeListener(_onVoice);
+    super.dispose();
+  }
+
+  bool _down(AppState state) => state.connection != Connection.live || !state.fleetKnown;
+
+  void _listen() {
+    final voice = widget.voice;
+    if (voice == null) return;
+    _phase = voice.phase;
+    _about = voice.about;
+    voice.addListener(_onVoice);
+    if (_down(_state) && _phase != VoicePhase.off) _stopVoice();
+  }
+
+  void _onVoice() {
+    final voice = widget.voice;
+    if (voice == null) return;
+    setState(() {
+      _phase = voice.phase;
+      if (voice.phase != VoicePhase.off) _stopped = false;
+      final about = voice.about;
+      if (about != _about) {
+        _about = about;
+        _light = voiceLightOf(_state, about, ++_mentions) ?? _light;
+      }
+    });
+    if (_down(_state) && _phase != VoicePhase.off) _stopVoice();
+  }
+
+  /// Voice off from the glyph: on while it is off or coming up, off after.
+  void _toggle() {
+    final voice = widget.voice;
+    if (voice == null) return;
+    if (voice.phase == VoicePhase.off) {
+      unawaited(voice.turnOn());
+    } else {
+      _stopVoice();
+    }
+  }
+
+  void _stopVoice() {
+    final voice = widget.voice;
+    if (voice == null || _stopped) return;
+    _stopped = true;
+    unawaited(voice.turnOff());
+  }
 
   @override
   Widget build(BuildContext context) {
+    final state = _state;
     final showFoot = state.connection == Connection.offline;
-    final ready = state.connection == Connection.live ? readyQueue(state, priority: priority) : const <Pane>[];
-    final onNext = this.onNext;
+    final ready = state.connection == Connection.live
+        ? readyQueue(state, priority: widget.priority)
+        : const <Pane>[];
+    final onNext = widget.onNext;
+    final voice = widget.voice;
     return ColoredBox(
       color: AtColors.bg,
       child: SafeArea(
@@ -75,16 +179,41 @@ class HomeScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Rail(state: state, onSettings: onSettings),
+            _Rail(state: state, onSettings: widget.onSettings),
             Expanded(
-              child: HoldSpace(
-                // herdr not reachable at all: there is no session to add a workspace to
-                enabled: state.hasFleet || state.connection == Connection.live && state.fleetKnown,
-                onOpen: onHomeMenu,
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.only(top: 18, bottom: 24),
-                  child: _body(),
-                ),
+              // The glyph and the band float over the rows, anchored to the top
+              // of the foot: 16px above whatever it holds, and on it (decision AS).
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: HoldSpace(
+                      // herdr not reachable at all: there is no session to add a workspace to
+                      enabled: state.hasFleet || state.connection == Connection.live && state.fleetKnown,
+                      onOpen: widget.onHomeMenu,
+                      child: SingleChildScrollView(
+                        padding: EdgeInsets.only(top: 18, bottom: voice == null ? 24 : 88),
+                        child: _body(_light),
+                      ),
+                    ),
+                  ),
+                  if (voice != null) ...[
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: VoiceBand(phase: _phase, level: voice.level),
+                    ),
+                    Positioned(
+                      right: AtSpace.edgeHome,
+                      bottom: 16,
+                      child: VoiceGlyph(
+                        on: _phase != VoicePhase.off,
+                        enabled: _voiceEnabled,
+                        onTap: _toggle,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             if (ready.isNotEmpty && onNext != null) _NextFoot(queue: ready, onNext: onNext),
@@ -96,9 +225,9 @@ class HomeScreen extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, AtSpace.edgeHome, 20),
                 child: Row(
                   children: [
-                    Expanded(child: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: onPairAgain)),
+                    Expanded(child: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: widget.onPairAgain)),
                     const SizedBox(width: AtSpace.space2),
-                    Expanded(child: AtButton(label: 'Retry now', look: ButtonLook.ghost, onPressed: onRetry)),
+                    Expanded(child: AtButton(label: 'Retry now', look: ButtonLook.ghost, onPressed: widget.onRetry)),
                   ],
                 ),
               ),
@@ -108,7 +237,8 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _body() {
+  Widget _body(VoiceLight? light) {
+    final state = _state;
     if (!state.hasFleet) {
       // Before the first fleet there is nothing true to say yet; the rail already names the host.
       if (state.connection == Connection.connecting) return const SizedBox.shrink();
@@ -130,15 +260,16 @@ class HomeScreen extends StatelessWidget {
           project: projects[i],
           state: state,
           numbers: numbers,
-          labels: settings.labelsOn,
+          labels: widget.settings.labelsOn,
           stale: _stale,
           last: i == projects.length - 1,
-          onOpenAgent: onOpenAgent,
-          onOpenWorkspace: onOpenWorkspace,
-          onOpenDrawer: onOpenDrawer,
-          onAgentMenu: onAgentMenu,
-          fresh: freshWorkspace,
-          priority: priority,
+          onOpenAgent: widget.onOpenAgent,
+          onOpenWorkspace: widget.onOpenWorkspace,
+          onOpenDrawer: widget.onOpenDrawer,
+          onAgentMenu: widget.onAgentMenu,
+          fresh: widget.freshWorkspace,
+          priority: widget.priority,
+          light: light,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -253,6 +384,7 @@ class _ProjectBlock extends StatelessWidget {
     this.onOpenDrawer,
     this.fresh,
     this.priority = const {},
+    this.light,
   });
 
   final Project project;
@@ -267,6 +399,9 @@ class _ProjectBlock extends StatelessWidget {
   final ValueChanged<Workspace> onOpenWorkspace;
   final ValueChanged<Workspace>? onOpenDrawer;
   final ValueChanged<Pane> onAgentMenu;
+
+  /// The row voice last named (decision AS), lit once per mention.
+  final VoiceLight? light;
 
   @override
   Widget build(BuildContext context) {
@@ -295,6 +430,7 @@ class _ProjectBlock extends StatelessWidget {
               onOpenDrawer: onOpenDrawer,
               onAgentMenu: onAgentMenu,
               priority: isPriority(priority, main),
+              light: light,
             )
           else
             SizedBox(
@@ -336,6 +472,7 @@ class _ProjectBlock extends StatelessWidget {
                       onAgentMenu: onAgentMenu,
                       priority: isPriority(priority, tree),
                       indent: true,
+                      light: light,
                     ),
                 ],
               ),
@@ -360,6 +497,7 @@ class _WorkspaceRow extends StatelessWidget {
     this.indent = false,
     this.fresh = false,
     this.priority = false,
+    this.light,
   });
 
   final Workspace workspace;
@@ -375,11 +513,29 @@ class _WorkspaceRow extends StatelessWidget {
   final bool fresh;
   final bool priority;
 
+  /// The row voice last named (decision AS); the same light a new row takes.
+  final VoiceLight? light;
+
   @override
-  Widget build(BuildContext context) => fresh
+  Widget build(BuildContext context) {
+    final spoken = light;
+    if (fresh) {
       // a worktree's row sits behind its project's hairline; its light still reaches the screen's edge
-      ? RowLight(key: ValueKey('fresh-${workspace.id}'), reachLeft: indent ? AtSpace.edgeHome + 1 : 0, builder: _row)
-      : _row(0);
+      return RowLight(
+        key: ValueKey('fresh-${workspace.id}'),
+        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
+        builder: _row,
+      );
+    }
+    if (spoken != null && spoken.workspace == workspace.id) {
+      return RowLight(
+        key: ValueKey('voice-${spoken.stamp}-${workspace.id}'),
+        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
+        builder: _row,
+      );
+    }
+    return _row(0);
+  }
 
   /// [light] runs 0 → 1 → 0 while a new row lights up (decision AE).
   Widget _row(double light) {

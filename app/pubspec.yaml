@@ -35,6 +35,7 @@ flutter:
 
   assets:
     - assets/logos/
+    - assets/models/
 
   fonts:
     - family: Geist

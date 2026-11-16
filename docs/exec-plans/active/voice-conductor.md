@@ -189,8 +189,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   the driver counts messages against results and drops what belongs to a turn
   already cut off. Measured live: a barge-in 0.5 s into a turn, and the next
   answer's first sentence 1.3 s after it.
-- **Model: Opus 5.5 medium (phase 0 eval, below).** The model is a flag
-  (`--model`), so changing it needs no build.
+- **Model: Sonnet 5.5 medium (Miguel, after the phone trial; it was Opus 5.5
+  medium from the phase 0 eval below).** The model is a flag (`--model
+  opus` brings Opus back), so changing it needs no build.
 - **Auth:** the Claude Code login on devbox (`claude auth status`:
   `authMethod: claude.ai`, Max plan quota), never a token copied into a
   file. It was logged out on 2026-11-16 until Miguel logged in again.
@@ -394,6 +395,22 @@ Phase 1 results (2026-11-16):
 
 ## Progress
 
+- 2026-11-16: phase 3 deployed: `roles/redil_voice` in devbox-remote-infra
+  (PR #79) builds `redil-voice` from a pinned commit with sherpa-onnx's static
+  libraries and the speech models fetched against their GitHub digests, runs
+  it as `redil-voice.service` on 127.0.0.1:7463 against the phone's gateway
+  (session `pi`, Miguel's go), and sends Telegram the journal's tail on any
+  failure (checked: message 9986). No secret is looked up: the brain is the
+  operator's `claude` on his plan login, so the plan's `pass-cli` item has
+  nothing to fetch. Default brain is now Sonnet 5.5 medium.
+- 2026-11-16: starting agents by voice hung on the phone: the conductor asked
+  which harness, and his answer came through STT as "Nice.". The prompt now
+  starts a hermes when no kind is named (or the word is no kind), reads
+  mangled names against the fleet, and opens a new tab when he points at a
+  shell tab. Checked live on a scratch session: "arranca un agente nuevo en
+  notes y pídele…" started a hermes and it wrote the file; "arranca un dice
+  ahí" started a hermes in a new tab.
+
 - 2026-11-16: phase 1 built: `redil-voice serve`, speech in and out,
   `scripts/voice-models.sh`, `scripts/voice_probe.py`. Results above.
 - 2026-11-16: phase 0 built (`crates/voice`, `redil-voice`): gateway client,
@@ -410,6 +427,10 @@ Phase 1 results (2026-11-16):
   `redil_voice`); the existing `agent-terminal-host` keeps its name.
 - 2026-11-16: the conductor's brain is Claude Opus 5.5 medium, from the
   phase 0 eval. Hermes stays as `--brain hermes`.
+- 2026-11-16 (Miguel, after the phone trial): the default brain is Sonnet 5.5
+  medium; Opus stays one flag away (`--model opus`). The eval's Sonnet misses
+  (a Stop for a Terminate, "para" read as "for") are still behind the
+  spoken confirmation the tools enforce.
 - 2026-11-16: sherpa-onnx pinned at 1.13.8 on the host for the bundled
   espeak-ng; Rust frame shapes live in `redil_voice::audio::frame` rather than
   a separate crate, since only the Dart side mirrors them.

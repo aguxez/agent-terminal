@@ -3,6 +3,7 @@ package dev.aguxez.agent_terminal
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
@@ -18,5 +19,9 @@ class MainActivity : FlutterActivity() {
             }
             result.success(null)
         }
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val voice = VoiceLink(applicationContext)
+        MethodChannel(messenger, "redil/voice").setMethodCallHandler { call, result -> voice.handle(call, result) }
+        EventChannel(messenger, "redil/voice/events").setStreamHandler(VoiceEvents)
     }
 }

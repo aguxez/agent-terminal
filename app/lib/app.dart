@@ -30,8 +30,10 @@ import 'state/app_state.dart';
 import 'state/derive.dart';
 import 'state/settings.dart';
 import 'voice/model_shelf.dart';
+import 'voice/voice_engine.dart';
 import 'voice/voice_input.dart';
 import 'voice/voice_model.dart';
+import 'voice/voice_native.dart';
 
 class AgentTerminalApp extends StatefulWidget {
   const AgentTerminalApp({
@@ -61,6 +63,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     pairStore: widget.pairStore,
     settingsStore: widget.settingsStore,
     deviceName: widget.deviceName,
+    voiceEngine: Platform.isAndroid
+        ? (connect, device) => VoiceEngine(
+              connect: connect,
+              platform: AndroidVoicePlatform(),
+              mic: RecordMic(),
+              detector: sileroDetector(),
+              device: device,
+            )
+        : null,
   );
   final _navigator = GlobalKey<NavigatorState>();
   bool _settingsOpen = false;
@@ -178,6 +189,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
                     priority: _controller.priority,
+                    voice: _controller.voice,
                     onSettings: () => setState(() => _settingsOpen = true),
                     onRetry: _controller.retry,
                     onPairAgain: () {
