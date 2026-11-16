@@ -19,6 +19,10 @@ enum VoicePhase {
   /// Miguel is speaking: the band reads `listening…`.
   listening,
 
+  /// The host said a turn started (`thinking`) and no answer is playing yet:
+  /// the band reads `working…` (Open Design decision AU).
+  working,
+
   /// The conductor is speaking: the band reads `speaking…`.
   speaking,
 }

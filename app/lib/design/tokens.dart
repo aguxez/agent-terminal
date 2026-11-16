@@ -90,6 +90,10 @@ abstract final class AtMotion {
   static const tFlip = Duration(milliseconds: 240);
   static const tHold = Duration(milliseconds: 450);
   static const tStagger = Duration(milliseconds: 30);
+  static const tVoiceOn = Duration(milliseconds: 460);
+  static const tVoiceStep = Duration(milliseconds: 8);
+  static const tVoiceFall = Duration(milliseconds: 140);
+  static const tVoiceCrest = Duration(milliseconds: 1100);
   static const easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
   static const easeInOut = Cubic(0.77, 0.0, 0.175, 1.0);

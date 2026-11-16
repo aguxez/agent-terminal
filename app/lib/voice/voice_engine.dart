@@ -305,7 +305,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
         if (ready != null && !ready.isCompleted) ready.complete(null);
 
       case HostThinking():
-        break;
+        _emit(const Thinking());
 
       case HostError():
         final ready = _ready;

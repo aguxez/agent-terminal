@@ -1,7 +1,8 @@
-/// Home's voice surface (decision AS): a 48px mic that sits above the foot, and
-/// the band that grows out of it to the left only while someone speaks. Nothing
-/// of the conversation is ever drawn: the band carries the state word and the
-/// level, no words from you or the conductor.
+/// Home's voice surface (decisions AS, AT, AV): a 48px mic that sits above the
+/// foot, and the band beside it. One edge crosses Home and both read it: the ink
+/// that fills the glyph and the band, which shows to the edge's right. Nothing of
+/// the conversation is ever drawn: the band carries the state word and the level,
+/// no words from you or the conductor.
 library;
 
 import 'dart:math' as math;
@@ -14,6 +15,9 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/app_state.dart';
 import '../voice/voice_session.dart';
+import 'voice_meter.dart';
+
+export 'voice_meter.dart';
 
 /// The workspace whose row voice just named, lit once (decision AE's light).
 /// [stamp] changes with every mention, so naming the same workspace twice
@@ -37,19 +41,181 @@ VoiceLight? voiceLightOf(AppState state, String? pane, int stamp) {
   return null;
 }
 
-/// The glyph: 48px, a hairline square with the mic while voice is off, filled
-/// ink while it is on, the mic in `--dim` while the link is down. Tapping it is
-/// the only control; the ongoing notification draws its own Stop (decision AL).
-class VoiceGlyph extends StatelessWidget {
-  const VoiceGlyph({
-    required this.on,
+/// Voice's whole surface on Home: the band across the width, the glyph on it,
+/// and the one edge both read (decisions AT, AV).
+///
+/// The edge stands at x pixels from Home's left: 0 is voice fully on, the width
+/// is fully off. It brings voice on in one leg and takes it off in AV's three,
+/// always from where it stands, so a tap mid-way turns it round instead of
+/// jumping. The band shows from x to the right and the glyph's ink from x to the
+/// glyph's right side, both through paint-only clips: the glyph takes its tap in
+/// every frame of the crossing.
+class VoiceSurface extends StatefulWidget {
+  const VoiceSurface({
+    required this.phase,
+    required this.level,
     required this.enabled,
     required this.onTap,
     super.key,
   });
 
-  /// Voice is on (including the moment the service comes up).
+  final VoicePhase phase;
+
+  /// The mic, or the playback while speaking; only the meter listens to it.
+  final ValueListenable<double> level;
+
+  /// The link is live and herdr answered; offline leaves the glyph unpressable.
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  State<VoiceSurface> createState() => _VoiceSurfaceState();
+}
+
+class _VoiceSurfaceState extends State<VoiceSurface> with SingleTickerProviderStateMixin {
+  /// Linear 0 → 1 over the motion's own length; the motion shapes it.
+  late final _clock = AnimationController(vsync: this)..addListener(_publish)..addStatusListener(_settle);
+
+  /// How much of the band shows, from its left: the edge passed, so 1 is voice
+  /// on and 0 is voice off. The band repaints on it; the tree is not rebuilt.
+  final _band = ValueNotifier<double>(1);
+
+  /// The same for the glyph's ink square.
+  final _ink = ValueNotifier<double>(1);
+
+  /// Where the edge stands while no motion runs, in Home's pixels.
+  double? _edge;
+  _EdgeMotion? _motion;
+
+  /// The surface's width from the last layout, to turn a phase change into legs.
+  double _width = 0;
+
+  bool get _on => widget.phase != VoicePhase.off;
+
+  @override
+  void initState() {
+    super.initState();
+    // Mounted with voice off (Home coming back with the session over) the edge
+    // stands at the right edge, settled: no sweep for what already happened.
+    if (!_on) {
+      _band.value = 0;
+      _ink.value = 0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(VoiceSurface old) {
+    super.didUpdateWidget(old);
+    if ((old.phase != VoicePhase.off) != _on) _travel(from: old.phase);
+  }
+
+  @override
+  void dispose() {
+    _clock.dispose();
+    _band.dispose();
+    _ink.dispose();
+    super.dispose();
+  }
+
+  double _x() => _motion?.xAt(_clock.value) ?? _edge ?? (_on ? 0 : _width);
+
+  void _publish() {
+    final width = _width;
+    if (width <= 0) return;
+    final x = _x();
+    final glyphRight = width - AtSpace.edgeHome;
+    _band.value = (1 - x / width).clamp(0.0, 1.0);
+    _ink.value = ((glyphRight - x) / VoiceGlyph.size).clamp(0.0, 1.0);
+  }
+
+  /// A phase change moves the edge to 0 (voice on, decision AT) or runs it out in
+  /// AV's legs; reduced motion lands it at once.
+  void _travel({required VoicePhase from}) {
+    final width = _width;
+    final stood = _motion?.xAt(_clock.value) ?? _edge ?? (from == VoicePhase.off ? width : 0.0);
+    final motion = width > 0 && !MediaQuery.disableAnimationsOf(context)
+        ? _EdgeMotion.between(on: _on, from: stood, width: width)
+        : null;
+    _clock.stop();
+    _motion = null;
+    if (motion == null || motion.duration == Duration.zero) {
+      _edge = _on ? 0.0 : width;
+    } else {
+      _edge = stood;
+      _motion = motion;
+      _clock.duration = motion.duration;
+      _clock.forward(from: 0);
+    }
+    _publish();
+  }
+
+  void _settle(AnimationStatus status) {
+    final motion = _motion;
+    if (status != AnimationStatus.completed || motion == null) return;
+    setState(() {
+      _edge = motion.end;
+      _motion = null;
+    });
+  }
+
+  /// The band says what the phase is, voice off included: the word leaving and
+  /// the bars lying down are the band's first leg (decision AV).
+  static VoiceBandState _bandState(VoicePhase phase) => switch (phase) {
+        VoicePhase.off => VoiceBandState.off,
+        VoicePhase.working => VoiceBandState.working,
+        VoicePhase.speaking => VoiceBandState.speaking,
+        VoicePhase.starting || VoicePhase.on || VoicePhase.listening => VoiceBandState.listening,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.expand(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _width = constraints.maxWidth;
+          return Stack(
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: VoiceBand(state: _bandState(widget.phase), level: widget.level, part: _band),
+              ),
+              Positioned(
+                right: AtSpace.edgeHome,
+                bottom: 16,
+                child: VoiceGlyph(
+                  on: _on,
+                  ink: _ink,
+                  enabled: widget.enabled,
+                  onTap: widget.onTap,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The glyph: 48px, a hairline square with the mic while voice is off, the ink
+/// square over it with the paper mic as voice's edge arrives. Tapping it is the
+/// only control; the ongoing notification draws its own Stop (decision AL).
+class VoiceGlyph extends StatelessWidget {
+  const VoiceGlyph({
+    required this.on,
+    required this.ink,
+    required this.enabled,
+    required this.onTap,
+    super.key,
+  });
+
+  /// Voice is on (semantics only: what is drawn is the edge's doing).
   final bool on;
+
+  /// How much of the ink square shows, from its left: 1 is full ink.
+  final ValueListenable<double> ink;
 
   /// The link is live and herdr answered; offline leaves it unpressable.
   final bool enabled;
@@ -59,8 +225,6 @@ class VoiceGlyph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    // Colour only: the fill sweeps nothing and moves nothing (DESIGN.md §7).
     return Semantics(
       button: true,
       toggled: on,
@@ -68,24 +232,35 @@ class VoiceGlyph extends StatelessWidget {
       label: on ? 'Voice on. Tap to turn it off' : 'Voice off',
       child: Pressable(
         onTap: enabled ? onTap : null,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween<double>(begin: on ? 1 : 0, end: on ? 1 : 0),
-          duration: reduce ? Duration.zero : AtMotion.tFade,
-          curve: Curves.ease,
-          builder: (context, t, _) => Container(
-            width: size,
-            height: size,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Color.lerp(AtColors.bg, AtColors.ink, t),
-              border: Border.all(color: Color.lerp(AtColors.line, AtColors.ink, t)!, width: 1),
-            ),
-            child: Glyph(
-              GlyphShape.mic,
-              size: 20,
-              strokeWidth: 1.4,
-              color: enabled ? Color.lerp(AtColors.ink, AtColors.paper, t) : AtColors.dim,
-            ),
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Container(
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
+                child: Glyph(
+                  GlyphShape.mic,
+                  size: 20,
+                  strokeWidth: 1.4,
+                  color: enabled ? AtColors.ink : AtColors.dim,
+                ),
+              ),
+              ValueListenableBuilder<double>(
+                valueListenable: ink,
+                builder: (context, part, _) => EdgeRevealClip(
+                  part: part,
+                  child: const ColoredBox(
+                    color: AtColors.ink,
+                    child: Center(
+                      child: Glyph(GlyphShape.mic, size: 20, strokeWidth: 1.4, color: AtColors.paper),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -93,283 +268,141 @@ class VoiceGlyph extends StatelessWidget {
   }
 }
 
-/// The band: `speaking…` while the conductor speaks, `listening…` the rest of
-/// the time voice is on (the phone hears everything), and the level beside it. It grows out of the glyph to the left on
-/// `--t-enter --ease-out` and draws back into it on `--t-exit --ease-in`, from
-/// wherever it is when the other side takes over the speech.
-class VoiceBand extends StatefulWidget {
-  const VoiceBand({required this.phase, required this.level, super.key});
+/// The band: the state word and the level, revealed from voice's edge to the
+/// right. It stays in the tree while the edge takes it away (decision AV), so the
+/// word's last frame is drawn rather than cut.
+class VoiceBand extends StatelessWidget {
+  const VoiceBand({required this.state, required this.level, required this.part, super.key});
 
-  final VoicePhase phase;
+  final VoiceBandState state;
 
   /// The mic, or the playback while speaking; the meter is the
   /// only thing that listens to it, so Home rebuilds on the phase alone.
   final ValueListenable<double> level;
 
+  /// How much of the band shows, from its left: 1 is all of it, 0 none.
+  final ValueListenable<double> part;
+
   static const height = 80.0;
 
   @override
-  State<VoiceBand> createState() => _VoiceBandState();
-}
-
-class _VoiceBandState extends State<VoiceBand> with SingleTickerProviderStateMixin {
-  late final _open = AnimationController(vsync: this, duration: AtMotion.tEnter);
-
-  /// The word stays while the band draws back, so it never empties as it leaves.
-  late VoicePhase _word;
-
-  bool get _visible => _shows(widget.phase);
-
-  static bool _shows(VoicePhase phase) =>
-      phase == VoicePhase.on || phase == VoicePhase.listening || phase == VoicePhase.speaking;
-
-  @override
-  void initState() {
-    super.initState();
-    _word = _visible ? widget.phase : VoicePhase.listening;
-    if (_visible) _open.value = 1;
-  }
-
-  @override
-  void didUpdateWidget(VoiceBand old) {
-    super.didUpdateWidget(old);
-    if (_visible) _word = widget.phase;
-    if (_visible != _shows(old.phase)) {
-      _show(_visible);
-    }
-  }
-
-  @override
-  void dispose() {
-    _open.dispose();
-    super.dispose();
-  }
-
-  /// Both directions are played forward in time, so an interruption (the other
-  /// side starting to speak, or the link dropping) picks the band up where it is
-  /// instead of restarting it from hidden.
-  void _show(bool visible) {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _open.value = visible ? 1 : 0;
-      return;
-    }
-    _open.duration = visible ? AtMotion.tEnter : AtMotion.tExit;
-    _open.animateTo(
-      visible ? 1 : 0,
-      curve: visible ? AtMotion.easeOut : AtMotion.easeIn,
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    return AnimatedBuilder(
-      animation: _open,
-      builder: (context, _) {
-        final part = _open.value;
-        return BandRevealClip(
-          part: part,
-          child: _visible || part > 0
-              ? IgnorePointer(
-                  child: Container(
-                    height: VoiceBand.height,
-                    padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 0, 84, 0),
-                    decoration: const BoxDecoration(
-                      color: AtColors.bg,
-                      border: Border(top: BorderSide(color: AtColors.line)),
-                    ),
-                    child: Row(
-                      children: [
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            _word == VoicePhase.speaking ? 'speaking…' : 'listening…',
-                            style: AtText.monoSmall.copyWith(color: AtColors.ink),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(child: VoiceMeter(level: widget.level, still: reduce)),
-                      ],
-                    ),
-                  ),
-                )
-              : const SizedBox(height: VoiceBand.height),
-        );
-      },
-    );
-  }
-}
-
-/// The level as 28 ink bars, 2px wide and 16px tall, laid out edge to edge and
-/// standing on the band's bottom.
-///
-/// Each bar eases toward its target over 90 ms (linear), the design's per-bar
-/// `transition: transform 90ms linear`, so the audio rate reads as motion rather
-/// than steps. The session hands over one level, not one per bar, so a fixed
-/// silhouette carries it: the same sine shape as the dictation wave (decision
-/// AF), scaled by how loud it is.
-class VoiceMeter extends StatefulWidget {
-  const VoiceMeter({required this.level, this.still = false, super.key});
-
-  final ValueListenable<double> level;
-
-  /// Reduced motion: a still silhouette, no following.
-  final bool still;
-
-  static const bars = 28;
-  static const bar = 2.0;
-  static const height = 16.0;
-
-  /// The silhouette a level scales: the dictation wave's own sine (decision AF),
-  /// at the spread the drawn band uses (0.14 to 0.94 of the bar's height).
-  static final List<double> _profile = List<double>.generate(
-    bars,
-    (k) {
-      final s = k * 0.11 + 2;
-      final syllable = math.sin(s * 7.3 + math.sin(s * 1.9) * 2).abs();
-      return 0.14 + syllable * 0.8;
-    },
-    growable: false,
-  );
-
-  /// The 28 heights for [level], bottom-up, never below the 0.1 the design keeps.
-  static List<double> heights(double level) {
-    final loud = level.clamp(0.0, 1.0);
-    return List<double>.generate(
-      bars,
-      (k) => math.max(0.1, loud * _profile[k]),
-      growable: false,
-    );
-  }
-
-  /// The silhouette while the phone asks motion to stop: a shape that reads as
-  /// speech without moving.
-  static final List<double> stillHeights = List<double>.generate(
-    bars,
-    (k) => math.max(0.1, _profile[k] * 0.85),
-    growable: false,
-  );
-
-  @override
-  State<VoiceMeter> createState() => _VoiceMeterState();
-}
-
-class _VoiceMeterState extends State<VoiceMeter> with SingleTickerProviderStateMixin {
-  late final _shown = ValueNotifier<List<double>>(
-    widget.still ? VoiceMeter.stillHeights : VoiceMeter.heights(widget.level.value),
-  );
-  late final _ticker = createTicker(_onTick);
-  Duration _last = Duration.zero;
-
-  static const _follow = 90.0;
-
-  @override
-  void initState() {
-    super.initState();
-    if (!widget.still) widget.level.addListener(_wake);
-  }
-
-  @override
-  void didUpdateWidget(VoiceMeter old) {
-    super.didUpdateWidget(old);
-    if (old.level != widget.level) {
-      if (!old.still) old.level.removeListener(_wake);
-      if (!widget.still) widget.level.addListener(_wake);
-      _wake();
-    }
-    if (old.still != widget.still) {
-      _ticker.stop();
-      _shown.value = widget.still
-          ? VoiceMeter.stillHeights
-          : VoiceMeter.heights(widget.level.value);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.level.removeListener(_wake);
-    _ticker.dispose();
-    _shown.dispose();
-    super.dispose();
-  }
-
-  void _wake() {
-    if (!_ticker.isActive) {
-      _last = Duration.zero;
-      _ticker.start();
-    }
-  }
-
-  void _onTick(Duration elapsed) {
-    final dt = (elapsed - _last).inMicroseconds / 1000;
-    _last = elapsed;
-    final k = (dt / _follow).clamp(0.0, 1.0);
-    final target = VoiceMeter.heights(widget.level.value);
-    final shown = _shown.value;
-    var settled = true;
-    final next = List<double>.generate(target.length, (i) {
-      final from = shown[i];
-      if ((target[i] - from).abs() > 0.005) settled = false;
-      return from + (target[i] - from) * k;
-    }, growable: false);
-    _shown.value = next;
-    if (settled) _ticker.stop();
-  }
-
-  @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-        child: RepaintBoundary(
-          child: CustomPaint(
-            painter: _MeterPainter(levels: _shown, still: widget.still),
-            size: const Size(double.infinity, VoiceMeter.height),
+    return ValueListenableBuilder<double>(
+      valueListenable: part,
+      child: IgnorePointer(
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 0, 84, 0),
+          decoration: const BoxDecoration(
+            color: AtColors.bg,
+            border: Border(top: BorderSide(color: AtColors.line)),
           ),
+          child: VoiceBandContent(state: state, level: level),
         ),
-      );
+      ),
+      builder: (context, part, child) => EdgeRevealClip(part: part, child: child!),
+    );
+  }
 }
 
-class _MeterPainter extends CustomPainter {
-  _MeterPainter({required this.levels, required this.still}) : super(repaint: levels);
+/// Voice's edge in flight: legs of travel, each over its own share of the time on
+/// its own curve. AT's move on is one leg; AV's move off is the wait while the
+/// word leaves, the line drawn into the glyph, then the ink taken to the screen's
+/// edge. Every leg starts where the last ended, so a tap mid-way turns the edge
+/// round from where it stands.
+final class _EdgeMotion {
+  const _EdgeMotion(this.legs);
 
-  final ValueListenable<List<double>> levels;
-  final bool still;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = AtColors.ink;
-    final shown = levels.value;
-    final step = (size.width - VoiceMeter.bar) / (VoiceMeter.bars - 1);
-    for (var i = 0; i < VoiceMeter.bars; i++) {
-      final h = size.height * shown[i].clamp(0.1, 1.0);
-      canvas.drawRect(
-        Rect.fromLTWH(i * step, size.height - h, VoiceMeter.bar, h),
-        paint,
-      );
+  factory _EdgeMotion.between({required bool on, required double from, required double width}) {
+    // The ink shows from the edge to the glyph's right side, so the ink's own
+    // 48px square is where its legs meet (decision AT's fill fraction).
+    final glyphLeft = math.max(1.0, width - AtSpace.edgeHome - VoiceGlyph.size);
+    if (on) {
+      return _EdgeMotion([
+        _Leg(from, 0, _scaled(AtMotion.tVoiceOn, from / width), AtMotion.easeInOut),
+      ]);
     }
+    final legs = <_Leg>[];
+    if (from <= 0) {
+      // The band's own first leg (word leaves, bars lie down) before anything
+      // moves; a tap that catches the edge mid-way has nothing to wait for.
+      legs.add(_Leg(0, 0, AtMotion.tPress, AtMotion.easeIn));
+    }
+    if (from < glyphLeft) {
+      legs.add(_Leg(
+        from,
+        glyphLeft,
+        _scaled(AtMotion.tEnter, (glyphLeft - from) / glyphLeft),
+        AtMotion.easeInOut,
+      ));
+    }
+    final onward = math.max(from, glyphLeft);
+    legs.add(_Leg(
+      onward,
+      width,
+      _scaled(AtMotion.tExit, (width - onward) / (width - glyphLeft)),
+      AtMotion.easeIn,
+    ));
+    return _EdgeMotion(legs);
   }
 
-  @override
-  bool shouldRepaint(_MeterPainter old) => old.levels != levels || old.still != still;
+  final List<_Leg> legs;
+
+  Duration get duration => Duration(
+        microseconds: legs.fold(0, (sum, leg) => sum + leg.duration.inMicroseconds),
+      );
+
+  /// Where the edge comes to rest: the last leg's far end.
+  double get end => legs.last.to;
+
+  /// The edge's x at [progress] (0 → 1 of [duration]).
+  double xAt(double progress) {
+    var left = progress.clamp(0.0, 1.0) * duration.inMicroseconds;
+    for (final leg in legs) {
+      final span = leg.duration.inMicroseconds;
+      if (span <= 0) continue;
+      if (left <= span) return leg.at(left / span);
+      left -= span;
+    }
+    return end;
+  }
 }
 
-/// A paint-only wipe that reveals its child from the right edge, so the band
-/// grows out of the glyph without clipping the rows' hit testing underneath
-/// (the band ignores pointers anyway, but the rows must keep every tap).
-class BandRevealClip extends SingleChildRenderObjectWidget {
-  const BandRevealClip({required this.part, required super.child, super.key});
+final class _Leg {
+  const _Leg(this.from, this.to, this.duration, this.curve);
 
-  /// 0 hides the band, 1 shows all of it; it shows from the glyph outwards.
+  final double from;
+  final double to;
+  final Duration duration;
+  final Curve curve;
+
+  double at(double p) => from + (to - from) * curve.transform(p.clamp(0.0, 1.0));
+}
+
+/// [whole] scaled to [fraction] of the way, so a leg the edge has already half
+/// covered takes half the time.
+Duration _scaled(Duration whole, double fraction) =>
+    Duration(microseconds: (whole.inMicroseconds * fraction).round());
+
+/// A paint-only wipe that reveals its child from [part] to its right edge, so the
+/// band and the ink arrive with the edge without clipping the glyph's hit testing
+/// (and without clipping the rows' taps underneath).
+class EdgeRevealClip extends SingleChildRenderObjectWidget {
+  const EdgeRevealClip({required this.part, required super.child, super.key});
+
+  /// 0 hides it, 1 shows all of it; it shows from the left outwards.
   final double part;
 
   @override
-  RenderBandReveal createRenderObject(BuildContext context) => RenderBandReveal(part);
+  RenderEdgeReveal createRenderObject(BuildContext context) => RenderEdgeReveal(part);
 
   @override
-  void updateRenderObject(BuildContext context, RenderBandReveal renderObject) =>
+  void updateRenderObject(BuildContext context, RenderEdgeReveal renderObject) =>
       renderObject.part = part;
 }
 
-class RenderBandReveal extends RenderProxyBox {
-  RenderBandReveal(this._part);
+class RenderEdgeReveal extends RenderProxyBox {
+  RenderEdgeReveal(this._part);
 
   double _part;
 

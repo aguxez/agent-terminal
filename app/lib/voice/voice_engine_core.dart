@@ -60,6 +60,11 @@ final class SpeechEnded extends VoiceEvent {
   const SpeechEnded();
 }
 
+/// The host started a turn (`thinking`): an answer is being worked on.
+final class Thinking extends VoiceEvent {
+  const Thinking();
+}
+
 /// The host started a run of speech (`say_start`).
 final class RunBegan extends VoiceEvent {
   const RunBegan(this.turn);
@@ -100,6 +105,7 @@ final class VoiceState {
     this.opened = false,
     this.live = false,
     this.speech = false,
+    this.thinking = false,
     this.run = 0,
     this.runOpen = false,
     this.tail = false,
@@ -115,6 +121,9 @@ final class VoiceState {
 
   /// The mic is hearing speech now.
   final bool speech;
+
+  /// The host said a turn started and no answer plays yet.
+  final bool thinking;
 
   /// The host's current run of speech; `turn` in `say_start`/`say_end`.
   final int run;
@@ -135,6 +144,7 @@ final class VoiceState {
     if (live) {
       if (speech) return VoicePhase.listening;
       if (runOpen || tail) return VoicePhase.speaking;
+      if (thinking) return VoicePhase.working;
       return VoicePhase.on;
     }
     return opened ? VoicePhase.starting : VoicePhase.off;
@@ -157,7 +167,7 @@ final class VoiceCore {
 
       case Ready():
         if (!state.opened) return const [];
-        _state = VoiceState(live: true, speech: state.speech, run: state.run);
+        _state = VoiceState(live: true, speech: state.speech, thinking: state.thinking, run: state.run);
         return const [];
 
       case StartFailed(:final why):
@@ -172,17 +182,20 @@ final class VoiceCore {
 
       case LinkLost():
         if (!state.live) return const [];
-        // The link takes the run and the playback with it; voice stays on so
-        // Home shows no bar while the engine retries.
+        // The link takes the run, the playback and a pending answer with it;
+        // voice stays on so Home shows no bar while the engine retries.
         _state = const VoiceState(live: true);
         return const [];
 
       case SpeechBegan():
         if (!state.live || state.speech) return const [];
         final talking = state.runOpen || state.tail;
+        // Thinking survives speech: the host may still answer what was asked,
+        // and the band returns to working once the mic goes quiet.
         _state = VoiceState(
           live: true,
           speech: true,
+          thinking: state.thinking,
           run: state.run,
           about: talking ? null : state.about,
         );
@@ -193,6 +206,7 @@ final class VoiceCore {
         if (!state.speech) return const [];
         _state = VoiceState(
           live: state.live,
+          thinking: state.thinking,
           run: state.run,
           runOpen: state.runOpen,
           tail: state.tail,
@@ -200,8 +214,22 @@ final class VoiceCore {
         );
         return const [SendFrame(SpeechEnd())];
 
+      case Thinking():
+        if (!state.live || state.thinking) return const [];
+        _state = VoiceState(
+          live: true,
+          speech: state.speech,
+          thinking: true,
+          run: state.run,
+          runOpen: state.runOpen,
+          tail: state.tail,
+          about: state.about,
+        );
+        return const [];
+
       case RunBegan(:final turn):
         if (!state.live) return const [];
+        // The answer is playing, so the turn is no longer being worked on.
         _state = VoiceState(
           live: true,
           speech: state.speech,
@@ -212,10 +240,17 @@ final class VoiceCore {
         return const [];
 
       case RunEnded(:final turn):
+        if (state.live && state.thinking && !state.runOpen) {
+          // The host ends a turn that said nothing with `say_end` for the
+          // last run: nothing will play, so the band leaves `working…`.
+          _state = VoiceState(live: true, speech: state.speech, run: state.run, tail: state.tail, about: state.about);
+          return const [];
+        }
         if (!state.live || !state.runOpen || turn != state.run) return const [];
         _state = VoiceState(
           live: true,
           speech: state.speech,
+          thinking: state.thinking,
           run: turn,
           tail: true,
           about: state.about,
@@ -225,7 +260,7 @@ final class VoiceCore {
       case PlaybackDrained():
         if (!state.tail) return const [];
         // That run's speech has been heard: what it was about is done.
-        _state = VoiceState(live: state.live, speech: state.speech, run: state.run);
+        _state = VoiceState(live: state.live, speech: state.speech, thinking: state.thinking, run: state.run);
         return const [];
 
       case Refused():
@@ -238,6 +273,7 @@ final class VoiceCore {
         _state = VoiceState(
           live: true,
           speech: state.speech,
+          thinking: state.thinking,
           run: state.run,
           runOpen: state.runOpen,
           tail: state.tail,

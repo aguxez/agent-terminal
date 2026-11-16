@@ -203,4 +203,111 @@ void main() {
     expect(core.handle(const RunBegan(9)), isEmpty);
     expect(core.state.phase, VoicePhase.off);
   });
+
+  test('the host thinking reads working until an answer starts', () {
+    final core = _live();
+    expect(core.handle(const Thinking()), isEmpty);
+    expect(core.state.phase, VoicePhase.working);
+    expect(core.state.thinking, isTrue);
+
+    expect(core.handle(const Thinking()), isEmpty, reason: 'one turn, one frame that matters');
+    expect(core.state.phase, VoicePhase.working);
+
+    core.handle(const RunBegan(1));
+    expect(core.state.phase, VoicePhase.speaking);
+    expect(core.state.thinking, isFalse, reason: 'the answer is playing');
+
+    core.handle(const RunEnded(1));
+    core.handle(const PlaybackDrained());
+    expect(core.state.phase, VoicePhase.on, reason: 'the turn is over, not working again');
+  });
+
+  test('talking while the host thinks reads listening, then working again', () {
+    final core = _live();
+    core.handle(const Thinking());
+    expect(core.state.phase, VoicePhase.working);
+
+    expect(_kinds(core.handle(const SpeechBegan())), [SpeechStart]);
+    expect(core.state.phase, VoicePhase.listening);
+    expect(core.state.thinking, isTrue, reason: 'the host may still answer what was asked');
+
+    expect(_kinds(core.handle(const SpeechEnded())), [SpeechEnd]);
+    expect(core.state.phase, VoicePhase.working);
+  });
+
+  test('thinking the host sends while Miguel talks is waiting when he stops', () {
+    final core = _live();
+    core.handle(const SpeechBegan());
+    expect(core.state.phase, VoicePhase.listening);
+
+    expect(core.handle(const Thinking()), isEmpty);
+    expect(core.state.phase, VoicePhase.listening, reason: 'the mic wins while it hears speech');
+
+    core.handle(const SpeechEnded());
+    expect(core.state.phase, VoicePhase.working);
+  });
+
+  test('thinking that arrives during the answer takes over when it drains', () {
+    final core = _live();
+    core.handle(const AboutPane('w1:p2'));
+    core.handle(const RunBegan(2));
+    core.handle(const Thinking());
+    expect(core.state.phase, VoicePhase.speaking, reason: 'the answer is already playing');
+
+    core.handle(const RunEnded(2));
+    expect(core.state.phase, VoicePhase.speaking);
+    core.handle(const PlaybackDrained());
+    expect(core.state.phase, VoicePhase.working, reason: 'a second turn is being worked on');
+    expect(core.state.about, isNull, reason: 'the pane heard was the one that just ended');
+  });
+
+  test('a turn that says nothing leaves working on the host\'s say_end', () {
+    final core = _live();
+    core.handle(const Thinking());
+    expect(core.state.phase, VoicePhase.working);
+    expect(core.handle(const RunEnded(0)), isEmpty);
+    expect(core.state.phase, VoicePhase.on, reason: 'nothing will play for that turn');
+    expect(core.state.thinking, isFalse);
+  });
+
+  test('thinking before voice is on is ignored', () {
+    final core = VoiceCore();
+    expect(core.handle(const Thinking()), isEmpty);
+    expect(core.state.phase, VoicePhase.off);
+
+    core.handle(const Opened());
+    expect(core.handle(const Thinking()), isEmpty);
+    expect(core.state.phase, VoicePhase.starting);
+
+    core.handle(const Ready());
+    expect(core.state.phase, VoicePhase.on, reason: 'no answer was promised to the host');
+  });
+
+  test('the link dropping forgets the answer that was coming', () {
+    final core = _live();
+    core.handle(const Thinking());
+    core.handle(const LinkLost());
+    expect(core.state.phase, VoicePhase.on);
+    expect(core.state.thinking, isFalse);
+  });
+
+  test('a tap off or a failed start forgets the answer that was coming', () {
+    final tapped = _live();
+    tapped.handle(const Thinking());
+    tapped.handle(const Closed(null));
+    expect(tapped.state.phase, VoicePhase.off);
+    expect(tapped.state.thinking, isFalse);
+
+    final failed = _live();
+    failed.handle(const Thinking());
+    failed.handle(const StartFailed(VoiceStop.micBlocked));
+    expect(failed.state.phase, VoicePhase.off);
+    expect(failed.state.thinking, isFalse);
+
+    final refused = _live();
+    refused.handle(const Thinking());
+    refused.handle(const Refused());
+    expect(refused.state.phase, VoicePhase.off);
+    expect(refused.state.stopped, VoiceStop.refused);
+  });
 }

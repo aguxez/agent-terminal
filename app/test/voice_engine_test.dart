@@ -612,4 +612,71 @@ void main() {
     await platform.dispose();
     await host.close();
   });
+
+  test('the host thinking puts the band to working until the answer starts', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+    await engine.turnOn();
+    final phases = <VoicePhase>[];
+    engine.addListener(() => phases.add(engine.phase));
+
+    host.send(_thinking());
+
+    await _until(() => engine.phase == VoicePhase.working);
+    expect(phases, contains(VoicePhase.working), reason: 'Home has to redraw the band');
+    expect(engine.level.value, 0, reason: 'working draws a crest, not the mic');
+    expect(engine.about, isNull);
+
+    host.send(_sayStart(1));
+    await _until(() => engine.phase == VoicePhase.speaking);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('talking while the host thinks reads listening and returns to working', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final mic = FakeMic();
+    final engine = _engine(host, platform: platform, mic: mic);
+    await engine.turnOn();
+
+    host.send(_thinking());
+    await _until(() => engine.phase == VoicePhase.working);
+
+    mic.feed(_speech(300));
+    await _until(() => engine.phase == VoicePhase.listening);
+    mic.feed(_silence(600));
+    await _until(() => engine.phase == VoicePhase.working, reason: 'the host may still answer');
+    expect(engine.level.value, 0);
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
+
+  test('a level left from the answer falls to zero when working takes over', () async {
+    final host = await FakeHost.start();
+    final platform = FakePlatform();
+    final engine = _engine(host, platform: platform);
+    await engine.turnOn();
+
+    host.send(_sayStart(2));
+    host.send(_audio(_speech(20)));
+    await _until(() => engine.phase == VoicePhase.speaking);
+    await _until(() => engine.level.value > 0.2);
+
+    host.send(_thinking());
+    host.send(_sayEnd(2));
+    platform.pendingMs = 0;
+
+    await _until(() => engine.phase == VoicePhase.working);
+    await _until(() => engine.level.value == 0, reason: 'the crest is drawn, not the playhead');
+
+    engine.dispose();
+    await platform.dispose();
+    await host.close();
+  });
 }

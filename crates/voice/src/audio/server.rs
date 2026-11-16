@@ -366,11 +366,15 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
     let mut run = 0u64;
     let mut speaking = false;
     let mut muted = false;
+    // A turn said `thinking` and has not started a run yet: the phone shows
+    // `working…` until a run starts or the turn ends with nothing said.
+    let mut unanswered = false;
     let mut lang = Lang::Es;
     while let Some(next) = said.recv().await {
         match next {
             Say::Thinking => {
                 muted = false;
+                unanswered = true;
                 let _ = out.send(FromHost::Thinking);
             }
             Say::Sentence(sentence) => {
@@ -407,6 +411,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                     if !speaking {
                         run += 1;
                         speaking = true;
+                        unanswered = false;
                         let _ = out.send(FromHost::SayStart(SayMark { turn: run }));
                         eprintln!("[say] first audio of run {run}");
                     }
@@ -417,8 +422,13 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
             }
             Say::Idle => {
                 muted = false;
-                if speaking {
+                // A turn that said nothing (a failed brain, a cut before any
+                // audio) still ends with `say_end` for the last run, so the
+                // phone leaves `working…`; phones that predate it ignore a
+                // `say_end` for a run that is not open.
+                if speaking || unanswered {
                     speaking = false;
+                    unanswered = false;
                     let _ = out.send(FromHost::SayEnd(SayMark { turn: run }));
                 }
             }
@@ -530,6 +540,12 @@ mod tests {
             kinds(&frames),
             ["Thinking", "SayStart(SayMark { turn: 1 })", "audio", "SayEnd(SayMark { turn: 1 })", "Thinking", "SayStart(SayMark { turn: 2 })", "audio", "SayEnd(SayMark { turn: 2 })"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_says_nothing_still_ends() {
+        let frames = run(vec![Say::Thinking, Say::Idle, Say::Idle]).await;
+        assert_eq!(kinds(&frames), ["Thinking", "SayEnd(SayMark { turn: 0 })"]);
     }
 
     #[tokio::test]

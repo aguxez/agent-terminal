@@ -16,11 +16,14 @@ Final outcome:
 - Why: dictation (decision 32) only fills the zen message box, and only with
   the app open. Driving several agents hands-free needs speech in both
   directions and something on the host that knows the fleet.
-- Design: Open Design decision AS, step 15 (`app/sheet.html?demo=voice`,
-  `voiceon`, `voicelisten`, `voicespeak`, `voiceask`), the voice glyph and band
-  in `design-system/DESIGN.md` §6 and §7. A glyph above Home's foot turns voice
-  on or off. A band shows only while someone speaks (`listening…`, `speaking…`,
-  the level). No words of the conversation are drawn.
+- Design: Open Design decisions AS, AT, AU and AV, step 15
+  (`app/sheet.html?demo=voice`, `voiceon`, `voicelisten`, `voicework`,
+  `voicespeak`, `voiceask`), the voice glyph and band in
+  `design-system/DESIGN.md` §6 and §7. A glyph above Home's foot turns voice
+  on or off with one edge that crosses Home (AT on, AV off). The band stays
+  open while voice is on (`listening…`, `working…` while the host thinks,
+  `speaking…`, the level), and its bars hand over between states through the
+  glyph (AU). No words of the conversation are drawn.
 - Non-goals: a wake word (activation is the glyph), voice inside the terminal
   (dictation stays as it is), iOS in the first cut, and training any model
   before the measured gaps below call for it.
@@ -423,6 +426,9 @@ Phase 1 results (2026-11-16):
 
 ## Decision Log
 
+- 2026-11-16 (Miguel, Open Design AT/AU/AV): the band stays open while voice
+  is on; the host's `thinking` frame becomes the app's `VoicePhase.working`
+  (`working…`); on, off and the state changes follow the drawn motion.
 - 2026-11-16 (Miguel): host-side names are Redil (`redil-voice`, role
   `redil_voice`); the existing `agent-terminal-host` keeps its name.
 - 2026-11-16: the conductor's brain is Claude Opus 5.5 medium, from the

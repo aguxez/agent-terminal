@@ -182,7 +182,9 @@ class _HomeScreenState extends State<HomeScreen> {
             _Rail(state: state, onSettings: widget.onSettings),
             Expanded(
               // The glyph and the band float over the rows, anchored to the top
-              // of the foot: 16px above whatever it holds, and on it (decision AS).
+              // of the foot: 16px above whatever it holds, and on it (decision
+              // AS). One surface owns both, because voice's edge brings them in
+              // and takes them away together (decisions AT, AV).
               child: Stack(
                 children: [
                   Positioned.fill(
@@ -196,23 +198,15 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                  if (voice != null) ...[
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: VoiceBand(phase: _phase, level: voice.level),
-                    ),
-                    Positioned(
-                      right: AtSpace.edgeHome,
-                      bottom: 16,
-                      child: VoiceGlyph(
-                        on: _phase != VoicePhase.off,
+                  if (voice != null)
+                    Positioned.fill(
+                      child: VoiceSurface(
+                        phase: _phase,
+                        level: voice.level,
                         enabled: _voiceEnabled,
                         onTap: _toggle,
                       ),
                     ),
-                  ],
                 ],
               ),
             ),
