@@ -1088,7 +1088,9 @@ async fn pump_waiting(host: Arc<Host>) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        if !host.waiting_in_use().await {
+        // On herdr-core a status the host derives from the screen changes with
+        // no event at all, so it is read at this pace whatever it says.
+        if !host.waiting_in_use().await && !host.runtime.derives() {
             continue;
         }
         if let Err(error) = host.refresh().await {

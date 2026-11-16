@@ -37,6 +37,10 @@ pub const FRAME_CREDIT: u8 = 1;
 pub const FRAME_CLOSE: u8 = 2;
 pub const FRAME_RESIZE: u8 = 3;
 
+/// Core's size for a terminal nobody views (`headless`, default 200x120). It
+/// says nothing about a screen, so it is not reported as the pane's size.
+const HEADLESS: (u16, u16) = (200, 120);
+
 /// Programs the host recognises from a terminal's command line.
 const AGENTS: [&str; 3] = ["hermes", "claude", "codex"];
 
@@ -521,15 +525,20 @@ pub fn snapshot_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) 
             title: title.clone(),
             scroll: None,
         });
+        let viewed = (terminal.cols, terminal.rows) != HEADLESS;
         snapshot.layouts.push(LayoutSnapshot {
             workspace_id: workspace.clone(),
             tab_id: terminal.address.clone(),
             zoomed: false,
-            panes: vec![LayoutPane {
-                pane_id: terminal.address.clone(),
-                focused: false,
-                rect: Rect { x: 0, y: 0, width: u64::from(terminal.cols), height: u64::from(terminal.rows) },
-            }],
+            panes: if viewed {
+                vec![LayoutPane {
+                    pane_id: terminal.address.clone(),
+                    focused: false,
+                    rect: Rect { x: 0, y: 0, width: u64::from(terminal.cols), height: u64::from(terminal.rows) },
+                }]
+            } else {
+                Vec::new()
+            },
         });
         if let Some(agent) = agent {
             let shell = terminal.foreground.as_ref().is_none_or(|foreground| is_shell(&foreground.name));
@@ -582,6 +591,15 @@ mod tests {
         let claude = &snapshot.agents[0];
         assert_eq!((claude.pane_id.as_str(), claude.agent_status.as_str()), ("t2", "blocked"));
         assert_eq!((claude.state_change_seq, claude.completion_seq), (9000, Some(3)), "episode is status_ms");
+    }
+
+    #[test]
+    fn a_terminal_nobody_views_reports_no_size() {
+        let headless = terminal(json!({ "address": "t1", "cwd": "/w", "cols": 200, "rows": 120 }));
+        let viewed = terminal(json!({ "address": "t2", "cwd": "/w", "cols": 130, "rows": 42 }));
+        let snapshot = snapshot_of(&[headless, viewed], &BTreeMap::new());
+        let sized: Vec<&str> = snapshot.layouts.iter().flat_map(|layout| &layout.panes).map(|pane| pane.pane_id.as_str()).collect();
+        assert_eq!(sized, vec!["t2"]);
     }
 
     #[test]

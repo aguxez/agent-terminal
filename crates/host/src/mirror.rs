@@ -336,6 +336,11 @@ impl History {
     }
 }
 
+/// A CR right behind typed text reads as part of a paste to some agents
+/// (Codex keeps it in the draft), so Enter waits this long after the text.
+/// `terminal.keys` would encode it properly but waits out ~3 s of quiet.
+const ENTER_GAP: Duration = Duration::from_millis(150);
+
 /// How often a core mirror checks its own terminal's size.
 const SIZE_POLL: Duration = Duration::from_millis(250);
 
@@ -353,6 +358,7 @@ pub async fn run_core(socket: std::path::PathBuf, terminal: &str) -> Result<()> 
     let (sender, mut input) = mpsc::channel::<Vec<u8>>(64);
     spawn_stdin_relay(sender);
     let mut out = std::io::stdout();
+    let mut pending: Vec<u8> = Vec::new();
     let mut ticker = tokio::time::interval(SIZE_POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -363,7 +369,17 @@ pub async fn run_core(socket: std::path::PathBuf, terminal: &str) -> Result<()> 
                     let _ = attached.write(hc::FRAME_CLOSE, &[]).await;
                     return Ok(());
                 };
-                attached.write(hc::FRAME_DATA, &bytes).await?;
+                pending.extend_from_slice(&bytes);
+                let Some(text) = split_utf8(&mut pending) else { continue };
+                for piece in enter_split(&text) {
+                    match piece {
+                        Piece::Text(text) | Piece::Keys(text) => attached.write(hc::FRAME_DATA, text.as_bytes()).await?,
+                        Piece::Enter => {
+                            tokio::time::sleep(ENTER_GAP).await;
+                            attached.write(hc::FRAME_DATA, b"\r").await?;
+                        }
+                    }
+                }
             }
             frame = attached.frames.recv() => {
                 let Some(frame) = frame else {

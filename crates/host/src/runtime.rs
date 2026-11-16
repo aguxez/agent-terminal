@@ -126,6 +126,15 @@ impl Runtime {
         }
     }
 
+    /// Whether any status comes from the host's own screen reads, which no
+    /// runtime event announces.
+    pub fn derives(&self) -> bool {
+        match self {
+            Runtime::Tui(_) => false,
+            Runtime::Core(core) => core.derived.lock().is_ok_and(|derived| !derived.is_empty()),
+        }
+    }
+
     pub async fn snapshot(&self) -> Result<Snapshot> {
         match self {
             Runtime::Tui(client) => client.snapshot().await,
@@ -300,7 +309,19 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_word;
+    use super::*;
+
+    #[test]
+    fn only_a_core_with_derived_agents_needs_polling() {
+        assert!(!Runtime::Tui(herdr::Client::new("/nowhere".into())).derives());
+        let core = Core::new(hc::Client::new("/nowhere".into()));
+        let runtime = Runtime::Core(core.clone());
+        assert!(!runtime.derives(), "nothing derived yet");
+        if let Ok(mut derived) = core.derived.lock() {
+            derived.insert("t1".into(), Derived { word: "idle", since_ms: 1, turn: 0 });
+        }
+        assert!(runtime.derives());
+    }
 
     #[test]
     fn launcher_arguments_are_quoted_only_when_needed() {

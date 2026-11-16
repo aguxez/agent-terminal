@@ -288,6 +288,23 @@ the ghostty submodule; the install script restarts a core, so neither was used.
   Not done yet: phase D on a phone or emulator, Claude and Codex on core (live
   runs need Miguel's OK), and Hermes emitting 7501 upstream (needs Miguel's go
   for a public PR).
+- 2026-11-15: Miguel: no upstream Hermes PR; Hermes keeps its derived status.
+- 2026-11-15: phase D on a scratch core (`HC_SESSION=at-d`, test host
+  27481/27482, AVD `at-herdr-core`, enrollment `at-dev-Android phone · 3a7607`):
+  - Codex: update prompt (Skip) and folder trust answered through the gateway,
+    then its own 7501; a turn with a network approval answered `Yes, proceed`
+    went working → blocked → done, zen showed the turns.
+  - Claude: start, a Send refused while its trust prompt was up (27), trust
+    answered, then its own 7501 (`claude-code`). No turn: Claude Code is not
+    logged in on devbox.
+  - App: pairing, Home (finished/resting tiles, Next), zen chat, a send from
+    the composer, the raw view through osewa running `mirror --runtime core`,
+    and typing plus Enter in the raw view.
+  - Found and fixed: derived statuses went stale (no core event for screen
+    changes), the raw view opened at core's headless 200x120, and Enter in the
+    raw view stayed in Codex's draft.
+  Phase D is done except a logged-in Claude turn. What is left is the
+  migration itself, which waits for Miguel.
 
 ## Decision Log
 
