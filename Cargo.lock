@@ -517,6 +517,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "redil-voice"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "at-proto",
+ "clap",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

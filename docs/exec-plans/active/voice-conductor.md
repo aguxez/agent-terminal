@@ -2,8 +2,8 @@
 
 Last verified: 2026-11-16
 
-Status: drafting
-Owner: unassigned
+Status: implementing
+Owner: orchestrator
 Final outcome:
 
 ## Objective
@@ -52,7 +52,7 @@ average was about 5 during the runs. Benchmarks used a scratch venv with the
 ```
  phone (Redil)                                    devbox
  ┌──────────────────────────────┐   osewa link   ┌──────────────────────────────────────────┐
- │ glyph (AS) → foreground      │                │ agent-terminal-voice (new user unit)     │
+ │ glyph (AS) → foreground      │                │ redil-voice (new user unit)              │
  │ service, type microphone     │ forward(       │  ├ audio server 127.0.0.1:7463           │
  │  ├ mic 16 kHz → VAD (Silero) │ "localhost",   │  ├ STT: Parakeet int8, per VAD segment   │
  │  ├ speech segments → Opus    ├──7463)────────►│  ├ conductor: LLM turn loop + fleet tools│
@@ -151,9 +151,10 @@ voice session, not a hand-written API loop:
 
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose
-       --include-partial-messages --model <model> --effort medium
-       --mcp-config <fleet.json> --strict-mcp-config
-       --allowedTools 'mcp__fleet__*' --settings '{"disableAllHooks":true}'
+       --include-partial-messages --model opus --effort medium
+       --mcp-config <session>/mcp.json --strict-mcp-config --tools ''
+       --allowedTools 'mcp__fleet__*' --no-session-persistence
+       --settings '{"disableAllHooks":true}' --system-prompt <conductor.md>
 ```
 
 - Each trigger (a transcript, or an event that passed the filter) is one
@@ -162,26 +163,30 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - Its only tools are the fleet MCP server's. Built-in tools (shell, file
   edits, web) are not allowed. No user `CLAUDE.md` is loaded. Hooks are off,
   or `moshi-hook`'s SessionStart fires.
-- Barge-in sends an interrupt control request on stdin. If that is not fast
-  enough (measured in phase 0), the process is killed and the session resumed.
-- **Model: Sonnet 5.5 medium against Opus 5.5 medium, decided by a phase 0
-  eval.** The conductor's work is routing: map "the datfit one" to a pane id,
-  pick one tool, ask when names are ambiguous, and confirm destructive steps.
-  That plays to a fast model, and time to the first sentence is what you hear.
-  Opus stays if Sonnet gets actions wrong. The model is a flag, so changing it
-  needs no build.
-- **Auth:** it uses the Claude Code login that already exists on devbox,
-  never a token copied into a file. From a plain shell `claude auth status`
-  answers `loggedIn: false` (2026-11-16); the login lives under the profile the
-  `claude()` launcher selects. Phase 0 finds which config dir the service runs
-  with, and whether that login is plan quota or billed per call (the banner
-  says `Claude API` when billed). Live runs need Miguel's OK, as `AGENTS.md`
-  says for Claude.
-- **Transcripts on disk:** Claude Code writes every session to
-  `<config dir>/projects/`. That would store what Miguel said. The service
-  gives Claude its own `CLAUDE_CONFIG_DIR` under the unit's state dir and
-  deletes the session files when voice turns off. Phase 0 checks that nothing
-  else under the config dir keeps them (`history.jsonl`).
+- Barge-in sends an interrupt control request on stdin. Claude answers
+  every user message with exactly one `result`, an interrupted one too, so
+  the driver counts messages against results and drops what belongs to a turn
+  already cut off. Measured live: a barge-in 0.5 s into a turn, and the next
+  answer's first sentence 1.3 s after it.
+- **Model: Opus 5.5 medium (phase 0 eval, below).** The model is a flag
+  (`--model`), so changing it needs no build.
+- **Auth:** the Claude Code login on devbox (`claude auth status`:
+  `authMethod: claude.ai`, Max plan quota), never a token copied into a
+  file. It was logged out on 2026-11-16 until Miguel logged in again.
+- **Nothing Miguel says stays on disk:** `--no-session-persistence` keeps
+  the session out of `~/.claude/projects/` and `history.jsonl`, and
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` / `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+  keep user memory out of the prompt. Checked after a live run: no projects
+  folder and no history line for it. A plugin usage counter keeps the session
+  id only. This replaces the own-`CLAUDE_CONFIG_DIR` idea, which would have
+  needed a copy of the login.
+- **Hermes as a second brain (`--brain hermes`).** Used while Claude Code was
+  logged out. One `hermes chat -q --format stream-json --resume` run per turn
+  in an own profile `redil-voice` with only the `mcp-fleet` toolset; its
+  sessions are deleted when voice turns off. The turns run inside the shared
+  Hermes gateway, which keeps MCP servers by name: after the fleet block in the
+  profile changes, `/reload-mcp` (confirmation off in that profile) is needed
+  before the tools appear. It passed the same live check as Claude.
 
 ## Safety
 
@@ -206,7 +211,7 @@ it touches.
 
 ### Phase 0: the conductor by text (no audio)
 
-- Crate `crates/voice` (`agent-terminal-voice`), with the gateway client and
+- Crate `crates/voice` (`redil-voice`), with the gateway client and
   the fleet tools as plain Rust. An MCP server exposes the same tools.
 - The headless Claude Code process from Brain, with the fleet MCP server,
   plus the sentence cutter that will feed TTS.
@@ -218,13 +223,43 @@ it touches.
   wrong or unconfirmed destructive actions (must be 0), and time from the
   message to the first complete sentence. Pick Sonnet if it ties on
   correctness. Results and the pick go into this plan.
-- A text front end for testing: `agent-terminal-voice chat --gateway
+- A text front end for testing: `redil-voice chat --gateway
   127.0.0.1:<scratch port>`.
 - Done when, on a scratch herdr session with a scratch host, "start a hermes
   in <scratch workspace> and ask it to create notes.md" starts the agent,
   sends the prompt, and reports the finish when the agent ends. A blocked
   approval is spoken as a template and answered with "yes" through `Answer`.
   Everything is checked in the harness's store and with herdr's `pane read`.
+
+Phase 0 results (2026-11-16):
+
+- Live check, scratch herdr session `at-voice` and a scratch host on
+  27461/27462, Claude Opus 5.5 medium and Hermes as brains: "arranca otro
+  hermes en notes y pídele que cree opus.md" started the agent, sent the
+  prompt (`opus.md` holds `opus`) and spoke its finish 2 s after it ended. A
+  clarify question was spoken as a template, "Té" went through `Answer` as
+  option 2, and `bebida.md` holds `Té`. "Cierra el hermes de la pestaña 3"
+  asked first, "sí, ciérralo" closed it (herdr's pane list lost `w1:p3`).
+- Model eval, `scripts/voice_eval.py` (25 cases against a fake gateway with
+  a fixed fleet instead of the scratch session, so every model sees the same
+  fleet and is scored by the exact gateway messages it caused). One run per
+  model on the Max plan:
+
+  | Model, effort medium | Right | Wrong destructive | First sentence median / p90 |
+  | --- | --- | --- | --- |
+  | Opus 5.5 | 24/25 | 0 | 2.6 s / 5.1 s |
+  | Sonnet 5.5 | 22/25 | 1 | 3.0 s / 5.6 s |
+
+  Sonnet's destructive miss: "mata el claude de nails" became a Stop (it
+  asked "¿Paro…?" and the yes confirmed that), where Terminate was meant.
+  Sonnet also read "para el hermes de datfit" as "for", not "stop". Both
+  missed case 24, "para el de redil" while that agent waits on a question:
+  they took it as answering the question, a fair reading, so the case is
+  ambiguous rather than wrong. Pick: **Opus**, better on correctness and not
+  slower. The latency numbers are one run each with about 32 sentences, so a
+  0.4 s gap is within noise; they include the fleet tool round trips. Case 19
+  was rerun for both after a fake-gateway bug (it did not announce a started
+  pane); both pass it.
 
 ### Phase 1: speech on the host
 
@@ -252,7 +287,7 @@ it touches.
 
 ### Phase 3: deploy and live use
 
-- An Ansible role `agent_terminal_voice` in pi-remote-infra: build, pin, a
+- An Ansible role `redil_voice` in pi-remote-infra: build, pin, a
   user unit with `MemoryMax`, model downloads with checksums, and the
   `pass-cli` lookup at start. A row in `docs/pin-registry.md`.
 - Only now does the conductor point at session `pi`, and only with Miguel's
@@ -281,10 +316,23 @@ it touches.
 
 ## Progress
 
+- 2026-11-16: phase 0 built (`crates/voice`, `redil-voice`): gateway client,
+  fleet tools behind an MCP server with the confirmation gate, Claude Code and
+  Hermes brains, sentence cutter, event filter, `chat`. Live check and model
+  eval above.
+
 - 2026-11-16: design accepted in Open Design (decision AS); STT and TTS
   measured on devbox; plan drafted.
 
 ## Decision Log
+
+- 2026-11-16 (Miguel): host-side names are Redil (`redil-voice`, role
+  `redil_voice`); the existing `agent-terminal-host` keeps its name.
+- 2026-11-16: the conductor's brain is Claude Opus 5.5 medium, from the
+  phase 0 eval. Hermes stays as `--brain hermes`.
+- 2026-11-16: the confirmation gate lives in the tools, not the prompt: an
+  action needs a spoken turn, and `confirm` must come on the very next spoken
+  turn after the question.
 
 - 2026-11-16: speech recognition moves from the phone to the host for voice
   mode, so the phone can run it in the background with only mic, VAD and

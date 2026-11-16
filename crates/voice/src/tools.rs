@@ -1,0 +1,977 @@
+//! The fleet tools the brain calls, and the gate that keeps them honest: a
+//! fleet event may only read, a destructive request waits for the spoken turn
+//! after the one that asked, and every id a tool names is checked against the
+//! fleet before anything is sent.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use at_proto::{Answer, Harness, PaneId, PaneKind, QuestionKind, Turn as Transcript, WorkspaceId};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::fleet::{harness_name, FleetView};
+use crate::gateway::Gateway;
+use crate::session::{Origin, SessionDir, Turn};
+
+/// One agent reply read aloud fits in about this many characters.
+const SPOKEN_LIMIT: usize = 700;
+const READ_LIMIT: u16 = 8;
+const ECHO_LIMIT: usize = 80;
+
+/// One tool call as the MCP client sends it, parsed at the boundary so a bad
+/// argument is a tool error and never reaches the fleet.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tool", rename_all = "snake_case")]
+pub enum Tool {
+    Fleet,
+    Read {
+        pane: PaneId,
+        #[serde(default)]
+        last: Option<u16>,
+    },
+    Tell {
+        pane: PaneId,
+        text: String,
+    },
+    Start {
+        workspace: WorkspaceId,
+        harness: String,
+    },
+    NewWorkspace {
+        folder: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    NewWorktree {
+        workspace: WorkspaceId,
+        branch: String,
+        #[serde(default)]
+        harness: Option<String>,
+    },
+    Answer {
+        pane: PaneId,
+        answer: String,
+    },
+    Stop {
+        pane: PaneId,
+    },
+    Terminate {
+        pane: PaneId,
+    },
+    CloseWorkspace {
+        workspace: WorkspaceId,
+    },
+    Confirm {
+        id: u64,
+    },
+}
+
+impl Tool {
+    pub fn parse(name: &str, arguments: Option<&Value>) -> Result<Self, ToolError> {
+        let mut fields = match arguments {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            Some(_) => return Err(ToolError::new("the tool arguments must be a JSON object")),
+        };
+        fields.insert("tool".to_owned(), Value::String(name.to_owned()));
+        serde_json::from_value(Value::Object(fields)).map_err(|error| ToolError::new(format!("bad arguments for {name}: {error}")))
+    }
+}
+
+/// What the model reads when a tool did not do what it asked: the sentence is
+/// written to be said out loud.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError(String);
+
+impl ToolError {
+    fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// Why the gate turned a tool away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The conductor has not marked a turn yet.
+    NoTurn,
+    /// The turn came from a fleet event; nobody spoke.
+    EventTurn,
+    /// A confirmation is its own spoken turn, after the one that asked.
+    BesideTheRequest,
+    /// Miguel said something else after the question; the yes he gives now
+    /// may not be an answer to it.
+    Stale,
+    /// The id is not waiting (never asked, or already confirmed).
+    Unknown(u64),
+}
+
+impl Refusal {
+    fn message(self) -> String {
+        match self {
+            Refusal::NoTurn => "No voice turn is marked, so only fleet() and read() work right now. A change needs Miguel to speak first.".to_owned(),
+            Refusal::EventTurn => "This turn came from a fleet event, not from Miguel: only fleet() and read() work. Wait for his next message before changing anything.".to_owned(),
+            Refusal::BesideTheRequest => "A confirmation is its own spoken turn, after the one that asked. Wait for Miguel's next message before calling confirm.".to_owned(),
+            Refusal::Stale => "That question was asked before Miguel's last message, so this is not his answer to it. Ask again with the same tool.".to_owned(),
+            Refusal::Unknown(id) => format!("There is no confirmation {id} waiting. stop, terminate and close_workspace each return an id to confirm on a later spoken turn."),
+        }
+    }
+}
+
+impl From<Refusal> for ToolError {
+    fn from(refusal: Refusal) -> Self {
+        ToolError::new(refusal.message())
+    }
+}
+
+/// Whether this tool may run now, over the turn mark and the requests waiting
+/// for a confirmation. Pure, so the table in the tests is the whole rule.
+fn gate(tool: &Tool, turn: Option<Turn>, pending: &Pending) -> Result<(), Refusal> {
+    if matches!(tool, Tool::Fleet | Tool::Read { .. }) {
+        return Ok(());
+    }
+    let Some(turn) = turn else { return Err(Refusal::NoTurn) };
+    if turn.origin != Origin::Speech {
+        return Err(Refusal::EventTurn);
+    }
+    if let Tool::Confirm { id } = tool {
+        let Some(asked) = pending.get(*id) else { return Err(Refusal::Unknown(*id)) };
+        if turn.n <= asked.turn {
+            return Err(Refusal::BesideTheRequest);
+        }
+        if turn.n > asked.turn + 1 {
+            return Err(Refusal::Stale);
+        }
+    }
+    Ok(())
+}
+
+/// A change the fleet tools only make once Miguel has said yes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    Stop(PaneId),
+    Terminate(PaneId),
+    CloseWorkspace(WorkspaceId),
+}
+
+impl Action {
+    /// The sentence the brain asks Miguel out loud, naming the pane or
+    /// workspace the way the fleet labels it.
+    fn ask(&self, view: &FleetView) -> String {
+        match self {
+            Action::Stop(pane) => format!("¿Paro {}?", describe_pane(view, pane)),
+            Action::Terminate(pane) => format!("¿Cierro {}?", describe_pane(view, pane)),
+            Action::CloseWorkspace(workspace) => match view.workspace(workspace) {
+                Some(ws) if !ws.label.is_empty() => format!("¿Cierro el workspace {} \"{}\"?", workspace.0, ws.label),
+                _ => format!("¿Cierro el workspace {}?", workspace.0),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingAction {
+    action: Action,
+    /// The turn that asked; a confirmation has to come after this one.
+    turn: u64,
+}
+
+/// The requests waiting for a spoken yes, by the id the confirmation names.
+#[derive(Debug, Default)]
+struct Pending(BTreeMap<u64, PendingAction>);
+
+impl Pending {
+    fn get(&self, id: u64) -> Option<&PendingAction> {
+        self.0.get(&id)
+    }
+
+    fn insert(&mut self, id: u64, action: PendingAction) {
+        self.0.insert(id, action);
+    }
+
+    fn take(&mut self, id: u64) -> Option<PendingAction> {
+        self.0.remove(&id)
+    }
+}
+
+/// The fleet tools as one thing: the link to the host, the voice session's
+/// turn mark and touched list, and the confirmations still waiting.
+pub struct Fleet {
+    addr: String,
+    link: tokio::sync::Mutex<Gateway>,
+    session: SessionDir,
+    pending: Mutex<Pending>,
+    next_id: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Fleet {
+    pub async fn connect(addr: &str, session: SessionDir) -> anyhow::Result<Self> {
+        let gateway = Gateway::connect(addr).await?;
+        Ok(Self { addr: addr.to_owned(), link: tokio::sync::Mutex::new(gateway), session, pending: Mutex::new(Pending::default()), next_id: AtomicU64::new(1) })
+    }
+
+    /// The link, reconnected once if it had dropped: a voice session outlives
+    /// a host restart.
+    async fn link(&self) -> Result<Gateway, ToolError> {
+        let mut link = self.link.lock().await;
+        if link.closed().is_some() {
+            *link = Gateway::connect(&self.addr).await.map_err(|error| ToolError::new(format!("lost the host at {} and could not reconnect: {error}", self.addr)))?;
+        }
+        Ok(link.clone())
+    }
+
+    pub async fn run(&self, tool: Tool) -> Result<String, ToolError> {
+        let turn = self.session.turn().map_err(|error| ToolError::new(format!("cannot read the voice session: {error}")))?;
+        gate(&tool, turn, &lock(&self.pending))?;
+        let gateway = self.link().await?;
+        let view = gateway.fleet();
+        match tool {
+            Tool::Fleet => Ok(view.summary()),
+            Tool::Read { pane, last } => self.read(&gateway, &view, &pane, last).await,
+            acting => match turn {
+                Some(turn) => self.act(&gateway, &view, acting, turn).await,
+                None => Err(Refusal::NoTurn.into()),
+            },
+        }
+    }
+
+    /// The pane's last replies, as markdown taken out and clipped for speech.
+    async fn read(&self, gateway: &Gateway, view: &FleetView, pane: &PaneId, last: Option<u16>) -> Result<String, ToolError> {
+        let Some((_, target)) = view.pane(pane) else {
+            return Err(ToolError::new(format!("There is no pane {}. Call fleet() to see what is open.", pane.0)));
+        };
+        match &target.kind {
+            PaneKind::Shell => return Ok(format!("{} is a shell, not an agent, so it has no replies to read.", pane.0)),
+            PaneKind::Agent { harness: Harness::Other(name), .. } => return Ok(format!("{} runs {name}, which keeps no transcript I can read.", pane.0)),
+            PaneKind::Agent { .. } => {}
+        }
+        let turns = match gateway.turns(pane).await {
+            Ok(turns) => turns,
+            Err(error) => return Ok(format!("I could not read {}'s transcript: {error}", pane.0)),
+        };
+        let replies: Vec<&Transcript> = turns.iter().filter(|turn| matches!(turn, Transcript::Agent { .. })).collect();
+        let want = usize::from(last.unwrap_or(1).clamp(1, READ_LIMIT));
+        let Some(start) = replies.len().checked_sub(want) else { return Ok(format!("{} has not answered anything yet.", pane.0)) };
+        let picked = &replies[start..];
+        let mut out = String::new();
+        for (i, turn) in picked.iter().enumerate() {
+            let Transcript::Agent { text, complete } = turn else { continue };
+            if i > 0 {
+                out.push_str("\n\n");
+            }
+            out.push_str(&spoken(text));
+            if !complete {
+                out.push_str(" (still being written)");
+            }
+        }
+        let header = if picked.len() == 1 { format!("{} says:", pane.0) } else { format!("{}, last {} replies:", pane.0, picked.len()) };
+        Ok(format!("{header}\n\n{out}"))
+    }
+
+    async fn act(&self, gateway: &Gateway, view: &FleetView, tool: Tool, turn: Turn) -> Result<String, ToolError> {
+        match tool {
+            Tool::Tell { pane, text } => {
+                if text.trim().is_empty() {
+                    return Err(ToolError::new("There is no text to send."));
+                }
+                let harness = agent_name(view, &pane)?;
+                gateway.send(&pane, &text).await.map_err(|error| ToolError::new(format!("not sent to {}: {error}", pane.0)))?;
+                self.session.touch(&pane).map_err(|error| ToolError::new(format!("sent, but could not record {}: {error}", pane.0)))?;
+                Ok(format!("Sent to the {harness} in {}: \"{}\"", pane.0, clip(&text, ECHO_LIMIT)))
+            }
+            Tool::Start { workspace, harness } => {
+                if view.workspace(&workspace).is_none() {
+                    return Err(ToolError::new(format!("There is no workspace {}. Call fleet() to see what is open.", workspace.0)));
+                }
+                let launchers: Vec<&str> = view.launchers().iter().map(|launcher| launcher.kind.as_str()).collect();
+                if !launchers.is_empty() && !launchers.contains(&harness.as_str()) {
+                    return Err(ToolError::new(format!("{} can start {}, not {harness}.", workspace.0, launchers.join(", "))));
+                }
+                let pane = gateway.start(&workspace, &harness).await.map_err(|error| ToolError::new(format!("not started in {}: {error}", workspace.0)))?;
+                self.session.touch(&pane).map_err(|error| ToolError::new(format!("started, but could not record {}: {error}", pane.0)))?;
+                Ok(format!("Started {harness} in {} as {}.", workspace.0, pane.0))
+            }
+            Tool::NewWorkspace { folder, label } => {
+                if folder.trim().is_empty() {
+                    return Err(ToolError::new("There is no folder to open a workspace in."));
+                }
+                let workspace = gateway.create_workspace(&folder, label.as_deref()).await.map_err(|error| ToolError::new(format!("no workspace: {error}")))?;
+                match label {
+                    Some(label) => Ok(format!("Created workspace {} \"{label}\" at {folder}.", workspace.0)),
+                    None => Ok(format!("Created workspace {} at {folder}.", workspace.0)),
+                }
+            }
+            Tool::NewWorktree { workspace, branch, harness } => {
+                if view.workspace(&workspace).is_none() {
+                    return Err(ToolError::new(format!("There is no workspace {}. Call fleet() to see what is open.", workspace.0)));
+                }
+                let (created, started) = gateway.create_worktree(&workspace, &branch, harness.as_deref()).await.map_err(|error| ToolError::new(format!("no worktree: {error}")))?;
+                match started {
+                    Ok(Some(pane)) => {
+                        self.session.touch(&pane).map_err(|error| ToolError::new(format!("started, but could not record {}: {error}", pane.0)))?;
+                        let who = harness.as_deref().unwrap_or("an agent");
+                        Ok(format!("Worktree {branch} is workspace {} with {who} in {}.", created.0, pane.0))
+                    }
+                    Ok(None) => Ok(format!("Worktree {branch} is workspace {}.", created.0)),
+                    Err(reason) => Ok(format!("Worktree {branch} is workspace {}, but the agent did not start: {reason}", created.0)),
+                }
+            }
+            Tool::Answer { pane, answer } => {
+                let Some(question) = view.question(&pane) else {
+                    if view.pane(&pane).is_none() {
+                        return Err(ToolError::new(format!("There is no pane {}. Call fleet() to see what is open.", pane.0)));
+                    }
+                    return Ok(format!("{} is not asking anything right now.", pane.0));
+                };
+                let answer = answer_for(&question.kind, &answer).map_err(|why| ToolError::new(format!("{why} ({} asks: {})", pane.0, question.text)))?;
+                gateway.answer(&pane, question.episode, answer.clone()).await.map_err(|error| ToolError::new(format!("the answer did not reach {}: {error}", pane.0)))?;
+                Ok(format!("Answered {}: {}.", pane.0, answer_said(&answer)))
+            }
+            Tool::Stop { pane } => {
+                agent_name(view, &pane)?;
+                self.request(Action::Stop(pane), turn, view)
+            }
+            Tool::Terminate { pane } => {
+                if view.pane(&pane).is_none() {
+                    return Err(ToolError::new(format!("There is no pane {}. Call fleet() to see what is open.", pane.0)));
+                }
+                self.request(Action::Terminate(pane), turn, view)
+            }
+            Tool::CloseWorkspace { workspace } => {
+                if view.workspace(&workspace).is_none() {
+                    return Err(ToolError::new(format!("There is no workspace {}. Call fleet() to see what is open.", workspace.0)));
+                }
+                self.request(Action::CloseWorkspace(workspace), turn, view)
+            }
+            Tool::Confirm { id } => {
+                let Some(pending) = lock(&self.pending).take(id) else { return Err(Refusal::Unknown(id).into()) };
+                match &pending.action {
+                    Action::Stop(pane) => gateway.stop(pane).await.map(|()| format!("Stopped {}.", pane.0)),
+                    Action::Terminate(pane) => gateway.terminate(pane).await.map(|()| format!("Closed {}.", pane.0)),
+                    Action::CloseWorkspace(workspace) => gateway.close_workspace(workspace).await.map(|()| format!("Closed workspace {}.", workspace.0)),
+                }
+                .map_err(|error| ToolError::new(format!("Not done: {error}")))
+            }
+            Tool::Fleet | Tool::Read { .. } => Err(ToolError::new("fleet() and read() do not change the fleet")),
+        }
+    }
+
+    fn request(&self, action: Action, turn: Turn, view: &FleetView) -> Result<String, ToolError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let ask = action.ask(view);
+        lock(&self.pending).insert(id, PendingAction { action, turn: turn.n });
+        Ok(format!("Not done yet. Ask Miguel: \"{ask}\" Only after he says yes in his next message, call confirm with id {id}."))
+    }
+}
+
+fn agent_name(view: &FleetView, pane: &PaneId) -> Result<String, ToolError> {
+    let Some((_, target)) = view.pane(pane) else {
+        return Err(ToolError::new(format!("There is no pane {}. Call fleet() to see what is open.", pane.0)));
+    };
+    match &target.kind {
+        PaneKind::Agent { harness, .. } => Ok(harness_name(harness).to_owned()),
+        PaneKind::Shell => Err(ToolError::new(format!("{} is a shell, not an agent.", pane.0))),
+    }
+}
+
+/// `el hermes de notes (w1:p2)`: what Miguel would call the pane out loud.
+fn describe_pane(view: &FleetView, pane: &PaneId) -> String {
+    let Some((_, target)) = view.pane(pane) else { return format!("el agente {}", pane.0) };
+    let what = match &target.kind {
+        PaneKind::Agent { harness, .. } => harness_name(harness).to_owned(),
+        PaneKind::Shell => "shell".to_owned(),
+    };
+    if target.title.is_empty() {
+        format!("el {what} {}", pane.0)
+    } else {
+        format!("el {what} de {} ({})", target.title, pane.0)
+    }
+}
+
+/// What Miguel said, as the answer the question kind accepts. Refuses a
+/// secret or an unreadable prompt: those belong on the phone.
+fn answer_for(kind: &QuestionKind, said: &str) -> Result<Answer, String> {
+    let said = said.trim();
+    match kind {
+        QuestionKind::Approve { .. } => match said.to_lowercase().as_str() {
+            "allow" => Ok(Answer::Allow),
+            "deny" => Ok(Answer::Deny),
+            _ => Err("say allow or deny".to_owned()),
+        },
+        QuestionKind::Choose { options } => {
+            if let Ok(number) = said.parse::<usize>() {
+                if number == 0 || number > options.len() {
+                    return Err(format!("there is no option {number}; say a number from 1 to {}", options.len()));
+                }
+                return Ok(Answer::Pick((number - 1) as u16));
+            }
+            match options.iter().position(|option| option.trim().to_lowercase() == said.to_lowercase()) {
+                Some(index) => Ok(Answer::Pick(index as u16)),
+                None => Err(format!("say a number from 1 to {} or one of the options", options.len())),
+            }
+        }
+        QuestionKind::Text => {
+            if said.is_empty() {
+                Err("there is nothing to answer".to_owned())
+            } else {
+                Ok(Answer::Reply(said.to_owned()))
+            }
+        }
+        QuestionKind::Secret { .. } => Err("that question asks for a secret; answer it on the phone".to_owned()),
+        QuestionKind::Unreadable { .. } => Err("the screen does not show that question clearly; answer it on the phone".to_owned()),
+    }
+}
+
+fn answer_said(answer: &Answer) -> String {
+    match answer {
+        Answer::Allow => "allowed".to_owned(),
+        Answer::Deny => "denied".to_owned(),
+        Answer::Pick(index) => format!("option {}", index + 1),
+        Answer::Reply(text) => format!("\"{}\"", clip(text, ECHO_LIMIT)),
+    }
+}
+
+/// Markdown read aloud: fenced code is left out, links keep their text and the
+/// emphasis and code markers go.
+fn spoken(text: &str) -> String {
+    let mut plain = String::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.is_empty() {
+            continue;
+        }
+        let line = strip_links(line);
+        let line = line.trim_start_matches(['#', '>', '-', '*', ' ']);
+        let line = line.replace("**", "").replace("__", "").replace('`', "");
+        if plain.is_empty() {
+            plain.push_str(&line);
+        } else {
+            plain.push(' ');
+            plain.push_str(&line);
+        }
+    }
+    if plain.is_empty() {
+        plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    clip(&plain, SPOKEN_LIMIT)
+}
+
+fn strip_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        let Some(close) = rest[start..].find("](") else { break };
+        let Some(end) = rest[start + close..].find(')') else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&rest[start + 1..start + close]);
+        rest = &rest[start + close + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Cut at a word boundary, never past `limit` characters.
+fn clip(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(limit).collect();
+    let cut = match cut.rfind(' ') {
+        Some(at) if at > limit / 2 => cut[..at].to_owned(),
+        _ => cut,
+    };
+    format!("{}…", cut.trim_end())
+}
+
+/// One tool as `tools/list` serves it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+}
+
+/// Every tool, with the description the model reads and its input schema.
+pub fn specs() -> Vec<Spec> {
+    vec![
+        Spec {
+            name: "fleet",
+            description: "The whole fleet right now: every workspace with its repo, branch and folder, every pane with its harness, title and state, and any question an agent is waiting on. Call this first when you do not know an id, and before saying what is going on.",
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        Spec {
+            name: "read",
+            description: "What an agent said last, shortened to be read aloud. `last` is how many of its most recent replies to return, default 1.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pane": {"type": "string", "description": "pane id, like w1:p2"},
+                    "last": {"type": "integer", "minimum": 1, "maximum": 8, "description": "how many of the most recent replies"},
+                },
+                "required": ["pane"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "tell",
+            description: "Prompt an agent as if Miguel typed into its pane. Give the task in the agent's own language. Returns when the host has delivered the message, not when the agent finishes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pane": {"type": "string", "description": "pane id, like w1:p2"},
+                    "text": {"type": "string", "description": "what to say to the agent"},
+                },
+                "required": ["pane", "text"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "start",
+            description: "Start an agent in a new tab of a workspace and return its pane id. `harness` is one of the agents fleet() lists as startable.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id, like w1"},
+                    "harness": {"type": "string", "description": "agent kind, like hermes or codex"},
+                },
+                "required": ["workspace", "harness"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "new_workspace",
+            description: "Open a new workspace in a folder on the host. `folder` is absolute or ~/…; `label` names it. Nobody's focus moves.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "folder": {"type": "string", "description": "folder on the host"},
+                    "label": {"type": "string", "description": "what to call the workspace"},
+                },
+                "required": ["folder"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "new_worktree",
+            description: "Branch a workspace's repository into a new git worktree, opened as its own workspace. With `harness`, that agent starts in the worktree's first pane.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id whose repository to branch"},
+                    "branch": {"type": "string", "description": "new branch name"},
+                    "harness": {"type": "string", "description": "agent to start in the worktree"},
+                },
+                "required": ["workspace", "branch"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "answer",
+            description: "Answer the question an agent is blocked on. Approve: \"allow\" or \"deny\". Choose: the option number (1-based, as fleet() numbers them) or the option's exact text. Text: what Miguel said. Secrets and unreadable prompts cannot be answered by voice.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pane": {"type": "string", "description": "pane id of the blocked agent"},
+                    "answer": {"type": "string", "description": "allow, deny, an option number, an option's text, or free text"},
+                },
+                "required": ["pane", "answer"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "stop",
+            description: "Interrupt an agent's running turn with its harness's own stop keys. Nothing happens yet: this returns the sentence to ask Miguel and an id to confirm on a later spoken turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"pane": {"type": "string", "description": "pane id of the working agent"}},
+                "required": ["pane"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "terminate",
+            description: "Close an agent's pane for good. Nothing happens yet: this returns the sentence to ask Miguel and an id to confirm on a later spoken turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"pane": {"type": "string", "description": "pane id to close"}},
+                "required": ["pane"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "close_workspace",
+            description: "Close a workspace and every pane in it. Nothing happens yet: this returns the sentence to ask Miguel and an id to confirm on a later spoken turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"workspace": {"type": "string", "description": "workspace id to close"}},
+                "required": ["workspace"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "confirm",
+            description: "Run the stop, terminate or close_workspace that was requested on an earlier spoken turn. Call it only after Miguel says yes out loud in a message after the request, never in the same turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"id": {"type": "integer", "minimum": 1, "description": "the id the request returned"}},
+                "required": ["id"],
+                "additionalProperties": false,
+            }),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use at_proto::{decode_line, encode_line, AgentStatus, ClientMsg, Fleet as ProtoFleet, Pane, Revision, ServerMsg, Workspace};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc::{self, UnboundedReceiver};
+
+    fn speech(n: u64) -> Option<Turn> {
+        Some(Turn { n, origin: Origin::Speech })
+    }
+
+    fn event(n: u64) -> Option<Turn> {
+        Some(Turn { n, origin: Origin::Event })
+    }
+
+    fn tell() -> Tool {
+        Tool::Tell { pane: PaneId("w1:p1".into()), text: "hola".into() }
+    }
+
+    #[test]
+    fn the_gate_lets_a_spoken_turn_act_and_a_confirmation_only_after_it() {
+        let mut pending = Pending::default();
+        pending.insert(3, PendingAction { action: Action::Terminate(PaneId("w1:p1".into())), turn: 2 });
+        type Case = (&'static str, Tool, Option<Turn>, Result<(), Refusal>);
+        let cases: Vec<Case> = vec![
+            ("no mark refuses an action", tell(), None, Err(Refusal::NoTurn)),
+            ("an event turn refuses an action", tell(), event(1), Err(Refusal::EventTurn)),
+            ("a spoken turn may act", tell(), speech(1), Ok(())),
+            ("reading needs no turn", Tool::Fleet, None, Ok(())),
+            ("reading a pane needs no turn", Tool::Read { pane: PaneId("w1:p1".into()), last: None }, None, Ok(())),
+            ("a spoken turn may ask to stop", Tool::Stop { pane: PaneId("w1:p1".into()) }, speech(1), Ok(())),
+            ("confirm in the asking turn refuses", Tool::Confirm { id: 3 }, speech(2), Err(Refusal::BesideTheRequest)),
+            ("confirm in a later spoken turn runs", Tool::Confirm { id: 3 }, speech(3), Ok(())),
+            ("confirm on an event turn refuses", Tool::Confirm { id: 3 }, event(4), Err(Refusal::EventTurn)),
+            ("an unknown id is refused", Tool::Confirm { id: 4 }, speech(3), Err(Refusal::Unknown(4))),
+            ("a yes two turns later is not an answer", Tool::Confirm { id: 3 }, speech(4), Err(Refusal::Stale)),
+        ];
+        for (label, tool, turn, expected) in cases {
+            assert_eq!(gate(&tool, turn, &pending), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn answers_map_per_question_kind_and_secrets_are_refused() {
+        let approve = QuestionKind::Approve { command: None };
+        assert_eq!(answer_for(&approve, "allow"), Ok(Answer::Allow));
+        assert_eq!(answer_for(&approve, " DENY "), Ok(Answer::Deny));
+        assert!(answer_for(&approve, "yes").is_err());
+
+        let choose = QuestionKind::Choose { options: vec!["once".into(), "always".into()] };
+        assert_eq!(answer_for(&choose, "1"), Ok(Answer::Pick(0)));
+        assert_eq!(answer_for(&choose, "2"), Ok(Answer::Pick(1)));
+        assert_eq!(answer_for(&choose, "Always"), Ok(Answer::Pick(1)), "an option's own text");
+        assert!(answer_for(&choose, "0").is_err(), "options are 1-based");
+        assert!(answer_for(&choose, "3").is_err());
+        assert!(answer_for(&choose, "sometimes").is_err());
+
+        assert_eq!(answer_for(&QuestionKind::Text, "hola"), Ok(Answer::Reply("hola".into())));
+        assert!(answer_for(&QuestionKind::Text, "  ").is_err());
+
+        let secret = QuestionKind::Secret { need: "your sudo password".into(), lines: vec![] };
+        let unreadable = QuestionKind::Unreadable { tail: vec![] };
+        for kind in [secret, unreadable] {
+            let error = answer_for(&kind, "hunter2").expect_err("refused");
+            assert!(error.contains("on the phone"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_bad_argument_is_a_tool_error() {
+        assert!(Tool::parse("tell", Some(&json!({"pane": "w1:p1"}))).is_err());
+        assert_eq!(Tool::parse("tell", Some(&json!({"pane": "w1:p1", "text": "hi"}))), Ok(Tool::Tell { pane: PaneId("w1:p1".into()), text: "hi".into() }));
+        assert!(Tool::parse("no_such_tool", None).is_err());
+        assert!(Tool::parse("fleet", Some(&json!("nope"))).is_err());
+    }
+
+    #[test]
+    fn the_spec_table_names_every_tool_once() {
+        let names: Vec<&str> = specs().iter().map(|spec| spec.name).collect();
+        assert_eq!(names, ["fleet", "read", "tell", "start", "new_workspace", "new_worktree", "answer", "stop", "terminate", "close_workspace", "confirm"]);
+        for spec in specs() {
+            assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);
+            let schema = serde_json::to_string(&spec.input_schema).expect("schema");
+            assert!(!schema.is_empty(), "{}", spec.name);
+        }
+    }
+
+    fn scratch(name: &str) -> SessionDir {
+        let dir = std::env::temp_dir().join(format!("redil-voice-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        SessionDir::new(dir)
+    }
+
+    fn hermes(id: &str, title: &str) -> Pane {
+        Pane {
+            id: PaneId(id.into()),
+            tab: 1,
+            kind: PaneKind::Agent { harness: Harness::Hermes, status: AgentStatus::Working, completion_seq: 0, state_change_seq: 1 },
+            title: title.into(),
+            size: None,
+            seen: true,
+            subagents: 0,
+        }
+    }
+
+    fn shell(id: &str) -> Pane {
+        Pane { id: PaneId(id.into()), tab: 2, kind: PaneKind::Shell, title: String::new(), size: None, seen: true, subagents: 0 }
+    }
+
+    fn transcript() -> Vec<Transcript> {
+        vec![
+            Transcript::You { text: "hola".into(), at: Some(1), answered: true, queued: false, media: vec![] },
+            Transcript::Agent { text: "# Plan\n\n**Start** with `cargo test`, then [open the log](https://example.com/log) and wait.".into(), complete: true },
+            Transcript::Tool { verb: "ran".into(), title: "cargo test".into() },
+            Transcript::Agent { text: format!("And the long one: {}.", "palabra ".repeat(160)), complete: false },
+        ]
+    }
+
+    /// A host that answers Hello with one workspace, then plays its part:
+    /// Watch gets the transcript, Terminate gets a Terminated.
+    async fn fake_host(extra: Vec<ServerMsg>) -> (String, UnboundedReceiver<ClientMsg>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.is_err() {
+                return;
+            }
+            let Ok(hello) = decode_line::<ClientMsg>(&line) else { return };
+            let _ = tx.send(hello);
+            let fleet = ServerMsg::Fleet(ProtoFleet {
+                revision: Revision(1),
+                workspaces: vec![Workspace {
+                    id: WorkspaceId("w1".into()),
+                    label: "lab".into(),
+                    repo: Some("agent-terminal".into()),
+                    linked_worktree: false,
+                    path: Some("/tmp/lab".into()),
+                    panes: vec![hermes("w1:p1", "notes"), shell("w1:p2")],
+                }],
+            });
+            for msg in std::iter::once(fleet).chain(extra) {
+                if write.write_all(encode_line(&msg).expect("encode").as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let Ok(msg) = decode_line::<ClientMsg>(&line) else { continue };
+                let reply = match &msg {
+                    ClientMsg::Watch { pane } => Some(ServerMsg::Turns { pane: pane.clone(), from: 0, turns: transcript() }),
+                    ClientMsg::Start { request, .. } => Some(ServerMsg::Started { request: *request, pane: PaneId("w1:p9".into()) }),
+                    ClientMsg::Terminate { request, pane } => Some(ServerMsg::Terminated { request: *request, pane: pane.clone() }),
+                    ClientMsg::Answer { pane, episode, .. } => Some(ServerMsg::Resolved { pane: pane.clone(), episode: *episode }),
+                    _ => None,
+                };
+                let _ = tx.send(msg);
+                if let Some(reply) = reply {
+                    if write.write_all(encode_line(&reply).expect("encode").as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (addr, rx)
+    }
+
+    async fn next(seen: &mut UnboundedReceiver<ClientMsg>) -> ClientMsg {
+        tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.expect("no client message").expect("host gone")
+    }
+
+    #[tokio::test]
+    async fn an_event_turn_can_read_but_not_prompt() {
+        let (addr, _seen) = fake_host(vec![]).await;
+        let dir = scratch("event");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Event }).expect("mark");
+        let refused = fleet.run(tell()).await.expect_err("an event turn cannot prompt");
+        assert!(refused.message().contains("fleet event"), "{}", refused.message());
+        let summary = fleet.run(Tool::Fleet).await.expect("fleet reads");
+        assert!(summary.contains("workspace w1 \"lab\""), "{summary}");
+    }
+
+    #[tokio::test]
+    async fn without_a_turn_mark_only_reading_runs() {
+        let (addr, _seen) = fake_host(vec![]).await;
+        let dir = scratch("noturn");
+        let fleet = Fleet::connect(&addr, dir).await.expect("connect");
+        let refused = fleet.run(tell()).await.expect_err("no mark");
+        assert!(refused.message().contains("No voice turn is marked"), "{}", refused.message());
+        assert!(fleet.run(Tool::Fleet).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_in_the_next_spoken_turn_closes_the_pane() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("confirm");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let asked = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
+        assert!(asked.contains("Not done yet"), "{asked}");
+        assert!(asked.contains("¿Cierro el hermes de notes (w1:p1)?"), "{asked}");
+        assert!(asked.contains("confirm with id 1"), "{asked}");
+        let early = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("same turn");
+        assert!(early.message().contains("its own spoken turn"), "{}", early.message());
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech }).expect("mark");
+        assert_eq!(fleet.run(Tool::Confirm { id: 1 }).await.expect("confirmed"), "Closed w1:p1.");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Terminate { pane, .. } if pane == PaneId("w1:p1".into())));
+    }
+
+    #[tokio::test]
+    async fn telling_an_agent_touches_the_pane() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("tell");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let said = fleet.run(Tool::Tell { pane: PaneId("w1:p1".into()), text: "hazlo".into() }).await.expect("sent");
+        assert!(said.contains("Sent to the hermes in w1:p1: \"hazlo\""), "{said}");
+        let touched: Vec<String> = dir.touched().expect("touched").into_iter().map(|pane| pane.0).collect();
+        assert_eq!(touched, ["w1:p1"]);
+    }
+
+    #[tokio::test]
+    async fn reading_keeps_the_reply_text_and_drops_the_markdown() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("read");
+        let fleet = Fleet::connect(&addr, dir).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        let text = fleet.run(Tool::Read { pane: PaneId("w1:p1".into()), last: Some(2) }).await.expect("read");
+        assert!(text.contains("w1:p1, last 2 replies:"), "{text}");
+        assert!(text.contains("Start with cargo test, then open the log and wait."), "{text}");
+        assert!(!text.contains("**") && !text.contains('`') && !text.contains("example.com"), "{text}");
+        assert!(text.contains("(still being written)"), "{text}");
+        assert!(text.chars().count() < 2 * SPOKEN_LIMIT + 200, "clipped for speech");
+    }
+
+    #[tokio::test]
+    async fn starting_an_agent_touches_the_new_pane() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("start");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let started = fleet.run(Tool::Start { workspace: WorkspaceId("w1".into()), harness: "hermes".into() }).await.expect("started");
+        assert_eq!(started, "Started hermes in w1 as w1:p9.");
+        let touched: Vec<String> = dir.touched().expect("touched").into_iter().map(|pane| pane.0).collect();
+        assert_eq!(touched, ["w1:p9"]);
+    }
+
+    #[tokio::test]
+    async fn a_shell_has_no_replies_to_read() {
+        let (addr, _seen) = fake_host(vec![]).await;
+        let dir = scratch("shell");
+        let fleet = Fleet::connect(&addr, dir).await.expect("connect");
+        let text = fleet.run(Tool::Read { pane: PaneId("w1:p2".into()), last: None }).await.expect("read");
+        assert!(text.contains("w1:p2 is a shell"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_id_names_fleet() {
+        let (addr, _seen) = fake_host(vec![]).await;
+        let dir = scratch("unknown");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let error = fleet.run(Tool::Tell { pane: PaneId("w9:p9".into()), text: "hola".into() }).await.expect_err("unknown pane");
+        assert!(error.message().contains("Call fleet()"), "{}", error.message());
+    }
+
+    #[tokio::test]
+    async fn answering_uses_the_episode_of_the_question() {
+        let question = at_proto::Question { pane: PaneId("w1:p1".into()), episode: 9, text: "What should I do?".into(), kind: QuestionKind::Text };
+        let (addr, mut seen) = fake_host(vec![ServerMsg::Asked(question)]).await;
+        let dir = scratch("answer");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let mut result = Ok(String::new());
+        for _ in 0..50 {
+            result = fleet.run(Tool::Answer { pane: PaneId("w1:p1".into()), answer: "hazlo".into() }).await;
+            if !matches!(&result, Ok(text) if text.contains("not asking")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(result.expect("answered").contains("Answered w1:p1"), "the question arrived");
+        let ClientMsg::Answer { episode, answer, .. } = next(&mut seen).await else { panic!("expected an answer") };
+        assert_eq!((episode, answer), (9, Answer::Reply("hazlo".into())));
+    }
+
+    #[tokio::test]
+    async fn a_secret_question_is_refused_by_voice() {
+        let question = at_proto::Question {
+            pane: PaneId("w1:p1".into()),
+            episode: 4,
+            text: "sudo password required".into(),
+            kind: QuestionKind::Secret { need: "your sudo password".into(), lines: vec![] },
+        };
+        let (addr, _seen) = fake_host(vec![ServerMsg::Asked(question)]).await;
+        let dir = scratch("secret");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech }).expect("mark");
+        let mut error = None;
+        for _ in 0..50 {
+            match fleet.run(Tool::Answer { pane: PaneId("w1:p1".into()), answer: "hunter2".into() }).await {
+                Ok(text) => panic!("answered a secret: {text}"),
+                Err(refused) if refused.message().contains("not asking") => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(refused) => {
+                    error = Some(refused);
+                    break;
+                }
+            }
+        }
+        let error = error.expect("the question arrived");
+        assert!(error.message().contains("on the phone"), "{}", error.message());
+    }
+}

@@ -1,0 +1,304 @@
+//! The conductor's copy of the fleet, kept from the gateway's messages, and
+//! the events the conductor may speak about.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use at_proto::{AgentStatus, Harness, Launcher, Pane, PaneId, PaneKind, Question, QuestionKind, Revision, ServerMsg, Workspace, WorkspaceId};
+
+/// Something in the fleet changed in a way the conductor may say out loud.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FleetEvent {
+    /// An agent asks something: a new question, or the next one of a batch.
+    Blocked(Question),
+    /// An agent finished a turn.
+    Done { pane: PaneId },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FleetView {
+    revision: Option<Revision>,
+    workspaces: Vec<Workspace>,
+    launchers: Vec<Launcher>,
+    questions: BTreeMap<PaneId, Question>,
+}
+
+impl FleetView {
+    /// Takes one gateway message in and returns what it changed that is worth
+    /// saying. The first `Fleet` sets the scene and says nothing.
+    pub fn apply(&mut self, msg: &ServerMsg) -> Vec<FleetEvent> {
+        match msg {
+            ServerMsg::Welcome { launchers, .. } => {
+                self.launchers = launchers.clone();
+                Vec::new()
+            }
+            ServerMsg::Fleet(fleet) => {
+                let first = self.revision.is_none();
+                let before = std::mem::replace(&mut self.workspaces, fleet.workspaces.clone());
+                self.revision = Some(fleet.revision);
+                let live: Vec<PaneId> = self.panes().map(|(_, p)| p.id.clone()).collect();
+                self.questions.retain(|pane, _| live.contains(pane));
+                if first {
+                    return Vec::new();
+                }
+                let old: BTreeMap<&PaneId, &Pane> = before.iter().flat_map(|w| &w.panes).map(|p| (&p.id, p)).collect();
+                self.panes().filter_map(|(_, new)| finished(old.get(&new.id).copied(), new)).collect()
+            }
+            ServerMsg::Changed { revision, workspace, pane } => {
+                if self.revision.is_some_and(|r| *revision <= r) {
+                    return Vec::new();
+                }
+                self.revision = Some(*revision);
+                let Some(ws) = self.workspaces.iter_mut().find(|w| &w.id == workspace) else { return Vec::new() };
+                let old = match ws.panes.iter_mut().find(|p| p.id == pane.id) {
+                    Some(slot) => Some(std::mem::replace(slot, pane.clone())),
+                    None => {
+                        ws.panes.push(pane.clone());
+                        None
+                    }
+                };
+                finished(old.as_ref(), pane).into_iter().collect()
+            }
+            ServerMsg::Gone { revision, pane } => {
+                self.revision = Some(self.revision.map_or(*revision, |r| r.max(*revision)));
+                for ws in &mut self.workspaces {
+                    ws.panes.retain(|p| &p.id != pane);
+                }
+                self.questions.remove(pane);
+                Vec::new()
+            }
+            ServerMsg::Asked(question) => {
+                // herdr can move a still-unanswered question to a new episode; it is
+                // the same question, so it is kept (answers need the new episode) but
+                // not said again.
+                let repeated = self.questions.get(&question.pane).is_some_and(|q| q.text == question.text && q.kind == question.kind);
+                self.questions.insert(question.pane.clone(), question.clone());
+                if repeated {
+                    return Vec::new();
+                }
+                vec![FleetEvent::Blocked(question.clone())]
+            }
+            ServerMsg::Resolved { pane, episode } => {
+                if self.questions.get(pane).is_some_and(|q| q.episode == *episode) {
+                    self.questions.remove(pane);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
+    pub fn launchers(&self) -> &[Launcher] {
+        &self.launchers
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = (&Workspace, &Pane)> {
+        self.workspaces.iter().flat_map(|w| w.panes.iter().map(move |p| (w, p)))
+    }
+
+    pub fn pane(&self, id: &PaneId) -> Option<(&Workspace, &Pane)> {
+        self.panes().find(|(_, p)| &p.id == id)
+    }
+
+    pub fn workspace(&self, id: &WorkspaceId) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| &w.id == id)
+    }
+
+    pub fn question(&self, pane: &PaneId) -> Option<&Question> {
+        self.questions.get(pane)
+    }
+
+    /// The fleet as the brain reads it at the start of every turn: one line per
+    /// workspace, one per pane, ids first so tool calls can quote them.
+    pub fn summary(&self) -> String {
+        let mut out = String::new();
+        if self.workspaces.is_empty() {
+            out.push_str("No workspaces are open.\n");
+        }
+        for ws in &self.workspaces {
+            let _ = write!(out, "workspace {} \"{}\"", ws.id.0, ws.label);
+            if let Some(repo) = &ws.repo {
+                let _ = write!(out, " repo {repo}");
+            }
+            if ws.linked_worktree {
+                out.push_str(" (worktree)");
+            }
+            if let Some(path) = &ws.path {
+                let _ = write!(out, " at {path}");
+            }
+            out.push('\n');
+            for pane in &ws.panes {
+                let _ = write!(out, "  pane {} tab {}: ", pane.id.0, pane.tab);
+                match &pane.kind {
+                    PaneKind::Shell => out.push_str("shell"),
+                    PaneKind::Agent { harness, status, .. } => {
+                        let _ = write!(out, "{} {}", harness_name(harness), status_word(*status));
+                        if pane.subagents > 0 {
+                            let _ = write!(out, ", {} subagents running", pane.subagents);
+                        }
+                    }
+                }
+                if !pane.title.is_empty() {
+                    let _ = write!(out, " \"{}\"", pane.title);
+                }
+                out.push('\n');
+                if let Some(q) = self.questions.get(&pane.id) {
+                    let _ = writeln!(out, "    asks: {}", question_line(q));
+                }
+            }
+        }
+        if !self.launchers.is_empty() {
+            let kinds: Vec<&str> = self.launchers.iter().map(|l| l.kind.as_str()).collect();
+            let _ = writeln!(out, "Agents that can be started: {}.", kinds.join(", "));
+        }
+        out
+    }
+}
+
+/// Done when the agent reaches done, or finishes again while it still reads done.
+fn finished(old: Option<&Pane>, new: &Pane) -> Option<FleetEvent> {
+    let PaneKind::Agent { status: AgentStatus::Done, completion_seq, .. } = new.kind else { return None };
+    let was = match old.map(|p| &p.kind) {
+        Some(PaneKind::Agent { status, completion_seq: seq, .. }) => Some((*status, *seq)),
+        _ => None,
+    };
+    match was {
+        Some((AgentStatus::Done, seq)) if seq >= completion_seq => None,
+        _ => Some(FleetEvent::Done { pane: new.id.clone() }),
+    }
+}
+
+pub fn harness_name(harness: &Harness) -> &str {
+    match harness {
+        Harness::Hermes => "hermes",
+        Harness::Claude => "claude",
+        Harness::Codex => "codex",
+        Harness::Other(name) => name,
+    }
+}
+
+fn status_word(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "waiting for an answer",
+        AgentStatus::Done => "done",
+    }
+}
+
+/// The question in one line: its text, then what it takes as an answer.
+pub fn question_line(q: &Question) -> String {
+    match &q.kind {
+        QuestionKind::Approve { command: Some(command) } => format!("{} (approve or deny: {command})", q.text),
+        QuestionKind::Approve { command: None } => format!("{} (approve or deny)", q.text),
+        QuestionKind::Choose { options } => {
+            let numbered: Vec<String> = options.iter().enumerate().map(|(i, o)| format!("{}. {o}", i + 1)).collect();
+            format!("{} (options: {})", q.text, numbered.join("; "))
+        }
+        QuestionKind::Text => format!("{} (free text)", q.text),
+        QuestionKind::Secret { need, .. } => format!("{} (needs {need}; cannot be answered by voice)", q.text),
+        QuestionKind::Unreadable { .. } => "something the screen does not show clearly (cannot be answered by voice)".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use at_proto::Fleet;
+
+    fn agent(id: &str, status: AgentStatus, completion_seq: u64) -> Pane {
+        Pane {
+            id: PaneId(id.into()),
+            tab: 1,
+            kind: PaneKind::Agent { harness: Harness::Hermes, status, completion_seq, state_change_seq: 1 },
+            title: "notes".into(),
+            size: None,
+            seen: false,
+            subagents: 0,
+        }
+    }
+
+    fn fleet(revision: u64, panes: Vec<Pane>) -> ServerMsg {
+        ServerMsg::Fleet(Fleet {
+            revision: Revision(revision),
+            workspaces: vec![Workspace {
+                id: WorkspaceId("w1".into()),
+                label: "lab".into(),
+                repo: None,
+                linked_worktree: false,
+                path: Some("/tmp/lab".into()),
+                panes,
+            }],
+        })
+    }
+
+    fn changed(revision: u64, pane: Pane) -> ServerMsg {
+        ServerMsg::Changed { revision: Revision(revision), workspace: WorkspaceId("w1".into()), pane }
+    }
+
+    fn done(id: &str) -> FleetEvent {
+        FleetEvent::Done { pane: PaneId(id.into()) }
+    }
+
+    #[test]
+    fn agents_already_done_at_connect_are_not_announced() {
+        let mut view = FleetView::default();
+        assert!(view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Done, 3)])).is_empty());
+    }
+
+    #[test]
+    fn a_turn_that_finishes_is_announced_once() {
+        let mut view = FleetView::default();
+        view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Working, 3)]));
+        assert_eq!(view.apply(&changed(2, agent("w1:p1", AgentStatus::Done, 4))), [done("w1:p1")]);
+        assert!(view.apply(&changed(3, agent("w1:p1", AgentStatus::Done, 4))).is_empty());
+        assert_eq!(view.apply(&changed(4, agent("w1:p1", AgentStatus::Done, 5))), [done("w1:p1")], "finished again");
+        assert!(view.apply(&changed(4, agent("w1:p1", AgentStatus::Done, 6))).is_empty(), "stale revision");
+    }
+
+    #[test]
+    fn a_resent_fleet_announces_what_finished_in_between() {
+        let mut view = FleetView::default();
+        view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Working, 3), agent("w1:p2", AgentStatus::Idle, 1)]));
+        let events = view.apply(&fleet(9, vec![agent("w1:p1", AgentStatus::Done, 4), agent("w1:p2", AgentStatus::Idle, 1)]));
+        assert_eq!(events, [done("w1:p1")]);
+    }
+
+    #[test]
+    fn a_question_is_announced_once_per_episode_and_cleared_when_answered() {
+        let mut view = FleetView::default();
+        view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Blocked, 1)]));
+        let q = Question { pane: PaneId("w1:p1".into()), episode: 7, text: "Run git push?".into(), kind: QuestionKind::Approve { command: None } };
+        assert_eq!(view.apply(&ServerMsg::Asked(q.clone())), [FleetEvent::Blocked(q.clone())]);
+        assert!(view.apply(&ServerMsg::Asked(q.clone())).is_empty());
+        let moved = Question { episode: 8, ..q.clone() };
+        assert!(view.apply(&ServerMsg::Asked(moved.clone())).is_empty(), "same question, new episode: not said twice");
+        assert_eq!(view.question(&q.pane), Some(&moved), "but answered against the new episode");
+        assert!(view.summary().contains("asks: Run git push? (approve or deny)"));
+        let next = Question { text: "And tag it?".into(), ..q.clone() };
+        assert_eq!(view.apply(&ServerMsg::Asked(next.clone())), [FleetEvent::Blocked(next)], "next question, same episode");
+        view.apply(&ServerMsg::Resolved { pane: q.pane.clone(), episode: 7 });
+        assert!(view.question(&q.pane).is_none());
+    }
+
+    #[test]
+    fn the_summary_names_ids_harness_state_and_launchers() {
+        let mut view = FleetView::default();
+        view.apply(&ServerMsg::Welcome {
+            proto: 1,
+            host: "devbox".into(),
+            session: "at-test".into(),
+            mirror_argv: vec![],
+            launchers: vec![Launcher { kind: "hermes".into(), args: vec![] }, Launcher { kind: "codex".into(), args: vec![] }],
+        });
+        view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Working, 0)]));
+        let summary = view.summary();
+        assert!(summary.contains("workspace w1 \"lab\" at /tmp/lab"), "{summary}");
+        assert!(summary.contains("pane w1:p1 tab 1: hermes working \"notes\""), "{summary}");
+        assert!(summary.contains("Agents that can be started: hermes, codex."), "{summary}");
+    }
+}
