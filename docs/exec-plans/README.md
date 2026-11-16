@@ -17,4 +17,5 @@ Every plan has a `Status: <state>` line before its first `##` heading.
 - Needs-you notifications (Android and iOS): `docs/exec-plans/active/notifications.md`
 - Key tray: how it closes: `docs/exec-plans/active/key-tray-motion.md`
 - Tablets and wide windows: `docs/exec-plans/active/tablet-layouts.md`
+- Prepare the host for herdr-core: `docs/exec-plans/active/herdr-core.md`
 - Media by path (send photos as paths, show any image any time): `docs/exec-plans/active/media-by-path.md`
