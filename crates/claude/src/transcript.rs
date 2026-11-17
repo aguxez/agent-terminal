@@ -29,10 +29,40 @@ pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
         return None;
     }
     let dir = project_dir(Path::new(&std::env::var_os("HOME")?), view.cwd);
-    match log_for(&dir, view.session)? {
+    let session = view.session.map(|session| continued(&dir, session.to_owned()));
+    match log_for(&dir, session.as_deref())? {
         Log::File(path) => transcript::records(&path),
         Log::Fresh => Some(Arc::new(Vec::new())),
     }
+}
+
+/// The session the pane's conversation lives in now (see [`continued`]).
+pub(crate) fn current_session(view: &PaneView) -> Option<String> {
+    let dir = project_dir(Path::new(&std::env::var_os("HOME")?), view.cwd);
+    Some(continued(&dir, view.session?.to_owned()))
+}
+
+/// How many `continued-in` links are followed: a loop must not spin the reader.
+const CONTINUATIONS: usize = 16;
+
+/// Claude Code can move a conversation to a new session (its log copies the
+/// history) and end the old log with a `continued-in` record naming it, while
+/// herdr keeps reporting the first id.
+fn continued(dir: &Path, mut session: String) -> String {
+    for _ in 0..CONTINUATIONS {
+        let next = transcript::records(&dir.join(format!("{session}.jsonl"))).and_then(|records| continued_in(&records));
+        match next {
+            Some(next) if dir.join(format!("{next}.jsonl")).is_file() => session = next,
+            _ => break,
+        }
+    }
+    session
+}
+
+fn continued_in(records: &[Value]) -> Option<String> {
+    let record = records.iter().rev().find(|record| record.get("type").and_then(Value::as_str) == Some("continued-in"))?;
+    let session = record.get("continuedInSessionId")?.as_str()?;
+    (!session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| session.to_owned())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +139,7 @@ pub(crate) fn queued(records: &[Value]) -> Vec<Turn> {
     }
     queue
         .into_iter()
+        .map(|text| unwrap_pasted(&text))
         .filter(|text| !text.starts_with('<'))
         .map(|text| Turn::You { text, at: None, answered: false, queued: true, media: Vec::new() })
         .collect()
@@ -154,6 +185,7 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
         }
         _ => return None,
     };
+    let text = unwrap_pasted(&text);
     if text.starts_with("[Request interrupted") {
         return None;
     }
@@ -240,6 +272,21 @@ fn slash_command(text: &str) -> Option<String> {
         Some(args) => format!("{name} {args}"),
         None => name,
     })
+}
+
+/// A long paste is logged between `<pasted_content id="db36">` and
+/// `</pasted_content id="db36">` lines, with whatever was typed around it;
+/// the tags are Claude's, the text inside is yours.
+fn unwrap_pasted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = ["<pasted_content", "</pasted_content"].iter().filter_map(|open| rest.find(open)).min() {
+        let Some(end) = rest[start..].find('>') else { break };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -398,5 +445,46 @@ mod tests {
             queued(&records()),
             vec![Turn::You { text: "and one on icebergs".into(), at: None, answered: false, queued: true, media: vec![] }]
         );
+    }
+
+    fn pasted() -> Vec<Value> {
+        let path = format!("{}/tests/fixtures/pasted.jsonl", env!("CARGO_MANIFEST_DIR"));
+        transcript::tail(Path::new(&path), TAIL_BYTES).expect("fixture")
+    }
+
+    #[test]
+    fn a_long_paste_is_yours_without_claudes_tags() {
+        let texts: Vec<String> = turns_from_records(&pasted())
+            .into_iter()
+            .filter_map(|turn| match turn {
+                Turn::You { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Find out why some speech segments reach the host with no words.\nDo not propose fixes until each failure has a stage.",
+                "re the script:\n\n\nHTTP 400 on /subscriptions\n\n\n\nwhy does it fail?",
+            ]
+        );
+        let enqueued = serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": "<pasted_content id=\"ab12\">\nnext\n</pasted_content id=\"ab12\">"});
+        assert_eq!(queued(&[enqueued]), vec![Turn::You { text: "next".into(), at: None, answered: false, queued: true, media: vec![] }]);
+    }
+
+    #[test]
+    fn a_session_continued_in_another_log_is_read_from_the_newest() {
+        let dir = std::env::temp_dir().join(format!("at-claude-continued-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let fixture = std::fs::read_to_string(format!("{}/tests/fixtures/pasted.jsonl", env!("CARGO_MANIFEST_DIR"))).expect("fixture");
+        std::fs::write(dir.join("old-session.jsonl"), &fixture).expect("write");
+        assert_eq!(continued(&dir, "old-session".into()), "old-session", "the next log is not written yet");
+        std::fs::write(dir.join("new-session.jsonl"), "{\"type\":\"continued-in\",\"continuedInSessionId\":\"old-session\"}\n").expect("write");
+        assert_eq!(continued(&dir, "old-session".into()), "old-session", "a loop stops where it started after the cap");
+        std::fs::write(dir.join("new-session.jsonl"), "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n").expect("write");
+        assert_eq!(continued(&dir, "old-session".into()), "new-session");
+        assert_eq!(log_for(&dir, Some(&continued(&dir, "old-session".into()))), Some(Log::File(dir.join("new-session.jsonl"))));
+        assert_eq!(continued_in(&[serde_json::json!({"type": "continued-in", "continuedInSessionId": "../x"})]), None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

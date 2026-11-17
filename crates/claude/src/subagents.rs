@@ -11,7 +11,7 @@ use at_harness::{screen, text, tool, transcript, PaneView};
 use at_proto::{Subagent, Subagents};
 use serde_json::Value;
 
-use crate::transcript::project_dir;
+use crate::transcript::{current_session, project_dir};
 
 pub(crate) fn read(view: &PaneView) -> Subagents {
     let mut found = dock(view.screen);
@@ -61,7 +61,7 @@ fn row(line: &str) -> Option<Subagent> {
 }
 
 fn logs_dir(view: &PaneView) -> Option<PathBuf> {
-    let session = view.session?;
+    let session = current_session(view)?;
     let home = std::env::var_os("HOME")?;
     Some(project_dir(Path::new(&home), view.cwd).join(session).join("subagents"))
 }

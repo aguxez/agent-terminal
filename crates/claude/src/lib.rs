@@ -83,4 +83,8 @@ impl Adapter for Claude {
     fn subagents(&self, view: &PaneView) -> Subagents {
         subagents::read(view)
     }
+
+    fn session_id(&self, view: &PaneView) -> Option<String> {
+        transcript::current_session(view)
+    }
 }
