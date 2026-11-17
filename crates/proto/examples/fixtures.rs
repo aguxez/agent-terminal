@@ -80,11 +80,17 @@ fn main() -> serde_json::Result<()> {
             SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
             SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },
         ] },
+        ServerMsg::Sessions { sessions: vec![
+            SessionSummary { name: "pi".into(), workspaces: 6, agents: 7, blocked: 1 },
+            SessionSummary { name: "at-voice-lab".into(), workspaces: 2, agents: 0, blocked: 0 },
+        ] },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());
     let client = vec![
-        ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into() },
+        ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: None },
+        ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: Some("at-voice-lab".into()) },
+        ClientMsg::ListSessions,
         ClientMsg::Watch { pane: p() },
         ClientMsg::Unwatch { pane: p() },
         ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Allow },

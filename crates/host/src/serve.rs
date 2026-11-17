@@ -29,6 +29,7 @@ use crate::sent_media::SentMedia;
 use crate::failures::{Failures, Read};
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
+use crate::sessions::Sessions;
 use crate::waiting::{self, Waiting};
 
 /// how long a burst of herdr events is folded into one snapshot refresh
@@ -136,6 +137,9 @@ impl Default for State {
     }
 }
 
+/// The last slash list read per harness, shared by every session a host serves.
+type SlashLists = Arc<RwLock<Vec<(Harness, Vec<SlashCommand>)>>>;
+
 pub struct Host {
     runtime: Runtime,
     session: String,
@@ -154,9 +158,8 @@ pub struct Host {
     stops: Mutex<Stops>,
     failures: Mutex<Failures>,
     sent_media: Mutex<SentMedia>,
-    /// Hermes's slash list, once it has been read.
-    /// The last slash list read per harness.
-    commands: RwLock<Vec<(Harness, Vec<SlashCommand>)>>,
+    /// The last slash list read per harness; one list for every session served.
+    commands: SlashLists,
     uploads: Uploads,
     /// live subagents per agent pane, as last read; a pane with none is absent
     subagents: Mutex<HashMap<PaneId, u32>>,
@@ -165,7 +168,13 @@ pub struct Host {
 }
 
 impl Host {
-    fn new(runtime: Runtime, session: String, host_name: String, uploads: Uploads) -> Self {
+    fn new(
+        runtime: Runtime,
+        session: String,
+        host_name: String,
+        uploads: Uploads,
+        commands: SlashLists,
+    ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
             mirror_argv: mirror_argv(&session, &runtime),
@@ -182,11 +191,20 @@ impl Host {
             stops: Mutex::new(Stops::default()),
             failures: Mutex::new(Failures::default()),
             sent_media: Mutex::new(SentMedia::default()),
-            commands: RwLock::new(Vec::new()),
+            commands,
             uploads,
             subagents: Mutex::new(HashMap::new()),
             checkouts: Checkouts::default(),
         }
+    }
+
+    /// Another session on the same host machine, sharing the uploads folder and the slash lists.
+    pub(crate) fn sibling(&self, runtime: Runtime, session: String) -> Self {
+        Self::new(runtime, session, self.host_name.clone(), self.uploads.clone(), self.commands.clone())
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.session
     }
 
     fn next_revision(&self) -> Revision {
@@ -228,7 +246,7 @@ impl Host {
         Ok(Screen { herdr_session: self.runtime.scope(&self.session), pane_id: pane.pane_id, cwd, agent_name, session, title, text })
     }
 
-    async fn fleet(&self) -> Fleet {
+    pub(crate) async fn fleet(&self) -> Fleet {
         self.state.read().await.fleet.clone()
     }
 
@@ -1111,22 +1129,34 @@ async fn pump_subagents(host: Arc<Host>) {
     }
 }
 
+/// The reads that keep one session's fleet current: herdr's events, the waiting
+/// fallback and subagents. Aborting the handles stops them.
+pub(crate) fn spawn_pumps(host: &Arc<Host>) -> Vec<tokio::task::JoinHandle<()>> {
+    vec![
+        tokio::spawn(pump_events(host.clone())),
+        tokio::spawn(pump_waiting(host.clone())),
+        tokio::spawn(pump_subagents(host.clone())),
+    ]
+}
+
 /// Reads every harness's slash list and tells every client about each one that
 /// changed. A read costs a `claude -p` (about 270 MB) and two Hermes imports, so
 /// it runs once at startup and then only when it could say something new: a
 /// harness binary or skill folder moved, or the cached lists are old and a phone
-/// is connected. An idle host reads nothing.
-async fn pump_commands(host: Arc<Host>) {
-    let mut catalog = read_commands(&host).await;
+/// is connected. An idle host reads nothing. The lists are the same in every
+/// session, so one pump serves them all.
+async fn pump_commands(sessions: Arc<Sessions>) {
+    let mut catalog = read_commands(&sessions).await;
     let mut ticker = tokio::time::interval(COMMANDS_CHECK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        let dated = catalog.at.elapsed() >= COMMANDS_STALE && host.events.receiver_count() > 0;
+        let connected = sessions.served().iter().any(|host| host.events.receiver_count() > 0);
+        let dated = catalog.at.elapsed() >= COMMANDS_STALE && connected;
         if !dated && crate::commands::inputs() == catalog.inputs {
             continue;
         }
-        catalog = read_commands(&host).await;
+        catalog = read_commands(&sessions).await;
     }
 }
 
@@ -1136,7 +1166,8 @@ struct Catalog {
     inputs: Vec<crate::commands::Input>,
 }
 
-async fn read_commands(host: &Host) -> Catalog {
+async fn read_commands(sessions: &Sessions) -> Catalog {
+    let host = sessions.primary();
     let inputs = crate::commands::inputs();
     for (harness, read) in crate::commands::all().await {
         let commands = match read {
@@ -1153,7 +1184,9 @@ async fn read_commands(host: &Host) -> Catalog {
             None => known.push((harness.clone(), commands.clone())),
         }
         drop(known);
-        host.publish(ServerMsg::Commands { harness, commands });
+        for served in sessions.served() {
+            served.publish(ServerMsg::Commands { harness: harness.clone(), commands: commands.clone() });
+        }
     }
     Catalog { at: Instant::now(), inputs }
 }
@@ -1204,7 +1237,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
-    let host = Arc::new(Host::new(runtime, options.session.clone(), options.host_name.clone(), uploads));
+    let named = matches!(runtime, Runtime::Tui(_)) && options.socket.is_none();
+    let host = Arc::new(Host::new(runtime, options.session.clone(), options.host_name.clone(), uploads, Arc::default()));
+    let sessions = Arc::new(Sessions::new(host.clone(), named));
 
     // Bind before reading herdr. herdr is its own unit and may still be coming up,
     // and a start that exited because its socket was a second late would restart
@@ -1240,10 +1275,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         return stop_serving(&mint_socket).await;
     }
 
-    tokio::spawn(pump_events(host.clone()));
-    tokio::spawn(pump_waiting(host.clone()));
-    tokio::spawn(pump_commands(host.clone()));
-    tokio::spawn(pump_subagents(host.clone()));
+    // the host's own session is read for as long as it runs
+    drop(spawn_pumps(&host));
+    tokio::spawn(pump_commands(sessions.clone()));
 
     let clients = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut backoff = crate::accept::AcceptBackoff::new("gateway");
@@ -1264,9 +1298,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
                         }
                         continue;
                     };
-                    let host = host.clone();
+                    let sessions = sessions.clone();
                     tokio::spawn(async move {
-                        if let Err(error) = handle_client(stream, host).await {
+                        if let Err(error) = handle_client(stream, sessions).await {
                             eprintln!("gateway client ended: {error:#}");
                         }
                         drop(permit);
@@ -1468,7 +1502,7 @@ fn keepalive(stream: &TcpStream) {
     }
 }
 
-async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
+async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()> {
     stream.set_nodelay(true).ok();
     keepalive(&stream);
     let (read, mut write) = stream.into_split();
@@ -1490,7 +1524,7 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         Err(_) if !hello.trim_start().starts_with('{') => return Ok(()),
         Err(error) => bail!("decoding Hello: {error}"),
     };
-    match message {
+    let asked = match message {
         ClientMsg::Hello { proto, .. } if proto != PROTO_VERSION => {
             // Answering names the mismatch, so the phone can say which end is
             // old instead of redialling a version this host will never speak.
@@ -1503,10 +1537,13 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
             .await?;
             return Ok(());
         }
-        ClientMsg::Hello { .. } => {}
+        ClientMsg::Hello { session, .. } => session,
         // not `{other:?}`: an Answer can carry a secret, and this goes to the journal
         _ => bail!("expected Hello first"),
-    }
+    };
+    // held until the connection ends: the session's reads stop once nobody holds it
+    let lease = sessions.attach(asked.as_deref()).await;
+    let host = lease.host.clone();
 
     write_message(&mut write, &host.welcome()).await?;
     write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
@@ -1565,6 +1602,9 @@ async fn handle_client(stream: TcpStream, host: Arc<Host>) -> Result<()> {
                 };
                 match message {
                     ClientMsg::Hello { .. } => {}
+                    ClientMsg::ListSessions => {
+                        write_message(&mut write, &ServerMsg::Sessions { sessions: sessions.list().await }).await?;
+                    }
                     ClientMsg::Watch { pane } => {
                         // A pane the fleet does not hold would be watched
                         // forever: the ticker would pay a read for it every
@@ -1742,6 +1782,7 @@ mod tests {
             "at-hh".into(),
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
         )
     }
 

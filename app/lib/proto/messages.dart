@@ -664,7 +664,9 @@ sealed class ClientMsg {
     final type = jsonStr(m, 'type');
     switch (type) {
       case 'hello':
-        return Hello(proto: jsonInt(m, 'proto'), client: jsonStr(m, 'client'));
+        return Hello(proto: jsonInt(m, 'proto'), client: jsonStr(m, 'client'), session: jsonOptStr(m, 'session'));
+      case 'list_sessions':
+        return const ListSessions();
       case 'watch':
         return Watch(jsonStr(m, 'pane'));
       case 'unwatch':
@@ -737,13 +739,30 @@ sealed class ClientMsg {
 }
 
 final class Hello extends ClientMsg {
-  const Hello({required this.proto, required this.client});
+  const Hello({required this.proto, required this.client, this.session});
 
   final int proto;
   final String client;
 
+  /// The herdr session this connection serves; null asks for the host's own.
+  /// The host answers with the session it serves in [Welcome].
+  final String? session;
+
   @override
-  Map<String, Object?> toJson() => {'type': 'hello', 'proto': proto, 'client': client};
+  Map<String, Object?> toJson() => {
+        'type': 'hello',
+        'proto': proto,
+        'client': client,
+        if (session != null) 'session': session,
+      };
+}
+
+/// Asks for the host's running herdr sessions; answered by [SessionsMsg].
+final class ListSessions extends ClientMsg {
+  const ListSessions();
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'list_sessions'};
 }
 
 final class Watch extends ClientMsg {
@@ -987,6 +1006,10 @@ sealed class ServerMsg {
         return CommandsMsg(
           harness: Harness.fromJson(jsonMap(m, 'harness')),
           commands: jsonObjectList(m, 'commands').map(SlashCommand.fromJson).toList(growable: false),
+        );
+      case 'sessions':
+        return SessionsMsg(
+          jsonObjectList(m, 'sessions').map(SessionSummary.fromJson).toList(growable: false),
         );
       default:
         throw FormatException('unknown server message: $type');
@@ -1262,6 +1285,50 @@ final class CreateWorktreeFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'create_worktree_failed', 'request': request, 'reason': reason};
+}
+
+/// One running herdr session on the host, counted the way Home counts its own.
+final class SessionSummary {
+  const SessionSummary({
+    required this.name,
+    required this.workspaces,
+    required this.agents,
+    required this.blocked,
+  });
+
+  factory SessionSummary.fromJson(Map<String, Object?> m) => SessionSummary(
+        name: jsonStr(m, 'name'),
+        workspaces: jsonInt(m, 'workspaces'),
+        agents: jsonInt(m, 'agents'),
+        blocked: jsonInt(m, 'blocked'),
+      );
+
+  final String name;
+  final int workspaces;
+  final int agents;
+
+  /// Agents waiting on a question.
+  final int blocked;
+
+  Map<String, Object?> toJson() => {
+        'name': name,
+        'workspaces': workspaces,
+        'agents': agents,
+        'blocked': blocked,
+      };
+}
+
+/// The host's running herdr sessions, by name.
+final class SessionsMsg extends ServerMsg {
+  const SessionsMsg(this.sessions);
+
+  final List<SessionSummary> sessions;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'sessions',
+        'sessions': sessions.map((s) => s.toJson()).toList(growable: false),
+      };
 }
 
 /// Everything a harness accepts after a `/`, built-in commands first.

@@ -24,6 +24,7 @@ pub mod pairing;
 pub mod runtime;
 pub mod sent_media;
 pub mod serve;
+pub mod sessions;
 pub mod stops;
 pub mod uploads;
 pub mod waiting;

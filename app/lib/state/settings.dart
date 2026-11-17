@@ -23,6 +23,7 @@ final class Settings {
     this.worktreeStart = '',
     this.dictation = true,
     this.priority = const {},
+    this.lastSession = const {},
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -49,6 +50,16 @@ final class Settings {
   /// there. Keyed by folder because herdr reuses workspace ids after a restart.
   final Map<String, List<String>> priority;
 
+  /// The herdr session last open on each host (decision AX), which the phone
+  /// asks for when it connects. Pairing names only the first one.
+  final Map<String, String> lastSession;
+
+  Settings withLastSession(String host, String? session) => copyWith(lastSession: {
+        for (final MapEntry(:key, :value) in lastSession.entries)
+          if (key != host) key: value,
+        host: ?session,
+      });
+
   Set<String> priorityIn(String host, String session) => {...?priority[_where(host, session)]};
 
   /// [folder] joins or leaves the priority workspaces of [host]'s [session].
@@ -73,6 +84,7 @@ final class Settings {
     String? worktreeStart,
     bool? dictation,
     Map<String, List<String>>? priority,
+    Map<String, String>? lastSession,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -82,6 +94,7 @@ final class Settings {
         worktreeStart: worktreeStart ?? this.worktreeStart,
         dictation: dictation ?? this.dictation,
         priority: priority ?? this.priority,
+        lastSession: lastSession ?? this.lastSession,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -101,6 +114,7 @@ final class Settings {
         'worktree_start': worktreeStart,
         'dictation': dictation,
         'priority': priority,
+        'last_session': lastSession,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -109,6 +123,13 @@ final class Settings {
         keepAwake: m['keep_awake'] == true,
         recentCommands: _recent(m['recent_commands']),
         priority: _recent(m['priority']),
+        lastSession: switch (m['last_session']) {
+          final Map<String, Object?> raw => {
+              for (final MapEntry(:key, :value) in raw.entries)
+                if (value is String) key: value,
+            },
+          _ => const {},
+        },
         worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },
         dictation: m['dictation'] != false,
       );

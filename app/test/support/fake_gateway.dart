@@ -44,6 +44,12 @@ final class FakeGateway {
 
   /// The lines to answer a Send with; null takes it in silence, as the host does.
   List<String> Function(SendMsg send)? sendFor;
+
+  /// The welcome and fleet lines for a Hello; null answers every Hello from the fixtures.
+  (String, String) Function(Hello hello)? helloFor;
+
+  /// The line to answer ListSessions with; null leaves it unanswered.
+  String? sessionsLine;
   final hellos = <Hello>[];
   final received = <ClientMsg>[];
   final _sockets = <Socket>[];
@@ -76,8 +82,9 @@ final class FakeGateway {
         final msg = ClientMsg.fromJson(jsonObject(line));
         if (msg is Hello) {
           hellos.add(msg);
-          socket.write('$_welcome\n');
-          socket.write('$_fleet\n');
+          final (welcome, fleet) = helloFor?.call(msg) ?? (_welcome, _fleet);
+          socket.write('$welcome\n');
+          socket.write('$fleet\n');
         } else {
           received.add(msg);
           List<String>? lines;
@@ -90,6 +97,9 @@ final class FakeGateway {
             lines = uploadFor?.call(msg);
           } else if (msg is SendMsg) {
             lines = sendFor?.call(msg);
+          } else if (msg is ListSessions) {
+            final sessions = sessionsLine;
+            if (sessions != null) lines = [sessions];
           }
           for (final line in lines ?? const <String>[]) {
             socket.write('$line\n');

@@ -107,10 +107,11 @@ final class AppController extends ChangeNotifier {
       deviceName: pairing.deviceName,
     ));
     _link = link;
+    final asked = _settings.lastSession[pairing.host];
     // Name the host from the pairing until its welcome does, so Home never draws `// ` and `[ ]`.
     _state = _state.copyWith(
       host: _state.host.isEmpty ? pairing.host : null,
-      session: _state.session.isEmpty ? pairing.session : null,
+      session: _state.session.isEmpty ? asked ?? pairing.session : null,
     );
     var linkState = link.state;
     _linkStates = link.states.listen((next) {
@@ -135,7 +136,7 @@ final class AppController extends ChangeNotifier {
           rethrow;
         }
       },
-      hello: const Hello(proto: 1, client: 'phone'),
+      hello: Hello(proto: 1, client: 'phone', session: asked),
       resume: () => [for (final pane in _watched) Watch(pane)],
     );
     _gateway = gateway;
@@ -164,7 +165,10 @@ final class AppController extends ChangeNotifier {
 
   void _onServerMsg(ServerMsg msg) {
     // The resume Watches went out with Hello: their clock starts now.
-    if (msg is Welcome) _askedAgain(_watched);
+    if (msg is Welcome) {
+      _askedAgain(_watched);
+      _remember(msg.session);
+    }
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
     if (msg is SendFailedMsg) _sendFailed(msg);
@@ -204,6 +208,39 @@ final class AppController extends ChangeNotifier {
     if (identical(next, _state)) return;
     _state = next;
     _notify();
+  }
+
+  /// The session the host served is the one to ask for next time; a session
+  /// that stopped meanwhile was answered with the host's own, which then sticks.
+  void _remember(String session) {
+    final host = _pairing?.host;
+    if (host == null || _settings.lastSession[host] == session) return;
+    _settings = _settings.withLastSession(host, session);
+    unawaited(settingsStore.write(_settings));
+  }
+
+  /// Asks the host for its running sessions; false when the link cannot carry it.
+  bool listSessions() => _gateway?.send(const ListSessions()) ?? false;
+
+  /// Opens another herdr session (decision AX): the link redials asking for
+  /// [name], and the welcome says which session it serves.
+  bool switchSession(String name) {
+    final gateway = _gateway;
+    if (gateway == null || _state.connection != Connection.live || name == _state.session) return false;
+    if (_state.sessionSwitch is SwitchSent) return false;
+    // The panes being watched belong to the session being left.
+    _watched.clear();
+    _syncAsked.clear();
+    _syncRetried.clear();
+    gateway.hello = Hello(proto: 1, client: 'phone', session: name);
+    _update(_state.copyWith(sessionSwitch: SwitchSent(name)));
+    gateway.retryNow();
+    return true;
+  }
+
+  /// Drops what the last sessions sheet left, before the next one opens.
+  void clearSessionSwitch() {
+    if (_state.sessionSwitch is SwitchMissed) _update(_state.copyWith(clearSessionSwitch: true));
   }
 
   void retry() {
@@ -587,9 +624,15 @@ final class AppController extends ChangeNotifier {
       for (final arg in _state.mirrorArgv) arg.replaceAll('{pane}', pane.id),
     ];
     final size = pane.size;
+    final pairing = _pairing;
+    // Pane ids repeat across sessions; the paired session keeps the tag raw
+    // views had before sessions could be switched, so those reattach.
+    final tag = pairing == null || _state.session == pairing.session
+        ? 'pane:${pane.id}'
+        : 'pane:${_state.session}/${pane.id}';
     return link.openSession(
       argv: argv,
-      tag: 'pane:${pane.id}',
+      tag: tag,
       cols: size?.cols ?? 100,
       rows: size?.rows ?? 40,
     );
@@ -601,6 +644,9 @@ final class AppController extends ChangeNotifier {
     final outcome = await _pairingService.pairFromLink(link);
     if (outcome is PairSucceeded) {
       _pairing = outcome.pairing;
+      // A new pairing opens the session its code names.
+      _settings = _settings.withLastSession(outcome.pairing.host, null);
+      unawaited(settingsStore.write(_settings));
       start();
     }
     _notify();

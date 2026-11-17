@@ -32,7 +32,10 @@
 {"type":"subagents","pane":"w1:p1","subagents":{"live":2,"shown":[{"goal":"Run the shell command 'sleep 45' and report its output.","elapsed":27,"activity":"terminal"},{"goal":"Lint the repo","elapsed":null,"activity":null}]}}
 {"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}
 {"type":"commands","harness":{"name":"hermes"},"commands":[{"name":"compress","description":"Compress conversation context","kind":"command"},{"name":"how","description":"Explain how code works","kind":"skill"}]}
+{"type":"sessions","sessions":[{"name":"pi","workspaces":6,"agents":7,"blocked":1},{"name":"at-voice-lab","workspaces":2,"agents":0,"blocked":0}]}
 {"type":"hello","proto":1,"client":"phone"}
+{"type":"hello","proto":1,"client":"phone","session":"at-voice-lab"}
+{"type":"list_sessions"}
 {"type":"watch","pane":"w1:p1"}
 {"type":"unwatch","pane":"w1:p1"}
 {"type":"answer","pane":"w1:p1","episode":40,"answer":{"kind":"allow"}}

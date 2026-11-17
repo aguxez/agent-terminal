@@ -305,7 +305,7 @@ fn link(shared: Arc<Shared>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>
         // A new host process numbers its revisions again, so the old fleet is
         // dropped whole: keeping it would announce finishes the gap never showed.
         *lock(&shared.view) = FleetView::default();
-        let hello = encode_line(&ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into() })?;
+        let hello = encode_line(&ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into(), session: None })?;
         {
             let mut slot = shared.writer.lock().await;
             slot.insert(write).write_all(hello.as_bytes()).await.context("writing the gateway hello")?;
@@ -474,7 +474,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let mut stream = hello(&listener).await;
             say(stream.get_mut(), fleet(1, vec![hermes("w1:p1", AgentStatus::Working)])).await;
-            (vec![ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into() }], stream.into_inner())
+            (vec![ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into(), session: None }], stream.into_inner())
         });
         (addr, task)
     }
@@ -491,7 +491,7 @@ mod tests {
             if reader.read_line(&mut line).await.is_err() {
                 continue;
             }
-            let Ok(ClientMsg::Hello { proto, client }) = decode_line(&line) else { continue };
+            let Ok(ClientMsg::Hello { proto, client, .. }) = decode_line(&line) else { continue };
             assert_eq!((proto, client.as_str()), (PROTO_VERSION, "conductor"), "the hello names the conductor");
             return reader;
         }
@@ -513,7 +513,7 @@ mod tests {
         let (addr, host) = fake_host().await;
         let gateway = Gateway::connect(&addr).await.expect("connect");
         let (seen, _stream) = host.await.expect("host");
-        assert_eq!(seen, [ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into() }]);
+        assert_eq!(seen, [ClientMsg::Hello { proto: PROTO_VERSION, client: "conductor".into(), session: None }]);
         assert!(gateway.fleet().pane(&PaneId("w1:p1".into())).is_some());
     }
 

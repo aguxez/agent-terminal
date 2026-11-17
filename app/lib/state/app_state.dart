@@ -319,6 +319,8 @@ final class AppState {
     this.worktree,
     this.refused,
     this.lastSeenAt,
+    this.sessions,
+    this.sessionSwitch,
   });
 
   final Connection connection;
@@ -381,6 +383,12 @@ final class AppState {
 
   /// When the fleet was last applied, for `last seen …`.
   final DateTime? lastSeenAt;
+
+  /// The host's running herdr sessions as it last listed them; null until it has.
+  final List<SessionSummary>? sessions;
+
+  /// The sessions sheet's switch (decision AX), until the next sheet opens.
+  final SessionSwitch? sessionSwitch;
 
   bool get hasFleet => workspaces.isNotEmpty;
 
@@ -463,6 +471,9 @@ final class AppState {
     String? refused,
     bool clearRefused = false,
     DateTime? lastSeenAt,
+    List<SessionSummary>? sessions,
+    SessionSwitch? sessionSwitch,
+    bool clearSessionSwitch = false,
   }) =>
       AppState(
         connection: connection ?? this.connection,
@@ -490,8 +501,40 @@ final class AppState {
         worktree: clearWorktree ? null : worktree ?? this.worktree,
         refused: clearRefused ? null : refused ?? this.refused,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+        sessions: sessions ?? this.sessions,
+        sessionSwitch: clearSessionSwitch ? null : sessionSwitch ?? this.sessionSwitch,
       );
 }
+
+/// Opening another herdr session from the sessions sheet (decision AX).
+sealed class SessionSwitch {
+  const SessionSwitch(this.target);
+
+  final String target;
+}
+
+/// The phone redialled asking for [target]; the next welcome says where it landed.
+final class SwitchSent extends SessionSwitch {
+  const SwitchSent(super.target);
+}
+
+/// The host served another session than [target]: it stopped meanwhile.
+final class SwitchMissed extends SessionSwitch {
+  const SwitchMissed(super.target);
+}
+
+/// What stays when the phone opens another herdr session: the connection, the
+/// host's own lists and the sessions sheet; the session's panes, chats and menus go.
+AppState _leftSession(AppState state) => AppState(
+      connection: state.connection,
+      nextTry: state.nextTry,
+      host: state.host,
+      session: state.session,
+      launchers: state.launchers,
+      commands: state.commands,
+      sessions: state.sessions,
+      sessionSwitch: state.sessionSwitch,
+    );
 
 /// Applies one event. Pure: same state and event, same result.
 AppState reduce(AppState state, AppEvent event) => switch (event) {
@@ -544,8 +587,17 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
 AppState _reduceMsg(AppState state, ServerMsg msg) {
   switch (msg) {
     case Welcome():
+      final asked = state.sessionSwitch;
+      final landed = switch (asked) {
+        SwitchSent(:final target) when target != msg.session => SwitchMissed(target),
+        _ => null,
+      };
+      // Another session's panes reuse the same ids, so nothing of the last one may carry over.
+      final from = state.session.isNotEmpty && state.session != msg.session ? _leftSession(state) : state;
       // A new connection starts a new revision series; the Fleet that follows replaces all.
-      return state.copyWith(
+      return from.copyWith(
+        sessionSwitch: landed,
+        clearSessionSwitch: landed == null && asked is SwitchSent,
         host: msg.host,
         session: msg.session,
         mirrorArgv: msg.mirrorArgv,
@@ -560,7 +612,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         subagents: const {},
         // Anything sent before the drop may or may not have reached the host.
         pending: {
-          for (final MapEntry(:key, :value) in state.pending.entries)
+          for (final MapEntry(:key, :value) in from.pending.entries)
             key: [
               for (final prompt in value)
                 prompt.delivery == Delivery.sending
@@ -662,6 +714,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case CommandsMsg():
       return state.copyWith(commands: {...state.commands, msg.harness.name: msg.commands});
+    case SessionsMsg():
+      return state.copyWith(sessions: msg.sessions);
     case StartFailedMsg():
       final start = state.starting;
       if (start == null || start.request != msg.request) return state;

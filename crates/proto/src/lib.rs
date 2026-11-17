@@ -276,7 +276,16 @@ pub struct Busy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ClientMsg {
-    Hello { proto: u16, client: String },
+    /// `session` names the herdr session this connection serves; without one,
+    /// or when that session is not running, the host's own. `Welcome` says which.
+    Hello {
+        proto: u16,
+        client: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// Asks for the host's running herdr sessions; answered by `Sessions`.
+    ListSessions,
     /// Start streaming zen turns (and the question, if any) for one pane.
     Watch { pane: PaneId },
     Unwatch { pane: PaneId },
@@ -390,6 +399,18 @@ pub enum ServerMsg {
     /// built-in commands first, then skills. Sent after `Fleet` and again when it changes;
     /// a harness with no list is never named.
     Commands { harness: Harness, commands: Vec<SlashCommand> },
+    /// The host's running herdr sessions, by name, each with what it holds now.
+    Sessions { sessions: Vec<SessionSummary> },
+}
+
+/// One running herdr session, counted the way Home counts its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub name: String,
+    pub workspaces: u32,
+    pub agents: u32,
+    /// Agents waiting on a question.
+    pub blocked: u32,
 }
 
 /// What the QR code carries, JSON inside base64url in `agentterminal://pair?d=`.
@@ -504,6 +525,12 @@ mod tests {
                 from: 0,
                 turns: vec![Turn::Agent { text: "**hi**".into(), complete: true }],
             },
+            ServerMsg::Sessions {
+                sessions: vec![
+                    SessionSummary { name: "pi".into(), workspaces: 6, agents: 7, blocked: 1 },
+                    SessionSummary { name: "at-voice-lab".into(), workspaces: 2, agents: 0, blocked: 0 },
+                ],
+            },
         ];
         for m in msgs {
             let line = encode_line(&m).expect("encode");
@@ -543,6 +570,20 @@ mod tests {
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&upload).expect("encode")).expect("decode"), upload);
         let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "look".into(), media: vec![name], request: Some(7) };
         assert_eq!(decode_line::<ClientMsg>(&encode_line(&send).expect("encode")).expect("decode"), send);
+        for hello in [
+            ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: Some("at-voice-lab".into()) },
+            ClientMsg::ListSessions,
+        ] {
+            assert_eq!(decode_line::<ClientMsg>(&encode_line(&hello).expect("encode")).expect("decode"), hello);
+        }
+    }
+
+    #[test]
+    fn a_hello_without_a_session_keeps_its_old_shape() {
+        let hello = ClientMsg::Hello { proto: 1, client: "phone".into(), session: None };
+        assert_eq!(encode_line(&hello).expect("encode"), "{\"type\":\"hello\",\"proto\":1,\"client\":\"phone\"}\n");
+        let old: ClientMsg = decode_line(r#"{"type":"hello","proto":1,"client":"phone"}"#).expect("decode");
+        assert_eq!(old, hello);
     }
 
     #[test]

@@ -22,6 +22,7 @@ import 'screens/agent_sheet.dart';
 import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
+import 'screens/sessions_sheet.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
 import 'screens/workspace_drawer.dart';
@@ -186,6 +187,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onOpenDrawer: _openWorkspaceDrawer,
                     onAgentMenu: _openAgentMenu,
                     onHomeMenu: _openHomeMenu,
+                    onSessions: _openSessions,
                     onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
                     priority: _controller.priority,
@@ -423,6 +425,23 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     if (_controller.state.creation is! CreateSent) _controller.clearCreation();
     if (made == null || !mounted) return;
     await _light(made);
+  }
+
+  /// Tapping `[ session ]` on Home: the host's running sessions (decision AX).
+  Future<void> _openSessions() async {
+    _controller.clearSessionSwitch();
+    _controller.listSessions();
+    await showModalBottomSheet<void>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => SessionsSheet(state: _controller.state, onSwitch: _controller.switchSession),
+      ),
+    );
   }
 
   /// Holding an agent icon: its options, for now only Terminate.

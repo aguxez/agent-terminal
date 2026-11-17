@@ -29,6 +29,7 @@ class HomeScreen extends StatefulWidget {
     required this.onRetry,
     required this.onPairAgain,
     this.onOpenDrawer,
+    this.onSessions,
     this.onNext,
     this.freshWorkspace,
     this.priority = const {},
@@ -58,6 +59,9 @@ class HomeScreen extends StatefulWidget {
 
   /// Holds empty space: the Home menu (decision AA).
   final VoidCallback onHomeMenu;
+
+  /// Taps `[ session ]` in the rail: the sessions sheet (decision AX); null leaves it a label.
+  final VoidCallback? onSessions;
   final VoidCallback onSettings;
   final VoidCallback onRetry;
   final VoidCallback onPairAgain;
@@ -207,7 +211,7 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Rail(state: state, onSettings: widget.onSettings),
+            _Rail(state: state, onSessions: widget.onSessions, onSettings: widget.onSettings),
             Expanded(
               // The glyph and the band float over the rows, anchored to the top
               // of the foot: 16px above whatever it holds, and on it (decision
@@ -299,9 +303,10 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _Rail extends StatelessWidget {
-  const _Rail({required this.state, required this.onSettings});
+  const _Rail({required this.state, required this.onSessions, required this.onSettings});
 
   final AppState state;
+  final VoidCallback? onSessions;
   final VoidCallback onSettings;
 
   @override
@@ -332,9 +337,27 @@ class _Rail extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: host),
-          Text(
-            '[ ${state.session} ]',
-            style: AtText.label.copyWith(color: trouble ? AtColors.ink : AtColors.mu),
+          Semantics(
+            button: true,
+            label: 'Session ${state.session}, switch session',
+            excludeSemantics: true,
+            child: SizedBox(
+              height: 44,
+              child: Pressable(
+                onTap: onSessions,
+                // left only: the label keeps its place against the settings control
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Center(
+                    widthFactor: 1,
+                    child: Text(
+                      '[ ${state.session} ]',
+                      style: AtText.label.copyWith(color: trouble ? AtColors.ink : AtColors.mu),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
           SizedBox(
             width: 44,

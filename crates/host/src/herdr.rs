@@ -1,7 +1,8 @@
 //! herdr socket API client: one request per connection, JSON object per line.
 //!
 //! Wire facts this module encodes (herdr 0.9.5, protocol 22):
-//! - the socket lives in `~/.config/herdr/sessions/<session>/herdr.sock`;
+//! - the socket lives in `~/.config/herdr/sessions/<session>/herdr.sock`, except
+//!   the session named `default`, whose socket is `~/.config/herdr/herdr.sock`;
 //! - a request is `{"id","method","params"}\n` and the server answers one line
 //!   with either `result` or `error`, then closes: one request per connection;
 //! - `events.subscribe` keeps the connection and streams `{"event","data"}`
@@ -241,13 +242,64 @@ pub struct AgentSession {
     pub value: String,
 }
 
-/// Socket path herdr uses for a named session.
-pub fn socket_path(session: &str) -> Result<PathBuf> {
+/// herdr's own folder: `~/.config/herdr`.
+fn config_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or_else(|| anyhow!("neither HOME nor XDG_CONFIG_HOME is set"))?;
-    Ok(base.join("herdr").join("sessions").join(session).join("herdr.sock"))
+    Ok(base.join("herdr"))
+}
+
+/// herdr's name for the session that runs when none is named.
+const DEFAULT_SESSION: &str = "default";
+
+/// Socket path herdr uses for a named session.
+pub fn socket_path(session: &str) -> Result<PathBuf> {
+    Ok(socket_in(&config_dir()?, session))
+}
+
+fn socket_in(dir: &std::path::Path, session: &str) -> PathBuf {
+    if session == DEFAULT_SESSION {
+        return dir.join("herdr.sock");
+    }
+    dir.join("sessions").join(session).join("herdr.sock")
+}
+
+/// A name a phone may ask for: one folder name under herdr's sessions, never a path.
+pub fn is_session_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Every session herdr has a socket for, running or not, by name; the same set
+/// `herdr session list` shows. Which of them answer is for the caller to find out.
+pub fn session_names() -> Result<Vec<String>> {
+    sessions_in(&config_dir()?)
+}
+
+fn sessions_in(dir: &std::path::Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    if dir.join("herdr.sock").exists() {
+        names.push(DEFAULT_SESSION.to_owned());
+    }
+    let sessions = dir.join("sessions");
+    let entries = match std::fs::read_dir(&sessions) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", sessions.display())),
+    };
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", sessions.display()))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if is_session_name(&name) && name != DEFAULT_SESSION && entry.path().join("herdr.sock").exists() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 #[derive(Clone)]
@@ -646,6 +698,34 @@ mod tests {
     fn socket_path_is_under_the_session_config_dir() {
         let path = socket_path("pi").expect("path");
         assert!(path.ends_with("herdr/sessions/pi/herdr.sock"), "{}", path.display());
+        let default = socket_path("default").expect("path");
+        assert!(default.ends_with("herdr/herdr.sock"), "{}", default.display());
+    }
+
+    #[test]
+    fn sessions_are_the_folders_with_a_socket_plus_the_default() {
+        let dir = std::env::temp_dir().join(format!("at-herdr-sessions-{}", std::process::id()));
+        for (name, socket) in [("pi", true), ("at-voice-lab", true), ("half-made", false), (".hidden", true)] {
+            let folder = dir.join("sessions").join(name);
+            std::fs::create_dir_all(&folder).expect("mkdir");
+            if socket {
+                std::fs::write(folder.join("herdr.sock"), b"").expect("touch");
+            }
+        }
+        assert_eq!(sessions_in(&dir).expect("list"), ["at-voice-lab", "pi"]);
+        std::fs::write(dir.join("herdr.sock"), b"").expect("touch");
+        assert_eq!(sessions_in(&dir).expect("list"), ["at-voice-lab", "default", "pi"]);
+        std::fs::remove_dir_all(&dir).expect("clean");
+    }
+
+    #[test]
+    fn a_session_name_is_never_a_path() {
+        for good in ["pi", "at-voice-lab", "v1.2", "a_b"] {
+            assert!(is_session_name(good), "{good}");
+        }
+        for bad in ["", "..", ".", "../pi", "a/b", "pi\n", "x y", &"a".repeat(65)] {
+            assert!(!is_session_name(bad), "{bad:?}");
+        }
     }
 
     #[test]
