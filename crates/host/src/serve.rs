@@ -27,6 +27,7 @@ use crate::runtime::{code_of, AgentInfo, Core, Runtime, Snapshot, AGENT_NAME_TAK
 use crate::pairing::{HostIdentity, Pairing};
 use crate::sent_media::SentMedia;
 use crate::failures::{Failures, Read};
+use crate::follow::Follow;
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
 use crate::sessions::Sessions;
@@ -157,6 +158,8 @@ pub struct Host {
     events: broadcast::Sender<ServerMsg>,
     stops: Mutex<Stops>,
     failures: Mutex<Failures>,
+    /// whether each watched pane's turns keep up with its agent
+    follow: Mutex<Follow>,
     sent_media: Mutex<SentMedia>,
     /// The last slash list read per harness; one list for every session served.
     commands: SlashLists,
@@ -190,6 +193,7 @@ impl Host {
             events,
             stops: Mutex::new(Stops::default()),
             failures: Mutex::new(Failures::default()),
+            follow: Mutex::new(Follow::default()),
             sent_media: Mutex::new(SentMedia::default()),
             commands,
             uploads,
@@ -565,6 +569,10 @@ impl Host {
         self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn lock_follow(&self) -> std::sync::MutexGuard<'_, Follow> {
+        self.follow.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn lock_stops(&self) -> std::sync::MutexGuard<'_, Stops> {
         self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -602,7 +610,9 @@ impl Host {
 
     /// The zen turns, the status rule and the subagents, from one read of the pane.
     async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>, Subagents)> {
-        let adapter = adapters::for_pane(&self.pane(pane).await?.0.kind)?;
+        let kind = self.pane(pane).await?.0.kind;
+        let adapter = adapters::for_pane(&kind)?;
+        let working = matches!(kind, PaneKind::Agent { status: AgentStatus::Working, .. });
         let screen = self.screen(&pane.0).await.ok()?;
         let view = screen.view();
         let queued = adapter.queued(&view);
@@ -626,11 +636,21 @@ impl Host {
         })
         .await
         .ok()?;
+        let read_session = session.clone();
         let read = Read { session, failure: adapter.failure(&view), at: crate::pairing::now_secs() };
         let turns = self.lock_failures().apply(pane, turns?, queued, read);
         let turns = self.lock_sent_media().apply(pane, turns);
         let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
+        let (turns, behind) = self.lock_follow().apply(pane, turns, queued, working, Instant::now());
+        if behind {
+            eprintln!(
+                "zen behind: {} ({:?}, session {}) worked a turn that left its turns unchanged; the chat now says so",
+                pane.0,
+                adapter.harness(),
+                read_session.as_deref().unwrap_or("unknown"),
+            );
+        }
         Some((turns, busy, adapter.subagents(&view)))
     }
 

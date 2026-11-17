@@ -140,7 +140,7 @@ pub(crate) fn queued(records: &[Value]) -> Vec<Turn> {
     queue
         .into_iter()
         .map(|text| unwrap_pasted(&text))
-        .filter(|text| !text.starts_with('<'))
+        .filter(|text| !bookkeeping(text))
         .map(|text| Turn::You { text, at: None, answered: false, queued: true, media: Vec::new() })
         .collect()
 }
@@ -169,6 +169,28 @@ fn absorbed_prompt(record: &Value, at: Option<i64>) -> Option<Turn> {
     prompt_turn(attachment.get("prompt")?, at)
 }
 
+/// The tags Claude Code wraps its own user records in, as found across every
+/// log on devbox.
+const BOOKKEEPING: [&str; 11] = [
+    "task-notification",
+    "command-name",
+    "command-message",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "system-reminder",
+    "agent-message",
+];
+
+fn bookkeeping(text: &str) -> bool {
+    BOOKKEEPING
+        .iter()
+        .any(|tag| text.strip_prefix('<').and_then(|rest| rest.strip_prefix(tag)).is_some_and(|rest| rest.starts_with(['>', ' '])))
+}
+
 fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     let (text, photos) = match content {
         Value::String(text) => (text.trim().to_owned(), Vec::new()),
@@ -195,8 +217,11 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     if let Some(command) = slash_command(&text) {
         return Some(Turn::You { text: command, at, answered: false, queued: false, media: photos });
     }
-    // Built-in slash commands, their output, `!` shell lines and reminders are Claude Code's own bookkeeping.
-    if text.starts_with('<') {
+    // Built-in slash commands, their output, `!` shell lines, reminders and
+    // subagent hand-backs are Claude Code's own bookkeeping. Anything else
+    // that starts with a tag is yours (pasted HTML, a prompt from a tool): an
+    // unknown wrapper must show, not vanish and leave the phone "sending".
+    if bookkeeping(&text) {
         return None;
     }
     let (text, videos) = media::caption(&text);
@@ -437,6 +462,36 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["/animate when sending a message", "/simplify"]);
+    }
+
+    #[test]
+    fn only_claudes_own_tags_are_left_out() {
+        let said = |content: &str| serde_json::json!({"type": "user", "message": {"role": "user", "content": content}});
+        let records = [
+            said("<local-command-caveat>The command below was run directly in Claude Code</local-command-caveat>"),
+            said("<bash-input>git status</bash-input>"),
+            said("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
+            said("<system-reminder>\nTools used before\n</system-reminder>"),
+            said("<agent-message from=\"a1\">\n[Subagent hand-back] done\n</agent-message>"),
+            said("<!-- Cloudflare Web Analytics --><script src='x.js'></script> is this snippet right?"),
+            said("<div>why is this centred?</div>"),
+            said("<bash-inputs>not Claude's</bash-inputs>"),
+        ];
+        let texts: Vec<String> = turns_from_records(&records)
+            .into_iter()
+            .filter_map(|turn| match turn {
+                Turn::You { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "<!-- Cloudflare Web Analytics --><script src='x.js'></script> is this snippet right?",
+                "<div>why is this centred?</div>",
+                "<bash-inputs>not Claude's</bash-inputs>",
+            ]
+        );
     }
 
     #[test]

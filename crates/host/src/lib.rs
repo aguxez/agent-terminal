@@ -15,6 +15,7 @@ pub mod commands;
 pub mod enroll_name;
 pub mod failures;
 pub mod fleet;
+pub mod follow;
 pub mod hc;
 pub mod herdr;
 pub mod launch;
