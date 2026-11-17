@@ -248,7 +248,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ListenableBuilder(
           listenable: _controller,
           builder: (_, _) => _settingsScreen(
-            onBack: () => _navigator.currentState?.maybePop(),
+            onBack: () => _navigator.currentState?.pop(),
             pushed: true,
           ),
         ),

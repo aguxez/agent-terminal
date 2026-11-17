@@ -75,176 +75,184 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final pairing = widget.pairing;
     final reachable = widget.connection == Connection.live;
-    return ColoredBox(
-      color: AtColors.bg,
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: 44,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Pressable(
-                      onTap: widget.onBack,
-                      child: const Center(child: Glyph(GlyphShape.back, size: 20)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+    // Shown in place of Home, Settings is the root route, so the system's
+    // Back would leave the app; it goes through onBack like the ← does.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) widget.onBack();
+      },
+      child: ColoredBox(
+        color: AtColors.bg,
+        child: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 44,
+                child: Row(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, AtSpace.edgeSheet, 24),
-                      child: Text('Settings', style: AtText.display),
-                    ),
-                    _section(
-                      label: '// machine',
-                      children: [
-                        if (pairing == null)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            child: Text('Not paired.', style: AtText.bodySoft),
-                          )
-                        else ...[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '// ${pairing.host} [ ${pairing.session} ]',
-                                  style: AtText.mono.copyWith(color: AtColors.accText),
-                                ),
-                                const SizedBox(height: 12),
-                                Row(
-                                  children: [
-                                    reachable
-                                        ? Container(
-                                            width: AtSizes.dot,
-                                            height: AtSizes.dot,
-                                            decoration: const BoxDecoration(
-                                              color: AtColors.ink,
-                                              shape: BoxShape.circle,
-                                            ),
-                                          )
-                                        : const StatusDot(hollow: true),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      reachable ? 'CONNECTED' : 'NOT REACHABLE',
-                                      style: AtText.label.copyWith(
-                                        color: AtColors.ink,
-                                        letterSpacing: 0.21,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Lbl(_pairedWhen(pairing.pairedAt)),
-                              ],
-                            ),
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: AtButton(
-                                  label: 'Pair again',
-                                  look: ButtonLook.ghost,
-                                  onPressed: widget.onPairAgain,
-                                ),
-                              ),
-                              const SizedBox(width: AtSpace.space2),
-                              Expanded(
-                                child: AtButton(
-                                  label: 'Forget this machine',
-                                  look: ButtonLook.ghost,
-                                  onPressed: () => _confirmForget(pairing.host),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                        ],
-                      ],
-                    ),
-                    _section(
-                      label: '// display',
-                      children: [
-                        _row(
-                          name: 'Labels',
-                          help: 'Names under agent icons on Home.',
-                          control: AtSwitch(
-                            label: 'Labels',
-                            value: widget.settings.labelsOn,
-                            onChanged: widget.onLabels,
-                          ),
-                        ),
-                        _row(
-                          name: 'Terminal opens in',
-                          help: 'Shells always open raw.',
-                          control: _Segmented(
-                            value: widget.settings.terminalView,
-                            onChanged: widget.onTerminalView,
-                          ),
-                        ),
-                        _row(
-                          name: 'Keep screen on',
-                          help: 'While a terminal is open, zen or raw.',
-                          control: AtSwitch(
-                            label: 'Keep screen on',
-                            value: widget.settings.keepAwake,
-                            onChanged: widget.onKeepAwake,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (widget.onDictation case final onDictation?)
-                      _section(
-                        label: '// voice',
-                        children: [
-                          _row(
-                            name: 'Voice input',
-                            help: 'A mic in the tray beside Enter. Swipe left on the message box to reach it.',
-                            control: AtSwitch(
-                              label: 'Voice input',
-                              value: widget.settings.dictation,
-                              onChanged: onDictation,
-                            ),
-                            // with voice on, `// model` reads as part of the same block
-                            rule: !widget.settings.dictation || widget.models == null,
-                          ),
-                          if (widget.models case final models?)
-                            AnimatedSize(
-                              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
-                              curve: AtMotion.easeOut,
-                              alignment: Alignment.topCenter,
-                              child: widget.settings.dictation
-                                  ? _VoiceModels(shelf: models)
-                                  : const SizedBox(width: double.infinity),
-                            ),
-                        ],
+                    SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Pressable(
+                        onTap: widget.onBack,
+                        child: const Center(child: Glyph(GlyphShape.back, size: 20)),
                       ),
-                    _section(
-                      label: '// osewa',
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Text(widget.buildInfo, style: AtText.monoSmall),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ),
-            ),
-          ],
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, AtSpace.edgeSheet, 24),
+                        child: Text('Settings', style: AtText.display),
+                      ),
+                      _section(
+                        label: '// machine',
+                        children: [
+                          if (pairing == null)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Text('Not paired.', style: AtText.bodySoft),
+                            )
+                          else ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '// ${pairing.host} [ ${pairing.session} ]',
+                                    style: AtText.mono.copyWith(color: AtColors.accText),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Row(
+                                    children: [
+                                      reachable
+                                          ? Container(
+                                              width: AtSizes.dot,
+                                              height: AtSizes.dot,
+                                              decoration: const BoxDecoration(
+                                                color: AtColors.ink,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            )
+                                          : const StatusDot(hollow: true),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        reachable ? 'CONNECTED' : 'NOT REACHABLE',
+                                        style: AtText.label.copyWith(
+                                          color: AtColors.ink,
+                                          letterSpacing: 0.21,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Lbl(_pairedWhen(pairing.pairedAt)),
+                                ],
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: AtButton(
+                                    label: 'Pair again',
+                                    look: ButtonLook.ghost,
+                                    onPressed: widget.onPairAgain,
+                                  ),
+                                ),
+                                const SizedBox(width: AtSpace.space2),
+                                Expanded(
+                                  child: AtButton(
+                                    label: 'Forget this machine',
+                                    look: ButtonLook.ghost,
+                                    onPressed: () => _confirmForget(pairing.host),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+                        ],
+                      ),
+                      _section(
+                        label: '// display',
+                        children: [
+                          _row(
+                            name: 'Labels',
+                            help: 'Names under agent icons on Home.',
+                            control: AtSwitch(
+                              label: 'Labels',
+                              value: widget.settings.labelsOn,
+                              onChanged: widget.onLabels,
+                            ),
+                          ),
+                          _row(
+                            name: 'Terminal opens in',
+                            help: 'Shells always open raw.',
+                            control: _Segmented(
+                              value: widget.settings.terminalView,
+                              onChanged: widget.onTerminalView,
+                            ),
+                          ),
+                          _row(
+                            name: 'Keep screen on',
+                            help: 'While a terminal is open, zen or raw.',
+                            control: AtSwitch(
+                              label: 'Keep screen on',
+                              value: widget.settings.keepAwake,
+                              onChanged: widget.onKeepAwake,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (widget.onDictation case final onDictation?)
+                        _section(
+                          label: '// voice',
+                          children: [
+                            _row(
+                              name: 'Voice input',
+                              help: 'A mic in the tray beside Enter. Swipe left on the message box to reach it.',
+                              control: AtSwitch(
+                                label: 'Voice input',
+                                value: widget.settings.dictation,
+                                onChanged: onDictation,
+                              ),
+                              // with voice on, `// model` reads as part of the same block
+                              rule: !widget.settings.dictation || widget.models == null,
+                            ),
+                            if (widget.models case final models?)
+                              AnimatedSize(
+                                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
+                                curve: AtMotion.easeOut,
+                                alignment: Alignment.topCenter,
+                                child: widget.settings.dictation
+                                    ? _VoiceModels(shelf: models)
+                                    : const SizedBox(width: double.infinity),
+                              ),
+                          ],
+                        ),
+                      _section(
+                        label: '// osewa',
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            child: Text(widget.buildInfo, style: AtText.monoSmall),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
