@@ -48,3 +48,5 @@ A change made for one harness is made for every harness that has the same thing,
 
 Visual and copy requirements come from the Open Design project (read-only, never write there):
 `/home/aguxez/src/open-design/.od/projects/agent-terminal/` — `design-system/DESIGN.md`, `design-system/tokens.css`, `specs/flow.md`, `specs/concept.md`, screens `app/sheet.html`, `app/terminal.html`, `app/connect.html`, `app/settings.html`.
+
+No change to what the app shows ships without Open Design, including copy the host sends into the chat (notes, failures). That covers new copy, a new element or a new state. The design change goes into the project (the screen's `?demo=`, `specs/flow.md`, `design-system/DESIGN.md`), is sent to Miguel for review, and is recorded there as a decision. Only the orchestrator writes to the project. Any other agent stops and reports the design change instead of building it.
