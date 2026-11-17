@@ -12,6 +12,11 @@ import 'dart:typed_data';
 /// The host's audio port, reached through `OsewaLink.forward('localhost', …)`.
 const voicePort = 7463;
 
+/// The audio port of the host Miguel starts to record a session
+/// (`redil-voice serve --capture-dir`), never the deployed one: a recorded
+/// session talks to a scratch fleet, so its test sentences close nothing real.
+const voiceCapturePort = 27463;
+
 const voiceProto = 1;
 
 /// Microphone audio: 16 kHz mono, 20 ms frames.
@@ -33,20 +38,33 @@ sealed class PhoneFrame {
   const PhoneFrame();
 
   Uint8List encode() => switch (this) {
-        PhoneHello(:final device) => _frame(0x01, utf8.encode(jsonEncode({'proto': voiceProto, 'device': device, 'codec': voiceCodec}))),
+        PhoneHello(:final device, :final capture) => _frame(
+            0x01,
+            utf8.encode(jsonEncode({'proto': voiceProto, 'device': device, 'codec': voiceCodec, if (capture) 'capture': true})),
+          ),
         SpeechStart() => _frame(0x02, const []),
         PhoneAudio(:final pcm) => _frame(0x03, pcm),
         SpeechEnd() => _frame(0x04, const []),
         BargeIn() => _frame(0x05, const []),
         Bye() => _frame(0x06, const []),
+        UploadHead(:final session, :final name, :final bytes) => _frame(
+            0x07,
+            utf8.encode(jsonEncode({'proto': voiceProto, 'session': session, 'name': name, 'bytes': bytes})),
+          ),
+        UploadData(:final bytes) => _frame(0x08, bytes),
+        UploadEnd() => _frame(0x09, const []),
       };
 }
 
 final class PhoneHello extends PhoneFrame {
-  const PhoneHello(this.device);
+  const PhoneHello(this.device, {this.capture = false});
 
   /// The paired device's label, for the host's log only.
   final String device;
+
+  /// This session was armed for recording; a host that records answers
+  /// [HostCapturing] before [HostReady].
+  final bool capture;
 }
 
 /// The phone's VAD heard speech start; audio follows.
@@ -74,6 +92,24 @@ final class BargeIn extends PhoneFrame {
 /// Voice is off.
 final class Bye extends PhoneFrame {
   const Bye();
+}
+
+/// First frame of a connection that carries one recorded file, not a voice
+/// session: [UploadData] frames and one [UploadEnd] follow.
+final class UploadHead extends PhoneFrame {
+  const UploadHead({required this.session, required this.name, required this.bytes});
+  final String session;
+  final String name;
+  final int bytes;
+}
+
+final class UploadData extends PhoneFrame {
+  const UploadData(this.bytes);
+  final Uint8List bytes;
+}
+
+final class UploadEnd extends PhoneFrame {
+  const UploadEnd();
 }
 
 /// host → phone.
@@ -119,6 +155,19 @@ final class HostError extends HostFrame {
 final class About extends HostFrame {
   const About(this.pane);
   final String pane;
+}
+
+/// The host records this session, under [session].
+final class HostCapturing extends HostFrame {
+  const HostCapturing(this.session);
+  final String session;
+}
+
+/// An uploaded file is on the host's disk, [bytes] long.
+final class HostStored extends HostFrame {
+  const HostStored(this.name, this.bytes);
+  final String name;
+  final int bytes;
 }
 
 final class FrameError implements Exception {
@@ -168,6 +217,8 @@ final class HostFrameReader {
         0x85 => SayEnd(_int(payload, 'turn')),
         0x86 => HostError(_string(payload, 'reason')),
         0x87 => About(_string(payload, 'pane')),
+        0x88 => HostCapturing(_string(payload, 'session')),
+        0x89 => HostStored(_string(payload, 'name'), _int(payload, 'bytes')),
         _ => throw FrameError('frame kind 0x${kind.toRadixString(16)} is not one the phone reads'),
       };
 

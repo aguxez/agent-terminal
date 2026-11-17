@@ -31,6 +31,11 @@ pub struct Hello {
     /// How `audio` frames are encoded, both ways. Absent means Opus.
     #[serde(default)]
     pub codec: Codec,
+    /// The phone armed a recording of this session (`serve --capture-dir`). A
+    /// host that records answers `capturing` before `ready`; one that does not
+    /// answers `ready` alone, and the phone then records nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture: bool,
 }
 
 /// The audio frames' encoding for one connection. Opus is what the plan
@@ -59,6 +64,30 @@ pub struct SayMark {
     pub turn: u64,
 }
 
+/// The recording this session goes into, named so the phone's own files can
+/// follow it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capturing {
+    pub session: String,
+}
+
+/// One of the phone's recorded files on its way to a recording's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    pub proto: u32,
+    pub session: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// What the host holds of an uploaded file, for the phone to check before it
+/// deletes its copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stored {
+    pub name: String,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub reason: String,
@@ -77,6 +106,11 @@ pub enum FromPhone {
     BargeIn,
     /// Voice is off.
     Bye,
+    /// First frame of a connection that carries a recorded file instead of a
+    /// voice session; `UploadData` frames and one `UploadEnd` follow.
+    Upload(Upload),
+    UploadData(Vec<u8>),
+    UploadEnd,
 }
 
 /// host → phone.
@@ -92,6 +126,11 @@ pub enum FromHost {
     Error(Failure),
     /// What is said now is about this agent: its row takes the light (decision AS).
     About(About),
+    /// This session is being recorded; sent before `ready`, and only to a
+    /// phone whose hello asked for it.
+    Capturing(Capturing),
+    /// An uploaded file is on disk.
+    Stored(Stored),
 }
 
 #[derive(Debug)]
@@ -130,6 +169,9 @@ mod kind {
     pub const SPEECH_END: u8 = 0x04;
     pub const BARGE_IN: u8 = 0x05;
     pub const BYE: u8 = 0x06;
+    pub const UPLOAD: u8 = 0x07;
+    pub const UPLOAD_DATA: u8 = 0x08;
+    pub const UPLOAD_END: u8 = 0x09;
     pub const READY: u8 = 0x81;
     pub const THINKING: u8 = 0x82;
     pub const SAY_START: u8 = 0x83;
@@ -137,9 +179,26 @@ mod kind {
     pub const SAY_END: u8 = 0x85;
     pub const ERROR: u8 = 0x86;
     pub const ABOUT: u8 = 0x87;
+    pub const CAPTURING: u8 = 0x88;
+    pub const STORED: u8 = 0x89;
 }
 
 impl FromPhone {
+    /// The frame's kind, for a log line: never its payload, which can be speech.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Hello(_) => "hello",
+            Self::SpeechStart => "speech_start",
+            Self::Audio(_) => "audio",
+            Self::SpeechEnd => "speech_end",
+            Self::BargeIn => "barge_in",
+            Self::Bye => "bye",
+            Self::Upload(_) => "upload",
+            Self::UploadData(_) => "upload_data",
+            Self::UploadEnd => "upload_end",
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Hello(hello) => frame(kind::HELLO, &json(hello)),
@@ -148,6 +207,9 @@ impl FromPhone {
             Self::SpeechEnd => frame(kind::SPEECH_END, &[]),
             Self::BargeIn => frame(kind::BARGE_IN, &[]),
             Self::Bye => frame(kind::BYE, &[]),
+            Self::Upload(upload) => frame(kind::UPLOAD, &json(upload)),
+            Self::UploadData(bytes) => frame(kind::UPLOAD_DATA, bytes),
+            Self::UploadEnd => frame(kind::UPLOAD_END, &[]),
         }
     }
 
@@ -159,6 +221,9 @@ impl FromPhone {
             kind::SPEECH_END => Self::SpeechEnd,
             kind::BARGE_IN => Self::BargeIn,
             kind::BYE => Self::Bye,
+            kind::UPLOAD => Self::Upload(parse(kind, &payload)?),
+            kind::UPLOAD_DATA => Self::UploadData(payload),
+            kind::UPLOAD_END => Self::UploadEnd,
             other => return Err(FrameError::Kind(other)),
         })
     }
@@ -179,6 +244,8 @@ impl FromHost {
             Self::SayEnd(mark) => frame(kind::SAY_END, &json(mark)),
             Self::Error(failure) => frame(kind::ERROR, &json(failure)),
             Self::About(about) => frame(kind::ABOUT, &json(about)),
+            Self::Capturing(capturing) => frame(kind::CAPTURING, &json(capturing)),
+            Self::Stored(stored) => frame(kind::STORED, &json(stored)),
         }
     }
 
@@ -191,6 +258,8 @@ impl FromHost {
             kind::SAY_END => Self::SayEnd(parse(kind, &payload)?),
             kind::ERROR => Self::Error(parse(kind, &payload)?),
             kind::ABOUT => Self::About(parse(kind, &payload)?),
+            kind::CAPTURING => Self::Capturing(parse(kind, &payload)?),
+            kind::STORED => Self::Stored(parse(kind, &payload)?),
             other => return Err(FrameError::Kind(other)),
         })
     }
@@ -245,7 +314,10 @@ mod tests {
     #[tokio::test]
     async fn every_frame_reads_back_as_itself() {
         let phone = [
-            FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16 }),
+            FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16, capture: true }),
+            FromPhone::Upload(Upload { proto: PROTO, session: "cap-1".into(), name: "mic.pcm".into(), bytes: 3 }),
+            FromPhone::UploadData(vec![7, 8, 9]),
+            FromPhone::UploadEnd,
             FromPhone::SpeechStart,
             FromPhone::Audio(vec![1, 2, 3]),
             FromPhone::SpeechEnd,
@@ -260,6 +332,8 @@ mod tests {
             FromHost::SayEnd(SayMark { turn: 4 }),
             FromHost::Error(Failure { reason: "no models".into() }),
             FromHost::About(About { pane: "w1:p2".into() }),
+            FromHost::Capturing(Capturing { session: "cap-1".into() }),
+            FromHost::Stored(Stored { name: "mic.pcm".into(), bytes: 3 }),
         ];
         let bytes: Vec<u8> = phone.iter().flat_map(FromPhone::encode).collect();
         let mut reader = bytes.as_slice();
@@ -278,8 +352,10 @@ mod tests {
     async fn a_hello_without_a_codec_means_opus() {
         let bare = [&[0x01, 0, 0, 0, 26][..], br#"{"proto":1,"device":"old"}"#].concat();
         assert!(matches!(FromPhone::read(&mut bare.as_slice()).await, Ok(FromPhone::Hello(Hello { codec: Codec::Opus, .. }))));
-        let pcm = FromPhone::Hello(Hello { proto: 1, device: "p".into(), codec: Codec::Pcm16 }).encode();
+        let pcm = FromPhone::Hello(Hello { proto: 1, device: "p".into(), codec: Codec::Pcm16, capture: false }).encode();
         assert!(String::from_utf8_lossy(&pcm).contains(r#""codec":"pcm16""#));
+        assert!(!String::from_utf8_lossy(&pcm).contains("capture"), "a hello that records nothing is the hello older hosts know");
+        assert!(matches!(FromPhone::read(&mut bare.as_slice()).await, Ok(FromPhone::Hello(Hello { capture: false, .. }))));
     }
 
     #[tokio::test]

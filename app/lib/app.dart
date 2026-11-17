@@ -71,8 +71,11 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
               mic: RecordMic(),
               detector: sileroDetector(),
               device: device,
+              arm: _controller.captures,
+              probe: AndroidAudioProbe(),
             )
         : null,
+    captureRoot: Platform.isAndroid ? () async => Directory('${(await getApplicationCacheDirectory()).path}/voice-capture') : null,
   );
   final _navigator = GlobalKey<NavigatorState>();
   bool _settingsOpen = false;
@@ -241,6 +244,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         onTerminalView: _controller.setTerminalView,
         onKeepAwake: (on) => _controller.setKeepAwake(on: on),
         onDictation: (on) => _controller.setDictation(on: on),
+        captures: _controller.captures?.status,
+        onCaptureArmed: (on) => _controller.setCaptureArmed(on: on),
+        onCaptureRaw: (on) => _controller.setCaptureRaw(on: on),
+        onCaptureUpload: _controller.uploadCaptures,
         models: _models,
       );
 

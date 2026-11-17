@@ -23,11 +23,14 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tokio::time::timeout;
 
+use serde_json::json;
+
+use super::capture::{Capture, Captures};
 use super::ending::{join, Heard, GRACE};
-use super::frame::{About, Codec, Failure, FrameError, FromHost, FromPhone, Hello, SayMark, PROTO};
-use super::speech::{clauses, language, Lang, Intake, MicDecoder, Synthesizer, Transcriber, VoiceEncoder, MAX_SEGMENT_SECONDS};
+use super::frame::{About, Capturing, Codec, Failure, FrameError, FromHost, FromPhone, Hello, SayMark, Stored, Upload, PROTO};
+use super::speech::{clauses, language, Lang, Intake, MicDecoder, Synthesizer, Transcriber, VoiceEncoder, MAX_SEGMENT_SECONDS, STT};
 use crate::brain::Brain;
-use crate::conductor::{Conductor, Input, Voice};
+use crate::conductor::{Conductor, Input, Note, Voice};
 use crate::fleet::FleetEvent;
 use crate::gateway::Gateway;
 use crate::log;
@@ -61,6 +64,8 @@ pub struct ServeConfig {
     pub session_dir: PathBuf,
     /// Where what was heard and said may be written, when a flag asks for it.
     pub transcripts: Arc<Transcripts>,
+    /// Where a session the phone armed is recorded, when a flag names a folder.
+    pub captures: Option<Arc<Captures>>,
 }
 
 /// The words themselves, for the one file `--log-transcripts` names. Nothing
@@ -149,13 +154,14 @@ where
     Fut: Future<Output = Result<B>> + Send + 'static,
 {
     let (greeted, mut phones) = mpsc::channel::<Greeted>(4);
+    let uploads = config.captures.clone();
     let accepting = tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
                 Ok(accepted) => accepted,
                 Err(error) => return anyhow::Error::from(error).context("accepting a phone"),
             };
-            tokio::spawn(greet(stream, peer, greeted.clone()));
+            tokio::spawn(greet(stream, peer, greeted.clone(), uploads.clone()));
         }
     });
     let brain = Arc::new(brain);
@@ -170,6 +176,7 @@ where
         let brain = Arc::clone(&brain);
         let gateway = config.gateway.clone();
         let transcripts = Arc::clone(&config.transcripts);
+        let captures = config.captures.clone();
         let session = SessionDir::new(config.session_dir.clone());
         // The new session must not inherit the old one's marks, whether or not
         // that one had the time to clear them.
@@ -179,7 +186,7 @@ where
         let (end, ended) = oneshot::channel();
         let task = tokio::spawn(async move {
             let cleared = session.clone();
-            if let Err(error) = connection(phone, speech, gateway, session, ended, brain.as_ref(), transcripts).await {
+            if let Err(error) = connection(phone, speech, gateway, session, ended, brain.as_ref(), Records { transcripts, captures }).await {
                 eprintln!("[audio] connection ended: {error:#}");
             }
             if let Err(error) = cleared.clear() {
@@ -195,7 +202,7 @@ where
     }
 }
 
-async fn greet(stream: TcpStream, peer: std::net::SocketAddr, phones: mpsc::Sender<Greeted>) {
+async fn greet(stream: TcpStream, peer: std::net::SocketAddr, phones: mpsc::Sender<Greeted>, captures: Option<Arc<Captures>>) {
     if let Err(error) = stream.set_nodelay(true) {
         eprintln!("[audio] {peer}: {error}");
         return;
@@ -212,7 +219,21 @@ async fn greet(stream: TcpStream, peer: std::net::SocketAddr, phones: mpsc::Send
             return;
         }
         Ok(Ok(FromPhone::Hello(hello))) => format!("audio protocol {PROTO} here, {} from the phone", hello.proto),
-        Ok(Ok(other)) => format!("the first frame must be hello, not {other:?}"),
+        // A recorded file is not a phone: it never takes the voice session over.
+        Ok(Ok(FromPhone::Upload(upload))) if upload.proto == PROTO => {
+            let name = format!("{}/{}", upload.session, upload.name);
+            match store(&mut reader, captures.as_deref(), &upload).await {
+                Ok(bytes) => {
+                    eprintln!("[capture] {name}: {bytes} bytes stored");
+                    let _ = out.send(FromHost::Stored(Stored { name: upload.name, bytes })).await;
+                    drop(out);
+                    let _ = timeout(Duration::from_secs(2), writing).await;
+                    return;
+                }
+                Err(error) => format!("{name} was not stored: {error:#}"),
+            }
+        }
+        Ok(Ok(other)) => format!("the first frame must be hello, not {}", other.name()),
         Ok(Err(error)) => error.to_string(),
         Err(_) => format!("no hello within {} s", HELLO_WITHIN.as_secs()),
     };
@@ -229,7 +250,31 @@ fn keepalive(stream: &TcpStream, peer: std::net::SocketAddr) {
     }
 }
 
-async fn connection<S, B, F, Fut>(phone: Greeted, speech: Speech<S>, gateway: String, session: SessionDir, ended: oneshot::Receiver<()>, brain: &F, transcripts: Arc<Transcripts>) -> Result<()>
+/// A file may pause this long between frames before the upload is given up.
+const UPLOAD_PATIENCE: Duration = Duration::from_secs(30);
+
+/// One recorded file from the phone into its recording's folder.
+async fn store<R: AsyncRead + Unpin>(reader: &mut R, captures: Option<&Captures>, upload: &Upload) -> Result<u64> {
+    let captures = captures.context("this host records nothing (no --capture-dir)")?;
+    let mut file = captures.receive(upload)?;
+    loop {
+        match timeout(UPLOAD_PATIENCE, FromPhone::read(reader)).await {
+            Ok(Ok(FromPhone::UploadData(bytes))) => file.write(&bytes)?,
+            Ok(Ok(FromPhone::UploadEnd)) => return file.finish(),
+            Ok(Ok(other)) => anyhow::bail!("an upload carries data frames, not {}", other.name()),
+            Ok(Err(error)) => anyhow::bail!("{error}"),
+            Err(_) => anyhow::bail!("the upload stalled for {} s", UPLOAD_PATIENCE.as_secs()),
+        }
+    }
+}
+
+/// What a session may keep of the words in it: both are off unless a flag asked.
+struct Records {
+    transcripts: Arc<Transcripts>,
+    captures: Option<Arc<Captures>>,
+}
+
+async fn connection<S, B, F, Fut>(phone: Greeted, speech: Speech<S>, gateway: String, session: SessionDir, ended: oneshot::Receiver<()>, brain: &F, records: Records) -> Result<()>
 where
     S: Speak,
     B: Brain + Send,
@@ -237,6 +282,7 @@ where
     Fut: Future<Output = Result<B>>,
 {
     let Greeted { reader, out, writing, died, hello } = phone;
+    let Records { transcripts, captures } = records;
     let host = match Gateway::connect(&gateway).await {
         Ok(host) => host,
         Err(error) => return refuse(out, writing, format!("the fleet is not reachable: {error:#}")).await,
@@ -253,16 +299,22 @@ where
     let (heard, heard_rx) = mpsc::channel(8);
     let (stop_events, events_stopped) = oneshot::channel();
 
+    let capture = record(captures.as_deref(), &hello);
+    if let Some(session) = capture.session() {
+        eprintln!("[capture] recording this session as {session}");
+        let _ = out.send(FromHost::Capturing(Capturing { session: session.to_owned() })).await;
+    }
+
     tokio::spawn(forward(host.events(), inputs.clone(), events_stopped));
-    tokio::spawn(transcribe(Arc::clone(&speech.ears), Arc::clone(&segments), heard, Arc::clone(&transcripts)));
+    tokio::spawn(transcribe(Arc::clone(&speech.ears), Arc::clone(&segments), heard, Arc::clone(&transcripts), capture.clone()));
     tokio::spawn(join(heard_rx, inputs, GRACE));
-    let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), hello.codec, say_rx, out.clone(), Arc::clone(&barges)));
-    let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, ended, died));
+    let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), hello.codec, say_rx, out.clone(), Arc::clone(&barges), capture.clone()));
+    let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, Leaving { ended, died }, capture.clone()));
     let _ = out.send(FromHost::Ready).await;
 
     // The conductor ends when every input sender is gone: the mic reader's goes
     // with the transcriber when the phone leaves, the fleet's with `stop_events`.
-    let conductor = Conductor::new(brain, host, PhoneVoice { say, transcripts }, session).run(input_rx);
+    let conductor = Conductor::new(brain, host, PhoneVoice { say, transcripts, capture: capture.clone() }, session).run(input_rx);
     let stopper = async {
         let _ = listening.await;
         let _ = stop_events.send(());
@@ -270,10 +322,24 @@ where
     let (result, ()) = tokio::join!(conductor, stopper);
     let _ = speaking.await;
     let result = failed(result, &out).await;
+    capture.event("end", json!({ "error": result.as_ref().err().map(|error| format!("{error:#}")) }));
     drop(out);
     let _ = writing.await;
     eprintln!("[audio] {:?} left", hello.device);
     result
+}
+
+/// The recording for this session: only when the host was started with a
+/// folder for it and this phone's hello asked.
+fn record(captures: Option<&Captures>, hello: &Hello) -> Capture {
+    let Some(captures) = captures.filter(|_| hello.capture) else { return Capture::off() };
+    match captures.begin(&hello.device, hello.codec, STT) {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("[capture] not recording: {error:#}");
+            Capture::off()
+        }
+    }
 }
 
 /// A session that failed says why before the phone is let go: on the other side
@@ -333,6 +399,8 @@ async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut frames: mpsc::Re
 struct Segment {
     samples: Vec<f32>,
     ended: Instant,
+    /// Its number in the session's recording, when there is one.
+    filed: Option<u64>,
 }
 
 /// The mic reader's output: speech starting, then the segment it became.
@@ -417,6 +485,14 @@ impl Drop for Closing {
     }
 }
 
+/// The two ways a session ends from outside the phone's own frames.
+struct Leaving {
+    /// A newer phone took over.
+    ended: oneshot::Receiver<()>,
+    /// The writer to the phone stopped, with why.
+    died: oneshot::Receiver<String>,
+}
+
 /// Frames from the phone until it says bye, the stream breaks, a newer phone
 /// takes over, or the phone stops reading what the conductor says.
 async fn listen<R: AsyncRead + Unpin>(
@@ -425,9 +501,10 @@ async fn listen<R: AsyncRead + Unpin>(
     segments: Arc<Backlog>,
     say: mpsc::UnboundedSender<Say>,
     barges: Arc<AtomicU64>,
-    mut ended: oneshot::Receiver<()>,
-    mut died: oneshot::Receiver<String>,
+    leaving: Leaving,
+    capture: Capture,
 ) {
+    let Leaving { mut ended, mut died } = leaving;
     let _closing = Closing(Arc::clone(&segments));
     let mut mic = match MicDecoder::new(codec) {
         Ok(mic) => mic,
@@ -438,6 +515,9 @@ async fn listen<R: AsyncRead + Unpin>(
     };
     let mut open = false;
     let mut over = 0u64;
+    // Counted for the recording only: frames in the segment, frames that did
+    // not decode, and frames that came with no segment open.
+    let (mut frames, mut corrupt, mut stray) = (0u64, 0u64, 0u64);
     loop {
         let frame = tokio::select! {
             _ = &mut ended => {
@@ -453,13 +533,22 @@ async fn listen<R: AsyncRead + Unpin>(
         match frame {
             Ok(FromPhone::SpeechStart) => {
                 eprintln!("[mic] speech start");
+                capture.event("speech_start", json!({ "reopened": open }));
                 mic.take();
                 open = true;
+                (frames, corrupt) = (0, 0);
                 segments.push(Mic::Start);
             }
             Ok(FromPhone::Audio(packet)) => {
-                if open && mic.push(&packet) == Intake::Over {
-                    over += 1;
+                if !open {
+                    stray += 1;
+                    continue;
+                }
+                frames += 1;
+                match mic.push(&packet) {
+                    Intake::Kept => {}
+                    Intake::Over => over += 1,
+                    Intake::Corrupt => corrupt += 1,
                 }
             }
             Ok(FromPhone::SpeechEnd) => {
@@ -468,20 +557,33 @@ async fn listen<R: AsyncRead + Unpin>(
                     eprintln!("[mic] {over} frames dropped past {MAX_SEGMENT_SECONDS} s");
                     over = 0;
                 }
+                let filed = if open && !samples.is_empty() { capture.next_segment() } else { None };
+                capture.event("speech_end", json!({ "segment": filed, "samples": samples.len(), "frames": frames, "corrupt": corrupt, "stray": stray, "open": open }));
+                stray = 0;
                 if open && !samples.is_empty() {
-                    segments.push(Mic::Segment(Segment { samples, ended: Instant::now() }));
+                    segments.push(Mic::Segment(Segment { samples, ended: Instant::now(), filed }));
                 }
                 open = false;
             }
             Ok(FromPhone::BargeIn) => {
                 eprintln!("[mic] barge-in");
+                capture.event("barge_in", json!({}));
                 barges.fetch_add(1, Ordering::SeqCst);
                 let _ = say.send(Say::Cut);
             }
-            Ok(FromPhone::Bye) | Err(FrameError::Closed) => return,
+            Ok(FromPhone::Bye) => {
+                capture.event("bye", json!({ "open": open }));
+                return;
+            }
+            Err(FrameError::Closed) => {
+                capture.event("closed", json!({ "open": open }));
+                return;
+            }
             Ok(FromPhone::Hello(_)) => eprintln!("[audio] a second hello is ignored"),
+            Ok(FromPhone::Upload(_) | FromPhone::UploadData(_) | FromPhone::UploadEnd) => eprintln!("[audio] an upload inside a voice session is ignored"),
             Err(error) => {
                 eprintln!("[audio] {error}");
+                capture.event("broken", json!({ "error": error.to_string() }));
                 return;
             }
         }
@@ -494,7 +596,7 @@ const UNCLEAR_SECONDS: f32 = 0.5;
 
 /// Segments to text, one at a time so it reaches the joiner in the order
 /// Miguel spoke it.
-async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::Sender<Heard>, transcripts: Arc<Transcripts>) {
+async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::Sender<Heard>, transcripts: Arc<Transcripts>, capture: Capture) {
     while let Some(mic) = backlog.pop().await {
         let segment = match mic {
             Mic::Start => {
@@ -507,7 +609,15 @@ async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::
         };
         let ears = Arc::clone(&ears);
         let seconds = segment.samples.len() as f32 / super::frame::MIC_RATE as f32;
-        let text = match tokio::task::spawn_blocking(move || ears.transcribe(&segment.samples)).await {
+        let filed = segment.filed;
+        let recording = capture.clone();
+        let heard_text = tokio::task::spawn_blocking(move || {
+            if let Some(n) = filed {
+                recording.segment(n, &segment.samples);
+            }
+            ears.transcribe(&segment.samples)
+        });
+        let text = match heard_text.await {
             Ok(text) => text,
             Err(error) => {
                 eprintln!("[stt] {error}");
@@ -516,6 +626,7 @@ async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::
         };
         log::line(format!("[stt] {seconds:.1} s in {} ms ({} chars)", segment.ended.elapsed().as_millis(), text.chars().count()));
         transcripts.heard(&text);
+        capture.event("stt", json!({ "segment": filed, "seconds": seconds, "ms": u64::try_from(segment.ended.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text }));
         let heard_now = if text.is_empty() && seconds >= UNCLEAR_SECONDS { Heard::Unclear } else { Heard::Text(text) };
         if heard.send(heard_now).await.is_err() {
             return;
@@ -539,6 +650,7 @@ pub enum Say {
 struct PhoneVoice {
     say: mpsc::UnboundedSender<Say>,
     transcripts: Arc<Transcripts>,
+    capture: Capture,
 }
 
 impl Voice for PhoneVoice {
@@ -559,13 +671,25 @@ impl Voice for PhoneVoice {
     fn about(&mut self, pane: &at_proto::PaneId) {
         let _ = self.say.send(Say::About(pane.0.clone()));
     }
+
+    fn note(&mut self, note: Note<'_>) {
+        match note {
+            Note::Turn { n, spoken, heard } => self.capture.event("turn", json!({ "turn": n, "spoken": spoken, "heard": heard })),
+            Note::Unclear => self.capture.event("unclear", json!({})),
+            Note::Tool { turn, name, input } => self.capture.event("tool", json!({ "turn": turn, "name": name, "input": input })),
+            Note::ToolResult { turn, name, is_error, output } => self.capture.event("tool_result", json!({ "turn": turn, "name": name, "is_error": is_error, "output": output })),
+            Note::Cut { turn } => self.capture.event("turn_cut", json!({ "turn": turn })),
+            Note::Late { turn } => self.capture.event("turn_late", json!({ "turn": turn })),
+            Note::End { turn, ok } => self.capture.event("turn_end", json!({ "turn": turn, "ok": ok })),
+        }
+    }
 }
 
 /// Sentences to audio frames. A run of speech is bracketed by `say_start` and
 /// `say_end`. After a barge-in the rest of that turn is dropped unspoken: the
 /// brain still finishes it (a cough must not lose the answer's tool calls), but
 /// Miguel is talking.
-pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::Sender<FromHost>, barges: Arc<AtomicU64>) {
+pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::UnboundedReceiver<Say>, out: mpsc::Sender<FromHost>, barges: Arc<AtomicU64>, capture: Capture) {
     let mut encoder = match VoiceEncoder::new(codec) {
         Ok(encoder) => encoder,
         Err(error) => {
@@ -588,6 +712,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                 let _ = out.send(FromHost::Thinking).await;
             }
             Say::Sentence(sentence) => {
+                capture.event("say", json!({ "text": sentence, "muted": muted }));
                 if muted {
                     continue;
                 }
@@ -608,6 +733,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                         }
                     };
                     if barges.load(Ordering::SeqCst) != epoch {
+                        capture.event("tts_dropped", json!({ "samples": samples.len() }));
                         break;
                     }
                     let packets = match encoder.packets(&samples) {
@@ -626,7 +752,10 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                             return;
                         }
                         eprintln!("[say] first audio of run {run}");
+                        capture.event("say_start", json!({ "run": run }));
                     }
+                    let at = capture.spoke(&samples);
+                    capture.event("tts", json!({ "run": run, "samples": samples.len(), "at": at, "ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) }));
                     for packet in packets {
                         if out.send(FromHost::Audio(packet)).await.is_err() {
                             return;
@@ -641,6 +770,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
                 // phone leaves `working…`; phones that predate it ignore a
                 // `say_end` for a run that is not open.
                 if speaking || unanswered {
+                    capture.event("say_end", json!({ "run": run, "why": "idle", "spoke": speaking }));
                     speaking = false;
                     unanswered = false;
                     let _ = out.send(FromHost::SayEnd(SayMark { turn: run })).await;
@@ -652,6 +782,7 @@ pub async fn speak<S: Speak>(mouth: Arc<S>, codec: Codec, mut said: mpsc::Unboun
             Say::Cut => {
                 muted = true;
                 if speaking {
+                    capture.event("say_end", json!({ "run": run, "why": "cut" }));
                     speaking = false;
                     let _ = out.send(FromHost::SayEnd(SayMark { turn: run })).await;
                 }
@@ -702,7 +833,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let (out, mut frames) = mpsc::channel(64);
         let barges = Arc::new(AtomicU64::new(0));
-        let task = tokio::spawn(speak(Arc::new(Tone), Codec::Opus, rx, out, barges));
+        let task = tokio::spawn(speak(Arc::new(Tone), Codec::Opus, rx, out, barges, Capture::off()));
         for say in said {
             let _ = tx.send(say);
             tokio::task::yield_now().await;
@@ -724,7 +855,7 @@ mod tests {
 
         let Ok(mut probe) = TcpStream::connect(addr).await else { panic!("connect") };
         let Ok((stream, peer)) = listener.accept().await else { panic!("accept") };
-        tokio::spawn(greet(stream, peer, phones.clone()));
+        tokio::spawn(greet(stream, peer, phones.clone(), None));
         let _ = probe.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
         match FromHost::read(&mut probe).await {
             Ok(FromHost::Error(failure)) => assert!(failure.reason.contains("limit"), "{}", failure.reason),
@@ -734,12 +865,57 @@ mod tests {
 
         let Ok(mut phone) = TcpStream::connect(addr).await else { panic!("connect") };
         let Ok((stream, peer)) = listener.accept().await else { panic!("accept") };
-        tokio::spawn(greet(stream, peer, phones));
-        let hello = FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16 });
+        tokio::spawn(greet(stream, peer, phones, None));
+        let hello = FromPhone::Hello(Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16, capture: false });
         let _ = phone.write_all(&hello.encode()).await;
         let Ok(Some(got)) = tokio::time::timeout(Duration::from_secs(2), greeted.recv()).await else { panic!("a phone") };
         assert_eq!(got.hello.device, "pixel");
         assert_eq!(got.hello.codec, Codec::Pcm16);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_file_is_stored_without_becoming_the_phone() {
+        let root = std::env::temp_dir().join(format!("redil-voice-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let captures = Arc::new(Captures::open(&root).expect("open"));
+        let hello = Hello { proto: PROTO, device: "pixel".into(), codec: Codec::Pcm16, capture: true };
+        let recording = record(Some(&captures), &hello);
+        let session = recording.session().expect("armed and offered: recorded").to_owned();
+        assert!(record(Some(&captures), &Hello { capture: false, ..hello.clone() }).session().is_none(), "a phone that did not ask is not recorded");
+        assert!(record(None, &hello).session().is_none(), "a host with no folder records nothing");
+
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0").await else { panic!("bind") };
+        let Ok(addr) = listener.local_addr() else { panic!("addr") };
+        let (phones, mut greeted) = mpsc::channel(4);
+        let send = |frames: Vec<FromPhone>, captures: Option<Arc<Captures>>| {
+            let phones = phones.clone();
+            let listener = &listener;
+            async move {
+                let Ok(mut phone) = TcpStream::connect(addr).await else { panic!("connect") };
+                let Ok((stream, peer)) = listener.accept().await else { panic!("accept") };
+                tokio::spawn(greet(stream, peer, phones, captures));
+                for frame in frames {
+                    let _ = phone.write_all(&frame.encode()).await;
+                }
+                FromHost::read(&mut phone).await
+            }
+        };
+        let upload = FromPhone::Upload(Upload { proto: PROTO, session: session.clone(), name: "mic.pcm".into(), bytes: 4 });
+        let whole = vec![upload.clone(), FromPhone::UploadData(vec![1, 2]), FromPhone::UploadData(vec![3, 4]), FromPhone::UploadEnd];
+
+        assert_eq!(send(whole.clone(), Some(Arc::clone(&captures))).await.ok(), Some(FromHost::Stored(Stored { name: "mic.pcm".into(), bytes: 4 })));
+        assert_eq!(std::fs::read(root.join(&session).join("phone/mic.pcm")).expect("stored"), [1, 2, 3, 4]);
+        assert!(greeted.try_recv().is_err(), "an upload never takes the voice session over");
+
+        match send(whole, None).await {
+            Ok(FromHost::Error(failure)) => assert!(failure.reason.contains("records nothing"), "{}", failure.reason),
+            other => panic!("a host that records nothing says so, got {other:?}"),
+        }
+        match send(vec![upload, FromPhone::UploadData(vec![1]), FromPhone::UploadEnd], Some(captures)).await {
+            Ok(FromHost::Error(failure)) => assert!(failure.reason.contains("1 of 4 bytes"), "{}", failure.reason),
+            other => panic!("a cut upload is refused, got {other:?}"),
+        }
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[tokio::test(start_paused = true)]
@@ -792,7 +968,7 @@ mod tests {
         let (end, ended) = oneshot::channel();
         let (died, died_rx) = oneshot::channel();
         let segments = Arc::new(Backlog::new(1));
-        let task = tokio::spawn(listen(host, Codec::Pcm16, Arc::clone(&segments), say, Arc::new(AtomicU64::new(0)), ended, died_rx));
+        let task = tokio::spawn(listen(host, Codec::Pcm16, Arc::clone(&segments), say, Arc::new(AtomicU64::new(0)), Leaving { ended, died: died_rx }, Capture::off()));
         for _ in 0..4 {
             phone.write_all(&FromPhone::SpeechStart.encode()).await.expect("start");
             phone.write_all(&FromPhone::Audio(vec![0u8; 640]).encode()).await.expect("audio");
@@ -838,7 +1014,7 @@ mod tests {
     async fn the_voice_logs_the_size_of_a_sentence_and_the_phone_still_gets_the_words() {
         let (say, mut said) = mpsc::unbounded_channel();
         let transcripts = Arc::new(Transcripts::open(None).expect("no file asked for"));
-        let mut voice = PhoneVoice { say, transcripts };
+        let mut voice = PhoneVoice { say, transcripts, capture: Capture::off() };
         crate::log::capture();
         voice.say("Hola, señor.");
         let lines = crate::log::captured();

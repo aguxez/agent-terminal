@@ -19,6 +19,7 @@ import 'proto/pair.dart';
 import 'state/app_state.dart';
 import 'state/media.dart';
 import 'state/settings.dart';
+import 'voice/voice_capture.dart';
 import 'voice/voice_engine.dart';
 import 'voice/voice_frames.dart';
 import 'voice/voice_session.dart';
@@ -32,6 +33,7 @@ final class AppController extends ChangeNotifier {
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
     this.voiceEngine,
+    this.captureRoot,
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -46,6 +48,26 @@ final class AppController extends ChangeNotifier {
   /// Builds voice mode over a link's connection to the host's audio port;
   /// null leaves Home without the glyph.
   final VoiceEngine Function(VoiceConnect connect, String device)? voiceEngine;
+
+  /// Where a recorded voice session spools until it is uploaded; null leaves
+  /// the app unable to record one.
+  final Future<Directory> Function()? captureRoot;
+
+  /// Recorded voice sessions (`voice_capture.dart`), armed from Settings.
+  late final CaptureSpool? captures = switch (captureRoot) {
+    null => null,
+    final root => CaptureSpool(
+        root: root,
+        armed: () => (on: _settings.captureArmed, raw: _settings.captureRaw),
+        onRecorded: () => unawaited(uploadCaptures()),
+      ),
+  };
+
+  /// Opens a connection to the recording host, while a link is up.
+  Future<Socket> Function()? _captureConnect;
+
+  /// The waiting recordings were already sent on this link.
+  bool _capturesSent = false;
 
   VoiceEngine? _voice;
   VoiceSession? get voice => _voice;
@@ -143,7 +165,28 @@ final class AppController extends ChangeNotifier {
     final voiceEngine = this.voiceEngine;
     if (voiceEngine != null) {
       Future<int>? audioPort;
-      void dropAudioPort() => audioPort = null;
+      Future<int>? capturePort;
+      void dropAudioPort() {
+        audioPort = null;
+        capturePort = null;
+      }
+
+      Future<Socket> openCapture() async {
+        final local = capturePort ??= link.forward('localhost', voiceCapturePort);
+        try {
+          return await Socket.connect('127.0.0.1', await local);
+        } on Object {
+          capturePort = null;
+          rethrow;
+        }
+      }
+
+      // An upload gets a forward of its own each time: a forward that outlived
+      // an osewa reconnect still accepts and then says nothing, and a cached
+      // one kept every retry failing.
+      _captureConnect = captures == null
+          ? null
+          : () async => Socket.connect('127.0.0.1', await link.forward('localhost', voiceCapturePort));
       _voice = voiceEngine(
         VoiceConnect(
           () async {
@@ -153,9 +196,12 @@ final class AppController extends ChangeNotifier {
           // A failed open (a throw or a host that never said ready) leaves the
           // forward dead, so the next attempt asks osewa for a new one.
           failed: dropAudioPort,
+          openCapture: captures == null ? null : openCapture,
         ),
         pairing.deviceName,
       );
+      unawaited(captures?.refresh());
+      _capturesSent = false;
     }
     _messages = gateway.messages.listen(_onServerMsg);
     _statuses = gateway.statuses.listen(_onStatus);
@@ -176,6 +222,11 @@ final class AppController extends ChangeNotifier {
   }
 
   void _onStatus(GatewayStatus status) {
+    // Recordings an earlier session could not send go once the link is live.
+    if (status is GatewayLive && !_capturesSent) {
+      _capturesSent = true;
+      unawaited(uploadCaptures());
+    }
     // The host keeps nothing per connection, but chunks in flight are lost with it.
     if (status is! GatewayLive) {
       for (final upload in _uploads.values) {
@@ -665,6 +716,32 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// Turns the recording of voice sessions on or off.
+  Future<void> setCaptureArmed({required bool on}) async {
+    if (_settings.captureArmed == on) return;
+    _settings = _settings.copyWith(captureArmed: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  Future<void> setCaptureRaw({required bool on}) async {
+    _settings = _settings.copyWith(captureRaw: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  /// Sends the recordings still on the phone to the recording host.
+  Future<void> uploadCaptures() async {
+    final connect = _captureConnect;
+    final captures = this.captures;
+    if (captures == null) return;
+    if (connect == null) {
+      await captures.refresh();
+      return;
+    }
+    await captures.upload(connect);
+  }
+
   Future<void> setKeepAwake({required bool on}) async {
     _settings = _settings.copyWith(keepAwake: on);
     _notify();
@@ -723,6 +800,7 @@ final class AppController extends ChangeNotifier {
     _gateway = null;
     _voice?.dispose();
     _voice = null;
+    _captureConnect = null;
     _link?.close();
     _link = null;
   }

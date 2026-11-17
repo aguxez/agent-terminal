@@ -9,7 +9,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
-use redil_voice::audio::frame::SPEAKER_RATE;
+use redil_voice::audio::capture::Captures;
+use redil_voice::audio::frame::{MIC_RATE, SPEAKER_RATE};
 use redil_voice::audio::server::{forward, serve, ServeConfig, Speech, Transcripts};
 use redil_voice::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
 use redil_voice::brain::{Brain, BrainConfig, HermesBrain};
@@ -84,6 +85,17 @@ enum Command {
         /// default: stderr carries sizes only, and the unit ships its journal.
         #[arg(long)]
         log_transcripts: Option<PathBuf>,
+        /// Record the sessions a phone arms into this folder (created 0700):
+        /// audio, transcripts, tool calls and what was spoken. Off by default,
+        /// and off in the deployed unit.
+        #[arg(long)]
+        capture_dir: Option<PathBuf>,
+    },
+    /// Transcribe wavs with the ears `serve` uses: one JSON line per file.
+    Transcribe {
+        wavs: Vec<PathBuf>,
+        #[arg(long, env = "REDIL_VOICE_MODELS")]
+        models: Option<PathBuf>,
     },
     /// Read a sentence aloud into a 24 kHz wav, to hear a voice.
     Speak {
@@ -109,9 +121,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Chat(args) => chat(args).await,
-        Command::Serve { brain, audio_port, models, log_transcripts } => {
-            voice(brain, audio_port, models.unwrap_or_else(default_models_dir), log_transcripts).await
+        Command::Serve { brain, audio_port, models, log_transcripts, capture_dir } => {
+            voice(brain, audio_port, models.unwrap_or_else(default_models_dir), log_transcripts, capture_dir).await
         }
+        Command::Transcribe { wavs, models } => transcribe(&wavs, &models.unwrap_or_else(default_models_dir)),
         Command::Speak { text, out, models } => {
             let mouth = Synthesizer::load(&models.unwrap_or_else(default_models_dir))?;
             let samples = mouth.speak(&text, language(&text, Lang::Es))?;
@@ -172,7 +185,23 @@ async fn converse<B: Brain + Send>(brain: B, host: Gateway, session: SessionDir)
     Conductor::new(brain, host, Speaker, session).run(input_rx).await
 }
 
-async fn voice(args: BrainArgs, port: u16, models: PathBuf, log_transcripts: Option<PathBuf>) -> Result<()> {
+/// The same model, build and thread count a live segment goes through, so a
+/// replayed clip is heard the way the host heard it.
+fn transcribe(wavs: &[PathBuf], models: &Path) -> Result<()> {
+    let ears = Transcriber::load(models)?;
+    for wav in wavs {
+        let path = wav.to_str().context("the wav path is not UTF-8")?;
+        let wave = sherpa_onnx::Wave::read(path).with_context(|| format!("{path} is not a wav this reads"))?;
+        anyhow::ensure!(wave.sample_rate() == MIC_RATE as i32, "{path} is {} Hz; the ears take {MIC_RATE} Hz", wave.sample_rate());
+        let started = std::time::Instant::now();
+        let text = ears.transcribe(wave.samples());
+        let line = serde_json::json!({ "file": path, "seconds": wave.samples().len() as f64 / f64::from(MIC_RATE), "ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text });
+        println!("{line}");
+    }
+    Ok(())
+}
+
+async fn voice(args: BrainArgs, port: u16, models: PathBuf, log_transcripts: Option<PathBuf>, capture_dir: Option<PathBuf>) -> Result<()> {
     let session = open_session(args.session_dir.clone())?;
     let started = std::time::Instant::now();
     let (ears, mouth) = tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>((Transcriber::load(&models)?, Synthesizer::load(&models)?)))
@@ -186,7 +215,14 @@ async fn voice(args: BrainArgs, port: u16, models: PathBuf, log_transcripts: Opt
     if transcripts.writes() {
         eprintln!("[audio] transcripts go to {}", log_transcripts.map_or_else(String::new, |path| path.display().to_string()));
     }
-    let config = ServeConfig { gateway: args.gateway.clone(), session_dir: session.path().to_path_buf(), transcripts: Arc::new(transcripts) };
+    let captures = match &capture_dir {
+        Some(dir) => {
+            eprintln!("[capture] sessions a phone arms are recorded in {}", dir.display());
+            Some(Arc::new(Captures::open(dir)?))
+        }
+        None => None,
+    };
+    let config = ServeConfig { gateway: args.gateway.clone(), session_dir: session.path().to_path_buf(), transcripts: Arc::new(transcripts), captures };
     match args.brain {
         BrainKind::Claude => {
             let args = Arc::new(args);

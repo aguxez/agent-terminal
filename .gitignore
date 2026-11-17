@@ -3,3 +3,4 @@ target/
 *.apk
 vendor/osewa/
 app/android/build/
+__pycache__/

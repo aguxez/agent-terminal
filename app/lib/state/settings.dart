@@ -23,6 +23,8 @@ final class Settings {
     this.worktreeStart = '',
     this.dictation = true,
     this.priority = const {},
+    this.captureArmed = false,
+    this.captureRaw = true,
     this.lastSession = const {},
   });
 
@@ -45,6 +47,13 @@ final class Settings {
 
   /// Voice input (decision AF): a mic in the zen message box's swipe tray.
   final bool dictation;
+
+  /// Voice sessions are recorded for diagnosis (`voice_capture.dart`) and go
+  /// to the recording host, until this is turned off.
+  final bool captureArmed;
+
+  /// A recorded session also opens the mic without Android's call processing.
+  final bool captureRaw;
 
   /// Priority workspaces (decision AP): `host/session` to the folders marked
   /// there. Keyed by folder because herdr reuses workspace ids after a restart.
@@ -84,6 +93,8 @@ final class Settings {
     String? worktreeStart,
     bool? dictation,
     Map<String, List<String>>? priority,
+    bool? captureArmed,
+    bool? captureRaw,
     Map<String, String>? lastSession,
   }) =>
       Settings(
@@ -94,6 +105,8 @@ final class Settings {
         worktreeStart: worktreeStart ?? this.worktreeStart,
         dictation: dictation ?? this.dictation,
         priority: priority ?? this.priority,
+        captureArmed: captureArmed ?? this.captureArmed,
+        captureRaw: captureRaw ?? this.captureRaw,
         lastSession: lastSession ?? this.lastSession,
       );
 
@@ -114,6 +127,8 @@ final class Settings {
         'worktree_start': worktreeStart,
         'dictation': dictation,
         'priority': priority,
+        'capture_armed': captureArmed,
+        'capture_raw': captureRaw,
         'last_session': lastSession,
       };
 
@@ -132,6 +147,8 @@ final class Settings {
         },
         worktreeStart: switch (m['worktree_start']) { final String kind => kind, _ => '' },
         dictation: m['dictation'] != false,
+        captureArmed: m['capture_armed'] == true,
+        captureRaw: m['capture_raw'] != false,
       );
 
   /// A map of string lists; anything else in it is dropped.

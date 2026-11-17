@@ -142,8 +142,8 @@ drive the fleet by text with the same tools.
 | `start(workspace, harness)` | `Start` | none |
 | `new_workspace(folder)`, `new_worktree(workspace, branch)` | `CreateWorkspace`, `CreateWorktree` | none |
 | `answer(pane, choice)` | `Answer` with the episode from the `Asked` it read | allow: once only, and only on "sí, confirmo" to the spoken question that named the command (else a confirmation first); lasting permissions only from the phone; deny, options and text: none |
-| `stop(pane)` | `Stop` | spoken yes |
-| `terminate(pane)`, `close_workspace(workspace)` | `Terminate`, `CloseWorkspace` | spoken yes that names the pane or workspace |
+| `stop(pane)`, `terminate(pane)` | `Stop`, `Terminate` | none when Miguel asked in that turn (decision 44); a spoken yes on a turn nobody spoke in |
+| `close_workspace(workspace)` | `CloseWorkspace` | spoken yes that names the workspace |
 
 The conductor never sends `Opened`: only the app marks an agent seen.
 Ambiguous names ("the datfit one" with two agents there) get a question
@@ -500,8 +500,9 @@ Phase 1 results (2026-11-16):
   phase 0 eval. Hermes stays as `--brain hermes`.
 - 2026-11-16 (Miguel, after the phone trial): the default brain is Sonnet 5.5
   medium; Opus stays one flag away (`--model opus`). The eval's Sonnet misses
-  (a Stop for a Terminate, "para" read as "for") are still behind the
-  spoken confirmation the tools enforce.
+  (a Stop for a Terminate, "para" read as "for") were behind the spoken
+  confirmation the tools enforced; since decision 44 a stop or a close he
+  asks for runs at once, so a misread of that kind now acts.
 - 2026-11-16: sherpa-onnx pinned at 1.13.8 on the host for the bundled
   espeak-ng; Rust frame shapes live in `redil_voice::audio::frame` rather than
   a separate crate, since only the Dart side mirrors them.

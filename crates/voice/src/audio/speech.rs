@@ -14,7 +14,7 @@ use sherpa_onnx::{
 use super::frame::{Codec, MIC_RATE, SPEAKER_PACKET, SPEAKER_RATE};
 
 /// The archives `scripts/voice-models.sh` unpacks, by their folder names.
-const STT: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+pub const STT: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const TTS_ES: (&str, &str) = ("vits-piper-es_ES-davefx-medium", "es_ES-davefx-medium.onnx");
 const TTS_EN: (&str, &str) = ("vits-piper-en_GB-cori-medium", "en_GB-cori-medium.onnx");
 

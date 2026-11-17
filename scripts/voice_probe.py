@@ -6,7 +6,18 @@ the conductor's spoken answer as a wav and reports the time from
 `speech_end` to the first audio frame back.
 
     scripts/voice_probe.py <wav> [--port 7463] [--out answer.wav] [--then <wav> ...]
-        [--barge-after 0.5] [--listen 30]
+        [--barge-after 0.5] [--listen 30] [--capture [--upload <dir>]]
+
+`--capture` asks the host to record the session, as an armed phone does (the
+host must run with --capture-dir; scripts/voice-lab.sh starts one on 27463),
+and `--upload` then sends a folder's mic.pcm, raw.pcm and phone.jsonl into
+that recording.
+
+    scripts/voice_probe.py corpus [...]
+
+scores the recorded corpus (scripts/voice_lab.py score): empty-segment rate,
+word error rate per condition, false triggers per minute and confirmations
+landed, so the same numbers can be taken again after any change.
 
 The wav must be mono 16-bit; it is resampled to 16 kHz if it is not. Needs
 libopus (libopus.so.0) only: Opus goes through ctypes.
@@ -14,6 +25,7 @@ libopus (libopus.so.0) only: Opus goes through ctypes.
 import argparse
 import ctypes
 import json
+import os
 import socket
 import struct
 import sys
@@ -33,7 +45,8 @@ opus.opus_encode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ct
 opus.opus_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_int16), ctypes.c_int, ctypes.c_int]
 OPUS_APPLICATION_VOIP = 2048
 
-KINDS = {0x81: "ready", 0x82: "thinking", 0x83: "say_start", 0x84: "audio", 0x85: "say_end", 0x86: "error", 0x87: "about"}
+KINDS = {0x81: "ready", 0x82: "thinking", 0x83: "say_start", 0x84: "audio", 0x85: "say_end", 0x86: "error", 0x87: "about", 0x88: "capturing", 0x89: "stored"}
+UPLOAD_FILES = ["phone.jsonl", "mic.pcm", "raw.pcm"]
 
 
 def frame(kind, payload=b""):
@@ -86,7 +99,31 @@ def packets(enc, pcm):
         yield buf.raw[:n]
 
 
+def upload(port, session, folder):
+    """Sends a recording's phone files, one connection each, as the app does."""
+    for name in UPLOAD_FILES:
+        path = os.path.join(folder, name)
+        if not os.path.exists(path):
+            continue
+        size = os.path.getsize(path)
+        sock = socket.create_connection(("127.0.0.1", port))
+        reader = sock.makefile("rb")
+        sock.sendall(frame(0x07, json.dumps({"proto": 1, "session": session, "name": name, "bytes": size}).encode()))
+        with open(path, "rb") as source:
+            while chunk := source.read(32 * 1024):
+                sock.sendall(frame(0x08, chunk))
+        sock.sendall(frame(0x09))
+        got = read_frame(reader)
+        sock.close()
+        if got is None or got[0] != 0x89 or json.loads(got[1]).get("bytes") != size:
+            sys.exit(f"{name} was not stored: {got!r}")
+        print(f"stored {name}: {size} bytes", flush=True)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "corpus":
+        lab = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_lab.py")
+        os.execv(lab, [lab, "score", *sys.argv[2:]])
     parser = argparse.ArgumentParser()
     parser.add_argument("wav")
     parser.add_argument("--then", nargs="*", default=[], help="more segments, each sent after the answer before it ends")
@@ -95,15 +132,29 @@ def main():
     parser.add_argument("--listen", type=float, default=30, help="seconds of quiet after say_end before hanging up")
     parser.add_argument("--barge-after", type=float, help="talk over the first answer this many seconds into it")
     parser.add_argument("--codec", choices=["opus", "pcm16"], default="opus")
+    parser.add_argument("--capture", action="store_true", help="ask the host to record this session")
+    parser.add_argument("--upload", help="with --capture: a folder whose mic.pcm, raw.pcm and phone.jsonl follow the session")
     args = parser.parse_args()
+    if args.capture and args.port == 7463:
+        sys.exit("--capture needs the recording host's port (scripts/voice-lab.sh: 27463); a hello on 7463 takes the live voice session over")
 
     sock = socket.create_connection(("127.0.0.1", args.port))
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     reader = sock.makefile("rb")
-    sock.sendall(frame(0x01, json.dumps({"proto": 1, "device": "voice-probe", "codec": args.codec}).encode()))
+    hello = {"proto": 1, "device": "voice-probe", "codec": args.codec}
+    if args.capture:
+        hello["capture"] = True
+    sock.sendall(frame(0x01, json.dumps(hello).encode()))
     first = read_frame(reader)
+    session = None
+    if first is not None and first[0] == 0x88:
+        session = json.loads(first[1])["session"]
+        print(f"capturing {session}", flush=True)
+        first = read_frame(reader)
     if first is None or first[0] != 0x81:
         sys.exit(f"expected ready, got {first!r}")
+    if args.capture and session is None:
+        sys.exit("the host is not recording (no --capture-dir)")
     print("ready", flush=True)
 
     err = ctypes.c_int()
@@ -192,6 +243,8 @@ def main():
         w.setsampwidth(2)
         w.setframerate(SPEAKER_RATE)
         w.writeframes(pcm_out.tobytes())
+    if session is not None and args.upload:
+        upload(args.port, session, args.upload)
     firsts = ", ".join(f"{t * 1000:.0f} ms" for t in marks["first_audio"]) or "none"
     print(f"answer: {len(pcm_out) / SPEAKER_RATE:.1f} s of audio in {args.out}; speech_end to first audio: {firsts}")
 

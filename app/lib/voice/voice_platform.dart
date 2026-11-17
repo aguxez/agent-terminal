@@ -18,6 +18,10 @@
 ///   - `flush`: drops everything queued, at once (barge-in).
 ///   - `pending` → int: milliseconds queued but not played yet, 0 with no
 ///     track.
+///   - `probeStart` (String path) / `probeStop` / `probeInfo` → String: a
+///     recorded session's diagnostics (`voice_capture.dart`'s `AudioProbe`),
+///     each answering a JSON object as text. Never called in a session that
+///     was not armed for recording.
 /// - EventChannel `redil/voice/events`: `{kind: started}`, `{kind: refused,
 ///   reason}`, `{kind: noSpeaker}`, `{kind: playback}`, `{kind: stop}`. The
 ///   last one is a tap on Stop, a swipe on the notification, or Android

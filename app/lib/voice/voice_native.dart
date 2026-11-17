@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter/services.dart';
 
+import 'voice_capture.dart';
 import 'voice_platform.dart';
 
 final class AndroidVoicePlatform implements VoicePlatform {
@@ -46,4 +47,20 @@ final class AndroidVoicePlatform implements VoicePlatform {
 
   @override
   Future<int> pending() async => await _methods.invokeMethod<int>('pending') ?? 0;
+}
+
+/// A recorded session's twin stream and route report, on the same channel
+/// (`probeStart`, `probeStop`, `probeInfo` in `VoiceService.kt`; the native
+/// side is `VoiceProbe.kt`).
+final class AndroidAudioProbe implements AudioProbe {
+  static const _methods = MethodChannel('redil/voice');
+
+  @override
+  Future<String> start(String rawPath) async => await _methods.invokeMethod<String>('probeStart', rawPath) ?? '{}';
+
+  @override
+  Future<String> stop() async => await _methods.invokeMethod<String>('probeStop') ?? '{}';
+
+  @override
+  Future<String> info() async => await _methods.invokeMethod<String>('probeInfo') ?? '{}';
 }

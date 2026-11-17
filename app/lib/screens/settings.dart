@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
 
@@ -13,6 +14,7 @@ import '../pairing/saved_pairing.dart';
 import '../state/app_state.dart';
 import '../state/settings.dart';
 import '../voice/model_shelf.dart';
+import '../voice/voice_capture.dart';
 import '../voice/voice_model.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -29,6 +31,10 @@ class SettingsScreen extends StatefulWidget {
     required this.onKeepAwake,
     this.onDictation,
     this.models,
+    this.captures,
+    this.onCaptureArmed,
+    this.onCaptureRaw,
+    this.onCaptureUpload,
     super.key,
   });
 
@@ -48,6 +54,13 @@ class SettingsScreen extends StatefulWidget {
 
   /// The transcription models on the phone, listed under the switch.
   final ModelShelf? models;
+
+  /// Recorded voice sessions still on the phone; without it Settings has no
+  /// `// diagnostics`.
+  final ValueListenable<CaptureStatus>? captures;
+  final ValueChanged<bool>? onCaptureArmed;
+  final ValueChanged<bool>? onCaptureRaw;
+  final VoidCallback? onCaptureUpload;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -236,6 +249,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ? _VoiceModels(shelf: models)
                                     : const SizedBox(width: double.infinity),
                               ),
+                          ],
+                        ),
+                      if (widget.captures case final captures?)
+                        _section(
+                          label: '// diagnostics',
+                          children: [
+                            _row(
+                              name: 'Record voice sessions',
+                              help: 'While on, voice talks to the recording host, not your fleet. Each session uploads when voice goes off.',
+                              control: AtSwitch(
+                                label: 'Record voice sessions',
+                                value: widget.settings.captureArmed,
+                                onChanged: widget.onCaptureArmed ?? (_) {},
+                              ),
+                            ),
+                            _row(
+                              name: 'Unprocessed twin',
+                              help: 'Also record the mic without call processing, if the phone opens both.',
+                              control: AtSwitch(
+                                label: 'Unprocessed twin',
+                                value: widget.settings.captureRaw,
+                                onChanged: widget.onCaptureRaw ?? (_) {},
+                              ),
+                            ),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: widget.onCaptureUpload,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                                child: ValueListenableBuilder<CaptureStatus>(
+                                  valueListenable: captures,
+                                  builder: (context, status, _) => Text(status.line, style: AtText.monoSmall),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       _section(

@@ -72,6 +72,24 @@ pub trait Voice {
     fn idle(&mut self) {}
     /// What is said now is about this agent (decision AS: its row takes the light).
     fn about(&mut self, _pane: &PaneId) {}
+    /// What the turn loop did, for a session that is being recorded. It
+    /// carries words, so nothing else may keep it.
+    fn note(&mut self, _note: Note<'_>) {}
+}
+
+/// One step of the turn loop, as a recording keeps it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Note<'a> {
+    /// A turn reached the brain. `heard` is what Miguel said, when he spoke.
+    Turn { n: u64, spoken: u64, heard: Option<&'a str> },
+    /// Miguel said something the ears could not make out.
+    Unclear,
+    Tool { turn: u64, name: &'a str, input: Option<&'a Value> },
+    ToolResult { turn: u64, name: &'a str, is_error: bool, output: &'a str },
+    /// Miguel talked over the turn while the brain was still running.
+    Cut { turn: u64 },
+    Late { turn: u64 },
+    End { turn: u64, ok: bool },
 }
 
 /// What the conductor needs from its connection to the host.
@@ -370,6 +388,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         let topic = match input {
             Input::Utterance(text) => Topic::Spoken(text),
             Input::Unclear => {
+                self.voice.note(Note::Unclear);
                 self.since.heard.push(UNCLEAR_LINE.to_owned());
                 self.voice.say(UNCLEAR_LINE);
                 return Ok(Step::Next);
@@ -436,7 +455,13 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         };
         let summary = self.fleet.view().summary();
         let body = match &topic {
-            Topic::Spoken(text) => utterance_message(&summary, &self.since, text),
+            Topic::Spoken(text) => {
+                let mut body = utterance_message(&summary, &self.since, text);
+                if let Some(id) = crate::tools::confirmed_id(&self.session, text) {
+                    let _ = writeln!(body, "Those words are his yes to the question you asked: call confirm with id {id} now, and do not ask again.");
+                }
+                body
+            }
             Topic::Finished(pane) => {
                 let reply = self.fleet.last_reply(pane).await;
                 done_message(&summary, &self.since, &self.fleet.view(), pane, reply.as_deref())
@@ -456,6 +481,14 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         // The mark is what lets the fleet tools act at all, and it must exist
         // before the brain can reach for one.
         self.session.mark_turn(TurnMark { n, origin, spoken: self.spoken })?;
+        self.voice.note(Note::Turn {
+            n,
+            spoken: self.spoken,
+            heard: match &topic {
+                Topic::Spoken(text) => Some(text.as_str()),
+                Topic::Finished(_) => None,
+            },
+        });
         self.state = State::Thinking { turn: n, cutter: SentenceCutter::new() };
         self.voice.thinking();
         self.brain.send(&body)?;
@@ -502,6 +535,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 self.session.cut(turn)?;
                 self.since.cut_calls = calls;
                 self.state = State::Idle;
+                self.voice.note(Note::Cut { turn });
                 log::line(format!("[turn {turn}] interrupted after {} ms", started.elapsed().as_millis()));
                 return Ok(Step::Barge(text));
             }
@@ -509,6 +543,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                 self.brain.interrupt()?;
                 self.state = State::Idle;
                 eprintln!("[turn {turn}] over the deadline");
+                self.voice.note(Note::Late { turn });
                 self.voice.say(GIVE_UP_LINE);
                 return Ok(Step::Next);
             }
@@ -543,10 +578,12 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     if let Some(pane) = input.as_ref().and_then(|input| input.get("pane")).and_then(|pane| pane.as_str()) {
                         self.voice.about(&PaneId(pane.to_owned()));
                     }
+                    self.voice.note(Note::Tool { turn, name: &name, input: input.as_ref() });
                     calls.push(format!("{name} {}", input.as_ref().map_or_else(|| "-".to_owned(), Value::to_string)));
                     log::line(tool_log(&name, input.as_ref()));
                 }
                 Some(BrainEvent::ToolResult { name, is_error, output }) => {
+                    self.voice.note(Note::ToolResult { turn, name: &name, is_error, output: &output });
                     if is_error {
                         // The reason can quote an agent's question; the size is
                         // what a log may carry.
@@ -565,6 +602,7 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
                     let end = started.elapsed().as_millis();
                     log::line(format!("[turn {turn}] first sentence {} ms, end {end} ms", first.map_or_else(|| "none".to_owned(), |ms| ms.to_string())));
                     self.state = State::Idle;
+                    self.voice.note(Note::End { turn, ok });
                     if !ok {
                         log::line(format!("[turn {turn}] failed: {}", error.as_deref().unwrap_or("no reason given")));
                         self.voice.say("No pude completarlo ahora mismo.");

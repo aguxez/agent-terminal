@@ -16,6 +16,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
+import 'voice_capture.dart';
 import 'voice_engine_core.dart';
 import 'voice_frames.dart';
 import 'voice_platform.dart';
@@ -27,18 +28,24 @@ import 'voice_session.dart';
 /// socket threw, or the host never answered the hello), so the caller can drop
 /// the forwarded port it cached: a forward that produced no session is dead.
 final class VoiceConnect {
-  const VoiceConnect(this.open, {this.failed});
+  const VoiceConnect(this.open, {this.failed, this.openCapture});
 
   final Future<Socket> Function() open;
   final void Function()? failed;
+
+  /// Opens the stream to the host that records, for a session armed for it.
+  /// A recorded session never falls back to [open]: that is the live fleet.
+  final Future<Socket> Function()? openCapture;
 }
 
 /// One 20 ms block at the mic rate, in bytes.
 const _blockBytes = micRate ~/ 50 * 2;
 
-/// The audio kept before a detected speech start, so the first syllable is
-/// not cut. The VAD needs a few windows to decide.
-const _prerollBytes = _blockBytes * 10;
+/// The audio kept before a detected speech start, so the first word is not
+/// cut. It has to outlast the detector's own delay: 0.2 s of speech before it
+/// declares a start, plus its windows, up to 260 ms on the phone. A segment
+/// that starts mid-word comes back from Parakeet with no words at all.
+const _prerollBytes = _blockBytes * 25;
 
 /// The level of a quiet room, read as silence.
 const _floor = 0.07;
@@ -87,6 +94,8 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     required this.mic,
     required Future<SpeechDetector> Function() detector,
     required this.device,
+    this.arm,
+    this.probe,
     this.readyTimeout = const Duration(seconds: 10),
     this.startTimeout = const Duration(seconds: 3),
     this.micPatience = const Duration(seconds: 2),
@@ -128,6 +137,12 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   final VoicePlatform platform;
   final VoiceMic mic;
+
+  /// Says whether the session about to start is recorded; null never records.
+  final CaptureArm? arm;
+
+  /// The unprocessed twin and the route report, for a recorded session.
+  final AudioProbe? probe;
 
   /// How long to wait between attempts to reopen a dropped link.
   final List<Duration> retryDelays;
@@ -179,6 +194,30 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   Timer? _ticker;
 
+  /// The recording of this session, when Settings armed one.
+  VoiceRecording? _rec;
+
+  /// The host on this link said it records too; without that the session
+  /// does not run. [_recEver] remembers that one did, so the spool is kept.
+  bool _recAccepted = false;
+  bool _recEver = false;
+
+  /// The unprocessed twin was asked to open in this session.
+  bool _twin = false;
+
+  /// The mic stream as the detector sees it, since the last reset: whether
+  /// any chunk was fed, and how many 20 ms blocks and detector windows.
+  bool _feeding = false;
+  int _blocks = 0;
+  int _windows = 0;
+
+  /// Host audio frames taken and dropped since the last note, and the last
+  /// route report, so the recording only repeats what changed.
+  int _framesIn = 0;
+  int _framesDropped = 0;
+  int _ticks = 0;
+  String? _lastInfo;
+
   /// Bumped by every turn on or off, so a boot that lost the race stops.
   int _epoch = 0;
   bool _relinking = false;
@@ -223,6 +262,19 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     if (epoch != _epoch) return null;
     if (!allowed) return VoiceStop.micBlocked;
 
+    if (connect.openCapture != null) {
+      try {
+        _rec = await arm?.take();
+      } on Object {
+        _rec = null;
+      }
+      _recAccepted = false;
+      if (epoch != _epoch) {
+        await _endRecording();
+        return null;
+      }
+    }
+
     final started = _started = Completer<VoiceStop?>();
     try {
       await platform.start();
@@ -263,7 +315,6 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
       await _teardown();
       return null;
     }
-
     try {
       await _startMic();
     } on _DetectorFailed {
@@ -285,9 +336,70 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     _micLosses = 0;
     await mic.open(_onMic, onLost: _onMicLost);
     _lastPcm = DateTime.now();
+    await _startProbe();
+  }
+
+  /// The unprocessed twin opens after the mic, so the mic is never the one
+  /// that Android refuses.
+  Future<void> _startProbe() async {
+    final rec = _rec;
+    final probe = this.probe;
+    if (rec == null || probe == null) return;
+    if (rec.raw) {
+      _twin = true;
+      try {
+        rec.event('raw', {'info': probeJson(await probe.start(rec.rawPath))});
+      } on Object catch (error) {
+        rec.event('raw', {'error': '$error'});
+      }
+    }
+    await _noteRoute();
+  }
+
+  Future<void> _noteRoute() async {
+    final rec = _rec;
+    final probe = this.probe;
+    if (rec == null || probe == null) return;
+    try {
+      final info = await probe.info();
+      if (info == _lastInfo) return;
+      _lastInfo = info;
+      rec.event('audio', {'info': probeJson(info)});
+    } on Object {
+      // A report that could not be read is not an event.
+    }
+  }
+
+  /// Closes the recording once, however the session ends.
+  Future<void> _endRecording([VoiceStop? why]) async {
+    final rec = _rec;
+    if (rec == null) return;
+    _rec = null;
+    _lastInfo = null;
+    final probe = this.probe;
+    if (probe != null && _twin) {
+      _twin = false;
+      try {
+        rec.event('raw_stop', {'info': probeJson(await probe.stop())});
+      } on Object catch (error) {
+        rec.event('raw_stop', {'error': '$error'});
+      }
+    }
+    rec.event('stop', {'why': why?.name});
+    if (_recEver) {
+      await rec.close();
+    } else {
+      await rec.discard();
+    }
+    _recAccepted = false;
+    _recEver = false;
   }
 
   void _resetMicBuffers() {
+    if (_feeding) _rec?.event('reset', {'blocks': _blocks, 'windows': _windows});
+    _feeding = false;
+    _blocks = 0;
+    _windows = 0;
     _speech = false;
     _carry = Uint8List(0);
     _vadCarry = Uint8List(0);
@@ -308,8 +420,12 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   Future<void> _open() async {
     final ready = _ready = Completer<VoiceStop?>();
     Socket socket;
+    final capture = _rec != null ? connect.openCapture : null;
+    // Every link has to say it records: a host that came back without its
+    // recording folder would leave the phone spooling for nobody.
+    _recAccepted = false;
     try {
-      socket = await connect.open();
+      socket = await (capture ?? connect.open)();
     } on Object {
       connect.failed?.call();
       _ready = null;
@@ -329,7 +445,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
       onDone: () => _linkFailed(socket),
       cancelOnError: true,
     );
-    _send(PhoneHello(device));
+    _send(PhoneHello(device, capture: _rec != null));
 
     VoiceStop? why;
     try {
@@ -349,6 +465,10 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
       throw const _LinkRefused(VoiceStop.unreachable);
     }
     _ready = null;
+    if (_rec != null && !_recAccepted) {
+      await _dropLink(bye: false);
+      throw const _LinkRefused(VoiceStop.refused);
+    }
   }
 
   void _onBytes(Uint8List bytes) {
@@ -371,7 +491,16 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
         final ready = _ready;
         if (ready != null && !ready.isCompleted) ready.complete(null);
 
+      case HostCapturing(:final session):
+        _rec?.accepted(session);
+        _recAccepted = _rec != null;
+        _recEver = _recEver || _recAccepted;
+
+      case HostStored():
+        break;
+
       case HostThinking():
+        _rec?.event('thinking');
         _emit(const Thinking());
 
       case HostError():
@@ -384,15 +513,23 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
         }
 
       case SayStart(:final turn):
+        _rec?.event('say_start', {'run': turn, 'dropped_before': _framesDropped});
+        _framesDropped = 0;
+        _framesIn = 0;
         _emit(RunBegan(turn));
 
       case HostAudio(:final pcm):
-        if (!_accept) break;
+        if (!_accept) {
+          _framesDropped++;
+          break;
+        }
+        if (_framesIn++ == 0) _rec?.event('play_first');
         _playLevels.add(pcmLevel(pcm));
         if (_playLevels.length > _levelWindow) _playLevels.removeAt(0);
         unawaited(_play(pcm));
 
       case SayEnd(:final turn):
+        _rec?.event('say_end', {'run': turn, 'frames': _framesIn});
         _emit(RunEnded(turn));
         unawaited(_tick());
 
@@ -433,7 +570,18 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   void _onMic(Uint8List chunk) {
     _lastPcm = DateTime.now();
-    if (_socket == null || !_core.state.live) return;
+    final rec = _rec;
+    if (_socket == null || !_core.state.live) {
+      rec?.mic(chunk);
+      return;
+    }
+    // Noted before the chunk is written, so `mic` is the sample the
+    // detector's stream starts at.
+    if (!_feeding) {
+      _feeding = true;
+      rec?.event('feed', {'window': _detector?.windowSize});
+    }
+    rec?.mic(chunk);
     _carry = _joined(_carry, chunk);
     var at = 0;
     while (_carry.length - at >= _blockBytes) {
@@ -444,6 +592,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   }
 
   void _block(Uint8List pcm) {
+    _blocks++;
     final level = pcmLevel(pcm);
     if (_speech) {
       _segment(pcm);
@@ -468,6 +617,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     while (_vadCarry.length - at >= window) {
       detector.accept(samplesOf(Uint8List.sublistView(_vadCarry, at, at + window)));
       at += window;
+      _windows++;
       final speech = detector.speech;
       if (speech && !_speech) {
         _beginSpeech();
@@ -480,6 +630,14 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   void _beginSpeech() {
     _speech = true;
+    final state = _core.state;
+    _rec?.event('segment_start', {
+      'window': _windows,
+      'block': _blocks - _preroll.length,
+      'preroll': _preroll.length,
+      'barge': state.runOpen || state.tail,
+      'phase': state.phase.name,
+    });
     _emit(const SpeechBegan());
     for (final block in _preroll) {
       _segment(block);
@@ -489,6 +647,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   void _endSpeech() {
     _speech = false;
+    _rec?.event('segment_end', {'window': _windows, 'block': _blocks, 'padded': _outCarry.length});
     if (_outCarry.isNotEmpty) {
       final padded = Uint8List(_blockBytes)..setRange(0, _outCarry.length, _outCarry);
       _send(PhoneAudio(padded));
@@ -514,6 +673,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
 
   Future<void> _recoverMic() async {
     if (!_core.state.live || _disposed) return;
+    _rec?.event('mic_lost', {'losses': _micLosses});
     if (_micLosses >= 1) {
       await _stop(VoiceStop.micBlocked);
       return;
@@ -547,6 +707,9 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
   Future<void> _tick() async {
     if (!_core.state.running) return;
     _watchMic();
+    // Every two seconds at the default tick: a route change is caught without
+    // a channel call per tick.
+    if (_rec != null && ++_ticks % 40 == 0) unawaited(_noteRoute());
     final state = _core.state;
     if (state.phase == VoicePhase.starting) {
       _setLevel(0);
@@ -559,8 +722,10 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     if (!_core.state.running) return;
     final after = _core.state;
     if (after.phase != VoicePhase.speaking) return;
+    _rec?.event('play', {'pending': pending, 'tail': after.tail});
     _setLevel(_playhead(pending));
     if (after.tail && pending == 0) {
+      _rec?.event('drained');
       _playLevels.clear();
       _setLevel(0);
       _emit(const PlaybackDrained());
@@ -608,6 +773,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
       ready.complete(VoiceStop.unreachable);
     }
     if (!_core.state.live) return;
+    _rec?.event('link_lost');
     _emit(const LinkLost());
     unawaited(_relink());
   }
@@ -651,7 +817,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     final connected = _socket != null;
     _emit(Closed(why));
     await _dropLink(bye: connected);
-    await _teardown();
+    await _teardown(why);
   }
 
   Future<void> _dropLink({required bool bye}) async {
@@ -676,7 +842,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     await reads?.cancel();
   }
 
-  Future<void> _teardown() async {
+  Future<void> _teardown([VoiceStop? why]) async {
     _ticker?.cancel();
     _ticker = null;
     _accept = false;
@@ -693,6 +859,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     } on Object {
       // It never opened.
     }
+    await _endRecording(why);
     try {
       await platform.stop();
     } on Object {
@@ -709,6 +876,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
         case SendFrame(:final frame):
           _send(frame);
         case DropPlayback():
+          _rec?.event('flush');
           _playLevels.clear();
           unawaited(_flush());
       }
@@ -768,6 +936,7 @@ final class VoiceEngine extends ChangeNotifier implements VoiceSession {
     _ticker = null;
     unawaited(_dropLink(bye: false));
     unawaited(mic.close());
+    unawaited(_endRecording());
     unawaited(platform.stop());
     _detector?.close();
     _detector = null;

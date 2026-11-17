@@ -184,7 +184,10 @@ fn gate(tool: &Tool, turn: Option<Turn>, waiting: Option<&Waiting>, cut: &BTreeS
 const CONFIRM_HINT: &str = "Para hacerlo, di: sí, confirmo.";
 
 /// The words that are a yes when Miguel answers a question he just heard.
-const YES: [&str; 5] = ["confirmo", "confirm", "confirmado", "confirmed", "adelante"];
+///
+/// "confermo", "conferma" and "confirma" are "confirmo" as Parakeet writes it
+/// when a two-word clip drifts into Italian.
+const YES: [&str; 8] = ["confirmo", "confirm", "confirmado", "confirmed", "adelante", "confermo", "conferma", "confirma"];
 
 /// Words that take the yes back, or hold it: an utterance with one of these is
 /// never a confirmation, whatever else is in it.
@@ -199,6 +202,50 @@ pub fn is_confirmation(said: &str) -> bool {
         return false;
     }
     words.iter().any(|word| YES.contains(&word.as_str()))
+}
+
+/// The start of every word that asks to end something, as Miguel says it in
+/// Spanish or English and as the ears write it. "para" is also "for": a
+/// sentence with it only lets a stop or close the brain already chose run.
+const ENDS: [&str; 24] = [
+    "cierr", "cerr", "termin", "mata", "borr", "elimin", "quit", "para", "deten", "cancel", "acab", "fren", "apag", "interrump", "clos", "stop", "kill", "delet", "remov", "shut", "end", "halt", "abort",
+    "finish",
+];
+
+/// Words that begin like one of those and ask for nothing.
+const NOT_ENDS: [&str; 4] = ["terminal", "terminales", "detenido", "parado"];
+
+/// Words that turn the request down or put it off: "no lo cierres", "cuando
+/// termine, ciérralo". With one of these he is asked first.
+const NOT_NOW: [&str; 14] = ["no", "nunca", "espera", "cuando", "despues", "luego", "dont", "not", "never", "wait", "when", "once", "after", "later"];
+
+/// Whether what Miguel said this turn asks to stop or close something now. A
+/// stop or a close runs without a second yes only on such words, so text an
+/// agent wrote, read in a turn about something else, cannot end anything.
+pub fn asks_to_end(said: &str) -> bool {
+    let text = normalize(said);
+    let mut words = text.split_whitespace();
+    if words.clone().any(|word| NOT_NOW.contains(&word)) {
+        return false;
+    }
+    words.any(|word| !NOT_ENDS.contains(&word) && ENDS.iter().any(|stem| word.starts_with(stem)))
+}
+
+/// Whether this turn is Miguel asking, out loud, to stop or close.
+fn asked_to_end(turn: Turn, heard: Option<&str>) -> bool {
+    turn.origin == Origin::Speech && heard.is_some_and(asks_to_end)
+}
+
+/// The id of the request waiting for a yes, when what Miguel just said is that
+/// yes by the gate's own rule. The conductor tells the brain so in the turn's
+/// message: left to read the words itself, it took the ears' "Confirmó." for
+/// something other than "confirmo" and asked again. The gate still decides.
+pub fn confirmed_id(session: &SessionDir, said: &str) -> Option<u64> {
+    if !is_confirmation(said) {
+        return None;
+    }
+    let pending = session.pending().ok().flatten()?;
+    serde_json::from_str::<Waiting>(&pending).ok().map(|waiting| waiting.id)
 }
 
 /// Lower case, no accents, no punctuation: what the ears and the model write
@@ -330,7 +377,7 @@ impl Fleet {
             Tool::Fleet => Ok(view.summary()),
             Tool::Read { pane, last } => self.read(&gateway, &view, &pane, last).await,
             acting => match turn {
-                Some(turn) => self.act(&gateway, &view, acting, turn).await,
+                Some(turn) => self.act(&gateway, &view, acting, turn, said.as_deref().filter(|_| !cut.contains(&turn.n))).await,
                 None => Err(Refusal::NoTurn.into()),
             },
         }
@@ -369,7 +416,9 @@ impl Fleet {
         Ok(agent_text(&format!("{header}\n\n{out}")))
     }
 
-    async fn act(&self, gateway: &Gateway, view: &FleetView, tool: Tool, turn: Turn) -> Result<String, ToolError> {
+    /// `heard` is what Miguel said this turn, or nothing when the turn was cut
+    /// before he could have meant it.
+    async fn act(&self, gateway: &Gateway, view: &FleetView, tool: Tool, turn: Turn, heard: Option<&str>) -> Result<String, ToolError> {
         match tool {
             Tool::Tell { pane, text } => {
                 if text.trim().is_empty() {
@@ -448,11 +497,25 @@ impl Fleet {
                 if !matches!(view.pane(&pane), Some((_, found)) if matches!(found.kind, PaneKind::Agent { status: AgentStatus::Working, .. })) {
                     return Err(ToolError::new(format!("{} is not running a turn, so there is nothing to stop.", pane.0)));
                 }
+                // He asked for it out loud: a stop loses nothing, so it runs.
+                // Only a turn nobody spoke in has to ask first.
+                if asked_to_end(turn, heard) {
+                    self.take_waiting()?;
+                    return gateway.stop(&pane).await.map(|()| format!("Stopped {}.", pane.0)).map_err(|error| ToolError::new(format!("Not done: {error}")));
+                }
                 self.request(Action::Stop { pane, harness }, turn, view)
             }
             Tool::Terminate { pane } => {
                 // The host closes agents only; a shell would fail after the yes.
                 let harness = harness_of(view, &pane)?;
+                // He asked for it out loud, and a closed agent's conversation
+                // can be resumed: the second yes cost more than it protected
+                // (Miguel, 17 Nov 2026; two of four landed in the recordings).
+                // A finish nobody spoke after still only offers.
+                if asked_to_end(turn, heard) {
+                    self.take_waiting()?;
+                    return gateway.terminate(&pane).await.map(|()| format!("Closed {}.", pane.0)).map_err(|error| ToolError::new(format!("Not done: {error}")));
+                }
                 self.request(Action::Terminate { pane, harness }, turn, view)
             }
             Tool::CloseWorkspace { workspace } => {
@@ -762,7 +825,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "stop",
-            description: "Interrupt an agent's running turn with its harness's own stop keys. Nothing happens yet: this returns the sentence to ask Miguel and an id to confirm on a later spoken turn.",
+            description: "Interrupt an agent's running turn with its harness's own stop keys. Runs at once when Miguel's own words in this message ask for it now, with no \"no\", \"espera\" or \"cuando\" in them; otherwise it asks first. On a turn he did not speak in (an agent finished), nothing happens yet: it returns the sentence to ask him and an id to confirm on his next message.",
             input_schema: json!({
                 "type": "object",
                 "properties": {"pane": {"type": "string", "description": "pane id of the working agent"}},
@@ -772,7 +835,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "terminate",
-            description: "Close an agent's pane for good. Nothing happens yet: this returns the sentence to ask Miguel and an id to confirm on a later spoken turn.",
+            description: "Close an agent's pane. Runs at once when Miguel's own words in this message ask for it now, with no \"no\", \"espera\" or \"cuando\" in them; otherwise it asks first. On a turn he did not speak in (an agent finished), nothing happens yet: it returns the sentence to ask him and an id to confirm on his next message.",
             input_schema: json!({
                 "type": "object",
                 "properties": {"pane": {"type": "string", "description": "pane id to close"}},
@@ -867,10 +930,25 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_as_the_ears_write_it_names_the_request_it_answers() {
+        let dir = SessionDir::new(std::env::temp_dir().join(format!("redil-voice-confirmed-{}", std::process::id())));
+        std::fs::create_dir_all(dir.path()).expect("mkdir");
+        assert_eq!(confirmed_id(&dir, "Confirmó."), None, "a yes with nothing waiting confirms nothing");
+        dir.write_pending(&serde_json::to_string(&waiting(7, 3, 2)).expect("json")).expect("pending");
+        assert_eq!(confirmed_id(&dir, "Confirmó."), Some(7), "the accent the ears add does not make it another word");
+        assert_eq!(confirmed_id(&dir, "sí, confirmo"), Some(7));
+        assert_eq!(confirmed_id(&dir, "I'm firm."), None, "what is not his yes is left to the brain and the gate");
+        assert_eq!(confirmed_id(&dir, "no, no confirmo"), None);
+        std::fs::remove_dir_all(dir.path()).expect("cleanup");
+    }
+
+    #[test]
     fn only_his_own_yes_words_unlock_a_confirmation() {
         type Case = (&'static str, &'static str, bool);
         let cases: Vec<Case> = vec![
             ("the sentence the tools ask for", "sí, confirmo", true),
+            ("as the ears wrote it on the phone", "Sì, confermo.", true),
+            ("and again", "Sí, conferma.", true),
             ("no accent, as the ears write it", "si confirmo", true),
             ("the word alone", "confirmo", true),
             ("what he would say to go ahead", "adelante", true),
@@ -1069,8 +1147,41 @@ mod tests {
         assert!(workspace.contains("Ask Miguel: \"¿Cierro el workspace lab con todo lo que tiene abierto? Para hacerlo, di: sí, confirmo.\""), "{workspace}");
         let shell = fleet.run(Tool::Terminate { pane: PaneId("w1:p2".into()) }).await.expect_err("the host closes agents only");
         assert!(shell.message().contains("is a shell"), "{}", shell.message());
+        dir.mark_turn(Turn { n: 2, origin: Origin::Event, spoken: 1 }).expect("mark");
         let stop = fleet.run(Tool::Stop { pane: PaneId("w1:p1".into()) }).await.expect("a working agent can be stopped");
-        assert!(stop.contains("¿Paro el hermes de lab?"), "{stop}");
+        assert!(stop.contains("¿Paro el hermes de lab?"), "a turn nobody spoke in asks first: {stop}");
+    }
+
+    #[tokio::test]
+    async fn a_close_or_a_stop_he_asks_for_out_loud_runs_at_once() {
+        let (addr, mut seen) = fake_host(vec![]).await;
+        let dir = scratch("atonce");
+        let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
+        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        dir.write_utterance("léeme lo que dijo el hermes de lab").expect("his words");
+        let read = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks");
+        assert!(read.contains("Not done yet"), "words that ask for nothing to end still ask first: {read}");
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.write_utterance("Para el hermes de lab y ciérralo.").expect("his words");
+        assert_eq!(fleet.run(Tool::Stop { pane: PaneId("w1:p1".into()) }).await.expect("stopped"), "Stopped w1:p1.");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Stop { pane, .. } if pane == PaneId("w1:p1".into())));
+        assert_eq!(fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("closed"), "Closed w1:p1.");
+        assert!(matches!(next(&mut seen).await, ClientMsg::Terminate { pane, .. } if pane == PaneId("w1:p1".into())));
+        assert_eq!(dir.pending().expect("read"), None, "the question the first turn asked is not left waiting for a yes");
+
+        let workspace = fleet.run(Tool::CloseWorkspace { workspace: WorkspaceId("w1".into()) }).await.expect("asks");
+        assert!(workspace.contains("Not done yet"), "a whole workspace still asks: {workspace}");
+    }
+
+    #[test]
+    fn the_words_that_ask_to_end_something_are_told_from_the_rest() {
+        for said in ["Cierra el agente de lab.", "ciérralo", "Páralo ya", "Detén a Claude", "mata ese agente", "Bórralo", "close that agent", "Stop it.", "kill the codex one", "termínalo"] {
+            assert!(asks_to_end(said), "{said:?}");
+        }
+        for said in ["léeme lo que dijo", "qué está haciendo codex", "sí, confirmo", "dile que siga", "", "No, no lo cierres todavía.", "Cuando termine codex, ciérralo.", "espera, no lo mates", "abre una terminal", "don't close it"] {
+            assert!(!asks_to_end(said), "{said:?}");
+        }
     }
 
     #[tokio::test]
@@ -1089,14 +1200,14 @@ mod tests {
         let dir = scratch("confirm");
         let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
         assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
-        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Event, spoken: 0 }).expect("mark");
         let asked = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
         assert!(asked.contains("Not done yet"), "{asked}");
         assert!(asked.contains("Ask Miguel: \"¿Cierro el hermes de lab? Para hacerlo, di: sí, confirmo.\""), "named the way he says it, no id or title: {asked}");
         assert!(asked.contains("confirm with id 1"), "{asked}");
         let early = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("same turn");
-        assert!(early.message().contains("its own spoken turn"), "{}", early.message());
-        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        assert!(early.message().contains("fleet event"), "{}", early.message());
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 1 }).expect("mark");
         dir.write_utterance("sí, confirmo").expect("his yes");
         assert_eq!(fleet.run(Tool::Confirm { id: 1 }).await.expect("confirmed"), "Closed w1:p1.");
         assert!(matches!(next(&mut seen).await, ClientMsg::Terminate { pane, .. } if pane == PaneId("w1:p1".into())));
@@ -1108,9 +1219,9 @@ mod tests {
         let dir = scratch("noyes");
         let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
         assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
-        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Event, spoken: 0 }).expect("mark");
         fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
-        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 1 }).expect("mark");
         dir.write_utterance("no, espera, no lo cierres").expect("his words");
         let refused = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("that is not a yes");
         assert!(refused.message().contains("not Miguel's yes"), "{}", refused.message());
@@ -1203,13 +1314,13 @@ mod tests {
         let dir = scratch("onepending");
         let fleet = Fleet::connect(&addr, dir.clone()).await.expect("connect");
         assert!(matches!(next(&mut seen).await, ClientMsg::Hello { .. }));
-        dir.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).expect("mark");
+        dir.mark_turn(Turn { n: 1, origin: Origin::Event, spoken: 0 }).expect("mark");
         fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks first");
         let again = fleet.run(Tool::Terminate { pane: PaneId("w1:p2".into()) }).await.expect_err("a shell cannot be closed");
         assert!(again.message().contains("is a shell"), "{}", again.message());
         let again = fleet.run(Tool::Terminate { pane: PaneId("w1:p1".into()) }).await.expect("asks again");
         assert!(again.contains("confirm with id 2"), "ids count up so an old id never means a new request: {again}");
-        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 2 }).expect("mark");
+        dir.mark_turn(Turn { n: 2, origin: Origin::Speech, spoken: 1 }).expect("mark");
         dir.write_utterance("sí, confirmo").expect("his yes");
         let old = fleet.run(Tool::Confirm { id: 1 }).await.expect_err("the old request is gone");
         assert!(old.message().contains("no confirmation 1 waiting"), "{}", old.message());

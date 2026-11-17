@@ -485,6 +485,16 @@ internal object VoicePlayback {
         )
     }
 
+    /// Where the speaker's audio goes now, for a recorded session's report.
+    /// Nothing that moves every tick: the report is logged when it changes.
+    fun route(): org.json.JSONObject? {
+        val track = track ?: return null
+        return org.json.JSONObject()
+            .put("rate", track.sampleRate)
+            .put("routed", deviceJson(track.routedDevice))
+            .put("underruns", track.underrunCount)
+    }
+
     private fun drain(track: AudioTrack) {
         try {
             while (true) {
@@ -566,6 +576,16 @@ internal class VoiceLink(private val context: Context) {
                 result.success(null)
             }
             "pending" -> result.success(VoicePlayback.pendingMs())
+            "probeStart" -> {
+                val path = call.arguments as? String
+                if (path == null) {
+                    result.error("bad_args", "probeStart takes the path the twin stream is written to", null)
+                } else {
+                    result.success(VoiceProbe.start(context, path))
+                }
+            }
+            "probeStop" -> result.success(VoiceProbe.stop())
+            "probeInfo" -> result.success(VoiceProbe.info(context))
             else -> result.notImplemented()
         }
     }
