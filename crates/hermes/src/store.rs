@@ -8,11 +8,14 @@
 //! Pane → store: each Hermes profile keeps its own `state.db`, so the store is
 //! the one the pane's Hermes process writes to (`process`).
 //!
-//! Pane → session: the TUI's active-session file names it. Without one, the
-//! pane's banner prints `Session: <label>`, and Hermes names its own sessions
-//! `local-<label><56 hex>`. When the banner has scrolled away, the session
-//! title in the terminal title, then the process's cwd and start time (the
-//! session that pane opened), then the newest session in the folder.
+//! Pane → session: the TUI's active-session file names it. Without one, a
+//! classic CLI's `--resume`, then the pane's banner prints `Session: <label>`,
+//! and Hermes names its own sessions `local-<label><56 hex>`. When the banner
+//! has scrolled away, the session title in the terminal title, then the
+//! process's cwd and start time (the session that pane opened), then the newest
+//! session in the folder. The CLI's `/new` writes no file and no title and its
+//! session records no cwd, so a session found by `--resume`, banner or start
+//! time is followed through each `/new` to the one the pane is on now.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -223,19 +226,57 @@ fn session_for(conn: &Connection, view: &PaneView, agent: Option<&Agent>) -> Res
             return Ok(Some(session));
         }
     }
+    if let Some(resumed) = agent.and_then(|agent| agent.resumed.as_deref()) {
+        if let Some(session) = by_id_or_title(conn, resumed)? {
+            return current(conn, session).map(Some);
+        }
+    }
     let lines = screen::lines(view.screen);
     if let Some(label) = banner_label(&lines) {
         if let Some(session) = by_label(conn, &label)? {
-            return Ok(Some(session));
+            return current(conn, session).map(Some);
         }
     }
     if let Some(session) = by_title(conn, view)? {
         return Ok(Some(session));
     }
     if let Some(session) = agent.map(|agent| by_process(conn, agent, view.cwd)).transpose()?.flatten() {
-        return Ok(Some(session));
+        return current(conn, session).map(Some);
     }
     newest_in(conn, view.cwd)
+}
+
+/// Each `/new` hop is one row; more than this is a loop, not a pane's history.
+const MAX_HOPS: usize = 64;
+
+/// Follows `session` through every `/new` to the pane's current session. Hermes
+/// ends the old session with `new_session` and opens the next one a few
+/// milliseconds later, with no other link between them.
+fn current(conn: &Connection, mut session: String) -> Result<String, Fault> {
+    for _ in 0..MAX_HOPS {
+        let next = query_id(
+            conn,
+            "SELECT next.id FROM sessions AS ended JOIN sessions AS next
+                ON next.started_at BETWEEN ended.ended_at - 1 AND ended.ended_at + 5
+             WHERE ended.id = ?1 AND ended.end_reason = 'new_session'
+               AND next.id <> ended.id AND next.source IN ('cli', 'local', 'tui')
+             ORDER BY abs(next.started_at - ended.ended_at) LIMIT 1",
+            [&session],
+        )?;
+        match next {
+            Some(next) => session = next,
+            None => break,
+        }
+    }
+    Ok(session)
+}
+
+/// `--resume` takes an id or a title; a title names the newest session that has it.
+fn by_id_or_title(conn: &Connection, resumed: &str) -> Result<Option<String>, Fault> {
+    if let Some(session) = by_id(conn, resumed)? {
+        return Ok(Some(session));
+    }
+    query_id(conn, "SELECT id FROM sessions WHERE title = ?1 ORDER BY started_at DESC LIMIT 1", [resumed])
 }
 
 /// One id from a session query: `None` when no row matched.
@@ -397,6 +438,7 @@ mod tests {
             started: None,
             cwd: None,
             session: None,
+            resumed: None,
             pid: 1,
             start_ticks: 1,
             active_file: None,

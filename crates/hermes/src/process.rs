@@ -35,6 +35,9 @@ pub(crate) struct Agent {
     pub cwd: Option<String>,
     /// The session the TUI is on now, when it still has its active-session file.
     pub session: Option<String>,
+    /// The id or title a classic CLI was started with (`--resume`, `-r`): the
+    /// first session of the pane, where `/new` successors are followed from.
+    pub resumed: Option<String>,
     /// Which process said so, and when it started, so the cache can tell it
     /// apart from a later process that reused the pid.
     pub(crate) pid: u32,
@@ -133,6 +136,7 @@ fn scan(herdr_session: &str, pane_id: &str) -> Option<Agent> {
         started: started_at(process.start_ticks),
         cwd,
         session,
+        resumed: resume_flag(&process.argv),
         pid: process.pid,
         start_ticks: process.start_ticks,
         active_file,
@@ -204,6 +208,25 @@ fn profile_flag(argv: &[String]) -> Option<String> {
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 return Some(name);
             }
+        }
+    }
+    None
+}
+
+/// `--resume <id>`, `-r <id>` or `--resume=<id>`, Hermes's own spellings.
+pub(crate) fn resume_flag(argv: &[String]) -> Option<String> {
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        let value = if arg == "--resume" || arg == "-r" {
+            args.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--resume=")
+        };
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty() && !value.starts_with('-')) {
+            return Some(value.to_owned());
         }
     }
     None
@@ -364,6 +387,16 @@ mod tests {
         assert_eq!(home_for(&flag, None, root, Some("nails")), PathBuf::from(ROOT));
         let after_dashes = vec!["hermes".to_owned(), "--".to_owned(), "-p".to_owned(), "nails".to_owned()];
         assert_eq!(home_for(&after_dashes, None, root, None), PathBuf::from(ROOT));
+    }
+
+    #[test]
+    fn a_classic_cli_names_the_session_it_resumed() {
+        let argv = |args: &[&'static str]| launcher(args).iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(resume_flag(&argv(&["-p", "nails", "--resume", "local-6bd9"])), Some("local-6bd9".to_owned()));
+        assert_eq!(resume_flag(&argv(&["-r", "Plan del reel"])), Some("Plan del reel".to_owned()));
+        assert_eq!(resume_flag(&argv(&["--resume=local-6bd9"])), Some("local-6bd9".to_owned()));
+        assert_eq!(resume_flag(&argv(&["-p", "nails"])), None);
+        assert_eq!(resume_flag(&argv(&["--", "--resume", "x"])), None);
     }
 
     #[test]

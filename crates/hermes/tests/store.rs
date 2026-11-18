@@ -35,7 +35,8 @@ impl Scratch {
             .execute_batch(
                 "CREATE TABLE sessions (
                     id TEXT PRIMARY KEY, source TEXT NOT NULL, started_at REAL NOT NULL,
-                    cwd TEXT, title TEXT, message_count INTEGER DEFAULT 0
+                    cwd TEXT, title TEXT, message_count INTEGER DEFAULT 0,
+                    ended_at REAL, end_reason TEXT
                  );
                  CREATE TABLE messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
@@ -56,6 +57,22 @@ impl Scratch {
                 rusqlite::params![id, started_at, cwd],
             )
             .expect("session row");
+    }
+
+    /// `/new` in the classic CLI: the old session ends, the next opens a few
+    /// milliseconds later as `cli`, with no cwd and no link back.
+    fn new_session(&self, ended: &str, next: &str, at: f64) {
+        let conn = self.connect();
+        conn.execute(
+            "UPDATE sessions SET ended_at = ?2, end_reason = 'new_session' WHERE id = ?1",
+            rusqlite::params![ended, at],
+        )
+        .expect("end the old session");
+        conn.execute(
+            "INSERT INTO sessions (id, source, started_at, cwd) VALUES (?1, 'cli', ?2, NULL)",
+            rusqlite::params![next, at + 0.03],
+        )
+        .expect("open the next session");
     }
 
     fn add_message(&self, session: &str, role: &str, content: &str, ts: f64) {
@@ -311,6 +328,85 @@ fn the_terminal_title_beats_the_session_the_process_opened() {
     let view = pane.titled("✓ Two-way content creation ap… · claude-opus-5-5 · …space/x", &cwd);
     let store = Store::for_pane(&view).expect("the profile's store");
     assert_eq!(store.session_id(&view), Some("local-current".to_owned()));
+}
+
+/// A banner that names the session a pane opened still leads to the one it
+/// moved to with `/new`.
+#[test]
+fn the_banner_session_is_followed_through_new() {
+    let scratch = Scratch::new("banner-new");
+    scratch.add_session(SESSION, "/tmp", 1_794_423_000.0);
+    scratch.new_session(SESSION, "local-after-new", 1_794_424_000.0);
+    scratch.add_session("local-unrelated", "/tmp", 1_794_424_030.0);
+    let store = Store::open(scratch.path());
+    assert_eq!(store.session_id(&view(&banner(), None, "/tmp")), Some("local-after-new".to_owned()));
+}
+
+/// A classic CLI started with `--resume`: no active-session file, a shell's
+/// terminal title, and an unrelated empty session that started just before it.
+struct ResumedPane {
+    dir: PathBuf,
+    herdr_session: String,
+    child: std::process::Child,
+}
+
+impl ResumedPane {
+    fn start(name: &str, resumed: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("at-hermes-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("profiles").join("work")).expect("profile home");
+        let dir = dir.canonicalize().expect("canonical dir");
+        let herdr_session = format!("at-test-cli-{name}-{}", std::process::id());
+        // `; :` keeps bash from exec-ing sleep, so the argv stays the launcher's.
+        let child = std::process::Command::new("bash")
+            .args(["-c", "sleep 30; :", "/x/hermes-agent", "--resume", resumed])
+            .current_dir(&dir)
+            .env("HERDR_SESSION", &herdr_session)
+            .env("HERDR_PANE_ID", "w1:p1")
+            .env("HERMES_HOME", dir.join("profiles").join("work"))
+            .env_remove("HERMES_TUI_ACTIVE_SESSION_FILE")
+            .spawn()
+            .expect("stand-in hermes");
+        ResumedPane { dir, herdr_session, child }
+    }
+
+    fn store_path(&self) -> PathBuf {
+        self.dir.join("profiles").join("work").join("state.db")
+    }
+
+    fn cwd(&self) -> String {
+        self.dir.to_str().expect("utf-8 dir").to_owned()
+    }
+}
+
+impl Drop for ResumedPane {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_resumed_classic_cli_shows_the_session_it_moved_to() {
+    let pane = ResumedPane::start("resumed", SESSION);
+    let scratch = Scratch::at(pane.store_path());
+    let cwd = pane.cwd();
+    scratch.add_session(SESSION, &cwd, now() - 3600.0);
+    scratch.add_session("local-empty-tui", &cwd, now() - 60.0);
+    scratch.new_session(SESSION, "local-first-new", now() - 30.0);
+    scratch.new_session("local-first-new", "local-second-new", now() - 10.0);
+    scratch.add_message("local-second-new", "user", "the reel plan", now() - 5.0);
+    let view = PaneView {
+        herdr_session: &pane.herdr_session,
+        title: "aguxez@devbox: ~/workspace/nails-development",
+        ..view("no banner here\n❯\n", None, &cwd)
+    };
+    let store = Store::for_pane(&view).expect("the profile's store");
+    assert_eq!(store.path(), pane.store_path());
+    assert_eq!(store.session_id(&view), Some("local-second-new".to_owned()));
+    let turns = store.turns_for(&view).expect("readable");
+    assert!(matches!(turns.as_slice(), [Turn::You { text, .. }] if text == "the reel plan"));
 }
 
 /// Pane ids repeat across herdr sessions; another session's pane is not ours.
