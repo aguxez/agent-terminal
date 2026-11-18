@@ -224,11 +224,11 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     if bookkeeping(&text) {
         return None;
     }
-    let (text, videos) = media::caption(&text);
-    if text.is_empty() && photos.is_empty() && videos.is_empty() {
+    let (text, hinted) = media::caption(&text);
+    if text.is_empty() && photos.is_empty() && hinted.is_empty() {
         return None;
     }
-    let media = photos.into_iter().chain(videos).collect();
+    let media = photos.into_iter().chain(hinted).collect();
     Some(Turn::You { text, at, answered: false, queued: false, media })
 }
 
@@ -242,7 +242,7 @@ fn photo(block: &Value) -> Option<Media> {
     let data = block.get("source")?.get("data")?.as_str()?;
     let bytes = BASE64.decode(data).ok()?;
     let id = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(Media { id, kind: MediaKind::Photo })
+    Some(Media { id, kind: MediaKind::Photo, file: None })
 }
 
 fn assistant_turns(record: &Value) -> Vec<Turn> {
@@ -412,10 +412,24 @@ mod tests {
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}
             ]}
         });
-        let photo = Media { id: "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640".to_owned(), kind: MediaKind::Photo };
+        let photo = Media { id: "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640".to_owned(), kind: MediaKind::Photo, file: None };
         assert_eq!(
             user_turn(&record, Some(1)),
             Some(Turn::You { text: "what two colours are these images? one line".into(), at: Some(1), answered: false, queued: false, media: vec![photo.clone(), photo] })
+        );
+    }
+
+    #[test]
+    fn a_file_hint_is_a_file_named_by_its_upload_with_its_name_and_size() {
+        let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
+        let record = serde_json::json!({
+            "type": "user", "timestamp": "2026-11-12T17:42:30.000Z",
+            "message": {"role": "user", "content": format!("send the log\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{id}.log]")}
+        });
+        let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash-2026-11-17.log".into(), bytes: 48_213 }) };
+        assert_eq!(
+            user_turn(&record, Some(1)),
+            Some(Turn::You { text: "send the log".into(), at: Some(1), answered: false, queued: false, media: vec![file] })
         );
     }
 

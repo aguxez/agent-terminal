@@ -8,6 +8,7 @@ import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -228,6 +229,32 @@ void main() {
     expect(gw.received.indexOf(send), greaterThan(gw.received.indexOf(chunks.last)));
     expect(controller.state.pending['w1:p1']?.single.uploaded, 1);
     expect(mediaPreviews[photo.id], same(photo.preview));
+    await _close(controller, gw, native);
+  });
+
+  test('a file goes up like media, and the message names it as a file', () async {
+    final (controller, gw, native) = await _live();
+    gw.uploadFor = (chunk) => [_received(chunk)];
+    final file = fileAttachment(name: 'crash.log', bytes: Uint8List.fromList(List.filled(300, 7)));
+
+    expect(controller.sendMedia('w1:p1', 'look', [file]), isTrue);
+    await _until(() => gw.received.whereType<SendMsg>().isNotEmpty);
+    final send = gw.received.whereType<SendMsg>().single;
+    expect(send.media, [file.name]);
+    expect(send.files.map((f) => (f.upload, f.name)), [(file.name, 'crash.log')]);
+    expect(send.toJson()['files'], [
+      {'upload': file.name, 'name': 'crash.log'},
+    ]);
+    expect(mediaPreviews.containsKey(file.id), isFalse, reason: 'a file has no preview');
+    await _close(controller, gw, native);
+  });
+
+  test('an empty file fails with its own copy, not the one for videos', () async {
+    final (controller, gw, native) = await _live();
+    controller.sendMedia('w1:p1', '', [fileAttachment(name: 'empty.txt', bytes: Uint8List(0))]);
+    await _until(() => controller.state.pending['w1:p1']?.single.delivery == Delivery.failed);
+    expect(controller.state.pending['w1:p1']?.single.reason, 'a file is empty');
+    expect(gw.received.whereType<SendMsg>(), isEmpty);
     await _close(controller, gw, native);
   });
 

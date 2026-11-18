@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
-    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Media, Pane, PaneId, PaneKind, Question,
-    Revision, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
+    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
+    Revision, SentFile, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
 use crate::adapters;
+use crate::attachments;
 use crate::asked::Asked;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
@@ -494,33 +495,25 @@ impl Host {
     /// shells raw and answers questions with `Answer`, so any of those here is
     /// a stale picture, and typing into it would run a chat message as shell
     /// commands or press Enter on the ask.
-    async fn send(&self, pane: &PaneId, text: &str, media: &[String]) -> Result<()> {
-        let files = media
-            .iter()
-            .map(|name| self.uploads.resolve(name))
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(|reason| anyhow!(reason))?;
+    async fn send(&self, pane: &PaneId, text: &str, media: &[String], files: &[SentFile]) -> Result<()> {
+        let attached = attachments::attached(&self.uploads, media, files).map_err(|reason| anyhow!(reason))?;
         let kind = self.live_kind(pane).await.map_err(|reason| anyhow!(reason))?;
         if let PaneKind::Agent { status: AgentStatus::Blocked, .. } = kind {
             bail!("{} is waiting on a question; answer it instead of sending", pane.0);
         }
         match adapters::for_pane(&kind) {
-            Some(adapter) if files.is_empty() => {
+            Some(adapter) if attached.is_empty() => {
                 self.run_actions(pane, adapter.prompt(text)).await?;
                 self.confirm_sent(pane, adapter, text).await
             }
             Some(adapter) => {
-                self.run_actions(pane, adapter.prompt_with_media(text, &files)).await?;
-                self.confirm_sent(pane, adapter, text).await?;
-                let sent: Vec<Media> = media
-                    .iter()
-                    .zip(&files)
-                    .filter_map(|(name, (_, kind))| Some(Media { id: name.split_once('.')?.0.to_owned(), kind: *kind }))
-                    .collect();
+                self.run_actions(pane, adapter.prompt_with_media(text, &attached)).await?;
+                self.confirm_sent(pane, adapter, &attachments::unsent_text(text, &attached)).await?;
+                let sent = attachments::sent(media, &attached);
                 self.lock_sent_media().sent(pane, text, &sent);
                 Ok(())
             }
-            None => self.runtime.prompt(&pane.0, &with_hints(text, &files)).await,
+            None => self.runtime.prompt(&pane.0, &with_hints(text, &attached)).await,
         }
     }
 
@@ -1663,8 +1656,8 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                         };
                         write_message(&mut write, &message).await?;
                     }
-                    ClientMsg::Send { pane, text, media, request } => {
-                        if let Err(error) = host.send(&pane, &text, &media).await {
+                    ClientMsg::Send { pane, text, media, files, request } => {
+                        if let Err(error) = host.send(&pane, &text, &media, &files).await {
                             // the reason only: the text is the user's message
                             eprintln!("send to {} failed: {error:#}", pane.0);
                             let reason = format!("{error:#}");
@@ -1840,7 +1833,7 @@ mod tests {
         }));
         let host = host_with(&fake);
         let error = host
-            .send(&pane(), "touch PWNED\nwhoami\nls", &[])
+            .send(&pane(), "touch PWNED\nwhoami\nls", &[], &[])
             .await
             .expect_err("a chat message must not become shell input");
         assert!(format!("{error}").contains("is a shell"), "{error}");
@@ -1855,7 +1848,7 @@ mod tests {
         }));
         let host = host_with(&fake);
         let error = host
-            .send(&pane(), "yes", &[])
+            .send(&pane(), "yes", &[], &[])
             .await
             .expect_err("Enter on an ask's cursor answers it");
         assert!(format!("{error}").contains("waiting on a question"), "{error}");
@@ -1872,7 +1865,7 @@ mod tests {
         }));
         let host = host_with(&fake);
         host.refresh().await.expect("the fleet shows the agent");
-        let error = host.send(&pane(), "hi", &[]).await.expect_err("the live herdr has no agent there");
+        let error = host.send(&pane(), "hi", &[], &[]).await.expect_err("the live herdr has no agent there");
         assert!(format!("{error}").contains("is not in this session"), "{error}");
         assert!(fake.typed().is_empty(), "nothing may reach the pane: {:?}", fake.typed());
     }
@@ -1884,7 +1877,7 @@ mod tests {
             _ => Reply::Result(json!({})),
         }));
         let host = host_with(&fake);
-        host.send(&pane(), "explain the diff", &[]).await.expect("a live agent takes the prompt");
+        host.send(&pane(), "explain the diff", &[], &[]).await.expect("a live agent takes the prompt");
         let typed = fake.typed();
         assert!(
             typed.iter().any(|(method, params)| method == "pane.send_text" && params["text"] == json!("explain the diff")),
@@ -1992,7 +1985,7 @@ mod tests {
             _ => Reply::Result(json!({})),
         }));
         let host = host_with(&fake);
-        host.send(&pane(), "explain the diff", &[]).await.expect("the second Enter submitted it");
+        host.send(&pane(), "explain the diff", &[], &[]).await.expect("the second Enter submitted it");
         assert_eq!(enters(&fake), 2, "{:?}", fake.typed());
     }
 
@@ -2005,7 +1998,7 @@ mod tests {
             _ => Reply::Result(json!({})),
         }));
         let host = host_with(&fake);
-        let error = host.send(&pane(), "explain the diff", &[]).await.expect_err("Enter never took");
+        let error = host.send(&pane(), "explain the diff", &[], &[]).await.expect_err("Enter never took");
         assert!(format!("{error}").contains("still in w1:p1's composer"), "{error}");
         assert_eq!(enters(&fake), 2, "one Enter more, never a stream of them: {:?}", fake.typed());
     }

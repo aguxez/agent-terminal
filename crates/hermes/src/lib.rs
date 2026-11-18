@@ -5,8 +5,8 @@
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
 use at_harness::approval::Ask;
-use at_harness::{Adapter, AnswerError, Failure, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, QuestionKind, Subagents, Turn};
+use at_harness::{Adapter, AnswerError, Attached, Failure, Interrupt, KeyAction, PaneView};
+use at_proto::{Answer, Busy, Harness, PaneId, Question, QuestionKind, Subagents, Turn};
 
 mod answer;
 mod commands;
@@ -90,7 +90,7 @@ impl Adapter for Hermes {
         answer::prompt(text)
     }
 
-    fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+    fn prompt_with_media(&self, text: &str, media: &[Attached]) -> Vec<KeyAction> {
         media::prompt(text, media)
     }
 

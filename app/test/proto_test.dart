@@ -93,8 +93,11 @@ void main() {
     expect((msg.turns[0] as YouTurn).queued, isFalse);
     expect((msg.turns[0] as YouTurn).media, isEmpty);
     final withMedia = msg.turns[6] as YouTurn;
-    expect([for (final m in withMedia.media) m.kind], [MediaKind.photo, MediaKind.video]);
+    expect([for (final m in withMedia.media) m.kind], [MediaKind.photo, MediaKind.video, MediaKind.file]);
     expect(withMedia.media.first.id, 'ab' * 32);
+    expect(withMedia.media.first.file, isNull);
+    expect(withMedia.media.last.file?.name, 'crash-2026-11-17.log');
+    expect(withMedia.media.last.file?.bytes, 49152);
   });
 
   test('a pane keeps herdr\'s harness name and null size', () {

@@ -9,7 +9,7 @@
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"unreadable","tail":["last line"]}}
 {"type":"asked","pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"secret","need":"your sudo password","lines":["🔐 sudo password required"]}}
 {"type":"resolved","pane":"w1:p1","episode":40}
-{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true},{"kind":"you","text":"this screen","at":1762880200,"answered":false,"queued":false,"media":[{"id":"abababababababababababababababababababababababababababababababab","kind":"photo"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","kind":"video"}]}]}
+{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false,"queued":false},{"kind":"tool","verb":"ran","title":"cargo build"},{"kind":"agent","text":"## Done\n- built\n\n```sh\ncargo test\n```","complete":true},{"kind":"note","text":"Background Process Finished: cargo test"},{"kind":"compacted","at":1762880100},{"kind":"you","text":"then deploy","at":null,"answered":false,"queued":true},{"kind":"you","text":"this screen","at":1762880200,"answered":false,"queued":false,"media":[{"id":"abababababababababababababababababababababababababababababababab","kind":"photo"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","kind":"video"},{"id":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef","kind":"file","file":{"name":"crash-2026-11-17.log","bytes":49152}}]}]}
 {"type":"refused","reason":"question already answered"}
 {"type":"received","name":"abababababababababababababababababababababababababababababababab.jpg","bytes":196608}
 {"type":"upload_failed","name":"abababababababababababababababababababababababababababababababab.jpg","reason":"arrived damaged"}
@@ -45,6 +45,7 @@
 {"type":"send","pane":"w1:p1","text":"hello"}
 {"type":"upload","name":"abababababababababababababababababababababababababababababababab.jpg","offset":0,"data":"/9j/4A==","last":true}
 {"type":"send","pane":"w1:p1","text":"this screen","media":["abababababababababababababababababababababababababababababababab.jpg"],"request":5}
+{"type":"send","pane":"w1:p1","text":"the crash log","media":["efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef.log"],"files":[{"upload":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef.log","name":"crash-2026-11-17.log"}],"request":6}
 {"type":"opened","pane":"w1:p1","completion_seq":12}
 {"type":"start","request":1,"workspace":"w1","kind":"hermes"}
 {"type":"stop","pane":"w1:p1"}

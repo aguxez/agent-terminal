@@ -559,26 +559,55 @@ sealed class Turn {
   Map<String, Object?> toJson();
 }
 
-enum MediaKind { photo, video }
+/// `file` is anything picked from the phone's files (Open Design decision AY).
+enum MediaKind { photo, video, file }
 
-/// A photo or video in a message.
+/// A photo, video or file in a message.
 final class Media {
-  const Media({required this.id, required this.kind});
+  const Media({required this.id, required this.kind, this.file});
 
-  factory Media.fromJson(Map<String, Object?> m) => Media(
-        id: jsonStr(m, 'id'),
-        kind: switch (jsonStr(m, 'kind')) {
-          'photo' => MediaKind.photo,
-          'video' => MediaKind.video,
-          final other => throw FormatException('unknown media kind: $other'),
-        },
-      );
+  factory Media.fromJson(Map<String, Object?> m) {
+    final kind = switch (jsonStr(m, 'kind')) {
+      'photo' => MediaKind.photo,
+      'video' => MediaKind.video,
+      'file' => MediaKind.file,
+      final other => throw FormatException('unknown media kind: $other'),
+    };
+    final file = m['file'] == null ? null : FileInfo.fromJson(jsonMap(m, 'file'));
+    if (kind == MediaKind.file && file == null) throw const FormatException('a file without its name');
+    return Media(id: jsonStr(m, 'id'), kind: kind, file: file);
+  }
 
   /// Lowercase hex SHA-256 of the file; the key of its preview on this phone.
   final String id;
   final MediaKind kind;
 
-  Map<String, Object?> toJson() => {'id': id, 'kind': kind.name};
+  /// Set for a [MediaKind.file] only.
+  final FileInfo? file;
+
+  Map<String, Object?> toJson() => {'id': id, 'kind': kind.name, if (file case final f?) 'file': f.toJson()};
+}
+
+/// A file as it was picked on the phone.
+final class FileInfo {
+  const FileInfo({required this.name, required this.bytes});
+
+  factory FileInfo.fromJson(Map<String, Object?> m) => FileInfo(name: jsonStr(m, 'name'), bytes: jsonInt(m, 'bytes'));
+
+  final String name;
+  final int bytes;
+
+  Map<String, Object?> toJson() => {'name': name, 'bytes': bytes};
+}
+
+/// A file named in a [SendMsg]: its upload name and the name it was picked with.
+final class SentFile {
+  const SentFile({required this.upload, required this.name});
+
+  final String upload;
+  final String name;
+
+  Map<String, Object?> toJson() => {'upload': upload, 'name': name};
 }
 
 final class YouTurn extends Turn {
@@ -682,6 +711,9 @@ sealed class ClientMsg {
           pane: jsonStr(m, 'pane'),
           text: jsonStr(m, 'text'),
           media: m['media'] == null ? const [] : jsonStrList(m, 'media'),
+          files: m['files'] == null
+              ? const []
+              : [for (final f in jsonObjectList(m, 'files')) SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name'))],
           request: m['request'] == null ? null : jsonInt(m, 'request'),
         );
       case 'upload':
@@ -796,13 +828,16 @@ final class AnswerMsg extends ClientMsg {
 }
 
 final class SendMsg extends ClientMsg {
-  const SendMsg({required this.pane, required this.text, this.media = const [], this.request});
+  const SendMsg({required this.pane, required this.text, this.media = const [], this.files = const [], this.request});
 
   final String pane;
   final String text;
 
   /// Upload names (`<id>.<ext>`) that finished before this message.
   final List<String> media;
+
+  /// The uploads in [media] that are files, with the names they were picked with.
+  final List<SentFile> files;
 
   /// Comes back in a `SendFailed` when the message does not reach the agent.
   final int? request;
@@ -813,6 +848,7 @@ final class SendMsg extends ClientMsg {
         'pane': pane,
         'text': text,
         if (media.isNotEmpty) 'media': media,
+        if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
         if (request != null) 'request': request,
       };
 }

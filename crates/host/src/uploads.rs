@@ -1,4 +1,4 @@
-//! Photos and videos the phone uploads before the message that names them.
+//! Photos, videos and files the phone uploads before the message that names them.
 //!
 //! A file is written as `<name>.part` chunk by chunk and renamed to `<name>`
 //! once its last chunk arrived and its SHA-256 matches the id in its name, so
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Result};
-use at_proto::{upload_kind, MediaKind, UPLOAD_CHUNK, UPLOAD_MAX};
+use at_proto::{is_upload_name, UPLOAD_CHUNK, UPLOAD_MAX};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use tokio::fs::OpenOptions;
@@ -68,7 +68,7 @@ impl Uploads {
     /// clean; a chunk that lands at the wrong offset is refused and leaves the
     /// part alone, because the bytes already in it may be another client's.
     pub async fn write(&self, name: &str, offset: u64, data: &str, last: bool) -> Result<u64, String> {
-        if upload_kind(name).is_none() {
+        if !is_upload_name(name) {
             return Err(format!("{name} is not an upload name"));
         }
         if data.len() > CHUNK_DATA_MAX {
@@ -106,11 +106,13 @@ impl Uploads {
     }
 
     /// The finished upload a message names, as its path on this host.
-    pub fn resolve(&self, name: &str) -> Result<(String, MediaKind), String> {
-        let kind = upload_kind(name).ok_or_else(|| format!("{name} is not an upload name"))?;
+    pub fn resolve(&self, name: &str) -> Result<(String, u64), String> {
+        if !is_upload_name(name) {
+            return Err(format!("{name} is not an upload name"));
+        }
         let path = self.inner.dir.join(name);
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => Ok((path.to_string_lossy().into_owned(), kind)),
+            Ok(meta) if meta.is_file() => Ok((path.to_string_lossy().into_owned(), meta.len())),
             _ => Err(format!("{name} was not received")),
         }
     }
@@ -210,7 +212,7 @@ impl Uploads {
             let Ok(meta) = entry.metadata().await else { continue };
             let limit = if name.ends_with(".part") {
                 PART_STALE
-            } else if upload_kind(name).is_some() {
+            } else if is_upload_name(name) {
                 UPLOAD_RETAIN
             } else {
                 continue;
@@ -362,9 +364,26 @@ mod tests {
         assert_eq!(uploads.write(&name, 0, &b64(b"hello "), false).await, Ok(6));
         assert!(uploads.resolve(&name).is_err(), "not whole yet");
         assert_eq!(uploads.write(&name, 6, &b64(b"world"), true).await, Ok(11));
-        let (path, kind) = uploads.resolve(&name).expect("finished");
-        assert_eq!(kind, MediaKind::Photo);
+        let (path, bytes) = uploads.resolve(&name).expect("finished");
+        assert_eq!(bytes, 11);
         assert_eq!(std::fs::read(path).expect("read"), b"hello world");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_of_any_extension_is_written_resolved_and_pruned_like_a_photo() {
+        let dir = scratch("file");
+        let uploads = Uploads::new(dir.clone());
+        let name = format!("{}.log", id_of(b"crash"));
+        assert_eq!(uploads.write(&name, 0, &b64(b"crash"), true).await, Ok(5));
+        assert_eq!(uploads.resolve(&name).map(|(_, bytes)| bytes), Ok(5));
+        assert!(uploads.write("notes.log", 0, &b64(b"x"), true).await.is_err(), "a name that is no upload");
+        let expired = dir.join(format!("{}.log", id_of(b"old")));
+        std::fs::write(&expired, b"x").expect("file");
+        age(&expired, UPLOAD_RETAIN + Duration::from_secs(60));
+        uploads.prune().await.expect("prune");
+        assert!(dir.join(&name).exists(), "a recent file was pruned");
+        assert!(!expired.exists(), "an expired file was kept");
         let _ = std::fs::remove_dir_all(dir);
     }
 

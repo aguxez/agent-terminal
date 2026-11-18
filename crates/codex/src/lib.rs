@@ -5,8 +5,8 @@
 //! streams in. The transcript is the thread's rollout JSONL, found through
 //! Codex's thread index `~/.codex/state_5.sqlite`.
 
-use at_harness::{Adapter, AnswerError, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, MediaKind, PaneId, Question, Subagents, Turn};
+use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
+use at_proto::{Answer, Busy, Harness, PaneId, Question, Subagents, Turn};
 
 mod ask;
 mod commands;
@@ -50,9 +50,9 @@ impl Adapter for Codex {
     }
 
     /// Each photo's path pasted on its own (it becomes an `[Image #N]`
-    /// placeholder and is logged with its path), then the caption; videos
-    /// ride as path hints.
-    fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+    /// placeholder and is logged with its path), then the caption; videos and
+    /// files ride as path hints.
+    fn prompt_with_media(&self, text: &str, media: &[Attached]) -> Vec<KeyAction> {
         at_harness::media::paste_then_caption(text, media)
     }
 

@@ -68,7 +68,7 @@ class DurationBadge extends StatelessWidget {
 }
 
 /// The media above a message's text: the full frame when alone, a square
-/// grid of two or three columns when several.
+/// grid of two or three columns when several. Files follow as hairline rows.
 class MessageMedia extends StatelessWidget {
   const MessageMedia({required this.media, super.key});
 
@@ -78,6 +78,20 @@ class MessageMedia extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final photos = [for (final item in media) if (item.kind != MediaKind.file) item];
+    final files = [for (final item in media) if (item.kind == MediaKind.file) item];
+    if (files.isEmpty) return _photos(photos);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (photos.isNotEmpty) ...[_photos(photos), const SizedBox(height: 10)],
+        for (final item in files) Padding(padding: const EdgeInsets.only(bottom: 2), child: _FileRow(item)),
+      ],
+    );
+  }
+
+  Widget _photos(List<Media> media) {
     if (media.length == 1) {
       final item = media.single;
       final preview = mediaPreviews[item.id];
@@ -111,4 +125,92 @@ class MessageMedia extends StatelessWidget {
         label: item.kind == MediaKind.video ? 'Video' : 'Photo',
         child: MediaTile(kind: item.kind, bytes: preview?.bytes, seconds: preview?.seconds, fit: fit),
       );
+}
+
+/// A file in the message box, as tall as a thumbnail and wider: its type and
+/// size in mono, then its name on up to two lines.
+class FileTile extends StatelessWidget {
+  const FileTile({required this.file, required this.ext, super.key});
+
+  final FileInfo file;
+  final String ext;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        label: 'File, ${file.name}, ${fileSize(file.bytes)}',
+        excludeSemantics: true,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 8, 26, 8),
+          decoration: BoxDecoration(color: AtColors.paper, border: Border.all(color: AtColors.line)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: ext.toUpperCase(),
+                      style: const TextStyle(color: AtColors.ink, fontWeight: FontWeight.w500),
+                    ),
+                    TextSpan(text: ' · ${fileSize(file.bytes)}'),
+                  ],
+                ),
+                style: AtText.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 4),
+              Expanded(
+                child: Text(
+                  file.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AtText.small.copyWith(fontSize: 13, height: 1.3, color: AtColors.ink),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+/// A file in a sent message: a hairline row with the file glyph, the name and the size.
+class _FileRow extends StatelessWidget {
+  const _FileRow(this.item);
+
+  final Media item;
+
+  @override
+  Widget build(BuildContext context) {
+    final file = item.file;
+    final name = file?.name ?? item.id;
+    final size = file == null ? '' : fileSize(file.bytes);
+    return Semantics(
+      container: true,
+      label: 'File, $name${size.isEmpty ? '' : ', $size'}',
+      excludeSemantics: true,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(border: Border.all(color: AtColors.muInv)),
+        child: Row(
+          children: [
+            const Glyph(GlyphShape.file, size: 18, color: AtColors.paper),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AtText.small.copyWith(fontSize: 13, color: AtColors.paper),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(size, style: AtText.label.copyWith(color: AtColors.muInv)),
+          ],
+        ),
+      ),
+    );
+  }
 }

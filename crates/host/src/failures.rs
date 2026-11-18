@@ -73,8 +73,11 @@ fn lay_in(turns: &mut Vec<Turn>, at: usize, seen_at: i64, failure: &Failure) -> 
         turns[index] = Turn::Agent { text: failure.text.clone(), complete: true };
         return 0;
     }
-    let media = vec![Media { id: String::new(), kind: MediaKind::Photo }; failure.photos];
-    turns.insert(at, Turn::You { text: failure.prompt.clone(), at: Some(seen_at), answered: true, queued: false, media });
+    // The echo carries its files and videos as hint lines; the turn names them as media.
+    let (prompt, hinted) = at_harness::media::caption(&failure.prompt);
+    let mut media = vec![Media { id: String::new(), kind: MediaKind::Photo, file: None }; failure.photos];
+    media.extend(hinted);
+    turns.insert(at, Turn::You { text: prompt, at: Some(seen_at), answered: true, queued: false, media });
     turns.insert(at + 1, Turn::Agent { text: failure.text.clone(), complete: true });
     2
 }
@@ -86,8 +89,9 @@ fn is_stored_notice(turns: &[Turn], index: usize, failure: &Failure) -> bool {
     if squash(text) != squash(&failure.notice) {
         return false;
     }
+    let (prompt, _) = at_harness::media::caption(&failure.prompt);
     let you = turns[..index].iter().rev().find(|turn| !matches!(turn, Turn::Tool { .. }));
-    matches!(you, Some(Turn::You { text, .. }) if compact(text) == compact(&failure.prompt))
+    matches!(you, Some(Turn::You { text, .. }) if compact(text) == compact(&prompt))
 }
 
 fn squash(text: &str) -> String {
@@ -156,6 +160,24 @@ mod tests {
         let mut late = Failures::default();
         assert_eq!(late.apply(&pane(), Vec::new(), 0, read(Some(failure("hi", "⚠️ Provider said 401.")), 9)), vec![you("hi", 9), agent(&reason)]);
         assert_eq!(late.apply(&pane(), before, 0, read(Some(failure("hi", "⚠️ Provider said 401.")), 10)), vec![you("hi", 1), agent(&reason)]);
+    }
+
+    #[test]
+    fn a_failed_message_of_only_a_file_names_the_file_as_media() {
+        let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
+        let hint = format!("[File \"crash.log\" (3 bytes) attached at: /s/uploads/{id}.log]");
+        let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash.log".into(), bytes: 3 }) };
+        let mut failures = Failures::default();
+        let out = failures.apply(&pane(), Vec::new(), 0, read(Some(failure(&hint, "⚠️ No key.")), 9));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], Turn::You { text: String::new(), at: Some(9), answered: true, queued: false, media: vec![file.clone()] });
+
+        // The store kept the message as a row with the file in it: only the notice changes.
+        let stored = vec![Turn::You { text: String::new(), at: Some(1), answered: false, queued: false, media: vec![file] }, agent(NOTICE)];
+        let mut late = Failures::default();
+        let out = late.apply(&pane(), stored, 0, read(Some(failure(&hint, "⚠️ No key.")), 10));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1], agent(&format!("⚠️ No key.\n\n{NOTICE}")));
     }
 
     #[test]

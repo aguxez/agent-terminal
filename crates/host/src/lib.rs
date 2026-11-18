@@ -17,6 +17,7 @@ pub mod failures;
 pub mod fleet;
 pub mod follow;
 pub mod hc;
+pub mod attachments;
 pub mod herdr;
 pub mod launch;
 pub mod mirror;

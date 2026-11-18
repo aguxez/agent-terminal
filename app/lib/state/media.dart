@@ -27,7 +27,7 @@ final class MediaPreview {
   final int? seconds;
 }
 
-/// A photo or video on its way to the host.
+/// A photo, video or file on its way to the host.
 final class Attachment {
   const Attachment({
     required this.id,
@@ -35,8 +35,9 @@ final class Attachment {
     required this.kind,
     required this.size,
     required this.read,
-    required this.preview,
+    this.preview,
     this.assetId,
+    this.file,
   });
 
   /// Lowercase hex SHA-256 of what [read] returns.
@@ -49,14 +50,19 @@ final class Attachment {
 
   /// The bytes the host gets; a video is read again from disk on every try.
   final Future<Uint8List> Function() read;
-  final MediaPreview preview;
+
+  /// Null for a file: files show as a row, not a picture.
+  final MediaPreview? preview;
 
   /// The gallery item it was made from, so the media sheet opens with it picked.
   final String? assetId;
 
+  /// A file's name as the phone's picker gave it; null for photos and videos.
+  final FileInfo? file;
+
   String get name => '$id.$ext';
 
-  Media get media => Media(id: id, kind: kind);
+  Media get media => Media(id: id, kind: kind, file: file);
 }
 
 /// Previews of what this phone picked, by media id, for this run of the app.
@@ -69,5 +75,16 @@ const uploadChunk = 192 * 1024;
 /// The host refuses an upload past this size (`UPLOAD_MAX`).
 const uploadMax = 64 * 1024 * 1024;
 
+/// A file sent from the phone's files goes up to this size (`FILE_MAX`, decision AY).
+const fileMax = 25000000;
+
 /// `0:12`, `1:05`: a video's length on its tile.
 String mediaClock(int seconds) => '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+
+/// `48 KB`, `1.2 MB`, `61 MB`: decimal, one decimal under 10 MB, as the design.
+String fileSize(int bytes) {
+  if (bytes < 1000) return '$bytes B';
+  if (bytes < 999500) return '${(bytes / 1000).round()} KB';
+  final mb = bytes / 1000000;
+  return mb < 9.95 ? '${mb.toStringAsFixed(1)} MB' : '${mb.round()} MB';
+}

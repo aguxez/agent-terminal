@@ -186,7 +186,7 @@ pub enum Turn {
         answered: bool,
         #[serde(default)]
         queued: bool,
-        /// Photos and videos sent with the message, in the order they were sent.
+        /// Photos, videos and files sent with the message, in the order they were sent.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         media: Vec<Media>,
     },
@@ -204,15 +204,36 @@ pub enum Turn {
 pub enum MediaKind {
     Photo,
     Video,
+    /// Anything picked from the phone's files (Open Design decision AY): the
+    /// agent gets its path, the chat shows its name and size.
+    File,
 }
 
-/// A photo or video in a message.
+/// A photo, video or file in a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Media {
     /// Lowercase hex SHA-256 of the file: the phone keys its previews by it,
     /// and Hermes files its own copy of an image under it.
     pub id: String,
     pub kind: MediaKind,
+    /// Set for a `File` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileInfo>,
+}
+
+/// A file as it was picked on the phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// A file named in a `Send`: which upload it is, and the name it was picked with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    /// The upload name, also listed in the `Send`'s `media`.
+    pub upload: String,
+    pub name: String,
 }
 
 /// The extensions an upload may carry, and what each one is.
@@ -228,8 +249,8 @@ pub fn is_media_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `<media id>.<known ext>`: the only upload names a host accepts, so a name
-/// can never leave the uploads folder.
+/// `<media id>.<known ext>`: the photo and video names a host accepts, so a
+/// name can never leave the uploads folder.
 pub fn upload_kind(name: &str) -> Option<MediaKind> {
     let (id, ext) = name.split_once('.')?;
     if !is_media_id(id) {
@@ -238,11 +259,27 @@ pub fn upload_kind(name: &str) -> Option<MediaKind> {
     media_kind(ext)
 }
 
+/// `<media id>.<ext>` with an extension of 1 to 16 lowercase letters or
+/// digits: the names a host accepts for a file, so a name can never leave the
+/// uploads folder. Never `part`, which marks an upload still arriving.
+pub fn is_upload_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(id, ext)| {
+        is_media_id(id)
+            && ext != "part"
+            && (1..=16).contains(&ext.len())
+            && ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
 /// Raw bytes per `Upload` chunk; base64 makes the line a third longer.
 pub const UPLOAD_CHUNK: usize = 192 * 1024;
 
 /// The host refuses an upload past this size.
 pub const UPLOAD_MAX: u64 = 64 * 1024 * 1024;
+
+/// A file sent from the phone's files goes up to this size (decision AY).
+/// Decimal, so it agrees with the sizes the phone shows (`25 MB`).
+pub const FILE_MAX: u64 = 25_000_000;
 
 /// One subagent a harness shows while it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,10 +336,13 @@ pub enum ClientMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         media: Vec<String>,
+        /// The uploads in `media` that are files, with the names they were picked with.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SentFile>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<u32>,
     },
-    /// One chunk of a photo or video, in order: `offset` is where `data`
+    /// One chunk of a photo, video or file, in order: `offset` is where `data`
     /// (base64) starts in the file, and `last` closes it. Same connection as
     /// the `Send` that names it.
     Upload { name: String, offset: u64, data: String, last: bool },
@@ -481,12 +521,19 @@ mod tests {
 
     #[test]
     fn a_send_and_a_you_turn_without_media_keep_their_old_shape() {
-        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "hi".into(), media: vec![], request: None };
+        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "hi".into(), media: vec![], files: vec![], request: None };
         assert_eq!(encode_line(&send).expect("encode"), "{\"type\":\"send\",\"pane\":\"w1:p1\",\"text\":\"hi\"}\n");
         let old: ClientMsg = decode_line(r#"{"type":"send","pane":"w1:p1","text":"hi"}"#).expect("decode");
         assert_eq!(old, send);
         let you: Turn = serde_json::from_str(r#"{"kind":"you","text":"hi","at":1,"answered":false}"#).expect("decode");
         assert_eq!(you, Turn::You { text: "hi".into(), at: Some(1), answered: false, queued: false, media: vec![] });
+    }
+
+    #[test]
+    fn a_part_is_never_an_upload_name() {
+        let id = "a".repeat(64);
+        assert!(is_upload_name(&format!("{id}.log")));
+        assert!(!is_upload_name(&format!("{id}.part")));
     }
 
     #[test]

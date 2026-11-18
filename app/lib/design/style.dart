@@ -321,7 +321,7 @@ class Glyph extends StatelessWidget {
       );
 }
 
-enum GlyphShape { back, chevronDown, settings, shell, check, camera, mic, close, plus, play }
+enum GlyphShape { back, chevronDown, settings, shell, check, camera, mic, close, plus, play, media, file }
 
 class _GlyphPainter extends CustomPainter {
   _GlyphPainter(this.shape, this.color, this.stroke);
@@ -457,6 +457,44 @@ class _GlyphPainter extends CustomPainter {
             ..lineTo(w * 0.81, h * 0.5)
             ..close(),
           paint..style = PaintingStyle.fill,
+        );
+      // The design's 24-unit media frame: a frame, a hill line, a sun.
+      case GlyphShape.media:
+        final u = w / 24;
+        canvas.drawRect(Rect.fromLTWH(3.5 * u, 5.5 * u, 17 * u, 13 * u), paint);
+        canvas.drawPath(
+          Path()
+            ..moveTo(3.5 * u, 16 * u)
+            ..lineTo(8.5 * u, 11 * u)
+            ..lineTo(12.5 * u, 15 * u)
+            ..lineTo(15 * u, 12.5 * u)
+            ..lineTo(20.5 * u, 18 * u),
+          paint,
+        );
+        canvas.drawCircle(Offset(15.5 * u, 9.5 * u), 1.5 * u, paint);
+      // The design's 24-unit document: a folded corner and two lines of text.
+      case GlyphShape.file:
+        final u = w / 24;
+        canvas.drawPath(
+          Path()
+            ..moveTo(6 * u, 3.5 * u)
+            ..lineTo(14 * u, 3.5 * u)
+            ..lineTo(18.5 * u, 8 * u)
+            ..lineTo(18.5 * u, 20.5 * u)
+            ..lineTo(6 * u, 20.5 * u)
+            ..close(),
+          paint,
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(14 * u, 3.5 * u)
+            ..lineTo(14 * u, 8 * u)
+            ..lineTo(18.5 * u, 8 * u)
+            ..moveTo(9 * u, 12.5 * u)
+            ..lineTo(15 * u, 12.5 * u)
+            ..moveTo(9 * u, 16 * u)
+            ..lineTo(15 * u, 16 * u),
+          paint,
         );
     }
   }

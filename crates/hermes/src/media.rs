@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use at_proto::{Media, MediaKind};
 
-use at_harness::KeyAction;
+use at_harness::{Attached, KeyAction};
 
 use crate::answer::REDRAW;
 
@@ -29,22 +29,20 @@ const IMAGE_REF: &str = "@image:";
 
 /// Each photo is pasted on its own, not typed: `/image` only works on an
 /// empty composer, and after the first token the next one would be text.
-pub(crate) fn prompt(text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+/// Videos and files ride in the prompt as hint lines, in the order picked.
+pub(crate) fn prompt(text: &str, media: &[Attached]) -> Vec<KeyAction> {
     let mut actions = Vec::new();
-    for (path, kind) in media {
-        if *kind == MediaKind::Photo {
-            actions.push(KeyAction::Paste(path.clone()));
+    for item in media {
+        if item.kind == MediaKind::Photo {
+            actions.push(KeyAction::Paste(item.path.clone()));
             actions.push(KeyAction::Wait(ATTACH_SETTLE));
         }
     }
-    let videos = media
-        .iter()
-        .filter(|(_, kind)| *kind == MediaKind::Video)
-        .map(|(path, _)| format!("{VIDEO_HINT}{path}]"));
+    let hints = media.iter().filter(|item| item.kind != MediaKind::Photo).map(at_harness::media::hint);
     let text = text.trim();
     let body = std::iter::once(text.to_owned())
         .filter(|text| !text.is_empty())
-        .chain(videos)
+        .chain(hints)
         .collect::<Vec<_>>()
         .join("\n\n");
     // An empty composer with an image attached still submits. Enter right
@@ -83,6 +81,9 @@ pub(crate) fn split(text: &str) -> (String, Vec<Media>) {
 }
 
 fn hinted(line: &str) -> Option<Media> {
+    if let Some(file) = at_harness::media::read_file_hint(line) {
+        return Some(file);
+    }
     let (path, kind) = if let Some(rest) = line.strip_prefix(IMAGE_HINT) {
         (rest.strip_suffix(']')?, MediaKind::Photo)
     } else if let Some(rest) = line.strip_prefix(VIDEO_HINT) {
@@ -91,7 +92,7 @@ fn hinted(line: &str) -> Option<Media> {
         let rest = line.strip_prefix(IMAGE_REF)?;
         (rest.trim_matches(|c| c == '"' || c == '`' || c == '\''), MediaKind::Photo)
     };
-    Some(Media { id: at_harness::media::media_id(path)?, kind })
+    Some(Media { id: at_harness::media::media_id(path)?, kind, file: None })
 }
 
 /// The phone's uploads are named `<id>.<ext>`; Hermes's copies sit in a folder named after the id.
@@ -106,7 +107,7 @@ mod tests {
     const ID: &str = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
 
     fn photo(id: &str) -> Media {
-        Media { id: id.to_owned(), kind: MediaKind::Photo }
+        Media { id: id.to_owned(), kind: MediaKind::Photo, file: None }
     }
 
     #[test]
@@ -132,7 +133,7 @@ mod tests {
         );
         let (caption, media) = split(&row);
         assert_eq!(caption, "look");
-        assert_eq!(media, vec![photo(ID), Media { id: other, kind: MediaKind::Video }]);
+        assert_eq!(media, vec![photo(ID), Media { id: other, kind: MediaKind::Video, file: None }]);
     }
 
     #[test]
@@ -143,15 +144,24 @@ mod tests {
     }
 
     #[test]
-    fn each_photo_is_pasted_then_a_video_rides_in_the_prompt() {
-        let actions = prompt(
-            " look ",
-            &[
-                ("/u/a.jpg".to_owned(), MediaKind::Photo),
-                ("/u/b.mp4".to_owned(), MediaKind::Video),
-                ("/u/c.jpg".to_owned(), MediaKind::Photo),
-            ],
-        );
+    fn a_stored_file_row_is_its_caption_and_the_file_with_its_name_and_size() {
+        let row = format!("what is in this log?\n\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{ID}.log]");
+        let file = Media { id: ID.to_owned(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash-2026-11-17.log".into(), bytes: 48_213 }) };
+        assert_eq!(split(&row), ("what is in this log?".to_owned(), vec![file.clone()]));
+        let alone = format!("[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{ID}.log]");
+        assert_eq!(split(&alone), (String::new(), vec![file]));
+    }
+
+    #[test]
+    fn each_photo_is_pasted_then_a_video_and_a_file_ride_in_the_prompt() {
+        let file = Attached {
+            path: "/u/c.log".into(),
+            kind: MediaKind::File,
+            file: Some(at_proto::FileInfo { name: "c.log".into(), bytes: 12 }),
+        };
+        let video = Attached { path: "/u/b.mp4".into(), kind: MediaKind::Video, file: None };
+        let photo = |path: &str| Attached { path: path.into(), kind: MediaKind::Photo, file: None };
+        let actions = prompt(" look ", &[photo("/u/a.jpg"), video, file, photo("/u/c.jpg")]);
         assert_eq!(
             actions,
             vec![
@@ -159,7 +169,7 @@ mod tests {
                 KeyAction::Wait(ATTACH_SETTLE),
                 KeyAction::Paste("/u/c.jpg".to_owned()),
                 KeyAction::Wait(ATTACH_SETTLE),
-                KeyAction::Text("look\n\n[Video attached at: /u/b.mp4]".to_owned()),
+                KeyAction::Text("look\n\n[Video attached at: /u/b.mp4]\n\n[File \"c.log\" (12 bytes) attached at: /u/c.log]".to_owned()),
                 KeyAction::Wait(REDRAW),
                 KeyAction::Keys(vec!["enter".to_owned()]),
             ]
@@ -168,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_photo_without_a_caption_submits_its_token_alone() {
-        let actions = prompt("", &[("/u/a.jpg".to_owned(), MediaKind::Photo)]);
+        let actions = prompt("", &[Attached { path: "/u/a.jpg".into(), kind: MediaKind::Photo, file: None }]);
         assert_eq!(
             actions,
             vec![

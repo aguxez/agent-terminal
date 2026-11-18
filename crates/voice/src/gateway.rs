@@ -193,7 +193,7 @@ impl Gateway {
 
     /// Prompts an agent. Ok once the host has had time to say it failed.
     pub async fn send(&self, pane: &PaneId, text: &str) -> Result<()> {
-        let reply = self.ask(SEND_SETTLE, |request| ClientMsg::Send { pane: pane.clone(), text: text.to_owned(), media: vec![], request: Some(request) }).await?;
+        let reply = self.ask(SEND_SETTLE, |request| ClientMsg::Send { pane: pane.clone(), text: text.to_owned(), media: vec![], files: vec![], request: Some(request) }).await?;
         match reply {
             None => Ok(()),
             Some(ServerMsg::SendFailed { reason, .. }) => bail!("not sent: {reason}"),

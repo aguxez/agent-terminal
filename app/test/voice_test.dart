@@ -129,7 +129,7 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state()));
     await _swipe(tester, const Offset(-80, 0));
-    expect(find.bySemanticsLabel('Add a photo or video'), findsOneWidget);
+    expect(find.bySemanticsLabel('Attach media or files'), findsOneWidget);
     expect(find.bySemanticsLabel('Dictate a message'), findsNothing);
 
     await tester.pumpWidget(_screen(_state(), voice: _FakeVoice()));

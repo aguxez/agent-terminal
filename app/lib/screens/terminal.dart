@@ -26,17 +26,20 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
+import '../state/attach_files.dart';
 import '../state/derive.dart';
 import '../state/media.dart';
 import '../state/settings.dart';
 import '../state/since_left.dart';
 import '../voice/voice_input.dart';
 import '../voice/voice_model.dart';
+import 'attach_menu.dart';
 import 'home.dart' show AgentTile;
 import 'insets.dart';
 import 'markdown_view.dart';
 import 'media_sheet.dart';
 import 'media_tiles.dart';
+import 'menu_parts.dart' show BlurIn;
 import 'pane_switcher.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
@@ -64,6 +67,7 @@ class TerminalScreen extends StatefulWidget {
     this.sinceLeft = false,
     this.onSendMedia,
     this.pickMedia = _mediaSheet,
+    this.pickFiles = pickPhoneFiles,
     this.onWorkspaceMenu,
     this.onAgentMenu,
     this.onNext,
@@ -98,6 +102,9 @@ class TerminalScreen extends StatefulWidget {
 
   /// Picks what the message box carries, replacing what it holds; null keeps it.
   final Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached) pickMedia;
+
+  /// The phone's document picker (decision AY); null when the user cancels.
+  final Future<List<PickedFile>?> Function() pickFiles;
   final void Function(PendingPrompt) onResend;
   final void Function(Answer) onAnswer;
 
@@ -239,8 +246,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// Where a finger landed on the zen message box (decision AR).
   Offset _composerFrom = Offset.zero;
 
-  /// Photos and videos riding in the message box until the next Enter (decision AB).
+  /// Photos, videos and files riding in the message box until the next Enter
+  /// (decisions AB, AY). Files come after the media.
   List<Attachment> _attached = const [];
+
+  /// The first file a pick left out for being over [fileMax]; the ink note
+  /// above the box says so until the strip changes or the message is sent.
+  String? _fileNote;
 
   /// Decision AF: the composer row turning into the listening row, 0 to 1.
   /// It enters over 260 ms and leaves as the entrance played backwards in
@@ -1008,7 +1020,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         setState(() => _unsent = true);
         return;
       }
-      setState(() => _attached = const []);
+      setState(() {
+        _attached = const [];
+        _fileNote = null;
+      });
     } else {
       if (text.isEmpty) return;
       if (!widget.onSend(text)) {
@@ -1221,6 +1236,21 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   String _agentName(Pane pane) =>
       '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
 
+  /// The + in the box and in the tray: a short menu, Media or Files.
+  Future<void> _openAttach() async {
+    if (_pane == null || widget.onSendMedia == null) return;
+    final choice = await showAttachMenu(context);
+    if (!mounted || choice == null) return;
+    // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
+    if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
+    if (!mounted) return;
+    if (choice == AttachChoice.media) {
+      await _openMedia();
+    } else {
+      await _openFiles();
+    }
+  }
+
   /// The sheet only picks; what it attached waits in the box for Enter.
   Future<void> _openMedia() async {
     if (_pane == null || widget.onSendMedia == null) return;
@@ -1228,12 +1258,53 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final picked = await widget.pickMedia(context, _attached);
     if (!mounted) return;
     _setAttach(false);
-    if (picked != null && picked.isNotEmpty) setState(() => _attached = picked);
+    if (picked != null && picked.isNotEmpty) {
+      setState(() {
+        _attached = [...picked, ..._attached.where((a) => a.file != null)];
+        _fileNote = null;
+      });
+    }
+    _composerFocus.requestFocus();
+  }
+
+  /// Android's picker, multi-select. Files that fit join the box after the
+  /// media; the first one over 25 MB stays out and the ink note says why.
+  Future<void> _openFiles() async {
+    if (_pane == null || widget.onSendMedia == null) return;
+    _composerFocus.unfocus();
+    final FilePick pick;
+    try {
+      final picked = await widget.pickFiles();
+      if (picked == null || picked.isEmpty) {
+        if (mounted) _composerFocus.requestFocus();
+        return;
+      }
+      pick = await attachFiles(picked);
+    } on Object catch (error) {
+      debugPrint('file pick failed: $error');
+      if (!mounted) return;
+      setState(() => _fileNote = '// that file could not be read · try again');
+      _composerFocus.requestFocus();
+      return;
+    }
+    if (!mounted) return;
+    _setAttach(false);
+    final held = {for (final a in _attached) a.id};
+    setState(() {
+      _attached = [..._attached, ...pick.attached.where((a) => held.add(a.id))];
+      _fileNote = switch (pick.tooBig) {
+        final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to ${fileMax ~/ 1000000}\u00a0MB',
+        null => null,
+      };
+    });
     _composerFocus.requestFocus();
   }
 
   void _unattach(Attachment item) {
-    setState(() => _attached = [for (final a in _attached) if (a.id != item.id) a]);
+    setState(() {
+      _attached = [for (final a in _attached) if (a.id != item.id) a];
+      _fileNote = null;
+    });
   }
 
   void _sendRaw() {
@@ -1830,9 +1901,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             _AttachTray(
               animation: _attachCurve,
               open: _attachOpen,
-              onCamera: !camera || trouble ? null : _openMedia,
+              onAttach: !camera || trouble ? null : _openAttach,
               onMic: !mic || trouble ? null : _startVoice,
-              camera: camera,
+              attach: camera,
               mic: mic,
             ),
           const SizedBox(width: AtSpace.space2),
@@ -1892,7 +1963,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 _AttachedStrip(
                   media: _attached,
                   onRemove: _unattach,
-                  onAdd: trouble ? null : _openMedia,
+                  onAdd: trouble ? null : _openAttach,
+                ),
+              if (_fileNote case final note?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: BlurIn(key: ValueKey(note), child: _FileNote(text: note)),
                 ),
               if (note != null)
                 Padding(
@@ -1903,7 +1979,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 customSemanticsActions: trouble || !idle
                     ? null
                     : {
-                        if (camera) const CustomSemanticsAction(label: 'Add a photo or video'): _openMedia,
+                        if (camera) const CustomSemanticsAction(label: 'Attach media or files'): _openAttach,
                         if (mic) const CustomSemanticsAction(label: 'Dictate a message'): _startVoice,
                       },
                 child: Focus(
@@ -2732,23 +2808,23 @@ class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixi
   }
 }
 
-/// The tray beside Enter: the camera, and the mic when voice input is on. No
-/// width while closed, so the message box keeps the row.
+/// The tray beside Enter: the + (attach media or files), and the mic when voice
+/// input is on. No width while closed, so the message box keeps the row.
 class _AttachTray extends StatelessWidget {
   const _AttachTray({
     required this.animation,
     required this.open,
-    required this.camera,
+    required this.attach,
     required this.mic,
-    required this.onCamera,
+    required this.onAttach,
     required this.onMic,
   });
 
   final Animation<double> animation;
   final bool open;
-  final bool camera;
+  final bool attach;
   final bool mic;
-  final VoidCallback? onCamera;
+  final VoidCallback? onAttach;
   final VoidCallback? onMic;
 
   @override
@@ -2767,7 +2843,7 @@ class _AttachTray extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (camera) _TrayButton(label: 'Add a photo or video', shape: GlyphShape.camera, onTap: onCamera),
+                    if (attach) _TrayButton(label: 'Attach media or files', shape: GlyphShape.plus, onTap: onAttach),
                     if (mic) _TrayButton(label: 'Dictate a message', shape: GlyphShape.mic, onTap: onMic),
                   ],
                 ),
@@ -3066,6 +3142,7 @@ class _AttachedStrip extends StatelessWidget {
   final VoidCallback? onAdd;
 
   static const _side = 72.0;
+  static const _fileWidth = 156.0;
   static const _overhang = 11.0;
   static const _cell = _side + _overhang;
 
@@ -3084,7 +3161,7 @@ class _AttachedStrip extends StatelessWidget {
                   alignment: Alignment.bottomLeft,
                   child: Semantics(
                     button: true,
-                    label: 'Add more photos or videos',
+                    label: 'Add more media or files',
                     excludeSemantics: true,
                     child: Pressable(
                       onTap: onAdd,
@@ -3104,7 +3181,10 @@ class _AttachedStrip extends StatelessWidget {
       );
 
   Widget _thumb(Attachment item) {
+    final file = item.file;
+    if (file != null) return _fileThumb(item, file);
     final video = item.kind == MediaKind.video;
+    final preview = item.preview;
     return SizedBox.square(
       dimension: _cell,
       child: Stack(
@@ -3117,40 +3197,74 @@ class _AttachedStrip extends StatelessWidget {
             child: Semantics(
               image: true,
               label: video ? 'Video' : 'Photo',
-              child: MediaTile(kind: item.kind, bytes: item.preview.bytes, seconds: item.preview.seconds),
+              child: MediaTile(kind: item.kind, bytes: preview?.bytes, seconds: preview?.seconds),
             ),
           ),
-          Positioned(
-            top: 0,
-            right: 0,
-            child: Semantics(
-              button: true,
-              label: 'Remove ${video ? 'video' : 'photo'}',
-              excludeSemantics: true,
-              child: Pressable(
-                onTap: () => onRemove(item),
-                child: SizedBox.square(
-                  dimension: AtSizes.hit,
-                  child: Center(
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: AtColors.ink,
-                        border: Border.all(color: AtColors.paper, width: 2),
-                      ),
-                      child: const Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          _removeButton(label: 'Remove ${video ? 'video' : 'photo'}', onTap: () => onRemove(item)),
         ],
       ),
     );
   }
+
+  Widget _fileThumb(Attachment item, FileInfo file) => SizedBox(
+        width: _fileWidth + _overhang,
+        height: _cell,
+        child: Stack(
+          children: [
+            Positioned(
+              left: 0,
+              bottom: 0,
+              width: _fileWidth,
+              height: _side,
+              child: FileTile(file: file, ext: item.ext),
+            ),
+            _removeButton(label: 'Remove ${file.name}', onTap: () => onRemove(item)),
+          ],
+        ),
+      );
+
+  /// The ✕ on a cell's top right corner; the cell leaves it room for its whole hit area.
+  Widget _removeButton({required String label, required VoidCallback onTap}) => Positioned(
+        top: 0,
+        right: 0,
+        child: Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: true,
+          child: Pressable(
+            onTap: onTap,
+            child: SizedBox.square(
+              dimension: AtSizes.hit,
+              child: Center(
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AtColors.ink,
+                    border: Border.all(color: AtColors.paper, width: 2),
+                  ),
+                  child: const Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+/// The ink line above the box when a pick left a file out (decision AY): over
+/// [fileMax], or unreadable. Sizes keep their unit on the line they start.
+class _FileNote extends StatelessWidget {
+  const _FileNote({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        liveRegion: true,
+        child: Text(text, style: AtText.label.copyWith(color: AtColors.ink)),
+      );
 }
 
 class _YouBlock extends StatelessWidget {

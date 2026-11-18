@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io' show FileSystemException;
 
 import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
@@ -9,8 +9,10 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -23,6 +25,8 @@ const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
 
 final _photoId = 'ab' * 32;
 final _elsewhereId = 'cd' * 32;
+final _fileId = 'ef' * 32;
+final _pdfId = 'e0' * 32;
 
 String _turns(String media) =>
     '{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"what is wrong here","at":1762880000,"answered":true,"media":$media},'
@@ -45,6 +49,7 @@ Widget _screen(
   AppState state, {
   bool Function(String, List<Attachment>)? onSendMedia,
   _Picker pickMedia = _noSheet,
+  Future<List<PickedFile>?> Function() pickFiles = _noFiles,
 }) =>
     MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -60,6 +65,7 @@ Widget _screen(
           onSend: (_) => true,
           onSendMedia: onSendMedia ?? (_, _) => true,
           pickMedia: pickMedia,
+          pickFiles: pickFiles,
           onResend: (_) {},
           onAnswer: (_) {},
           onStop: () {},
@@ -70,6 +76,8 @@ Widget _screen(
       ),
     );
 
+Future<List<PickedFile>?> _noFiles() => throw StateError('this test opens no file picker');
+
 void _phone(WidgetTester tester, {double gestureBar = 0}) {
   tester.view.physicalSize = const Size(412, 915);
   tester.view.devicePixelRatio = 1;
@@ -78,7 +86,13 @@ void _phone(WidgetTester tester, {double gestureBar = 0}) {
   addTearDown(tester.view.reset);
 }
 
-Finder get _camera => find.bySemanticsLabel('Add a photo or video');
+Finder get _camera => find.bySemanticsLabel('Attach media or files');
+
+/// The tray's + by its glyph: the composer row carries the same label over the whole row, so a tap by label lands in the box.
+Finder get _trayPlus => find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last;
+Finder get _mediaRow => find.bySemanticsLabel('Media, photos and videos · camera');
+Finder get _filesRow => find.bySemanticsLabel('Files, documents, logs, any file');
+Finder get _stripAdd => find.bySemanticsLabel('Add more media or files');
 
 Future<void> _swipe(WidgetTester tester, Offset by) async {
   await tester.dragFrom(tester.getCenter(find.byType(TextField)), by);
@@ -101,20 +115,40 @@ Attachment _picked(String id, {MediaKind kind = MediaKind.photo}) => Attachment(
 final _first = _picked('11' * 32);
 final _second = _picked('22' * 32, kind: MediaKind.video);
 
-/// Swipes the camera out and taps it; the test's pickMedia stands in for the sheet.
+/// Swipes the tray out, taps its +, then Media in the menu; the test's pickMedia stands in for the sheet.
 Future<void> _attachVia(WidgetTester tester) async {
   await _swipe(tester, const Offset(-80, 0));
-  // The tray button by its glyph: with text in the box the label's node is the whole row.
-  await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.camera));
+  await tester.tap(_trayPlus);
+  await tester.pumpAndSettle();
+  await tester.tap(_mediaRow);
   await tester.pumpAndSettle();
 }
+
+/// The same tray +, then Files: the test's pickFiles stands in for Android's picker.
+Future<void> _filesVia(WidgetTester tester) async {
+  await _swipe(tester, const Offset(-80, 0));
+  await tester.tap(_trayPlus);
+  await tester.pumpAndSettle();
+  await tester.tap(_filesRow);
+  await tester.pumpAndSettle();
+}
+
+PickedFile _file(String name, int size) => PickedFile(
+      name: name,
+      size: size,
+      read: () async => Uint8List(size),
+    );
+
+final _log = _file('crash-2026-11-17.log', 48000);
+final _pdf = _file('store-preview-brief.pdf', 1200000);
+final _movie = _file('screen-recording-full.mp4', 61 * 1000000);
 
 Finder get _enter => find.widgetWithText(AtButton, '↵');
 
 void main() {
   tearDown(mediaPreviews.clear);
 
-  testWidgets('a right-to-left swipe on the message box slides the camera out beside Enter', (tester) async {
+  testWidgets('a right-to-left swipe on the message box slides the + out beside Enter', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state()));
@@ -207,15 +241,16 @@ void main() {
 
   testWidgets('a message on its way says how much of its media arrived, then that it was not sent', (tester) async {
     _phone(tester);
+    final preview = MediaPreview(bytes: _png, width: 160, height: 120);
     final photo = Attachment(
       id: _photoId,
       ext: 'jpg',
       kind: MediaKind.photo,
       size: 10,
       read: () async => Uint8List(10),
-      preview: MediaPreview(bytes: _png, width: 160, height: 120),
+      preview: preview,
     );
-    mediaPreviews[_photoId] = photo.preview;
+    mediaPreviews[_photoId] = preview;
     var state = promptSent(_state(), 'w1:p1', '', 1762880000, media: [photo]);
     state = updatePending(state, 'w1:p1', 1762880000, (p) => p.withUploaded(0.4));
     await tester.pumpWidget(_screen(state));
@@ -255,7 +290,7 @@ void main() {
     expect(sent, isEmpty, reason: 'the sheet only attaches');
     expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
     expect(find.bySemanticsLabel('Remove video'), findsOneWidget);
-    expect(find.bySemanticsLabel('Add more photos or videos'), findsOneWidget);
+    expect(_stripAdd, findsOneWidget);
     expect(find.text('the sidebar overlaps the board'), findsOneWidget, reason: 'the text stays in the box');
     final strip = tester.getRect(find.byType(MediaTile).first);
     expect(strip.bottom, lessThanOrEqualTo(tester.getTopLeft(find.byType(TextField)).dy));
@@ -316,7 +351,9 @@ void main() {
     expect(find.bySemanticsLabel('Remove video'), findsOneWidget);
     expect(find.text('keep me'), findsOneWidget);
 
-    await tester.tap(find.bySemanticsLabel('Add more photos or videos'));
+    await tester.tap(_stripAdd);
+    await tester.pumpAndSettle();
+    await tester.tap(_mediaRow);
     await tester.pumpAndSettle();
     expect(offered.last.map((a) => a.id), [_second.id]);
     expect(find.bySemanticsLabel('Remove video'), findsOneWidget, reason: 'closing the sheet changes nothing');
@@ -324,7 +361,7 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Remove video'));
     await tester.pumpAndSettle();
     expect(find.byType(MediaTile), findsNothing);
-    expect(find.bySemanticsLabel('Add more photos or videos'), findsNothing, reason: 'the strip goes with the last item');
+    expect(_stripAdd, findsNothing, reason: 'the strip goes with the last item');
     semantics.dispose();
   });
 
@@ -356,11 +393,243 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-attached.png'));
   });
 
-  testWidgets('terminal with a photo sent and the camera out', (tester) async {
+  testWidgets('terminal with a photo sent and the + out', (tester) async {
     _phone(tester, gestureBar: 24);
     mediaPreviews[_photoId] = MediaPreview(bytes: _png, width: 160, height: 120);
     await tester.pumpWidget(_screen(_state(turns: _turns('[{"id":"$_photoId","kind":"photo"}]'))));
     await _swipe(tester, const Offset(-80, 0));
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-attach.png'));
+  });
+
+  testWidgets('the attach menu has Media and Files and no title, and closes without a choice on scrim, Back, drag or Esc',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state()));
+    await tester.enterText(find.byType(TextField), 'draft');
+    await _swipe(tester, const Offset(-80, 0));
+
+    Future<void> openMenu() async {
+      await tester.tap(_trayPlus);
+      await tester.pumpAndSettle();
+      expect(_mediaRow, findsOneWidget);
+      expect(_filesRow, findsOneWidget);
+    }
+
+    await openMenu();
+    expect(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.media), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.file), findsOneWidget);
+
+    await tester.tapAt(const Offset(200, 40));
+    await tester.pumpAndSettle();
+    expect(_mediaRow, findsNothing, reason: 'the scrim closes it');
+
+    await openMenu();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(_mediaRow, findsNothing, reason: 'Back closes it');
+
+    await openMenu();
+    await tester.fling(_mediaRow, const Offset(0, 400), 1200);
+    await tester.pumpAndSettle();
+    expect(_mediaRow, findsNothing, reason: 'a drag down closes it');
+
+    await openMenu();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_mediaRow, findsNothing, reason: 'Esc closes it');
+
+    expect(find.text('draft'), findsOneWidget, reason: 'the box keeps its text and the tray stays out');
+    expect(_camera, findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('the menu takes no motion when the system asks for less', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(MediaQuery(
+      data: const MediaQueryData(size: Size(412, 915), disableAnimations: true),
+      child: _screen(_state()),
+    ));
+    await _swipe(tester, const Offset(-80, 0));
+    await tester.tap(_trayPlus);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getTopLeft(_filesRow).dy + tester.getSize(_filesRow).height, lessThanOrEqualTo(915),
+        reason: 'the menu is fully up on the frame after the tap');
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('a pick the phone cannot read leaves one ink line and the box as it was', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async => throw const FileSystemException('gone')));
+    await tester.enterText(find.byType(TextField), 'keep me');
+    await _filesVia(tester);
+    expect(find.text('// that file could not be read · try again'), findsOneWidget);
+    expect(find.text('keep me'), findsOneWidget);
+  });
+
+  testWidgets('the same file picked twice lands once', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async => [_log]));
+    await _filesVia(tester);
+    await _filesVia(tester);
+    expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('picked files land in the box after the media, the text stays, and Enter sends them together',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final sent = <(String, List<Attachment>)>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onSendMedia: (text, media) {
+        sent.add((text, media));
+        return true;
+      },
+      pickMedia: (_, _) async => [_first],
+      pickFiles: () async => [_log, _pdf],
+    ));
+    await tester.enterText(find.byType(TextField), 'the crash starts at boot');
+    await _attachVia(tester);
+    await _filesVia(tester);
+
+    final photo = tester.getRect(find.byType(MediaTile).first);
+    final log = find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB');
+    expect(log, findsOneWidget);
+    expect(find.bySemanticsLabel('File, store-preview-brief.pdf, 1.2 MB'), findsOneWidget);
+    expect(find.text('crash-2026-11-17.log'), findsOneWidget);
+    expect(find.textContaining('LOG'), findsOneWidget);
+    expect(tester.getSize(log), const Size(156, 72));
+    expect(tester.getRect(log).left, greaterThan(photo.right), reason: 'after the media');
+    expect(find.text('the crash starts at boot'), findsOneWidget, reason: 'the text stays in the box');
+    expect(find.bySemanticsLabel('Remove crash-2026-11-17.log'), findsOneWidget);
+    expect(_stripAdd, findsOneWidget, reason: 'the strip keeps its + tile');
+
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(1));
+    expect(sent.single.$1, 'the crash starts at boot');
+    expect([for (final a in sent.single.$2) a.kind], [MediaKind.photo, MediaKind.file, MediaKind.file]);
+    expect([for (final a in sent.single.$2.skip(1)) a.file?.name], ['crash-2026-11-17.log', 'store-preview-brief.pdf']);
+    expect(find.bySemanticsLabel('Remove crash-2026-11-17.log'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('a file over 25 MB stays out with one ink line, the rest of the pick lands and the text stays',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final sent = <(String, List<Attachment>)>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onSendMedia: (text, media) {
+        sent.add((text, media));
+        return true;
+      },
+      pickFiles: () async => [_movie, _log],
+    ));
+    await tester.enterText(find.byType(TextField), 'the recording is too big');
+    await _filesVia(tester);
+
+    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(find.bySemanticsLabel('File, screen-recording-full.mp4, 61 MB'), findsNothing);
+    expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsOneWidget);
+    expect(find.text('the recording is too big'), findsOneWidget);
+
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(sent.single.$1, 'the recording is too big');
+    expect(sent.single.$2.single.file?.name, 'crash-2026-11-17.log');
+    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsNothing,
+        reason: 'the line goes once the message is sent');
+    semantics.dispose();
+  });
+
+  testWidgets('the ink line goes once the strip changes: a ✕ on a file takes it away', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async => [_movie, _log]));
+    await tester.enterText(find.byType(TextField), 'keep me');
+    await _filesVia(tester);
+    expect(find.textContaining('is 61\u00a0MB'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Remove crash-2026-11-17.log'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('is 61\u00a0MB'), findsNothing);
+    expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsNothing);
+    expect(find.text('keep me'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a cancelled picker changes nothing and keeps the box', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async => null));
+    await tester.enterText(find.byType(TextField), 'still here');
+    await _filesVia(tester);
+    expect(_stripAdd, findsNothing);
+    expect(find.textContaining('is 61\u00a0MB'), findsNothing);
+    expect(find.text('still here'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a sent file is a hairline row under the photo and above the text', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(_screen(_state(
+      turns: _turns(
+        '[{"id":"$_photoId","kind":"photo"},'
+        '{"id":"$_fileId","kind":"file","file":{"name":"crash-2026-11-17.log","bytes":48000}}]',
+      ),
+    )));
+    await tester.pumpAndSettle();
+    final row = find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB');
+    expect(row, findsOneWidget);
+    expect(find.text('crash-2026-11-17.log'), findsOneWidget);
+    expect(find.text('48 KB'), findsOneWidget);
+    expect(tester.getTopLeft(row).dy, greaterThan(tester.getBottomLeft(find.byType(MediaTile).first).dy));
+    expect(tester.getTopLeft(find.text('what is wrong here')).dy, greaterThan(tester.getBottomLeft(row).dy));
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(44));
+  });
+
+  testWidgets('a file on its way shows its row in the pending message', (tester) async {
+    _phone(tester);
+    final file = fileAttachment(name: 'crash-2026-11-17.log', bytes: Uint8List(48000));
+    final state = promptSent(_state(), 'w1:p1', 'look at this', 1762880000, media: [file]);
+    await tester.pumpWidget(_screen(state));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsOneWidget);
+    expect(find.text('look at this'), findsOneWidget);
+  });
+
+  testWidgets('terminal with a photo and two files in the box, and one file too big left out', (tester) async {
+    _phone(tester, gestureBar: 24);
+    await tester.pumpWidget(_screen(
+      _state(),
+      pickMedia: (_, _) async => [_first],
+      pickFiles: () async => [_movie, _log, _pdf],
+    ));
+    await tester.enterText(find.byType(TextField), 'the sidebar overlaps the board, and here are the logs');
+    await _attachVia(tester);
+    await _filesVia(tester);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-files.png'));
+  });
+
+  testWidgets('terminal with a photo and two files sent, the text under them', (tester) async {
+    _phone(tester, gestureBar: 24);
+    mediaPreviews[_photoId] = MediaPreview(bytes: _png, width: 160, height: 120);
+    await tester.pumpWidget(_screen(_state(
+      turns: _turns(
+        '[{"id":"$_photoId","kind":"photo"},'
+        '{"id":"$_fileId","kind":"file","file":{"name":"crash-2026-11-17.log","bytes":48000}},'
+        '{"id":"$_pdfId","kind":"file","file":{"name":"store-preview-brief.pdf","bytes":1200000}}]',
+      ),
+    )));
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-files-sent.png'));
   });
 }

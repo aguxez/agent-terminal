@@ -70,7 +70,7 @@ mod tests {
     use super::*;
 
     fn photo(id: &str) -> Media {
-        Media { id: id.repeat(64), kind: MediaKind::Photo }
+        Media { id: id.repeat(64), kind: MediaKind::Photo, file: None }
     }
 
     fn you(text: &str, media: Vec<Media>) -> Turn {
@@ -81,7 +81,7 @@ mod tests {
     fn a_sent_message_gives_its_ids_to_the_matching_turn() {
         let pane = PaneId("w1:p1".into());
         let mut sent = SentMedia::default();
-        sent.sent(&pane, " look ", &[photo("a"), photo("b"), Media { id: "c".repeat(64), kind: MediaKind::Video }]);
+        sent.sent(&pane, " look ", &[photo("a"), photo("b"), Media { id: "c".repeat(64), kind: MediaKind::Video, file: None }]);
         let turns = vec![you("look", vec![photo("x")]), you("look", vec![photo("x"), photo("y")])];
         assert_eq!(sent.apply(&pane, turns), vec![you("look", vec![photo("x")]), you("look", vec![photo("a"), photo("b")])]);
     }
@@ -101,7 +101,7 @@ mod tests {
     fn messages_without_photos_are_not_remembered() {
         let pane = PaneId("w1:p1".into());
         let mut sent = SentMedia::default();
-        sent.sent(&pane, "clip", &[Media { id: "c".repeat(64), kind: MediaKind::Video }]);
+        sent.sent(&pane, "clip", &[Media { id: "c".repeat(64), kind: MediaKind::Video, file: None }]);
         let turns = vec![you("clip", vec![])];
         assert_eq!(sent.apply(&pane, turns.clone()), turns);
     }

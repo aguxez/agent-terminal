@@ -85,12 +85,12 @@ fn item_turn(item: &Value, at: Option<i64>) -> Option<Turn> {
     let tool_line = |verb: &str, title: String| Some(Turn::Tool { verb: verb.to_owned(), title });
     match field("type")? {
         "UserMessage" => {
-            let (text, videos) = media::caption(&texts(item).unwrap_or_default());
+            let (text, hinted) = media::caption(&texts(item).unwrap_or_default());
             let photos = local_images(item);
-            if text.is_empty() && photos.is_empty() && videos.is_empty() {
+            if text.is_empty() && photos.is_empty() && hinted.is_empty() {
                 return None;
             }
-            Some(Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(videos).collect() })
+            Some(Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(hinted).collect() })
         }
         "AgentMessage" => Some(Turn::Agent { text: texts(item)?, complete: true }),
         "CommandExecution" => tool_line("ran", command(item.get("command")?)),
@@ -137,7 +137,7 @@ fn local_images(item: &Value) -> Vec<Media> {
         .iter()
         .filter(|part| part.get("type").and_then(Value::as_str) == Some("local_image"))
         .filter_map(|part| media::media_id(part.get("path")?.as_str()?))
-        .map(|id| Media { id, kind: MediaKind::Photo })
+        .map(|id| Media { id, kind: MediaKind::Photo, file: None })
         .collect()
 }
 
@@ -229,8 +229,21 @@ mod tests {
                 at: Some(1),
                 answered: false,
                 queued: false,
-                media: vec![Media { id: id.into(), kind: MediaKind::Photo }],
+                media: vec![Media { id: id.into(), kind: MediaKind::Photo, file: None }],
             })
+        );
+    }
+
+    #[test]
+    fn a_file_hint_in_a_message_is_a_file_named_by_its_upload() {
+        let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
+        let item = serde_json::json!({"type": "UserMessage", "content": [
+            {"type": "text", "text": format!("[File \"crash.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{id}.log]")}
+        ]});
+        let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash.log".into(), bytes: 48_213 }) };
+        assert_eq!(
+            item_turn(&item, Some(1)),
+            Some(Turn::You { text: String::new(), at: Some(1), answered: false, queued: false, media: vec![file] })
         );
     }
 

@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use at_proto::{Answer, Busy, Harness, MediaKind, Question, Subagents, Turn};
+use at_proto::{Answer, Busy, FileInfo, Harness, MediaKind, Question, Subagents, Turn};
 
 pub mod approval;
 pub mod choices;
@@ -21,6 +21,15 @@ pub mod screen;
 pub mod text;
 pub mod tool;
 pub mod transcript;
+
+/// A photo, video or file a prompt carries: its path on the host and, for a
+/// file, the name and size the phone sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub path: String,
+    pub kind: MediaKind,
+    pub file: Option<FileInfo>,
+}
 
 /// What the host read about one pane.
 pub struct PaneView<'a> {
@@ -80,9 +89,9 @@ pub trait Adapter: Sync {
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError>;
     /// Composer text sent as a prompt.
     fn prompt(&self, text: &str) -> Vec<KeyAction>;
-    /// A prompt with photos and videos, each given as its path on the host.
-    /// Without an attach of its own, a harness gets the paths as hint lines.
-    fn prompt_with_media(&self, text: &str, media: &[(String, MediaKind)]) -> Vec<KeyAction> {
+    /// A prompt with photos, videos and files, each given as its path on the
+    /// host. Without an attach of its own, a harness gets the paths as hint lines.
+    fn prompt_with_media(&self, text: &str, media: &[Attached]) -> Vec<KeyAction> {
         self.prompt(&with_hints(text, media))
     }
     /// Whether the composer still holds the message just sent as `text` (or,
@@ -127,16 +136,12 @@ pub struct Failure {
     pub notice: String,
 }
 
-/// The text with one `[Image attached at: <path>]` or `[Video attached at:
-/// <path>]` line per file after it, in the hint style Hermes uses for images.
-pub fn with_hints(text: &str, media: &[(String, MediaKind)]) -> String {
-    let hints = media.iter().map(|(path, kind)| match kind {
-        MediaKind::Photo => format!("[Image attached at: {path}]"),
-        MediaKind::Video => format!("[Video attached at: {path}]"),
-    });
+/// The text with one hint line per photo, video or file after it, in the
+/// order they were picked (see [`media::hint`]).
+pub fn with_hints(text: &str, media: &[Attached]) -> String {
     std::iter::once(text.trim().to_owned())
         .filter(|text| !text.is_empty())
-        .chain(hints)
+        .chain(media.iter().map(media::hint))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -145,10 +150,29 @@ pub fn with_hints(text: &str, media: &[(String, MediaKind)]) -> String {
 mod tests {
     use super::*;
 
+    fn photo(path: &str) -> Attached {
+        Attached { path: path.to_owned(), kind: MediaKind::Photo, file: None }
+    }
+
     #[test]
     fn hints_follow_the_text() {
-        let media = [("/u/a.jpg".to_owned(), MediaKind::Photo), ("/u/b.mp4".to_owned(), MediaKind::Video)];
+        let media = [photo("/u/a.jpg"), Attached { path: "/u/b.mp4".into(), kind: MediaKind::Video, file: None }];
         assert_eq!(with_hints(" look ", &media), "look\n[Image attached at: /u/a.jpg]\n[Video attached at: /u/b.mp4]");
         assert_eq!(with_hints("", &media[..1]), "[Image attached at: /u/a.jpg]");
+    }
+
+    #[test]
+    fn a_file_hint_names_the_file_and_its_size_in_pick_order() {
+        let log = Attached {
+            path: format!("/u/{}.log", "cd".repeat(32)),
+            kind: MediaKind::File,
+            file: Some(FileInfo { name: "crash.log".into(), bytes: 48_213 }),
+        };
+        let media = [log.clone(), photo("/u/a.jpg")];
+        assert_eq!(
+            with_hints("see these", &media),
+            format!("see these\n[File \"crash.log\" (48213 bytes) attached at: /u/{}.log]\n[Image attached at: /u/a.jpg]", "cd".repeat(32))
+        );
+        assert_eq!(with_hints("", &media[..1]), format!("[File \"crash.log\" (48213 bytes) attached at: /u/{}.log]", "cd".repeat(32)));
     }
 }

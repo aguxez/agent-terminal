@@ -564,9 +564,15 @@ final class AppController extends ChangeNotifier {
   /// Sends in flight on this connection, by request, so a `SendFailed` finds its message.
   final Map<int, ({String pane, int at, String text})> _sends = {};
 
-  bool _sendTracked(String paneId, String text, int at, {List<String> media = const []}) {
+  bool _sendTracked(
+    String paneId,
+    String text,
+    int at, {
+    List<String> media = const [],
+    List<SentFile> files = const [],
+  }) {
     final request = ++_sendRequest;
-    final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: media, request: request)) ?? false;
+    final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: media, files: files, request: request)) ?? false;
     if (!sent) return false;
     _sends[request] = (pane: paneId, at: at, text: text);
     // A send that went through is never answered; the oldest ones are long settled.
@@ -581,12 +587,12 @@ final class AppController extends ChangeNotifier {
     _update(sendFailed(_state, send.pane, send.at, send.text, msg.reason));
   }
 
-  /// A message with photos or videos: shown at once, uploaded, then sent.
+  /// A message with photos, videos or files: shown at once, uploaded, then sent.
   /// False when there is no link to send it down.
   bool sendMedia(String paneId, String text, List<Attachment> media) {
     if (_gateway == null || _state.connection != Connection.live) return false;
     for (final item in media) {
-      mediaPreviews[item.id] = item.preview;
+      if (item.preview case final preview?) mediaPreviews[item.id] = preview;
     }
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _state = promptSent(_state, paneId, text, at, media: media);
@@ -604,10 +610,14 @@ final class AppController extends ChangeNotifier {
         await _upload(item.name, await item.read(), (acked) {
           _state = updatePending(_state, paneId, at, (p) => p.withUploaded((before + acked) / total));
           _notify();
-        });
+        }, file: item.kind == MediaKind.file);
         done += item.size;
       }
-      if (!_sendTracked(paneId, text, at, media: [for (final m in media) m.name])) {
+      final files = [
+        for (final m in media)
+          if (m.file case final file?) SentFile(upload: m.name, name: file.name),
+      ];
+      if (!_sendTracked(paneId, text, at, media: [for (final m in media) m.name], files: files)) {
         throw UploadError('the link to ${_state.host} dropped');
       }
     } on Object catch (error) {
@@ -621,8 +631,10 @@ final class AppController extends ChangeNotifier {
 
   /// Chunks go out a few at a time and wait for the host's count, so a slow
   /// link holds the next chunk on the phone instead of in the socket's buffer.
-  Future<void> _upload(String name, Uint8List bytes, void Function(int acked) onAcked) async {
-    if (bytes.isEmpty || bytes.length > uploadMax) {
+  Future<void> _upload(String name, Uint8List bytes, void Function(int acked) onAcked, {bool file = false}) async {
+    if (file && bytes.isEmpty) throw const UploadError('a file is empty');
+    if (file && bytes.length > fileMax) throw UploadError('files go up to ${fileMax ~/ 1000000} MB');
+    if (!file && (bytes.isEmpty || bytes.length > uploadMax)) {
       throw UploadError('videos up to ${uploadMax ~/ 1024 ~/ 1024} MB');
     }
     final upload = _uploads[name] = _Upload(onAcked);
