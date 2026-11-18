@@ -1,10 +1,10 @@
 # Prune the agent-terminal-dev skill's lessons
 
-Last verified: 2026-11-17
+Last verified: 2026-11-18
 
-Status: drafting
-Owner: unassigned
-Final outcome:
+Status: shipped
+Owner: orchestrator (executed by a subagent on a scratch copy)
+Final outcome: all ten rows handled in the live skill on 2026-11-18. PR and date narration stripped, the duplicates merged, and the doubled skill paths in `testing.md` and `media-uploads.md` fixed. The `camera_android_camerax` lint workaround is still needed: a release build without the `lint {}` block fails at `:camera_android_camerax:lintVitalAnalyzeRelease` (JavaDocParser `NoSuchMethodError`). The Hermes pane-width lessons were rechecked in a scratch herdr session (24 cols: no `❯` in `pane read`; 40 cols: one). The coverage check found 0 missing tokens for kept lessons. `SKILL.md` is 14,651 bytes. `voice-conductor.md` was not split.
 
 ## Objective
 
@@ -73,3 +73,4 @@ Final outcome:
 
 - 2026-11-17: Drafted after the progressive-disclosure split, at Miguel's
   request. Not started.
+- 2026-11-18: Executed. The subagent dropped the read-only raw-view repro against session `pi` as a write test; the orchestrator restored it, because AGENTS.md allows read-only use of `pi` and the recipe never types, and pointed it at Phase D for repros that need input.
