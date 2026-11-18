@@ -510,7 +510,6 @@ void main() {
       await tester.enterText(branch, 'feat/sms');
       await tester.pump();
       expect(find.text('// herdr worktree create --cwd ~/workspace/nails-development --branch feat/sms --no-focus'), findsOneWidget);
-      expect(find.textContaining('herdr puts it in'), findsNothing, reason: "herdr's folder is its own business");
 
       await tester.tap(find.bySemanticsLabel('Start hermes in it, hermes --tui'));
       await tester.pump();

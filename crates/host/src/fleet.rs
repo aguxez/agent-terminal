@@ -119,14 +119,6 @@ impl Seen {
     pub fn is_seen(&self, pane: &PaneId, completion_seq: u64) -> bool {
         self.opened.get(pane).is_some_and(|seen| *seen >= completion_seq)
     }
-
-    pub fn map(&self) -> &HashMap<PaneId, u64> {
-        &self.opened
-    }
-
-    pub fn from_map(map: HashMap<PaneId, u64>) -> Self {
-        Self { opened: map }
-    }
 }
 
 /// herdr's agent as the gateway's pane kind. herdr is the only source of an
@@ -354,12 +346,9 @@ mod tests {
             .expect("the hermes pane");
         assert!(pane.seen);
 
-        let mut later = Seen::from_map(seen.map().clone());
-        let newer = build(&snapshot, &later, Revision(2));
-        assert!(newer.workspaces[0].panes.iter().any(|pane| pane.seen));
-        later.opened(id, 5149);
-        assert!(later.is_seen(&PaneId("w17:p38".into()), 5148), "older completions stay seen");
-        assert!(!later.is_seen(&PaneId("w17:p38".into()), 5160), "a new completion is unseen");
+        seen.opened(id.clone(), 5149);
+        assert!(seen.is_seen(&id, 5148), "older completions stay seen");
+        assert!(!seen.is_seen(&id, 5160), "a new completion is unseen");
     }
 
     #[test]

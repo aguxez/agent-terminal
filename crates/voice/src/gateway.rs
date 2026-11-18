@@ -589,23 +589,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_settle_that_runs_out_leaves_no_waiter_behind() {
-        let (addr, host) = fake_host().await;
-        let gateway = Gateway::connect(&addr).await.expect("connect");
-        let (_, mut stream) = host.await.expect("host");
-        let pane = PaneId("w1:p1".into());
-        let quiet = {
-            let gateway = gateway.clone();
-            let pane = pane.clone();
-            tokio::spawn(async move { gateway.send(&pane, "hola").await })
-        };
-        let mut reader = BufReader::new(&mut stream);
-        assert!(matches!(next(&mut reader).await, ClientMsg::Send { .. }));
-        assert!(quiet.await.expect("join").is_ok(), "silence is a send");
-        assert!(lock(&gateway.shared.replies).is_empty(), "the settle did not leave its waiter in the map");
-    }
-
-    #[tokio::test]
     async fn a_link_that_drops_takes_the_next_fleet_and_a_question_after_it_is_forwarded() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();

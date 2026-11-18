@@ -123,8 +123,6 @@ final class GatewayClient {
   Stream<ServerMsg> get messages => _messages.stream;
   Stream<GatewayStatus> get statuses => _statuses.stream;
 
-  int get failures => _failures;
-
   /// The status as of now, for widgets that build before the first event.
   GatewayStatus get status {
     final waiting = _waiting;

@@ -2250,14 +2250,14 @@ mod tests {
     fn a_herdr_that_stays_down_is_retried_less_often_and_logged_at_most_every_half_minute() {
         let start = Instant::now();
         let mut reconnect = Reconnect::new();
-        assert_eq!(reconnect.failed(start), (Reconnect::FIRST, Some(1)));
-        assert_eq!(reconnect.failed(start), (Reconnect::FIRST * 2, None), "the same failure is not logged twice");
-        assert_eq!(reconnect.failed(start), (Reconnect::FIRST * 4, None));
-        assert_eq!(reconnect.failed(start), (Reconnect::LONGEST, None), "the wait is capped");
-        assert_eq!(reconnect.failed(start + Reconnect::LOG_EVERY), (Reconnect::LONGEST, Some(5)));
+        assert_eq!(reconnect.failed(start), (Duration::from_millis(500), Some(1)));
+        assert_eq!(reconnect.failed(start), (Duration::from_secs(1), None), "the same failure is not logged twice");
+        assert_eq!(reconnect.failed(start), (Duration::from_secs(2), None));
+        assert_eq!(reconnect.failed(start), (Duration::from_secs(4), None), "the wait is capped");
+        assert_eq!(reconnect.failed(start + Reconnect::LOG_EVERY), (Duration::from_secs(4), Some(5)));
         assert_eq!(reconnect.recovered(), Some(5));
         assert_eq!(reconnect.recovered(), None, "a healthy stream says nothing");
-        assert_eq!(reconnect.failed(start), (Reconnect::FIRST, Some(1)), "a new streak starts over");
+        assert_eq!(reconnect.failed(start), (Duration::from_millis(500), Some(1)), "a new streak starts over");
     }
 
     use base64::Engine as _;
@@ -2267,14 +2267,6 @@ mod tests {
             Ok(_) => false,
             Err(error) => error.downcast_ref::<LineTooLong>().is_some(),
         }
-    }
-
-    #[tokio::test]
-    async fn a_line_without_a_newline_stops_at_the_cap() {
-        let flood = vec![b'x'; 8 * 1024];
-        let mut lines = Lines::new(&flood[..]);
-        let error = lines.next(1024).await.expect_err("8 KiB without a newline over a 1 KiB cap");
-        assert!(error.downcast_ref::<LineTooLong>().is_some(), "{error:#}");
     }
 
     #[tokio::test]

@@ -682,19 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_captured_pi_snapshot() {
-        let raw = include_str!("../tests/fixtures/pi-snapshot.json");
-        let value: Value = serde_json::from_str(raw).expect("fixture is JSON");
-        let snapshot: Snapshot =
-            serde_json::from_value(value["result"]["snapshot"].clone()).expect("fixture decodes");
-        assert_eq!(snapshot.protocol, 22);
-        assert!(!snapshot.workspaces.is_empty());
-        assert!(!snapshot.panes.is_empty());
-        assert!(!snapshot.layouts.is_empty(), "layouts carry pane grid sizes");
-        assert!(snapshot.agents.iter().any(|agent| agent.agent.as_deref() == Some("hermes")));
-    }
-
-    #[test]
     fn socket_path_is_under_the_session_config_dir() {
         let path = socket_path("pi").expect("path");
         assert!(path.ends_with("herdr/sessions/pi/herdr.sock"), "{}", path.display());

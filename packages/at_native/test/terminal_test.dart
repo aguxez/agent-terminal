@@ -78,7 +78,7 @@ void main() {
         lineHeightPerEm: 1.3,
       );
       expect(layout.cellWidth * 100, closeTo(400, 0.001));
-      expect(layout.fontSize, closeTo(400 / 100 / 0.6, 0.001));
+      expect(layout.fontSize, closeTo(6.6667, 0.001));
     });
 
     test('a tall grid still spans the width, so it scrolls', () {
@@ -90,7 +90,7 @@ void main() {
       );
       expect(layout.cellWidth * 65, closeTo(400, 0.001));
       // 56 rows need ~747 px; a phone shows ~620 above the input, so it scrolls.
-      expect(layout.cellHeight * 56, closeTo(400 / 65 / 0.6 * 1.3 * 56, 0.001));
+      expect(layout.cellHeight * 56, closeTo(746.67, 0.01));
     });
 
     test('never exceeds the maximum font size', () {

@@ -315,12 +315,11 @@ mod tests {
     fn a_segment_past_its_limit_takes_no_more_frames() {
         let Ok(mut mic) = MicDecoder::new(Codec::Pcm16) else { panic!("no decoder") };
         let frame = vec![0u8; 640];
-        let frames = MAX_SEGMENT_SECONDS * MIC_RATE as usize / 320;
-        for _ in 0..frames {
+        for _ in 0..3000 {
             assert_eq!(mic.push(&frame), Intake::Kept);
         }
         assert_eq!(mic.push(&frame), Intake::Over, "a stuck VAD is not speech to keep");
-        assert_eq!(mic.take().len(), MAX_SEGMENT_SECONDS * MIC_RATE as usize);
+        assert_eq!(mic.take().len(), 960_000, "sixty seconds at 16 kHz");
     }
 
     #[test]
@@ -328,7 +327,7 @@ mod tests {
         let Ok(mut encoder) = VoiceEncoder::new(Codec::Pcm16) else { panic!("no encoder") };
         let Ok(frames) = encoder.packets(&[0.5, -1.0, 2.0]) else { panic!("no frames") };
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].len(), SPEAKER_PACKET * 2, "padded to 20 ms");
+        assert_eq!(frames[0].len(), 960, "padded to 20 ms");
         assert_eq!(&frames[0][..6], &[0xff, 0x3f, 0x01, 0x80, 0xff, 0x7f], "0.5, -1 and a clipped 2");
         let Ok(mut mic) = MicDecoder::new(Codec::Pcm16) else { panic!("no decoder") };
         assert_eq!(mic.push(&[0x00, 0x40, 0x00, 0xc0]), Intake::Kept);

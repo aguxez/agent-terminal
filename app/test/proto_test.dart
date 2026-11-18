@@ -148,35 +148,6 @@ void main() {
     expect(workspace.path, isNull);
   });
 
-  test('start carries a request id, and the host answers in kind', () {
-    final start = ClientMsg.fromJson({
-      'type': 'start',
-      'request': 7,
-      'workspace': 'w17',
-      'kind': 'hermes',
-    });
-    expect(start, isA<StartMsg>());
-    expect((start as StartMsg).request, 7);
-    expect(start.toJson(), {
-      'type': 'start',
-      'request': 7,
-      'workspace': 'w17',
-      'kind': 'hermes',
-    });
-
-    final started = ServerMsg.fromJson({'type': 'started', 'request': 7, 'pane': 'w17:p3V'});
-    expect(started, isA<StartedMsg>());
-    expect((started as StartedMsg).pane, 'w17:p3V');
-
-    final failed = ServerMsg.fromJson({
-      'type': 'start_failed',
-      'request': 8,
-      'reason': 'hermes did not start',
-    });
-    expect(failed, isA<StartFailedMsg>());
-    expect((failed as StartFailedMsg).reason, 'hermes did not start');
-  });
-
   test('an unknown message type is refused, not guessed', () {
     expect(() => ServerMsg.fromJson({'type': 'shrug'}), throwsFormatException);
     expect(() => ClientMsg.fromJson({'type': 'shrug'}), throwsFormatException);

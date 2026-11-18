@@ -384,11 +384,11 @@ void main() {
       expect(identical(again.workspaces, state.workspaces), isTrue);
     });
 
-    test('reducing is stable: same input, same state', () {
+    test('reducing leaves the state it was given untouched', () {
       final base = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1')])])));
-      final a = reduce(base, const ServerEvent(RefusedMsg('x')));
-      final b = reduce(base, const ServerEvent(RefusedMsg('x')));
-      expect(a.refused, b.refused);
+      final refused = reduce(base, const ServerEvent(RefusedMsg('x')));
+      expect(refused.refused, 'x');
+      expect(base.refused, isNull);
       expect(base.workspaces, hasLength(1));
     });
   });

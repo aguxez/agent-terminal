@@ -112,8 +112,6 @@ pub(crate) fn find(herdr_session: &str, pane_id: &str) -> Option<Agent> {
 }
 
 fn scan(herdr_session: &str, pane_id: &str) -> Option<Agent> {
-    #[cfg(test)]
-    SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root = default_root()?;
     let mut processes = in_pane(herdr_session, pane_id);
     processes.sort_by_key(|process| process.start_ticks);
@@ -287,9 +285,6 @@ fn started_at(ticks: u64) -> Option<f64> {
 }
 
 #[cfg(test)]
-static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -421,21 +416,12 @@ mod tests {
         }
     }
 
-    /// The scan counter is crate-wide, so the tests that count scans run one at a time.
-    static COUNTER: Mutex<()> = Mutex::new(());
-
     #[test]
-    fn a_live_pane_is_answered_from_the_cache_and_a_restart_rescans() {
-        let _one_at_a_time = COUNTER.lock().unwrap_or_else(|error| error.into_inner());
+    fn a_restarted_hermes_replaces_the_cached_pane() {
         let mut first = StandIn::start("cached", "one");
-        let before = SCANS.load(std::sync::atomic::Ordering::SeqCst);
         let agent = find("at-proc-test", "cached").expect("the pane's hermes");
         assert_eq!(agent.home, first.home());
-        let scanned = SCANS.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(scanned, before + 1, "the first lookup scans /proc");
-        let again = find("at-proc-test", "cached").expect("cached");
-        assert_eq!(again.home, first.home());
-        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scanned, "a live pane is not rescanned");
+        assert_eq!(find("at-proc-test", "cached").expect("the same hermes").home, first.home());
         first.child.kill().expect("kill");
         first.child.wait().expect("reap");
         let second = StandIn::start("cached", "two");
@@ -444,16 +430,5 @@ mod tests {
             second.home(),
             "a dead process invalidates the cached pane"
         );
-    }
-
-    #[test]
-    fn a_pane_with_no_hermes_is_not_rescanned_every_lookup() {
-        let _one_at_a_time = COUNTER.lock().unwrap_or_else(|error| error.into_inner());
-        let before = SCANS.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(find("at-proc-test", "empty-pane").is_none());
-        let scanned = SCANS.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(scanned, before + 1);
-        assert!(find("at-proc-test", "empty-pane").is_none());
-        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scanned, "the miss is remembered");
     }
 }

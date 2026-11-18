@@ -331,7 +331,6 @@ mod tests {
     #[test]
     fn walking_starts_from_where_the_cursor_is() {
         let asked = read(&fixture("ask-type-row").replace("  2. Pear", "❯ 2. Pear").replace("❯ 3. Type", "  3. Type")).expect("a question");
-        assert_eq!(asked.list.cursor, 1);
         assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["up"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 

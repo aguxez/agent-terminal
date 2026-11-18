@@ -325,7 +325,6 @@ impl Uploads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -501,31 +500,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn chunks_of_one_name_take_turns() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_uploads_of_one_name_all_land_whole() {
         let dir = scratch("turns");
         let uploads = Uploads::new(dir.clone());
-        let order = Arc::new(StdMutex::new(Vec::new()));
+        let bytes = b"the same picture, sent twice at once";
+        let name = format!("{}.jpg", id_of(bytes));
+        let data = b64(bytes);
         let mut tasks = Vec::new();
-        for tag in ["first", "second"] {
+        for _ in 0..16 {
             let uploads = uploads.clone();
-            let order = Arc::clone(&order);
-            tasks.push(tokio::spawn(async move {
-                let slot = uploads.slot("one.jpg").await;
-                let _guard = Arc::clone(&slot).lock_owned().await;
-                order.lock().expect("order").push(format!("{tag} in"));
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                order.lock().expect("order").push(format!("{tag} out"));
-                uploads.release("one.jpg", &slot).await;
-            }));
+            let name = name.clone();
+            let data = data.clone();
+            tasks.push(tokio::spawn(async move { uploads.write(&name, 0, &data, true).await }));
         }
         for task in tasks {
-            task.await.expect("task");
+            assert_eq!(task.await.expect("task"), Ok(bytes.len() as u64), "a racing upload of one name failed");
         }
-        let order = order.lock().expect("order").clone();
-        assert_eq!(order.len(), 4, "{order:?}");
-        assert_eq!(order[0], order[1].replace(" out", " in"), "two chunks of one name overlapped: {order:?}");
-        assert_eq!(order[2], order[3].replace(" out", " in"), "two chunks of one name overlapped: {order:?}");
+        assert_eq!(std::fs::read(dir.join(&name)).expect("finished file"), bytes);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

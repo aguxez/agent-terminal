@@ -158,7 +158,6 @@ final class FakePlatform implements VoicePlatform {
   int plays = 0;
   final _events = StreamController<VoicePlatformEvent>.broadcast();
   int pendingMs = 0;
-  bool failStart = false;
 
   /// What the service reports once asked to start: the refusal's reason, or
   /// [speaker] false for a phone with no audio output, or nothing at all when
@@ -174,7 +173,6 @@ final class FakePlatform implements VoicePlatform {
   @override
   Future<void> start() async {
     calls.add('start');
-    if (failStart) throw const _Boom();
     final refusal = this.refusal;
     if (silent) return;
     if (refusal != null) return report(VoiceRefused(refusal));
@@ -216,10 +214,6 @@ final class FakePlatform implements VoicePlatform {
   void tapStop() => report(const VoiceStopped());
 
   Future<void> dispose() => _events.close();
-}
-
-final class _Boom implements Exception {
-  const _Boom();
 }
 
 final class FakeMic implements VoiceMic {
@@ -644,12 +638,11 @@ void main() {
     await _until(() => engine.phase == VoicePhase.on);
     await _until(() => engine.level.value == 0);
 
-    final spoken = _speech(20);
     host.send(_sayStart(3));
-    host.send(_audio(spoken));
+    host.send(_audio(_speech(20, peak: 0.1)));
     await _until(() => engine.phase == VoicePhase.speaking);
     await _until(() => engine.level.value > 0.2);
-    expect(engine.level.value, closeTo(pcmLevel(spoken), 0.1));
+    expect(engine.level.value, closeTo(0.38, 0.05), reason: 'a 0.1 peak sine is about 0.38 on the meter');
 
     engine.dispose();
     await platform.dispose();
@@ -807,21 +800,6 @@ void main() {
 
     mic.feed(_silence(60));
     await _until(() => mic.opens == 2, reason: 'a silent recorder is not a quiet room');
-
-    engine.dispose();
-    await platform.dispose();
-    await host.close();
-  });
-
-  test('a service that reports it started opens the link', () async {
-    final host = await FakeHost.start();
-    final platform = FakePlatform();
-    final engine = _engine(host, platform: platform);
-
-    await engine.turnOn();
-
-    expect(engine.phase, VoicePhase.on);
-    expect(host.accepted, 1);
 
     engine.dispose();
     await platform.dispose();

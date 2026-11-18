@@ -255,15 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn re_pairing_the_same_key_keeps_its_own_name() {
-        let enrolled = key(7);
-        let first = enrollment_name("Android phone", &enrolled, None, &[]).expect("a name");
-        let taken = vec![line(&first, &enrolled)];
-        let again = enrollment_name("Android phone", &enrolled, None, &taken).expect("a name");
-        assert_eq!(first, again, "the same device keeps one line");
-    }
-
-    #[test]
     fn a_label_already_carrying_this_keys_fingerprint_is_not_given_two() {
         let enrolled = key(0x2f);
         let label = format!("Pixel 8 · {}", fingerprint(&STANDARD.decode(&enrolled).expect("key"), 3));

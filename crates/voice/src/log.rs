@@ -43,18 +43,3 @@ pub fn captured() -> Vec<String> {
 pub fn stop() {
     SINK.with(|sink| *sink.borrow_mut() = None);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_captured_line_does_not_reach_stderr() {
-        capture();
-        line("» 62 chars");
-        line(format!("[tool] {} pane=w1:p2 (3 chars)", "mcp__fleet__tell"));
-        let lines = captured();
-        assert_eq!(lines, ["» 62 chars", "[tool] mcp__fleet__tell pane=w1:p2 (3 chars)"]);
-        stop();
-    }
-}

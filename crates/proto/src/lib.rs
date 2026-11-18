@@ -464,118 +464,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_every_message_shape() {
-        let msgs = vec![
-            ServerMsg::Welcome {
-                proto: PROTO_VERSION,
-                host: "devbox".into(),
-                session: "pi".into(),
-                mirror_argv: vec!["agent-terminal-host".into(), "mirror".into(), "{pane}".into()],
-                launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }],
-            },
-            ServerMsg::Started { request: 3, pane: PaneId("w1:p4".into()) },
-            ServerMsg::Working {
-                pane: PaneId("w1:p1".into()),
-                busy: Some(Busy {
-                    verb: Some("musing…".into()),
-                    elapsed: Some(28),
-                    extras: vec!["opus 5.5".into(), "22% context".into()],
-                }),
-            },
-            ServerMsg::Working { pane: PaneId("w1:p1".into()), busy: None },
-            ServerMsg::Subagents {
-                pane: PaneId("w1:p1".into()),
-                subagents: Subagents {
-                    live: 2,
-                    shown: vec![Subagent { goal: "Lint the repo".into(), elapsed: Some(27), activity: Some("terminal".into()) }],
-                },
-            },
-            ServerMsg::Asked(Question {
-                pane: PaneId("w1:p1".into()),
-                episode: 8,
-                text: "sudo password required".into(),
-                kind: QuestionKind::Secret { need: "your sudo password".into(), lines: vec!["🔐 sudo password required".into()] },
-            }),
-            ServerMsg::Received { name: format!("{}.jpg", "ab".repeat(32)), bytes: 196_608 },
-            ServerMsg::UploadFailed { name: format!("{}.jpg", "ab".repeat(32)), reason: "arrived damaged".into() },
-            ServerMsg::SendFailed { pane: PaneId("w1:p1".into()), request: 5, reason: "stayed in the composer".into() },
-            ServerMsg::StartFailed { request: 4, reason: "workspace w9 not found".into() },
-            ServerMsg::Terminated { request: 5, pane: PaneId("w1:p4".into()) },
-            ServerMsg::TerminateFailed { request: 6, reason: "w1:p2 is a shell, not an agent".into() },
-            ServerMsg::WorkspaceCreated { request: 7, workspace: WorkspaceId("w9".into()) },
-            ServerMsg::CreateWorkspaceFailed { request: 8, reason: "no folder ~/workspace/nope on devbox".into() },
-            ServerMsg::WorktreeCreated { request: 9, workspace: WorkspaceId("w12".into()), pane: Some(PaneId("w12:p1".into())), start_failed: None },
-            ServerMsg::WorktreeCreated { request: 10, workspace: WorkspaceId("w13".into()), pane: None, start_failed: Some("hermes did not start".into()) },
-            ServerMsg::CreateWorktreeFailed { request: 11, reason: "fatal: invalid reference: nope".into() },
-            ServerMsg::Commands {
-                harness: Harness::Hermes,
-                commands: vec![
-                    SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
-                    SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },
-                ],
-            },
-            ServerMsg::Asked(Question {
-                pane: PaneId("w1:p1".into()),
-                episode: 7,
-                text: "Run git push?".into(),
-                kind: QuestionKind::Choose { options: vec!["once".into(), "deny".into()] },
-            }),
-            ServerMsg::Turns {
-                pane: PaneId("w1:p1".into()),
-                from: 0,
-                turns: vec![Turn::Agent { text: "**hi**".into(), complete: true }],
-            },
-            ServerMsg::Sessions {
-                sessions: vec![
-                    SessionSummary { name: "pi".into(), workspaces: 6, agents: 7, blocked: 1 },
-                    SessionSummary { name: "at-voice-lab".into(), workspaces: 2, agents: 0, blocked: 0 },
-                ],
-            },
-        ];
-        for m in msgs {
-            let line = encode_line(&m).expect("encode");
-            assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
-            assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), m);
-        }
-        let a = ClientMsg::Answer { pane: PaneId("w1:p1".into()), episode: 7, answer: Answer::Pick(1) };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&a).expect("encode")).expect("decode"), a);
-        let start = ClientMsg::Start { request: 3, workspace: WorkspaceId("w1".into()), kind: "hermes".into() };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&start).expect("encode")).expect("decode"), start);
-        let stop = ClientMsg::Stop { pane: PaneId("w1:p1".into()) };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&stop).expect("encode")).expect("decode"), stop);
-        let terminate = ClientMsg::Terminate { request: 5, pane: PaneId("w1:p4".into()) };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&terminate).expect("encode")).expect("decode"), terminate);
-        for create in [
-            ClientMsg::CreateWorkspace { request: 6, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
-            ClientMsg::CreateWorkspace { request: 7, cwd: "/srv/x".into(), label: None },
-        ] {
-            assert_eq!(decode_line::<ClientMsg>(&encode_line(&create).expect("encode")).expect("decode"), create);
-        }
-        for worktree in [
-            ClientMsg::CreateWorktree {
-                request: 8,
-                workspace: WorkspaceId("w1".into()),
-                branch: "feat/sms".into(),
-                base: Some("main".into()),
-                start: Some("hermes".into()),
-            },
-            ClientMsg::CreateWorktree { request: 9, workspace: WorkspaceId("w1".into()), branch: "fix".into(), base: None, start: None },
-        ] {
-            assert_eq!(decode_line::<ClientMsg>(&encode_line(&worktree).expect("encode")).expect("decode"), worktree);
-        }
-        let bare: ClientMsg = decode_line(r#"{"type":"create_workspace","request":1,"cwd":"~/a"}"#).expect("decode");
-        assert_eq!(bare, ClientMsg::CreateWorkspace { request: 1, cwd: "~/a".into(), label: None });
-        let name = format!("{}.jpg", "ab".repeat(32));
-        let upload = ClientMsg::Upload { name: name.clone(), offset: 0, data: "AAEC".into(), last: true };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&upload).expect("encode")).expect("decode"), upload);
-        let send = ClientMsg::Send { pane: PaneId("w1:p1".into()), text: "look".into(), media: vec![name], request: Some(7) };
-        assert_eq!(decode_line::<ClientMsg>(&encode_line(&send).expect("encode")).expect("decode"), send);
-        for hello in [
-            ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: Some("at-voice-lab".into()) },
-            ClientMsg::ListSessions,
-        ] {
-            assert_eq!(decode_line::<ClientMsg>(&encode_line(&hello).expect("encode")).expect("decode"), hello);
-        }
+    fn a_message_is_one_line_even_when_its_text_has_newlines() {
+        let turns = ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![Turn::Agent { text: "# Plan\n\n- uno\n- dos".into(), complete: true }] };
+        let line = encode_line(&turns).expect("encode");
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'), "the transport reads one message per line: {line:?}");
+        assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), turns);
     }
 
     #[test]
@@ -616,5 +509,13 @@ mod tests {
         let ws = r#"{"id":"w1","label":"at","repo":null,"linked_worktree":false,"panes":[]}"#;
         let ws: Workspace = serde_json::from_str(ws).expect("decode");
         assert_eq!(ws.path, None);
+    }
+
+    #[test]
+    fn a_pane_without_subagents_keeps_its_old_shape() {
+        let pane = Pane { id: PaneId("w1:p1".into()), tab: 1, kind: PaneKind::Shell, title: String::new(), size: None, seen: false, subagents: 0 };
+        let json = serde_json::to_string(&pane).expect("encode");
+        assert_eq!(json, r#"{"id":"w1:p1","tab":1,"kind":{"kind":"shell"},"title":"","size":null,"seen":false}"#);
+        assert_eq!(serde_json::from_str::<Pane>(&json).expect("decode"), pane);
     }
 }

@@ -404,7 +404,6 @@ mod tests {
     fn a_message_with_images_is_its_caption_and_one_photo_per_image() {
         // A 1x1 PNG, stored by Claude as it was pasted.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-        let id: String = Sha256::digest(BASE64.decode(png).expect("png")).iter().map(|byte| format!("{byte:02x}")).collect();
         let record = serde_json::json!({
             "type": "user", "timestamp": "2026-11-12T17:42:30.000Z", "imagePasteIds": [1, 2],
             "message": {"role": "user", "content": [
@@ -413,7 +412,7 @@ mod tests {
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}
             ]}
         });
-        let photo = Media { id, kind: MediaKind::Photo };
+        let photo = Media { id: "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640".to_owned(), kind: MediaKind::Photo };
         assert_eq!(
             user_turn(&record, Some(1)),
             Some(Turn::You { text: "what two colours are these images? one line".into(), at: Some(1), answered: false, queued: false, media: vec![photo.clone(), photo] })

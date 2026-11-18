@@ -16,7 +16,6 @@ import 'package:agent_terminal/screens/home.dart';
 import 'package:agent_terminal/screens/pane_switcher.dart';
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/screens/two_fingers.dart';
 import 'package:agent_terminal/screens/workspace_drawer.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
@@ -306,7 +305,7 @@ void main() {
     )));
     await tester.pumpAndSettle();
 
-    final rows = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_WorkspaceRow');
+    final rows = find.byType(HoldRow);
     final labels = find.byWidgetPredicate(
       (w) => w is Text && (w.data == 'hermes' || w.data == 'codex' || w.data == 'claude' || w.data == '1 sh' || w.data == 'more'),
     );
@@ -1010,8 +1009,8 @@ void main() {
     final fingers = await _pinch(tester, to: 168, lift: false);
     // 1:1 with the fingers from the move that claimed them, faded with it.
     final scale = tester.getRect(find.text('cargo build')).width / before;
-    expect(scale, closeTo(168 / (200 - TwoFingers.slop), 0.01));
-    expect(_viewOpacity(tester), closeTo(TerminalScreen.pinchFade(scale), 0.02));
+    expect(scale, closeTo(168 / (200 - 8), 0.01));
+    expect(_viewOpacity(tester), closeTo(0.58, 0.02));
     expect(find.text('Switch pane'), findsNothing);
 
     await fingers.lift();
@@ -1062,7 +1061,7 @@ void main() {
     _phoneSlop(tester);
     await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), [])));
     await _pinch(tester, to: 160);
-    final left = 160 / (200 - TwoFingers.slop);
+    final left = 160 / (200 - 8);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
 
@@ -1071,7 +1070,7 @@ void main() {
     expect(tester.widget<Transform>(scaled).transform.entry(0, 0), closeTo(left, 0.01));
     double oldOpacity() => tester.widget<Opacity>(find.byKey(TerminalScreen.ghostFadeKey)).opacity;
     final first = (oldOpacity(), _viewOpacity(tester));
-    expect(first.$1, closeTo(TerminalScreen.pinchFade(left), 0.1));
+    expect(first.$1, closeTo(0.44, 0.1));
     expect(first.$2, lessThan(0.3));
 
     await tester.pump(const Duration(milliseconds: 90));
@@ -1118,12 +1117,6 @@ void main() {
       expect(held[i], greaterThan(held[i - 1]), reason: '$held');
     }
     expect(find.text('// opening the pane'), findsOneWidget);
-  });
-
-  testWidgets('the old toggle is gone from the top', (tester) async {
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), [])));
-    expect(find.text('raw'), findsNothing);
-    expect(find.text('zen'), findsNothing);
   });
 
   testWidgets('a slow small pinch springs back and switches nothing', (tester) async {

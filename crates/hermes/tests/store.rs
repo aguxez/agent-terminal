@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use at_harness::PaneView;
-use at_hermes::{turns_from_messages, Store};
+use at_hermes::Store;
 use at_proto::Turn;
 use rusqlite::Connection;
 
@@ -167,10 +167,6 @@ fn tool_output_and_rewound_rows_stay_out() {
         .expect("finish reason");
     let store = Store::open(scratch.path());
     let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
-    assert_eq!(
-        turns,
-        turns_from_messages(&store.messages_for(SESSION))
-    );
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true, queued: false, media: Vec::new() });
     assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });

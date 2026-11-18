@@ -385,7 +385,7 @@ fn messages(conn: &Connection, session: &str) -> Result<Vec<turns::StoredMessage
 
 #[cfg(test)]
 mod tests {
-    use super::{store_path, title_prefix, Fault, Store, REPORTS};
+    use super::{store_path, title_prefix, Store, REPORTS};
     use crate::process::Agent;
     use at_harness::PaneView;
     use std::ffi::OsStr;
@@ -458,10 +458,5 @@ mod tests {
         assert!(store.turns_for(&view).is_none());
         assert_eq!(REPORTS.load(std::sync::atomic::Ordering::SeqCst) - before, 2, "a new streak is news again");
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn a_fault_says_what_went_wrong() {
-        assert_eq!(Fault("busy".to_owned()).to_string(), "busy");
     }
 }

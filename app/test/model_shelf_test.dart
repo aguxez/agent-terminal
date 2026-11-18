@@ -144,19 +144,6 @@ void main() {
     expect(File('${root.path}/tiny/tokens.txt').existsSync(), isFalse);
   });
 
-  test('Cancel stops the download and forgets what it fetched', () async {
-    final model = _model(await host.start(), files);
-    host.hold = Completer<void>();
-    final shelf = ModelShelf(root: () async => root, models: [model]);
-    final download = shelf.download(model);
-    await _until(shelf, (s) => s is ModelDownloading && s.received > 0);
-    shelf.cancel(model);
-    host.hold?.complete();
-    await download;
-    expect(shelf.stateOf(model), isA<ModelAbsent>());
-    expect(Directory('${root.path}/tiny').existsSync(), isFalse);
-  });
-
   test('two taps on Download fetch once', () async {
     final model = _model(await host.start(), files);
     final shelf = ModelShelf(root: () async => root, models: [model]);

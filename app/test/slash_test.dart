@@ -122,8 +122,8 @@ void main() {
       final many = [
         for (var i = 0; i < 80; i++) SlashCommand(name: 'skill-$i', description: '', kind: _skill),
       ];
-      expect(slashRows(query: '', commands: many, recent: const []), hasLength(slashRowsMax));
-      expect(slashRows(query: 'skill', commands: many, recent: const []), hasLength(slashRowsMax));
+      expect(slashRows(query: '', commands: many, recent: const []), hasLength(30));
+      expect(slashRows(query: 'skill', commands: many, recent: const []), hasLength(30));
     });
 
     test('nothing matching gives no rows', () {

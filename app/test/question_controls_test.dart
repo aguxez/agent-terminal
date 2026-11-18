@@ -295,8 +295,7 @@ void main() {
       tester,
       const Question(pane: _paneId, episode: 0, text: 'Run the tests?', kind: ApproveQuestion(null)),
     );
-    final text = tester.widget<Text>(find.text('Run the tests?'));
-    expect(text.data, 'Run the tests?');
+    expect(find.text('Run the tests?'), findsOneWidget);
     final scrollable = tester.state<ScrollableState>(
       find.ancestor(of: find.text('Run the tests?'), matching: find.byType(Scrollable)).first,
     );

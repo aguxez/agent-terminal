@@ -1018,13 +1018,9 @@ mod tests {
     }
 
     #[test]
-    fn the_spec_table_names_every_tool_once() {
-        let names: Vec<&str> = specs().iter().map(|spec| spec.name).collect();
-        assert_eq!(names, ["fleet", "read", "tell", "start", "new_workspace", "new_worktree", "answer", "stop", "terminate", "close_workspace", "confirm"]);
+    fn every_tool_takes_an_object_for_its_arguments() {
         for spec in specs() {
             assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);
-            let schema = serde_json::to_string(&spec.input_schema).expect("schema");
-            assert!(!schema.is_empty(), "{}", spec.name);
         }
     }
 

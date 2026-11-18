@@ -1277,7 +1277,8 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
     fn minted_tokens_last_two_minutes() {
         let dir = scratch("mint");
         let (_, expires) = pairing_in(&dir).mint().expect("mint");
-        assert_eq!(expires, now_secs() + TOKEN_TTL_SECS);
+        let ttl = expires - now_secs();
+        assert!((119..=120).contains(&ttl), "a token lasts two minutes, got {ttl}s");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1508,23 +1509,4 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[test]
-    fn a_captured_snapshot_pair_code_shape_survives_json() {
-        let dir = scratch("code");
-        let (token, expires) = pairing_in(&dir).mint().expect("mint");
-        let reply = MintReply {
-            host: "devbox".into(),
-            session: "at-test".into(),
-            addr: "100.89.161.105:7322".into(),
-            server_key: "key".into(),
-            token,
-            expires,
-            pair_url: "https://example.invalid/pair".into(),
-            gateway_port: 7461,
-        };
-        let code = reply.into_pair_code(1);
-        assert_eq!(code.v, 1);
-        assert_eq!(code.gateway_port, 7461);
-        std::fs::remove_dir_all(&dir).ok();
-    }
 }

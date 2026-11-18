@@ -127,20 +127,23 @@ void main() {
     await gw.stop();
   });
 
-  test('a line this build does not know is skipped, not fatal', () async {
-    final gw = await FakeGateway.start();
+  test('a line this build does not know is skipped, and the link stays up', () async {
+    final gw = await FakeGateway.start(welcomeLine: '{"type":"future"}');
     final client = GatewayClient(
       connect: () => SocketChannel.connect('127.0.0.1', gw.port),
       hello: _hello,
     );
     final seen = <ServerMsg>[];
     final sub = client.messages.listen(seen.add);
+    final statuses = <GatewayStatus>[];
+    final ssub = client.statuses.listen(statuses.add);
     client.start();
     await _settle();
-    // The fake gateway only speaks known shapes, so prove the skip path directly:
-    expect(seen, isNotEmpty);
-    expect(() => ServerMsg.fromJson({'type': 'future'}), throwsFormatException);
+    expect(seen.whereType<FleetMsg>(), hasLength(1), reason: 'the line after the unknown one still arrives');
+    expect(gw.connections, 1, reason: 'an unknown line is not a reason to redial');
+    expect(statuses.whereType<GatewayWaiting>(), isEmpty);
     await sub.cancel();
+    await ssub.cancel();
     await client.dispose();
     await gw.stop();
   });
@@ -199,28 +202,32 @@ void main() {
     });
   });
 
-  test('a successful attempt resets the backoff', () async {
-    var failures = 0;
-    late SocketChannel channel;
+  test('a live link that drops waits the first delay again, not the one after', () async {
+    var refused = false;
     final gw = await FakeGateway.start();
     final client = GatewayClient(
       connect: () async {
-        if (failures == 0) {
-          failures += 1;
+        if (!refused) {
+          refused = true;
           throw const SocketException('refused');
         }
-        channel = await SocketChannel.connect('127.0.0.1', gw.port);
-        return channel;
+        return SocketChannel.connect('127.0.0.1', gw.port);
       },
       hello: _hello,
-      backoff: const [Duration(milliseconds: 40)],
+      backoff: const [Duration(milliseconds: 40), Duration(seconds: 5)],
     );
-    final statuses = <GatewayStatus>[];
-    final sub = client.statuses.listen(statuses.add);
+    final waits = <Duration>[];
+    final sub = client.statuses.listen((s) {
+      if (s is GatewayWaiting) waits.add(s.remaining);
+    });
     client.start();
     await _settle(200);
-    expect(statuses.whereType<GatewayLive>(), hasLength(1));
-    expect(client.failures, 0);
+    expect(gw.connections, 1);
+
+    await gw.dropConnections();
+    await _settle(200);
+    expect(gw.connections, 2, reason: 'the redial came after the first delay, not the 5 s one');
+    expect(waits, [const Duration(milliseconds: 40), const Duration(milliseconds: 40)]);
     await sub.cancel();
     await client.dispose();
     await gw.stop();

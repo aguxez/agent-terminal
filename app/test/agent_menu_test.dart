@@ -135,8 +135,6 @@ void main() {
         _shell,
       ];
       await tester.pumpWidget(_frame(SizedBox(width: 412, child: _home(_state(panes: many)))));
-      expect(find.byWidgetPredicate((w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal),
-          findsNothing, reason: 'the sideways strip is gone');
       expect(find.byType(AgentTile), findsNWidgets(2));
       expect(find.bySemanticsLabel(RegExp('needs you')), findsOneWidget, reason: 'needs-you sorts first, so it never folds');
       expect(find.text('+4'), findsOneWidget, reason: 'three agents and a shell folded');

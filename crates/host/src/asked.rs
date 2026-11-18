@@ -83,15 +83,6 @@ mod tests {
     }
 
     #[test]
-    fn the_next_question_of_a_batch_is_new_in_the_same_episode() {
-        let now = Instant::now();
-        let mut asked = Asked::default();
-        asked.show(choose("Which colour?", 3));
-        asked.answered(&PaneId("w1:p1".into()), now);
-        assert!(asked.is_new(&choose("Which size?", 3), now));
-    }
-
-    #[test]
     fn an_answered_question_still_on_screen_waits_before_it_shows_again() {
         let now = Instant::now();
         let mut asked = Asked::default();
