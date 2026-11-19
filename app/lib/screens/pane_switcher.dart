@@ -1,6 +1,6 @@
 /// The pane switcher: every pane in the session, grouped by project with
 /// linked worktrees nested under their project, in one bottom sheet. Its
-/// heading can narrow it to the agents at work (decision AZ).
+/// heading can hide the resting agents and the shells (decision AZ).
 library;
 
 import 'dart:math' as math;
@@ -24,8 +24,8 @@ class PaneSwitcher extends StatefulWidget {
     this.onWorkspaceMenu,
     this.onAgentMenu,
     this.priority = const {},
-    this.workingOnly = false,
-    this.onWorkingOnly,
+    this.activeOnly = false,
+    this.onActiveOnly,
     super.key,
   });
 
@@ -43,11 +43,12 @@ class PaneSwitcher extends StatefulWidget {
   /// Folders marked priority (decision AP): their headings carry the mark.
   final Set<String> priority;
 
-  /// `working` is picked: only agents working are listed, while any is.
-  final bool workingOnly;
+  /// `active` is picked: only agents working, needing you or finished are
+  /// listed, while any is.
+  final bool activeOnly;
 
-  /// Picks `all` or `working`; without it the heading has no filter.
-  final ValueChanged<bool>? onWorkingOnly;
+  /// Picks `all` or `active`; without it the heading has no filter.
+  final ValueChanged<bool>? onActiveOnly;
 
   @override
   State<PaneSwitcher> createState() => _PaneSwitcherState();
@@ -64,7 +65,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
   @override
   void didUpdateWidget(PaneSwitcher old) {
     super.didUpdateWidget(old);
-    if (old.workingOnly != widget.workingOnly) _picked = null;
+    if (old.activeOnly != widget.activeOnly) _picked = null;
   }
 
   void _pick(bool on) {
@@ -73,7 +74,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
       _picked = on;
       _held = height;
     });
-    widget.onWorkingOnly?.call(on);
+    widget.onActiveOnly?.call(on);
   }
 
   @override
@@ -82,13 +83,13 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
     final priority = widget.priority;
     final onWorkspaceMenu = widget.onWorkspaceMenu;
     final onAgentMenu = widget.onAgentMenu;
-    final working = state.workspaces
+    final active = state.workspaces
         .expand((w) => w.panes)
-        .where(_working)
+        .where(_active)
         .length;
-    // With nobody working the pick stays saved and the list shows everything.
-    final only = (_picked ?? widget.workingOnly) && working > 0;
-    bool keep(Pane pane) => !only || _working(pane);
+    // With nobody active the pick stays saved and the list shows everything.
+    final only = (_picked ?? widget.activeOnly) && active > 0;
+    bool keep(Pane pane) => !only || _active(pane);
     bool any(Workspace? w) => w != null && w.panes.any(keep);
     final projects = [
       for (final p in projectsOf(state))
@@ -99,7 +100,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
     String number(Workspace w) =>
         (state.workspaces.indexOf(w) + 1).toString().padLeft(2, '0');
     final maxHeight = MediaQuery.sizeOf(context).height * 0.85;
-    final filter = widget.onWorkingOnly;
+    final filter = widget.onActiveOnly;
     final list = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -159,9 +160,9 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
                       (value: false, text: 'all', label: 'All panes', enabled: true),
                       (
                         value: true,
-                        text: 'working · $working',
-                        label: 'Working, $working agent${working == 1 ? '' : 's'}',
-                        enabled: working > 0,
+                        text: 'active · $active',
+                        label: 'Active, $active agent${active == 1 ? '' : 's'}',
+                        enabled: active > 0,
                       ),
                     ],
                     value: only,
@@ -193,7 +194,11 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
     );
   }
 
-  static bool _working(Pane pane) => pane.agent != null && pane.shown == AgentStatus.working;
+  /// Working, needing you or finished: everything but resting agents and shells.
+  static bool _active(Pane pane) => switch (pane.shown) {
+        AgentStatus.working || AgentStatus.blocked || AgentStatus.done => true,
+        _ => false,
+      };
 }
 
 class _ProjectGroup extends StatelessWidget {

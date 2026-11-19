@@ -773,9 +773,9 @@ final class AppController extends ChangeNotifier {
   }
 
   /// The pane switcher's filter (decision AZ), which it opens on next time.
-  Future<void> setSwitcherWorking({required bool on}) async {
-    if (_settings.switcherWorking == on) return;
-    _settings = _settings.copyWith(switcherWorking: on);
+  Future<void> setSwitcherActive({required bool on}) async {
+    if (_settings.switcherActive == on) return;
+    _settings = _settings.copyWith(switcherActive: on);
     _notify();
     await settingsStore.write(_settings);
   }

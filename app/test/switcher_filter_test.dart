@@ -13,7 +13,7 @@ const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["agent-terminal-host","mirror","{pane}"]}';
 
 /// nails: a shell, codex working, claude resting; its worktree screens: hermes
-/// needing you; workspace: opencode finished, a shell.
+/// needing you; workspace: opencode finished, a shell; app: hermes resting.
 const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[
    {"id":"w1:p0","tab":1,"kind":{"kind":"shell"},"title":"","size":null,"seen":true},
@@ -23,7 +23,9 @@ const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
    {"id":"w2:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"blocked","completion_seq":0,"state_change_seq":9},"title":"Booking copy","size":null,"seen":true}]},
  {"id":"w3","label":"workspace","repo":null,"linked_worktree":false,"path":"/home/aguxez/workspace","panes":[
    {"id":"w3:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"opencode"},"status":"done","completion_seq":7,"state_change_seq":11},"title":"Nails","size":null,"seen":false},
-   {"id":"w3:p2","tab":2,"kind":{"kind":"shell"},"title":"","size":null,"seen":true}]}]}''';
+   {"id":"w3:p2","tab":2,"kind":{"kind":"shell"},"title":"","size":null,"seen":true}]},
+ {"id":"w4","label":"app","repo":null,"linked_worktree":false,"path":"/home/aguxez/workspace/app","panes":[
+   {"id":"w4:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":0,"state_change_seq":1},"title":"Icons","size":null,"seen":true}]}]}''';
 
 AppState _state([String fleet = _fleet]) {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
@@ -37,13 +39,13 @@ Widget _frame(Widget child) => MaterialApp(
       home: Material(color: AtColors.bg, child: Align(alignment: Alignment.bottomCenter, child: child)),
     );
 
-Widget _switcher(AppState state, {bool workingOnly = false, ValueChanged<bool>? onWorkingOnly}) => _frame(PaneSwitcher(
+Widget _switcher(AppState state, {bool activeOnly = false, ValueChanged<bool>? onActiveOnly}) => _frame(PaneSwitcher(
       state: state,
       currentPaneId: 'w1:p2',
       onPick: (_) {},
       onClose: () {},
-      workingOnly: workingOnly,
-      onWorkingOnly: onWorkingOnly ?? (_) {},
+      activeOnly: activeOnly,
+      onActiveOnly: onActiveOnly ?? (_) {},
     ));
 
 /// The rows listed, by accessible name up to the tab.
@@ -53,50 +55,55 @@ List<String> _rows(WidgetTester tester) => [
           label.split(', tab').first,
     ];
 
+const _active = [
+  'codex 01, nails, main checkout',
+  'hermes 01, screens worktree of nails',
+  'opencode 01, workspace, main checkout',
+];
+
 void main() {
-  testWidgets('working lists only the agents at work, and is remembered', (tester) async {
+  testWidgets('active hides resting agents and shells, and is remembered', (tester) async {
     final picks = <bool>[];
-    await tester.pumpWidget(_switcher(_state(), onWorkingOnly: picks.add));
+    await tester.pumpWidget(_switcher(_state(), onActiveOnly: picks.add));
     await tester.pumpAndSettle();
 
-    expect(_rows(tester), hasLength(6));
-    expect(find.text('working · 1'), findsOneWidget);
+    expect(_rows(tester), hasLength(7));
+    expect(find.text('active · 3'), findsOneWidget);
     final before = tester.getSize(find.byType(PaneSwitcher)).height;
 
-    await tester.tap(find.text('working · 1'));
+    await tester.tap(find.text('active · 3'));
     await tester.pumpAndSettle();
 
     expect(picks, [true]);
-    expect(_rows(tester), ['codex 01, nails, main checkout']);
-    // the worktree and the project left with no row go; the sheet keeps its height
-    expect(find.text('screens'), findsNothing);
-    expect(find.text('workspace'), findsNothing);
+    // working, needs you and finished stay; the project left with no row goes
+    expect(_rows(tester), _active);
+    expect(find.text('app'), findsNothing);
     expect(tester.getSize(find.byType(PaneSwitcher)).height, before);
 
     await tester.tap(find.text('all'));
     await tester.pumpAndSettle();
     expect(picks, [true, false]);
-    expect(_rows(tester), hasLength(6));
+    expect(_rows(tester), hasLength(7));
   });
 
   testWidgets('it opens on the remembered pick', (tester) async {
-    await tester.pumpWidget(_switcher(_state(), workingOnly: true));
+    await tester.pumpWidget(_switcher(_state(), activeOnly: true));
     await tester.pumpAndSettle();
-    expect(_rows(tester), ['codex 01, nails, main checkout']);
+    expect(_rows(tester), _active);
   });
 
-  testWidgets('with nobody working, working is disabled and the list shows all', (tester) async {
-    final idle = _fleet.replaceAll('"status":"working"', '"status":"idle"');
+  testWidgets('with every agent resting, active is disabled and the list shows all', (tester) async {
+    final idle = _fleet.replaceAll(RegExp(r'"status":"(working|blocked|done)"'), '"status":"idle"');
     final picks = <bool>[];
     final handle = tester.ensureSemantics();
-    await tester.pumpWidget(_switcher(_state(idle), workingOnly: true, onWorkingOnly: picks.add));
+    await tester.pumpWidget(_switcher(_state(idle), activeOnly: true, onActiveOnly: picks.add));
     await tester.pumpAndSettle();
 
-    expect(_rows(tester), hasLength(6));
+    expect(_rows(tester), hasLength(7));
     expect(
-      tester.getSemantics(find.bySemanticsLabel('Working, 0 agents')),
+      tester.getSemantics(find.bySemanticsLabel('Active, 0 agents')),
       matchesSemantics(
-        label: 'Working, 0 agents',
+        label: 'Active, 0 agents',
         isButton: true,
         hasEnabledState: true,
         hasCheckedState: true,
@@ -116,28 +123,28 @@ void main() {
         isInMutuallyExclusiveGroup: true,
       ),
     );
-    await tester.tap(find.text('working · 0'));
+    await tester.tap(find.text('active · 0'));
     await tester.pumpAndSettle();
     expect(picks, isEmpty);
     handle.dispose();
   });
 
-  testWidgets('an agent whose subagents still run counts as working', (tester) async {
+  testWidgets('a resting agent whose subagents still run counts as active', (tester) async {
     final subs = _fleet.replaceFirst(
       '"title":"Devices","size":null,"seen":true}',
       '"title":"Devices","size":null,"seen":true,"subagents":2}',
     );
     final state = _state(subs);
     expect(state.paneById('w1:p2')?.shown, AgentStatus.working, reason: 'the fixture must carry the subagents');
-    await tester.pumpWidget(_switcher(state, workingOnly: true));
+    await tester.pumpWidget(_switcher(state, activeOnly: true));
     await tester.pumpAndSettle();
-    expect(_rows(tester), ['codex 01, nails, main checkout', 'claude 01, nails, main checkout']);
+    expect(_rows(tester), [_active[0], 'claude 01, nails, main checkout', ..._active.skip(1)]);
   });
 
   test('the pick survives being stored; settings from before read as all', () {
-    const settings = Settings(switcherWorking: true);
+    const settings = Settings(switcherActive: true);
     final back = Settings.fromJson(jsonDecode(jsonEncode(settings.toJson())) as Map<String, Object?>);
-    expect(back.switcherWorking, isTrue);
-    expect(Settings.fromJson(const {'labels': true}).switcherWorking, isFalse);
+    expect(back.switcherActive, isTrue);
+    expect(Settings.fromJson(const {'labels': true}).switcherActive, isFalse);
   });
 }

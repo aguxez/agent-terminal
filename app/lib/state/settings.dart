@@ -26,7 +26,7 @@ final class Settings {
     this.captureArmed = false,
     this.captureRaw = true,
     this.lastSession = const {},
-    this.switcherWorking = false,
+    this.switcherActive = false,
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -64,8 +64,8 @@ final class Settings {
   /// asks for when it connects. Pairing names only the first one.
   final Map<String, String> lastSession;
 
-  /// The pane switcher opens on `working` (decision AZ): only the agents at work.
-  final bool switcherWorking;
+  /// The pane switcher opens on `active` (decision AZ): resting agents and shells hidden.
+  final bool switcherActive;
 
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
@@ -100,7 +100,7 @@ final class Settings {
     bool? captureArmed,
     bool? captureRaw,
     Map<String, String>? lastSession,
-    bool? switcherWorking,
+    bool? switcherActive,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -113,7 +113,7 @@ final class Settings {
         captureArmed: captureArmed ?? this.captureArmed,
         captureRaw: captureRaw ?? this.captureRaw,
         lastSession: lastSession ?? this.lastSession,
-        switcherWorking: switcherWorking ?? this.switcherWorking,
+        switcherActive: switcherActive ?? this.switcherActive,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -136,7 +136,7 @@ final class Settings {
         'capture_armed': captureArmed,
         'capture_raw': captureRaw,
         'last_session': lastSession,
-        'switcher_working': switcherWorking,
+        'switcher_active': switcherActive,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -156,7 +156,7 @@ final class Settings {
         dictation: m['dictation'] != false,
         captureArmed: m['capture_armed'] == true,
         captureRaw: m['capture_raw'] != false,
-        switcherWorking: m['switcher_working'] == true,
+        switcherActive: m['switcher_active'] == true,
       );
 
   /// A map of string lists; anything else in it is dropped.
