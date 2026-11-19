@@ -305,6 +305,7 @@ final class AppState {
     this.synced = const {},
     this.working = const {},
     this.subagents = const {},
+    this.processes = const {},
     this.host = '',
     this.session = '',
     this.mirrorArgv = const [],
@@ -354,6 +355,9 @@ final class AppState {
 
   /// The subagents of each watched pane that runs any.
   final Map<String, Subagents> subagents;
+
+  /// The background processes of each watched pane that runs any.
+  final Map<String, Processes> processes;
 
   final String host;
   final String session;
@@ -449,6 +453,7 @@ final class AppState {
     Set<String>? synced,
     Map<String, Working>? working,
     Map<String, Subagents>? subagents,
+    Map<String, Processes>? processes,
     String? host,
     String? session,
     List<String>? mirrorArgv,
@@ -487,6 +492,7 @@ final class AppState {
         synced: synced ?? this.synced,
         working: working ?? this.working,
         subagents: subagents ?? this.subagents,
+        processes: processes ?? this.processes,
         host: host ?? this.host,
         session: session ?? this.session,
         mirrorArgv: mirrorArgv ?? this.mirrorArgv,
@@ -610,6 +616,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         synced: const {},
         working: const {},
         subagents: const {},
+        processes: const {},
         // Anything sent before the drop may or may not have reached the host.
         pending: {
           for (final MapEntry(:key, :value) in from.pending.entries)
@@ -662,6 +669,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         synced: {...state.synced}..remove(msg.pane),
         working: {...state.working}..remove(msg.pane),
         subagents: {...state.subagents}..remove(msg.pane),
+        processes: {...state.processes}..remove(msg.pane),
       );
     case AskedMsg():
       final existing = state.questions[msg.question.pane];
@@ -695,6 +703,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         subagents: msg.subagents.live == 0
             ? ({...state.subagents}..remove(msg.pane))
             : {...state.subagents, msg.pane: msg.subagents},
+        processes: msg.processes.live == 0
+            ? ({...state.processes}..remove(msg.pane))
+            : {...state.processes, msg.pane: msg.processes},
       );
     case RefusedMsg():
       return state.copyWith(refused: msg.reason);

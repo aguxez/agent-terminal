@@ -125,6 +125,9 @@ String shortFolder(String path) => path.replaceFirst(RegExp(r'^/home/[^/]+'), '~
 /// `1 subagent`, `2 subagents`.
 String subagentCount(int count) => count == 1 ? '1 subagent' : '$count subagents';
 
+/// `1 process`, `2 processes`.
+String processCount(int count) => count == 1 ? '1 process' : '$count processes';
+
 /// Folders the session already uses, main checkouts first in herdr's order,
 /// as `~/…`: the New workspace form offers them as chips.
 List<String> recentFolders(AppState state, {int max = 6}) {

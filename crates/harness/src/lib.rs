@@ -10,9 +10,10 @@
 
 use std::time::Duration;
 
-use at_proto::{Answer, Busy, FileInfo, Harness, MediaKind, Question, Subagents, Turn};
+use at_proto::{Answer, Busy, FileInfo, Harness, MediaKind, Processes, Question, Subagents, Turn};
 
 pub mod approval;
+pub mod background;
 pub mod choices;
 pub mod composer;
 pub mod list;
@@ -111,6 +112,8 @@ pub trait Adapter: Sync {
     /// How many entries at the end of [`Adapter::turns`] are queued prompts.
     fn queued(&self, view: &PaneView) -> usize;
     fn subagents(&self, view: &PaneView) -> Subagents;
+    /// Shell commands the agent started in the background and left running.
+    fn processes(&self, view: &PaneView) -> Processes;
     /// The last turn on screen when the harness gave up on it and nothing came
     /// after. Its store may keep only a generic notice, or nothing at all.
     fn failure(&self, _view: &PaneView) -> Option<Failure> {

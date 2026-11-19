@@ -5,9 +5,10 @@
 //! under `~/.claude/projects/`.
 
 use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Question, Subagents, Turn};
+use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
 mod ask;
+mod background;
 mod commands;
 mod composer;
 mod subagents;
@@ -82,6 +83,11 @@ impl Adapter for Claude {
     /// The dock under the footer, which outlives the turn that started them.
     fn subagents(&self, view: &PaneView) -> Subagents {
         subagents::read(view)
+    }
+
+    /// The footer's `N shells`, named from the session log.
+    fn processes(&self, view: &PaneView) -> Processes {
+        background::read(view)
     }
 
     fn session_id(&self, view: &PaneView) -> Option<String> {

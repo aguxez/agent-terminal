@@ -335,6 +335,43 @@ final class Subagents {
   Map<String, Object?> toJson() => {'live': live, 'shown': shown.map((s) => s.toJson()).toList(growable: false)};
 }
 
+/// A shell command the agent started in the background and left running.
+final class BackgroundProcess {
+  const BackgroundProcess({required this.command, this.elapsed, this.activity});
+
+  factory BackgroundProcess.fromJson(Map<String, Object?> m) => BackgroundProcess(
+        command: jsonStr(m, 'command'),
+        elapsed: jsonOptInt(m, 'elapsed'),
+        activity: jsonOptStr(m, 'activity'),
+      );
+
+  final String command;
+  final int? elapsed;
+
+  /// Its last line of output, when the harness keeps one.
+  final String? activity;
+
+  Map<String, Object?> toJson() => {'command': command, 'elapsed': elapsed, 'activity': activity};
+}
+
+/// A pane's background processes. `live` counts them even when the harness
+/// names fewer than run.
+final class Processes {
+  const Processes({required this.live, required this.shown});
+
+  factory Processes.fromJson(Map<String, Object?> m) => Processes(
+        live: jsonInt(m, 'live'),
+        shown: jsonObjectList(m, 'shown').map(BackgroundProcess.fromJson).toList(growable: false),
+      );
+
+  static const none = Processes(live: 0, shown: []);
+
+  final int live;
+  final List<BackgroundProcess> shown;
+
+  Map<String, Object?> toJson() => {'live': live, 'shown': shown.map((p) => p.toJson()).toList(growable: false)};
+}
+
 final class Launcher {
   const Launcher({required this.kind, required this.args});
 
@@ -1012,7 +1049,12 @@ sealed class ServerMsg {
         final busy = jsonOptMap(m, 'busy');
         return WorkingMsg(pane: jsonStr(m, 'pane'), busy: busy == null ? null : Busy.fromJson(busy));
       case 'subagents':
-        return SubagentsMsg(pane: jsonStr(m, 'pane'), subagents: Subagents.fromJson(jsonMap(m, 'subagents')));
+        final processes = jsonOptMap(m, 'processes');
+        return SubagentsMsg(
+          pane: jsonStr(m, 'pane'),
+          subagents: Subagents.fromJson(jsonMap(m, 'subagents')),
+          processes: processes == null ? Processes.none : Processes.fromJson(processes),
+        );
       case 'started':
         return StartedMsg(request: jsonInt(m, 'request'), pane: jsonStr(m, 'pane'));
       case 'start_failed':
@@ -1164,15 +1206,21 @@ final class WorkingMsg extends ServerMsg {
   Map<String, Object?> toJson() => {'type': 'working', 'pane': pane, 'busy': busy?.toJson()};
 }
 
-/// A watched pane's subagents, sent when they change.
+/// A watched pane's subagents and background processes, sent when either changes.
 final class SubagentsMsg extends ServerMsg {
-  const SubagentsMsg({required this.pane, required this.subagents});
+  const SubagentsMsg({required this.pane, required this.subagents, this.processes = Processes.none});
 
   final String pane;
   final Subagents subagents;
+  final Processes processes;
 
   @override
-  Map<String, Object?> toJson() => {'type': 'subagents', 'pane': pane, 'subagents': subagents.toJson()};
+  Map<String, Object?> toJson() => {
+        'type': 'subagents',
+        'pane': pane,
+        'subagents': subagents.toJson(),
+        if (processes.live > 0) 'processes': processes.toJson(),
+      };
 }
 
 final class RefusedMsg extends ServerMsg {

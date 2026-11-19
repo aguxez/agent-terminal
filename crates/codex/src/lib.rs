@@ -6,9 +6,10 @@
 //! Codex's thread index `~/.codex/state_5.sqlite`.
 
 use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Question, Subagents, Turn};
+use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
 mod ask;
+mod background;
 mod commands;
 mod composer;
 mod rollout;
@@ -87,5 +88,10 @@ impl Adapter for Codex {
         subagents::subagents(&records, subagents::now(), |thread| {
             rollout::rollout_of(&db, thread).and_then(|path| subagents::last_tool(&path))
         })
+    }
+
+    /// The `N background terminals running` note, named from the rollout.
+    fn processes(&self, view: &PaneView) -> Processes {
+        background::read(view)
     }
 }

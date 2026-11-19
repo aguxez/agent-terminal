@@ -232,7 +232,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double _trayDrag = 0;
   bool _hinted = false;
 
-  /// Decision X: the subagent strip starts folded to its count.
+  /// Decisions X, BA: the background strip starts folded to its counts.
   bool _subsOpen = false;
 
   /// The camera beside Enter, slid out by a right-to-left swipe on the message box.
@@ -2004,16 +2004,19 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             ],
           ));
     final subagents = trouble ? null : widget.state.subagents[pane.id];
+    final processes = trouble ? null : widget.state.processes[pane.id];
+    final background = subagents != null || processes != null;
     return _footWith(
       next: _nextRow(),
-      lead: _connectionLine() ?? (working || subagents != null
+      lead: _connectionLine() ?? (working || background
           ? Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (subagents != null)
-                  _SubagentStrip(
+                if (background)
+                  _BackgroundStrip(
                     subagents: subagents,
+                    processes: processes,
                     open: _subsOpen,
                     onToggle: () => setState(() => _subsOpen = !_subsOpen),
                   ),
@@ -2253,19 +2256,31 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 }
 
-/// Decision X: the agent's subagents at the top of the zen foot. Folded it
-/// says only how many run (one activity could not say whose it is); open, one
-/// row per subagent with its task, its clock and what it is doing.
-class _SubagentStrip extends StatelessWidget {
-  const _SubagentStrip({required this.subagents, required this.open, required this.onToggle});
+/// Decisions X, BA: the agent's subagents and the shell commands it left
+/// running, at the top of the zen foot. Folded it says only how many of each
+/// run (one activity could not say whose it is); open, one row per subagent
+/// with its task, then one per process with its command, each with its clock
+/// and what it is doing.
+class _BackgroundStrip extends StatelessWidget {
+  const _BackgroundStrip({required this.subagents, required this.processes, required this.open, required this.onToggle});
 
-  final Subagents subagents;
+  final Subagents? subagents;
+  final Processes? processes;
   final bool open;
   final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
-    final count = subagentCount(subagents.live);
+    final subagents = this.subagents;
+    final processes = this.processes;
+    final counts = [
+      if (subagents != null) subagentCount(subagents.live),
+      if (processes != null) processCount(processes.live),
+    ];
+    final rows = <Widget>[
+      ...?subagents?.shown.map(_SubagentRow.new),
+      ...?processes?.shown.map(_ProcessRow.new),
+    ];
     return DecoratedBox(
       decoration: const BoxDecoration(
         color: AtColors.paper,
@@ -2278,10 +2293,10 @@ class _SubagentStrip extends StatelessWidget {
           Semantics(
             button: true,
             expanded: open,
-            label: '$count running',
+            label: '${counts.join(' and ')} running',
             excludeSemantics: true,
             child: Pressable(
-              onTap: subagents.shown.isEmpty ? null : onToggle,
+              onTap: rows.isEmpty ? null : onToggle,
               child: Container(
                 constraints: const BoxConstraints(minHeight: 40),
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -2289,8 +2304,8 @@ class _SubagentStrip extends StatelessWidget {
                   children: [
                     const StatusDot(color: AtColors.stWorking),
                     const SizedBox(width: 8),
-                    Expanded(child: Lbl(count, color: AtColors.ink)),
-                    if (subagents.shown.isNotEmpty)
+                    Expanded(child: Lbl(counts.join(' · '), color: AtColors.ink)),
+                    if (rows.isNotEmpty)
                       RotatedBox(
                         quarterTurns: open ? 2 : 0,
                         child: const Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
@@ -2300,15 +2315,15 @@ class _SubagentStrip extends StatelessWidget {
               ),
             ),
           ),
-          if (open && subagents.shown.isNotEmpty)
+          if (open && rows.isNotEmpty)
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.34),
               child: ListView.separated(
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-                itemCount: subagents.shown.length,
+                itemCount: rows.length,
                 separatorBuilder: (_, _) => const ColoredBox(color: AtColors.line, child: SizedBox(height: 1)),
-                itemBuilder: (_, i) => _SubagentRow(subagents.shown[i]),
+                itemBuilder: (_, i) => rows[i],
               ),
             ),
         ],
@@ -2323,9 +2338,48 @@ class _SubagentRow extends StatelessWidget {
   final Subagent subagent;
 
   @override
+  Widget build(BuildContext context) => _StripRow(
+        title: Text(
+          subagent.goal,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: AtText.body.copyWith(fontSize: 14, height: 1.35),
+        ),
+        elapsed: subagent.elapsed,
+        activity: subagent.activity,
+      );
+}
+
+/// A process's command is code, so it reads in mono like a code tile.
+class _ProcessRow extends StatelessWidget {
+  const _ProcessRow(this.process);
+
+  final BackgroundProcess process;
+
+  @override
+  Widget build(BuildContext context) => _StripRow(
+        title: Text(
+          process.command,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: AtText.mono.copyWith(color: AtColors.ink),
+        ),
+        elapsed: process.elapsed,
+        activity: process.activity,
+      );
+}
+
+class _StripRow extends StatelessWidget {
+  const _StripRow({required this.title, required this.elapsed, required this.activity});
+
+  final Widget title;
+  final int? elapsed;
+  final String? activity;
+
+  @override
   Widget build(BuildContext context) {
-    final elapsed = subagent.elapsed;
-    final activity = subagent.activity;
+    final elapsed = this.elapsed;
+    final activity = this.activity;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
@@ -2343,14 +2397,7 @@ class _SubagentRow extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(
-                        subagent.goal,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AtText.body.copyWith(fontSize: 14, height: 1.35),
-                      ),
-                    ),
+                    Expanded(child: title),
                     if (elapsed != null) ...[
                       const SizedBox(width: 10),
                       Lbl(workingClock(elapsed)),

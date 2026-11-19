@@ -629,5 +629,18 @@ void main() {
       state = reduce(state, const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])));
       expect(state.subagents, isEmpty);
     });
+
+    test('background processes ride the same message and go with their last one', () {
+      const none = Subagents(live: 0, shown: []);
+      const one = Processes(live: 1, shown: [BackgroundProcess(command: 'npm run dev', elapsed: 12)]);
+      var state = reduce(const AppState(), const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: none, processes: one)));
+      expect(state.processes['w1:p1']?.shown.single.command, 'npm run dev');
+      expect(state.subagents, isEmpty);
+      state = reduce(state, const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: none)));
+      expect(state.processes, isEmpty);
+      state = reduce(state, const ServerEvent(SubagentsMsg(pane: 'w1:p1', subagents: none, processes: one)));
+      state = reduce(state, const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])));
+      expect(state.processes, isEmpty);
+    });
   });
 }

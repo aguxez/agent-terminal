@@ -290,7 +290,7 @@ fn argv(pid: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn start_ticks(pid: u32) -> Option<u64> {
+pub(crate) fn start_ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Field 2 (comm) is parenthesized and may hold spaces, so count from after it.
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()

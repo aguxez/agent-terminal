@@ -14,7 +14,11 @@ pub(crate) fn read(screen_text: &str) -> Option<Busy> {
     let body = &row["• ".len()..];
     let (verb, rest) = body.split_once(" (")?;
     let (clock, after) = rest.split_once(MARK)?;
-    let notes = after.split(" · ").map(str::trim).filter(|part| !part.is_empty() && !part.starts_with('/'));
+    // Background terminals have their own strip in zen, so the bar does not say them twice.
+    let notes = after
+        .split(" · ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.starts_with('/') && !part.contains(" background terminal"));
     let extras = model(&lines).into_iter().chain(notes.map(str::to_owned)).collect();
     Some(Busy { verb: Some(verb.trim().to_owned()), elapsed: text::seconds(clock), extras })
 }
@@ -42,7 +46,7 @@ mod tests {
             Some(Busy {
                 verb: Some("Working".into()),
                 elapsed: Some(8),
-                extras: vec!["GPT-6.1-Sol medium".into(), "1 background terminal running".into()],
+                extras: vec!["GPT-6.1-Sol medium".into()],
             })
         );
     }

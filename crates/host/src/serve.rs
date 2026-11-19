@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
     encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
-    Revision, SentFile, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
+    Processes, Revision, SentFile, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -60,6 +60,9 @@ const COMMANDS_CHECK: Duration = Duration::from_secs(30);
 /// backoff up to this gap; an outage is reported this often, not per attempt.
 const HERDR_RETRY_MAX: Duration = Duration::from_secs(15);
 const HERDR_REPORT: Duration = Duration::from_secs(30);
+/// What runs beside a watched pane's agent, sent to zen as one message.
+type Background = (Subagents, Processes);
+
 /// How often every agent pane is read for its subagents, which no herdr event announces.
 const SUBAGENTS_INTERVAL: Duration = Duration::from_secs(3);
 /// A gateway line is one message, and the largest message the contract has is
@@ -601,8 +604,9 @@ impl Host {
         self.refresh().await
     }
 
-    /// The zen turns, the status rule and the subagents, from one read of the pane.
-    async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>, Subagents)> {
+    /// The zen turns, the status rule, the subagents and the background
+    /// processes, from one read of the pane.
+    async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>, Background)> {
         let kind = self.pane(pane).await?.0.kind;
         let adapter = adapters::for_pane(&kind)?;
         let working = matches!(kind, PaneKind::Agent { status: AgentStatus::Working, .. });
@@ -615,7 +619,7 @@ impl Host {
         let (screen_text, herdr_session, pane_id, cwd, title) =
             (view.screen.to_owned(), view.herdr_session.to_owned(), view.pane_id.to_owned(), view.cwd.to_owned(), view.title.to_owned());
         let (agent_name, session) = (view.agent_name.map(str::to_owned), view.session.map(str::to_owned));
-        let (session, turns) = tokio::task::spawn_blocking(move || {
+        let (session, turns, processes) = tokio::task::spawn_blocking(move || {
             let view = PaneView {
                 herdr_session: &herdr_session,
                 pane_id: &pane_id,
@@ -625,7 +629,7 @@ impl Host {
                 title: &title,
                 screen: &screen_text,
             };
-            (adapter.session_id(&view), adapter.turns(&view))
+            (adapter.session_id(&view), adapter.turns(&view), adapter.processes(&view))
         })
         .await
         .ok()?;
@@ -644,7 +648,7 @@ impl Host {
                 read_session.as_deref().unwrap_or("unknown"),
             );
         }
-        Some((turns, busy, adapter.subagents(&view)))
+        Some((turns, busy, (adapter.subagents(&view), processes)))
     }
 
     /// Interrupt a running turn with its adapter's keys. Anything else is
@@ -1574,7 +1578,7 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
-    let mut last_subagents: HashMap<PaneId, Subagents> = HashMap::new();
+    let mut last_background: HashMap<PaneId, Background> = HashMap::new();
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -1632,7 +1636,7 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                         // already watched: the phone can't tell what it missed.
                         last_turns.remove(&pane);
                         last_working.remove(&pane);
-                        last_subagents.remove(&pane);
+                        last_background.remove(&pane);
                         if let Err(reason) = watch_pane(&mut watched, &pane) {
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
                         }
@@ -1641,7 +1645,7 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                         watched.retain(|candidate| candidate != &pane);
                         last_turns.remove(&pane);
                         last_working.remove(&pane);
-                        last_subagents.remove(&pane);
+                        last_background.remove(&pane);
                     }
                     ClientMsg::Opened { pane, completion_seq } => {
                         host.mark_opened(&pane, completion_seq);
@@ -1748,11 +1752,12 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
             }
             _ = ticker.tick(), if !watched.is_empty() => {
                 for pane in watched.clone() {
-                    let Some((turns, busy, subagents)) = host.read_zen(&pane).await else { continue };
+                    let Some((turns, busy, background)) = host.read_zen(&pane).await else { continue };
                     // the first read goes out even when empty, so a Watch always learns the list
-                    if last_subagents.get(&pane) != Some(&subagents) {
-                        write_message(&mut write, &ServerMsg::Subagents { pane: pane.clone(), subagents: subagents.clone() }).await?;
-                        last_subagents.insert(pane.clone(), subagents);
+                    if last_background.get(&pane) != Some(&background) {
+                        let (subagents, processes) = background.clone();
+                        write_message(&mut write, &ServerMsg::Subagents { pane: pane.clone(), subagents, processes }).await?;
+                        last_background.insert(pane.clone(), background);
                     }
                     let now = Instant::now();
                     if stops::working_changed(last_working.get(&pane), &busy, now) {

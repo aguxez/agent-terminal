@@ -87,14 +87,21 @@ pub(crate) fn last_tool(rollout: &Path) -> Option<String> {
 
 /// The command in `tools.exec_command({cmd:"…", …})`, unescaped and clipped.
 fn exec_command(script: &str) -> Option<String> {
-    let start = script.find("exec_command(")?;
-    let rest = &script[start..];
-    let open = rest.find("cmd:\"")? + "cmd:\"".len();
+    exec_commands(script).into_iter().next().map(|cmd| at_harness::tool::title(&Value::String(cmd)))
+}
+
+/// Every `tools.exec_command({cmd:"…"})` in a script, unescaped, in order.
+pub(crate) fn exec_commands(script: &str) -> Vec<String> {
+    script.split("exec_command(").skip(1).filter_map(cmd_of).collect()
+}
+
+fn cmd_of(call: &str) -> Option<String> {
+    let open = ["cmd:\"", "\"cmd\":\""].iter().filter_map(|key| Some(call.find(key)? + key.len())).min()?;
     let mut out = String::new();
-    let mut chars = rest[open..].chars();
+    let mut chars = call[open..].chars();
     while let Some(c) = chars.next() {
         match c {
-            '"' => return Some(at_harness::tool::title(&Value::String(out))),
+            '"' => return Some(out),
             '\\' => match chars.next()? {
                 'n' => out.push('\n'),
                 't' => out.push('\t'),

@@ -6,9 +6,10 @@
 
 use at_harness::approval::Ask;
 use at_harness::{Adapter, AnswerError, Attached, Failure, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Question, QuestionKind, Subagents, Turn};
+use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, QuestionKind, Subagents, Turn};
 
 mod answer;
+mod background;
 mod commands;
 mod composer;
 mod failure;
@@ -126,6 +127,10 @@ impl Adapter for Hermes {
 
     fn subagents(&self, view: &PaneView) -> Subagents {
         subagents::read(view.screen)
+    }
+
+    fn processes(&self, view: &PaneView) -> Processes {
+        background::read(view)
     }
 
     fn failure(&self, view: &PaneView) -> Option<Failure> {

@@ -58,6 +58,8 @@ const _askedSecret = r'''{"type":"asked","pane":"w1:p1","episode":40,"text":"sud
 
 const _hermesIdleWithSubagents = r'''{"type":"changed","revision":4,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":41},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"subagents":2}}''';
 
+const _subagentsAndProcesses = r'''{"type":"subagents","pane":"w1:p1","subagents":{"live":1,"shown":[{"goal":"Lint the repo","elapsed":41,"activity":"read_file"}]},"processes":{"live":2,"shown":[{"command":"npm run dev -- --port 5173","elapsed":312,"activity":"ready in 412 ms"},{"command":"sleep 240","elapsed":95,"activity":null}]}}''';
+
 const _subagents = r'''{"type":"subagents","pane":"w1:p1","subagents":{"live":2,"shown":[{"goal":"Run the shell command 'sleep 45 && echo A' using the terminal tool and report its exact output.","elapsed":27,"activity":"terminal"},{"goal":"Lint the repo","elapsed":null,"activity":null}]}}''';
 
 AppState _state({List<String> extra = const [], Connection connection = Connection.live}) {
@@ -564,6 +566,26 @@ void main() {
     expect(find.text('↳ terminal'), findsOneWidget);
     expect(find.text('27s'), findsOneWidget);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-subagents.png'));
+  });
+
+  testWidgets('zen, background processes: counted beside the subagents, listed after them', (tester) async {
+    final state = _state(extra: const [_turns, _hermesIdleWithSubagents, _subagentsAndProcesses]);
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    await tester.pumpAndSettle();
+    expect(find.text('1 subagent · 2 processes'), findsOneWidget);
+    expect(find.text('npm run dev -- --port 5173'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('1 subagent and 2 processes running'));
+    await tester.pumpAndSettle();
+    final lint = tester.getTopLeft(find.text('Lint the repo'));
+    final dev = tester.getTopLeft(find.text('npm run dev -- --port 5173'));
+    expect(lint.dy, lessThan(dev.dy), reason: 'subagents first, then processes');
+    expect(find.text('↳ ready in 412 ms'), findsOneWidget);
+    expect(find.text('5m 12s'), findsOneWidget);
+    expect(find.text('sleep 240'), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-processes.png'));
   });
 
   testWidgets('home and the sheet count an agent\'s subagents', (tester) async {

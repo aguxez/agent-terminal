@@ -30,6 +30,7 @@
 {"type":"working","pane":"w1:p1","busy":{"verb":null,"elapsed":null,"extras":[]}}
 {"type":"working","pane":"w1:p1","busy":null}
 {"type":"subagents","pane":"w1:p1","subagents":{"live":2,"shown":[{"goal":"Run the shell command 'sleep 45' and report its output.","elapsed":27,"activity":"terminal"},{"goal":"Lint the repo","elapsed":null,"activity":null}]}}
+{"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]},"processes":{"live":2,"shown":[{"command":"npm run dev -- --port 5173","elapsed":312,"activity":"ready in 412 ms"},{"command":"sleep 240","elapsed":null,"activity":null}]}}
 {"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}
 {"type":"commands","harness":{"name":"hermes"},"commands":[{"name":"compress","description":"Compress conversation context","kind":"command"},{"name":"how","description":"Explain how code works","kind":"skill"}]}
 {"type":"sessions","sessions":[{"name":"pi","workspaces":6,"agents":7,"blocked":1},{"name":"at-voice-lab","workspaces":2,"agents":0,"blocked":0}]}

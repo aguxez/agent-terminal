@@ -75,8 +75,12 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents { live: 2, shown: vec![
             Subagent { goal: "Run the shell command 'sleep 45' and report its output.".into(), elapsed: Some(27), activity: Some("terminal".into()) },
             Subagent { goal: "Lint the repo".into(), elapsed: None, activity: None },
+        ] }, processes: Processes::default() },
+        ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents::default(), processes: Processes { live: 2, shown: vec![
+            Process { command: "npm run dev -- --port 5173".into(), elapsed: Some(312), activity: Some("ready in 412 ms".into()) },
+            Process { command: "sleep 240".into(), elapsed: None, activity: None },
         ] } },
-        ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents::default() },
+        ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents::default(), processes: Processes::default() },
         ServerMsg::Commands { harness: Harness::Hermes, commands: vec![
             SlashCommand { name: "compress".into(), description: "Compress conversation context".into(), kind: SlashKind::Command },
             SlashCommand { name: "how".into(), description: "Explain how code works".into(), kind: SlashKind::Skill },

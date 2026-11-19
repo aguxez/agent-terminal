@@ -299,6 +299,30 @@ pub struct Subagents {
     pub shown: Vec<Subagent>,
 }
 
+/// A shell command the agent started in the background and left running (a
+/// dev server, a watcher); it can outlive the turn that started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Process {
+    pub command: String,
+    pub elapsed: Option<u32>,
+    /// Its last line of output, when the harness keeps one.
+    pub activity: Option<String>,
+}
+
+/// The background processes a pane's agent runs. `live` counts them even when
+/// the harness names fewer than run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Processes {
+    pub live: u32,
+    pub shown: Vec<Process>,
+}
+
+impl Processes {
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+}
+
 /// The harness's own status bar while a turn runs, as its adapter read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Busy {
@@ -401,8 +425,15 @@ pub enum ServerMsg {
     Turns { pane: PaneId, from: u32, turns: Vec<Turn> },
     /// A watched pane's status bar while it works; `busy` None once the bar shows no running turn.
     Working { pane: PaneId, busy: Option<Busy> },
-    /// A watched pane's subagents, sent when they change; `live` 0 once the last one reported.
-    Subagents { pane: PaneId, subagents: Subagents },
+    /// A watched pane's subagents and background processes, sent when either
+    /// changes; `live` 0 once the last one reported. An app older than
+    /// `processes` ignores the field.
+    Subagents {
+        pane: PaneId,
+        subagents: Subagents,
+        #[serde(default, skip_serializing_if = "Processes::is_empty")]
+        processes: Processes,
+    },
     Refused { reason: String },
     /// The agent of `Start` runs in this pane. A `Fleet` that already holds the pane comes first.
     Started { request: u32, pane: PaneId },
@@ -564,5 +595,13 @@ mod tests {
         let json = serde_json::to_string(&pane).expect("encode");
         assert_eq!(json, r#"{"id":"w1:p1","tab":1,"kind":{"kind":"shell"},"title":"","size":null,"seen":false}"#);
         assert_eq!(serde_json::from_str::<Pane>(&json).expect("decode"), pane);
+    }
+
+    #[test]
+    fn subagents_without_processes_keep_their_old_shape() {
+        let msg = ServerMsg::Subagents { pane: PaneId("w1:p1".into()), subagents: Subagents::default(), processes: Processes::default() };
+        let json = serde_json::to_string(&msg).expect("encode");
+        assert_eq!(json, r#"{"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}"#);
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).expect("decode"), msg);
     }
 }
