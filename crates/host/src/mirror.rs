@@ -104,6 +104,13 @@ fn frame(screen: &str) -> String {
     out
 }
 
+/// Whether to ask the client for `grid` now. The first measurement is always
+/// asked, even at the size the client already has: the app waits for a size
+/// request before it draws, so it never shows the size it opened at.
+fn ask_due(grid: Grid, pty: Option<Grid>, asked: Option<(Grid, Instant)>) -> bool {
+    asked.is_none_or(|(sent, at)| Some(grid) != pty && (sent != grid || at.elapsed() >= ASK_AGAIN))
+}
+
 fn resize_request(grid: Grid) -> String {
     format!("\x1b[8;{};{}t", grid.rows, grid.cols)
 }
@@ -288,7 +295,11 @@ fn push_lines(lines: &[&str]) -> String {
 /// The client's copy of herdr's history.
 struct History {
     delivered: VecDeque<String>,
-    /// The widest line herdr's history has held, in cells.
+    /// The widest line in herdr's `recent` window as last read, in cells. The
+    /// grid must be at least this wide so that no line is pushed into a client
+    /// narrower than it (a clipped line stays clipped). It is replaced on each
+    /// read, not kept as a maximum, so a line that has left the window stops
+    /// widening the grid.
     widest: u16,
     /// herdr's scrollback count at the last sync.
     count: Option<u64>,
@@ -300,9 +311,9 @@ impl History {
         Self { delivered: VecDeque::new(), widest: 0, count: None, synced: Instant::now() }
     }
 
-    fn widen(&mut self, recent: &str) {
+    fn measure(&mut self, recent: &str) {
         let widest = recent.split("\r\n").map(display_width).max().unwrap_or(0);
-        self.widest = self.widest.max(u16::try_from(widest).unwrap_or(u16::MAX));
+        self.widest = u16::try_from(widest).unwrap_or(u16::MAX);
     }
 
     /// herdr's count is the cheap signal; it stops growing once its byte cap
@@ -353,6 +364,9 @@ pub async fn run_core(socket: std::path::PathBuf, terminal: &str) -> Result<()> 
     let found = core.get(terminal).await.with_context(|| format!("terminal {terminal} is not readable"))?;
     let mut size = pty_grid().unwrap_or(Grid { cols: found.cols, rows: found.rows });
     let mut attached = core.attach(terminal, size.cols, size.rows).await?;
+    // The program takes the client's size here, so the app's wait for a size
+    // request ends at once instead of on its timeout.
+    ask_for(size)?;
 
     let _raw = RawMode::enable()?;
     let (sender, mut input) = mpsc::channel::<Vec<u8>>(64);
@@ -493,7 +507,7 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                     None
                 };
                 if let Some(recent) = &recent {
-                    history.widen(recent);
+                    history.measure(recent);
                 }
                 let screen_grid = screen_grid(&screen);
                 // herdr trims a shell's blank rows and doesn't pad its lines,
@@ -505,12 +519,9 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                     cols: grid.cols.max(history.widest),
                     rows: viewport.and_then(|rows| u16::try_from(rows).ok()).map_or(grid.rows, |rows| grid.rows.max(rows)),
                 });
-                if let Some(grid) = grid.filter(|grid| Some(*grid) != pty) {
-                    let due = asked.is_none_or(|(sent, at)| sent != grid || at.elapsed() >= ASK_AGAIN);
-                    if due {
-                        ask_for(grid)?;
-                        asked = Some((grid, Instant::now()));
-                    }
+                if let Some(grid) = grid.filter(|grid| ask_due(*grid, pty, asked)) {
+                    ask_for(grid)?;
+                    asked = Some((grid, Instant::now()));
                 }
                 if let Some(recent) = &recent {
                     let rows = screen_grid.map_or(0, |grid| usize::from(grid.rows));
@@ -630,6 +641,48 @@ mod tests {
         assert!(takes_wheel(&pane(Some("hermes"), 0)));
         assert!(!takes_wheel(&pane(Some("hermes"), 1071)));
         assert!(!takes_wheel(&pane(None, 0)));
+    }
+
+    #[test]
+    fn the_first_measurement_is_asked_even_at_the_client_size() {
+        let grid = Grid { cols: 139, rows: 62 };
+        assert!(ask_due(grid, Some(grid), None));
+        assert!(!ask_due(grid, Some(grid), Some((grid, Instant::now()))));
+    }
+
+    #[test]
+    fn a_grid_the_client_lacks_is_asked_once_a_second() {
+        let grid = Grid { cols: 139, rows: 62 };
+        let client = Some(Grid { cols: 65, rows: 53 });
+        assert!(!ask_due(grid, client, Some((grid, Instant::now()))));
+        assert!(ask_due(Grid { cols: 92, rows: 62 }, client, Some((grid, Instant::now()))));
+        let long_ago = Instant::now().checked_sub(ASK_AGAIN).unwrap_or_else(Instant::now);
+        assert!(ask_due(grid, client, Some((grid, long_ago))));
+    }
+
+    #[test]
+    fn a_line_that_left_the_window_stops_widening_the_grid() {
+        let wide = "a-much-wider-line-from-before";
+        let mut history = History::new();
+        history.measure(&format!("{wide}\r\nshort\r\nscreen"));
+        assert_eq!(usize::from(history.widest), wide.len());
+        history.measure("short\r\nscreen");
+        assert_eq!(usize::from(history.widest), "screen".len());
+        history.measure("");
+        assert_eq!(history.widest, 0);
+    }
+
+    #[test]
+    fn the_grid_is_never_narrower_than_a_line_pushed_from_the_window() {
+        let mut history = History::new();
+        let mut out = Vec::new();
+        let recent = "wide-history-line-of-thirty-chars\r\nmiddle\r\nscreen";
+        history.measure(recent);
+        history.sync(&mut out, recent, 2, 1).expect("sync");
+        let pushed = String::from_utf8_lossy(&out);
+        let widest_pushed = pushed.split("\x1b[0m").map(display_width).max().unwrap_or(0);
+        assert!(usize::from(history.widest) >= widest_pushed);
+        assert!(usize::from(history.widest) >= "wide-history-line-of-thirty-chars".len());
     }
 
     #[test]

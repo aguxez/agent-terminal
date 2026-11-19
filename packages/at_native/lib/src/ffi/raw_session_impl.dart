@@ -50,6 +50,10 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
       StreamController<LinkState>.broadcast();
   LinkState _state = LinkState.connecting;
   bool _closed = false;
+  final _sized = Completer<void>();
+
+  @override
+  Future<void> get sized => _sized.future;
 
   @override
   Stream<LinkState> get states => _states.stream;
@@ -70,6 +74,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
           _terminal.write(bytes);
         case ResizeRequest(:final cols, :final rows):
           resize(cols, rows);
+          if (!_sized.isCompleted) _sized.complete();
       }
     }
   }
@@ -138,6 +143,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
   void close() {
     if (_closed) return;
     _closed = true;
+    if (!_sized.isCompleted) _sized.complete();
     unregisterTarget(_ctx);
     _lib.close(_handle);
     releaseBridge(_ctx);
@@ -152,6 +158,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
   void kill() {
     if (_closed) return;
     _closed = true;
+    if (!_sized.isCompleted) _sized.complete();
     unregisterTarget(_ctx);
     _lib.kill(_handle);
     releaseBridge(_ctx);

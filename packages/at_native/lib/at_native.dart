@@ -72,6 +72,10 @@ abstract interface class RawSession {
   void paste(String text);
   void resize(int cols, int rows);
 
+  /// Completes once the host has sized the session (its first size request),
+  /// or when the session closes first.
+  Future<void> get sized;
+
   /// Detach; the session keeps running on the host.
   void close();
 }

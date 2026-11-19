@@ -664,6 +664,7 @@ final class AppController extends ChangeNotifier {
   }
 
   static const _uploadWindow = 4;
+  static const _rawSizeWait = Duration(seconds: 1);
 
   /// Sends an unconfirmed prompt again, in place of the old one.
   void resendPrompt(String paneId, PendingPrompt prompt) {
@@ -693,12 +694,17 @@ final class AppController extends ChangeNotifier {
     final tag = pairing == null || _state.session == pairing.session
         ? 'pane:${pane.id}'
         : 'pane:${_state.session}/${pane.id}';
-    return link.openSession(
+    final session = await link.openSession(
       argv: argv,
       tag: tag,
       cols: size?.cols ?? 100,
       rows: size?.rows ?? 40,
     );
+    // herdr's layout rect is not the pane's grid; the mirror asks for the grid
+    // on its first read. Waiting for that keeps the view from drawing at one
+    // size and jumping to another. A host that never asks costs one wait.
+    await session.sized.timeout(_rawSizeWait, onTimeout: () {});
+    return session;
   }
 
   bool get hasRawPath => _state.mirrorArgv.isNotEmpty;

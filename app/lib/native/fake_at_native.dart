@@ -184,6 +184,9 @@ final class FakeRawSession implements RawSession {
   void resize(int cols, int rows) {}
 
   @override
+  Future<void> get sized => Future<void>.value();
+
+  @override
   void close() {
     if (!_states.isClosed) _states.close();
   }
