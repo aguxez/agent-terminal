@@ -95,6 +95,7 @@ Widget _switchable(
   String paneId = 'w1:p1',
   TerminalView initialView = TerminalView.zen,
   Future<RawSession> Function(Pane)? openRaw,
+  ValueChanged<bool>? onSwitcherWorking,
 }) =>
     TerminalScreen(
       state: state,
@@ -109,6 +110,7 @@ Widget _switchable(
       onBack: () {},
       onRetry: () {},
       onSwitch: onSwitch,
+      onSwitcherWorking: onSwitcherWorking ?? (_) {},
       onWorkspaceMenu: onWorkspaceMenu,
       onAgentMenu: onAgentMenu,
     );

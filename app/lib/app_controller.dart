@@ -772,6 +772,14 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// The pane switcher's filter (decision AZ), which it opens on next time.
+  Future<void> setSwitcherWorking({required bool on}) async {
+    if (_settings.switcherWorking == on) return;
+    _settings = _settings.copyWith(switcherWorking: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   /// New worktree's last pick, which its form opens on next time.
   Future<void> setWorktreeStart(String kind) async {
     if (_settings.worktreeStart == kind) return;

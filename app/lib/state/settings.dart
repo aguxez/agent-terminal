@@ -1,6 +1,6 @@
 /// Display settings: the labels toggle, which view Terminal opens in, whether
 /// an open terminal keeps the screen on and whether the message box takes
-/// dictation, plus the slash commands used last
+/// dictation, the pane switcher's filter, plus the slash commands used last
 /// per harness, which head the slash list, and the workspaces marked priority.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
@@ -26,6 +26,7 @@ final class Settings {
     this.captureArmed = false,
     this.captureRaw = true,
     this.lastSession = const {},
+    this.switcherWorking = false,
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -63,6 +64,9 @@ final class Settings {
   /// asks for when it connects. Pairing names only the first one.
   final Map<String, String> lastSession;
 
+  /// The pane switcher opens on `working` (decision AZ): only the agents at work.
+  final bool switcherWorking;
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -96,6 +100,7 @@ final class Settings {
     bool? captureArmed,
     bool? captureRaw,
     Map<String, String>? lastSession,
+    bool? switcherWorking,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -108,6 +113,7 @@ final class Settings {
         captureArmed: captureArmed ?? this.captureArmed,
         captureRaw: captureRaw ?? this.captureRaw,
         lastSession: lastSession ?? this.lastSession,
+        switcherWorking: switcherWorking ?? this.switcherWorking,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -130,6 +136,7 @@ final class Settings {
         'capture_armed': captureArmed,
         'capture_raw': captureRaw,
         'last_session': lastSession,
+        'switcher_working': switcherWorking,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -149,6 +156,7 @@ final class Settings {
         dictation: m['dictation'] != false,
         captureArmed: m['capture_armed'] == true,
         captureRaw: m['capture_raw'] != false,
+        switcherWorking: m['switcher_working'] == true,
       );
 
   /// A map of string lists; anything else in it is dropped.

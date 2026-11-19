@@ -1,6 +1,9 @@
 /// The pane switcher: every pane in the session, grouped by project with
-/// linked worktrees nested under their project, in one bottom sheet.
+/// linked worktrees nested under their project, in one bottom sheet. Its
+/// heading can narrow it to the agents at work (decision AZ).
 library;
+
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
@@ -10,8 +13,9 @@ import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart';
 import 'home.dart' show HoldName;
+import 'menu_parts.dart' show BlurIn;
 
-class PaneSwitcher extends StatelessWidget {
+class PaneSwitcher extends StatefulWidget {
   const PaneSwitcher({
     required this.state,
     required this.currentPaneId,
@@ -20,6 +24,8 @@ class PaneSwitcher extends StatelessWidget {
     this.onWorkspaceMenu,
     this.onAgentMenu,
     this.priority = const {},
+    this.workingOnly = false,
+    this.onWorkingOnly,
     super.key,
   });
 
@@ -37,17 +43,91 @@ class PaneSwitcher extends StatelessWidget {
   /// Folders marked priority (decision AP): their headings carry the mark.
   final Set<String> priority;
 
+  /// `working` is picked: only agents working are listed, while any is.
+  final bool workingOnly;
+
+  /// Picks `all` or `working`; without it the heading has no filter.
+  final ValueChanged<bool>? onWorkingOnly;
+
+  @override
+  State<PaneSwitcher> createState() => _PaneSwitcherState();
+}
+
+class _PaneSwitcherState extends State<PaneSwitcher> {
+  /// What was tapped, until the setting comes back with it.
+  bool? _picked;
+
+  /// The sheet's height when the filter last changed: it keeps it, so the
+  /// choice stays under the thumb while the list refills.
+  double? _held;
+
+  @override
+  void didUpdateWidget(PaneSwitcher old) {
+    super.didUpdateWidget(old);
+    if (old.workingOnly != widget.workingOnly) _picked = null;
+  }
+
+  void _pick(bool on) {
+    final height = context.size?.height;
+    setState(() {
+      _picked = on;
+      _held = height;
+    });
+    widget.onWorkingOnly?.call(on);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final state = widget.state;
+    final priority = widget.priority;
+    final onWorkspaceMenu = widget.onWorkspaceMenu;
+    final onAgentMenu = widget.onAgentMenu;
+    final working = state.workspaces
+        .expand((w) => w.panes)
+        .where(_working)
+        .length;
+    // With nobody working the pick stays saved and the list shows everything.
+    final only = (_picked ?? widget.workingOnly) && working > 0;
+    bool keep(Pane pane) => !only || _working(pane);
+    bool any(Workspace? w) => w != null && w.panes.any(keep);
+    final projects = [
+      for (final p in projectsOf(state))
+        if (any(p.main) || p.trees.any(any)) p,
+    ];
     final numbers = agentNumbers(state);
     // herdr numbers workspaces in the order the host sends them.
     String number(Workspace w) =>
         (state.workspaces.indexOf(w) + 1).toString().padLeft(2, '0');
     final maxHeight = MediaQuery.sizeOf(context).height * 0.85;
+    final filter = widget.onWorkingOnly;
+    final list = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final project in projects)
+          _ProjectGroup(
+            project: project,
+            number: number,
+            marked: (w) => isPriority(priority, w),
+            keep: any,
+            onMenu: onWorkspaceMenu,
+            rows: (workspace, where) => [
+              for (final pane in workspace.panes.where(keep))
+                _PaneRow(
+                  pane: pane,
+                  number: numbers[pane.id] ?? '01',
+                  where: where,
+                  current: pane.id == widget.currentPaneId,
+                  onTap: () => widget.onPick(pane),
+                  onHold: onAgentMenu == null ? null : () => onAgentMenu(pane),
+                ),
+            ],
+          ),
+      ],
+    );
 
     // SheetSurface pads its child, which a scrolling list can't flex inside.
     return Container(
-      constraints: BoxConstraints(maxHeight: maxHeight),
+      constraints: BoxConstraints(maxHeight: maxHeight, minHeight: math.min(_held ?? 0, maxHeight)),
       decoration: const BoxDecoration(
         color: AtColors.paper,
         border: Border(top: BorderSide(color: AtColors.line)),
@@ -65,15 +145,38 @@ class PaneSwitcher extends StatelessWidget {
                 Expanded(
                   child: Semantics(
                     header: true,
-                    child: Text('Switch pane', style: AtText.title.copyWith(fontSize: 20)),
+                    child: Text(
+                      'Switch pane',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.title.copyWith(fontSize: 20),
+                    ),
                   ),
                 ),
+                if (filter != null) ...[
+                  AtSegmented<bool>(
+                    options: [
+                      (value: false, text: 'all', label: 'All panes', enabled: true),
+                      (
+                        value: true,
+                        text: 'working · $working',
+                        label: 'Working, $working agent${working == 1 ? '' : 's'}',
+                        enabled: working > 0,
+                      ),
+                    ],
+                    value: only,
+                    onChanged: (on) {
+                      if (on != only) _pick(on);
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 AtButton(
                   label: 'Close',
                   look: ButtonLook.ghost,
                   small: true,
                   expand: false,
-                  onPressed: onClose,
+                  onPressed: widget.onClose,
                 ),
               ],
             ),
@@ -81,35 +184,16 @@ class PaneSwitcher extends StatelessWidget {
           Flexible(
             child: SingleChildScrollView(
               padding: EdgeInsets.only(bottom: 16 + MediaQuery.paddingOf(context).bottom),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final project in projectsOf(state))
-                    _ProjectGroup(
-                      project: project,
-                      number: number,
-                      marked: (w) => isPriority(priority, w),
-                      onMenu: onWorkspaceMenu,
-                      rows: (workspace, where) => [
-                        for (final pane in workspace.panes)
-                          _PaneRow(
-                            pane: pane,
-                            number: numbers[pane.id] ?? '01',
-                            where: where,
-                            current: pane.id == currentPaneId,
-                            onTap: () => onPick(pane),
-                            onHold: onAgentMenu == null ? null : () => onAgentMenu!(pane),
-                          ),
-                      ],
-                    ),
-                ],
-              ),
+              // Only a change of filter refills with the blur, never the sheet opening.
+              child: _held == null ? list : BlurIn(key: ValueKey(only), child: list),
             ),
           ),
         ],
       ),
     );
   }
+
+  static bool _working(Pane pane) => pane.agent != null && pane.shown == AgentStatus.working;
 }
 
 class _ProjectGroup extends StatelessWidget {
@@ -118,10 +202,14 @@ class _ProjectGroup extends StatelessWidget {
     required this.number,
     required this.rows,
     required this.marked,
+    required this.keep,
     this.onMenu,
   });
 
   final Project project;
+
+  /// Whether a workspace has a row under the filter.
+  final bool Function(Workspace?) keep;
   final String Function(Workspace) number;
   final bool Function(Workspace?) marked;
   final List<Widget> Function(Workspace workspace, String where) rows;
@@ -173,7 +261,7 @@ class _ProjectGroup extends StatelessWidget {
             ),
           ),
           if (main != null) ...rows(main, '${project.head}, main checkout'),
-          for (final tree in project.trees)
+          for (final tree in project.trees.where(keep))
             // A worktree lives inside its project: indented under a hairline,
             // never a peer of it.
             Container(

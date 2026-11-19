@@ -209,7 +209,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           _row(
                             name: 'Terminal opens in',
                             help: 'Shells always open raw.',
-                            control: _Segmented(
+                            control: AtSegmented<TerminalView>(
+                              options: [
+                                for (final view in TerminalView.values)
+                                  (value: view, text: view.name, label: 'Open terminal in ${view.name}', enabled: true),
+                              ],
                               value: widget.settings.terminalView,
                               onChanged: widget.onTerminalView,
                             ),
@@ -627,39 +631,6 @@ class _ProgressLine extends StatelessWidget {
             widthFactor: value,
             child: ColoredBox(color: stopped ? AtColors.mu : AtColors.ink),
           ),
-        ),
-      );
-}
-
-class _Segmented extends StatelessWidget {
-  const _Segmented({required this.value, required this.onChanged});
-
-  final TerminalView value;
-  final ValueChanged<TerminalView> onChanged;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final view in TerminalView.values)
-              Pressable(
-                onTap: () => onChanged(view),
-                child: Container(
-                  constraints: const BoxConstraints(minWidth: 56, minHeight: 44),
-                  alignment: Alignment.center,
-                  color: view == value ? AtColors.ink : null,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    view.name,
-                    style: AtText.mono.copyWith(
-                      color: view == value ? AtColors.paper : AtColors.ink,
-                    ),
-                  ),
-                ),
-              ),
-          ],
         ),
       );
 }

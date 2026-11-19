@@ -682,6 +682,63 @@ class AtSwitch extends StatelessWidget {
       );
 }
 
+/// One side of [AtSegmented]: what it reads, its accessible name, whether it can be picked.
+typedef SegOption<T> = ({T value, String text, String label, bool enabled});
+
+/// Settings' two-way choice: a hairline box whose chosen side is an ink block,
+/// like a latched key. Also the pane switcher's filter (decision AZ).
+class AtSegmented<T> extends StatelessWidget {
+  const AtSegmented({required this.options, required this.value, required this.onChanged, super.key});
+
+  final List<SegOption<T>> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final o in options)
+              Semantics(
+                container: true,
+                button: true,
+                inMutuallyExclusiveGroup: true,
+                checked: o.value == value,
+                enabled: o.enabled,
+                label: o.label,
+                onTap: o.enabled ? () => onChanged(o.value) : null,
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: o.enabled ? () => onChanged(o.value) : null,
+                  child: AnimatedContainer(
+                    duration: AtMotion.tFade,
+                    curve: Curves.ease,
+                    constraints: const BoxConstraints(minWidth: 56, minHeight: 44),
+                    alignment: Alignment.center,
+                    color: o.value == value ? AtColors.ink : const Color(0x00000000),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: AnimatedDefaultTextStyle(
+                      duration: AtMotion.tFade,
+                      curve: Curves.ease,
+                      style: AtText.mono.copyWith(
+                        color: o.value == value
+                            ? AtColors.paper
+                            : o.enabled
+                                ? AtColors.ink
+                                : AtColors.mu,
+                      ),
+                      child: Text(o.text, maxLines: 1, softWrap: false),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
 /// The priority mark (decision AP): a 6px diamond in orange text beside a
 /// priority workspace's name. Orange because it is a choice you made, never an
 /// agent's state; a diamond because no status uses that shape. The word

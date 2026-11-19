@@ -73,6 +73,8 @@ class TerminalScreen extends StatefulWidget {
     this.onNext,
     this.skipped = const {},
     this.priority = const {},
+    this.switcherWorking = false,
+    this.onSwitcherWorking,
     this.turned = false,
     this.voice,
     this.onVoiceSettings,
@@ -131,6 +133,10 @@ class TerminalScreen extends StatefulWidget {
   /// Folders marked priority (decision AP): their agents lead the next row,
   /// and the next row and the switcher carry their mark.
   final Set<String> priority;
+
+  /// The switcher shows only the agents at work (decision AZ); the phone keeps the pick.
+  final bool switcherWorking;
+  final ValueChanged<bool>? onSwitcherWorking;
 
   /// This terminal replaced one through Next, so its title and chat come in
   /// like a page turning (decision AI).
@@ -920,6 +926,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         onWorkspaceMenu: widget.onWorkspaceMenu,
                         onAgentMenu: widget.onAgentMenu,
                         priority: widget.priority,
+                        workingOnly: widget.switcherWorking,
+                        onWorkingOnly: widget.onSwitcherWorking,
                       ),
                     ),
                   ),
