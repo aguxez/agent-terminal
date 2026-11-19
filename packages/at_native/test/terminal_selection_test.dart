@@ -92,6 +92,8 @@ Widget _host(_FakeTerminal terminal) => MaterialApp(
             child: TerminalView(
               terminal: terminal,
               onSend: (bytes) => terminal.sent.addAll(bytes),
+              // The cell sizes below are the width fitted to the columns.
+              zoom: TerminalZoom()..fitted = true,
             ),
           ),
         ),

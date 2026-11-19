@@ -98,6 +98,7 @@ Widget _switchable(
   TerminalView initialView = TerminalView.zen,
   Future<RawSession> Function(Pane)? openRaw,
   ValueChanged<bool>? onSwitcherActive,
+  TerminalZoom Function(String)? zoomFor,
 }) =>
     TerminalScreen(
       state: state,
@@ -115,6 +116,7 @@ Widget _switchable(
       onSwitcherActive: onSwitcherActive ?? (_) {},
       onWorkspaceMenu: onWorkspaceMenu,
       onAgentMenu: onAgentMenu,
+      zoomFor: zoomFor,
     );
 
 /// One finger from the zen message box moving [up] over [over], 3 px a step at
@@ -170,7 +172,7 @@ void _phoneSlop(WidgetTester tester) {
 }
 
 /// [paneId] on a terminal whose raw sessions never open; [opened] records each ask.
-Widget _pinchable(
+Widget _twoViews(
   AppState state,
   List<String> opened, {
   String paneId = 'w1:p1',
@@ -215,7 +217,48 @@ Future<_TwoFingers> _pinch(
   return fingers;
 }
 
-/// The view's opacity: the one around the log and the foot (decision AJ),
+/// Two fingers 100 px apart around (200, 500), moving sideways together 4 px
+/// a step until they moved [by] (negative: left) over [over].
+Future<_TwoFingers> _slide(
+  WidgetTester tester, {
+  required double by,
+  Duration over = const Duration(milliseconds: 300),
+  bool lift = true,
+}) async {
+  final steps = (by.abs() / 4).ceil();
+  final a = await tester.createGesture(pointer: 51);
+  final b = await tester.createGesture(pointer: 52);
+  await a.down(const Offset(150, 500), timeStamp: Duration.zero);
+  await b.down(const Offset(250, 500), timeStamp: Duration.zero);
+  final step = over ~/ steps;
+  final each = by / steps;
+  var t = Duration.zero;
+  for (var i = 0; i < steps; i++) {
+    t += step;
+    await a.moveBy(Offset(each, 0), timeStamp: t);
+    await b.moveBy(Offset(each, 0), timeStamp: t);
+    await tester.pump(step);
+  }
+  final fingers = _TwoFingers(a, b, t);
+  if (lift) await fingers.lift();
+  return fingers;
+}
+
+/// Records the pinches the screen hands to the raw view.
+final class _PinchLog extends TerminalZoom {
+  final calls = <String>[];
+
+  @override
+  void pinchStart() => calls.add('start');
+
+  @override
+  void pinchUpdate(double ratio, Offset focal) => calls.add('update ${ratio > 1 ? 'out' : 'in'}');
+
+  @override
+  void pinchEnd() => calls.add('end');
+}
+
+/// The view's opacity: the one around the log and the foot (decision BB),
 /// under the old view's image while they crossfade.
 double _viewOpacity(WidgetTester tester) =>
     tester.widget<Opacity>(find.byKey(TerminalScreen.viewFadeKey)).opacity;
@@ -973,7 +1016,7 @@ void main() {
     // Android reports an 8 dp slop and moves arrive a few px at a time; the
     // scroll counts both fingers, so it used to claim them first.
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_pinchable(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpWidget(_frame(_twoViews(_state(), [], initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     final a = await tester.createGesture(pointer: 21);
     final b = await tester.createGesture(pointer: 22);
@@ -1024,19 +1067,19 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('pinching in switches zen to raw and back (decision AJ)', (tester) async {
+  testWidgets('two fingers moved sideways switch zen to raw and back (decision BB)', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
-    final before = tester.getRect(find.text('cargo build')).width;
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    final before = tester.getRect(find.text('cargo build')).left;
 
-    final fingers = await _pinch(tester, to: 168, lift: false);
+    final fingers = await _slide(tester, by: -120, lift: false);
     // 1:1 with the fingers from the move that claimed them, faded with it.
-    final scale = tester.getRect(find.text('cargo build')).width / before;
-    expect(scale, closeTo(168 / (200 - 8), 0.01));
-    expect(_viewOpacity(tester), closeTo(0.58, 0.02));
+    expect(tester.getRect(find.text('cargo build')).left - before, closeTo(-112, 1));
+    expect(_viewOpacity(tester), closeTo(1 - 112 / 412, 0.02));
     expect(find.text('Switch pane'), findsNothing);
-
+    await fingers.a.moveBy(const Offset(-80, 0), timeStamp: fingers.at);
+    await fingers.b.moveBy(const Offset(-80, 0), timeStamp: fingers.at);
     await fingers.lift();
     await tester.pumpAndSettle();
     expect(opened, ['w1:p1']);
@@ -1044,7 +1087,7 @@ void main() {
     expect(find.text('cargo build'), findsNothing);
     expect(_viewOpacity(tester), 1);
 
-    await _pinch(tester, to: 120);
+    await _slide(tester, by: 200);
     await tester.pumpAndSettle();
     expect(find.text('cargo build'), findsOneWidget);
     expect(find.text('// opening the pane'), findsNothing);
@@ -1058,43 +1101,41 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), [])));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
 
-    final close = await _pinch(tester, to: 184, lift: false);
+    // 40% of 412 px is about 165: 152 moved after the claim is short of it.
+    final fingers = await _slide(tester, by: -160, lift: false);
     expect(haptics, isEmpty);
-    await close.a.moveBy(const Offset(20, 0));
-    await close.b.moveBy(const Offset(-20, 0));
-    await tester.pump();
+    Future<void> move(double dx) async {
+      await fingers.a.moveBy(Offset(dx, 0));
+      await fingers.b.moveBy(Offset(dx, 0));
+      await tester.pump();
+    }
+
+    await move(-20);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
-    await close.a.moveBy(const Offset(5, 0));
-    await close.b.moveBy(const Offset(-5, 0));
-    await tester.pump();
+    await move(-5);
     expect(haptics, hasLength(1));
-    await close.a.moveBy(const Offset(-30, 0));
-    await close.b.moveBy(const Offset(30, 0));
-    await tester.pump();
-    await close.a.moveBy(const Offset(25, 0));
-    await close.b.moveBy(const Offset(-25, 0));
-    await tester.pump();
+    await move(30);
+    await move(-25);
     expect(haptics, hasLength(2));
-    await close.lift();
+    await fingers.lift();
     await tester.pumpAndSettle();
   });
 
   testWidgets('the switch crossfades: the old view fades where the fingers left it', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), [])));
-    await _pinch(tester, to: 160);
-    final left = 160 / (200 - 8);
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
+    await _slide(tester, by: -200);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
 
     expect(find.byType(RawImage), findsOneWidget);
-    final scaled = find.byWidgetPredicate((w) => w is Transform && w.child is RawImage);
-    expect(tester.widget<Transform>(scaled).transform.entry(0, 0), closeTo(left, 0.01));
+    final moved = find.byWidgetPredicate((w) => w is Transform && w.child is RawImage);
+    expect(tester.widget<Transform>(moved).transform.getTranslation().x, closeTo(-192, 1));
     double oldOpacity() => tester.widget<Opacity>(find.byKey(TerminalScreen.ghostFadeKey)).opacity;
     final first = (oldOpacity(), _viewOpacity(tester));
-    expect(first.$1, closeTo(0.44, 0.1));
+    expect(first.$1, closeTo(1 - 192 / 412, 0.1));
     expect(first.$2, lessThan(0.3));
 
     await tester.pump(const Duration(milliseconds: 90));
@@ -1107,24 +1148,24 @@ void main() {
     expect(_viewOpacity(tester), 1);
   });
 
-  testWidgets('a pinch caught while the views crossfade jumps nowhere', (tester) async {
+  testWidgets('two fingers caught while the views crossfade jump nowhere', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), [])));
-    await _pinch(tester, to: 150);
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
+    await _slide(tester, by: -200);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
     await tester.pump(const Duration(milliseconds: 30));
     final before = _viewOpacity(tester);
     expect(before, inExclusiveRange(0.2, 0.8));
 
-    // fingers land and close past the slop, then hold still
+    // fingers land and move sideways past the slop, then hold still
     final a = await tester.createGesture(pointer: 41);
     final b = await tester.createGesture(pointer: 42);
-    await a.down(const Offset(100, 500));
-    await b.down(const Offset(300, 500));
+    await a.down(const Offset(150, 500));
+    await b.down(const Offset(250, 500));
     for (var i = 0; i < 3; i++) {
-      await a.moveBy(const Offset(2, 0));
-      await b.moveBy(const Offset(-2, 0));
+      await a.moveBy(const Offset(3, 0));
+      await b.moveBy(const Offset(3, 0));
     }
     final held = <double>[];
     for (var i = 0; i < 5; i++) {
@@ -1143,56 +1184,105 @@ void main() {
     expect(find.text('// opening the pane'), findsOneWidget);
   });
 
-  testWidgets('a slow small pinch springs back and switches nothing', (tester) async {
+  testWidgets('fingers the system takes past the switch point switch nothing', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
-    await _pinch(tester, to: 184, over: const Duration(seconds: 1));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    final fingers = await _slide(tester, by: -220, lift: false);
+    await fingers.a.cancel();
+    await fingers.b.cancel();
     await tester.pumpAndSettle();
     expect(opened, isEmpty);
     expect(find.text('cargo build'), findsOneWidget);
     expect(_viewOpacity(tester), 1);
   });
 
-  testWidgets('a quick short pinch switches', (tester) async {
+  testWidgets('a slow short slide springs back and switches nothing', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
-    await _pinch(tester, to: 176, over: const Duration(milliseconds: 40));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await _slide(tester, by: -80, over: const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(opened, isEmpty);
+    expect(find.text('cargo build'), findsOneWidget);
+    expect(_viewOpacity(tester), 1);
+  });
+
+  testWidgets('a slow slide past 40% of the width switches', (tester) async {
+    _phoneSlop(tester);
+    final opened = <String>[];
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await _slide(tester, by: -200, over: const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(opened, ['w1:p1']);
   });
 
-  testWidgets('spreading two fingers does nothing', (tester) async {
+  testWidgets('a quick short flick switches', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await _slide(tester, by: 60, over: const Duration(milliseconds: 40));
+    await tester.pumpAndSettle();
+    expect(opened, ['w1:p1']);
+  });
+
+  testWidgets('a pinch in zen does nothing: there is nothing to zoom', (tester) async {
+    _phoneSlop(tester);
+    final opened = <String>[];
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await _pinch(tester, to: 120);
+    await tester.pumpAndSettle();
     await _pinch(tester, to: 320);
     await tester.pumpAndSettle();
     expect(opened, isEmpty);
+    expect(find.text('cargo build'), findsOneWidget);
     expect(find.text('Switch pane'), findsNothing);
   });
 
-  testWidgets('a pinch on a shell does nothing: it has one view', (tester) async {
+  testWidgets('a pinch in raw zooms the terminal and switches nothing', (tester) async {
+    _phoneSlop(tester);
+    final zoom = _PinchLog();
+    await tester.pumpWidget(_frame(_switchable(
+      _state(extra: [_turns]),
+      (_) {},
+      initialView: TerminalView.raw,
+      openRaw: (pane) async => FakeRawSession(cols: 80, rows: 24, text: const ['\$ '], tag: pane.id),
+      zoomFor: (_) => zoom,
+    )));
+    await tester.pumpAndSettle();
+
+    await _pinch(tester, to: 320);
+    await tester.pumpAndSettle();
+    await _pinch(tester, to: 120);
+    await tester.pumpAndSettle();
+
+    expect(zoom.calls.first, 'start');
+    expect(zoom.calls, containsAllInOrder(['update out', 'end', 'start', 'update in', 'end']));
+    expect(find.text('cargo build'), findsNothing);
+    expect(find.text('Switch pane'), findsNothing);
+  });
+
+  testWidgets('two fingers sideways on a shell do nothing: it has one view', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(), opened, paneId: 'w1:p3', initial: TerminalView.raw)));
+    await tester.pumpWidget(_frame(_twoViews(_state(), opened, paneId: 'w1:p3', initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     expect(opened, ['w1:p3']);
-    await _pinch(tester, to: 120);
+    await _slide(tester, by: -200);
     await tester.pumpAndSettle();
     expect(opened, ['w1:p3']);
     expect(find.text('// opening the pane'), findsOneWidget);
+    expect(_viewOpacity(tester), 1);
   });
 
-  testWidgets('reduced motion: the pinch still tracks, the switch is instant', (tester) async {
+  testWidgets('reduced motion: the view still follows, the switch is instant', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
     await tester.pumpWidget(MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
-      child: _frame(_pinchable(_state(extra: [_turns]), opened)),
+      child: _frame(_twoViews(_state(extra: [_turns]), opened)),
     ));
-    await _pinch(tester, to: 120);
+    await _slide(tester, by: -200);
     await tester.pump();
     expect(opened, ['w1:p1']);
     expect(_viewOpacity(tester), 1);
@@ -1200,7 +1290,7 @@ void main() {
 
   testWidgets('keyboards switch the view from a control that draws nothing', (tester) async {
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
     expect(tester.getSize(find.byKey(TerminalScreen.viewSwitchKey)), Size.zero);
     final focus = tester
         .widget<Focus>(find.descendant(of: find.byKey(TerminalScreen.viewSwitchKey), matching: find.byType(Focus)).first)
@@ -1212,10 +1302,10 @@ void main() {
     expect(opened, ['w1:p1']);
   });
 
-  testWidgets('the zen fallback\'s Show raw crossfades like the pinch', (tester) async {
+  testWidgets('the zen fallback\'s Show raw crossfades like the sideways swipe', (tester) async {
     final opened = <String>[];
     const noTurns = r'{"type":"turns","pane":"w1:p1","from":0,"turns":[]}';
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [noTurns]), opened)));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [noTurns]), opened)));
     await tester.tap(find.text('Show raw'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
@@ -1228,7 +1318,7 @@ void main() {
   testWidgets('screen readers switch the view from the breadcrumb', (tester) async {
     final semantics = tester.ensureSemantics();
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_pinchable(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
     tester.semantics.customAction(
       find.semantics.byLabel(RegExp('^Switch pane')),
       const CustomSemanticsAction(label: 'Show the raw terminal'),
@@ -1239,7 +1329,7 @@ void main() {
   });
 
   testWidgets('one finger on the conversation, or two going down, leave the switcher shut', (tester) async {
-    await tester.pumpWidget(_frame(_pinchable(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpWidget(_frame(_twoViews(_state(), [], initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     await tester.dragFrom(const Offset(200, 500), const Offset(0, -400));
     await tester.pumpAndSettle();

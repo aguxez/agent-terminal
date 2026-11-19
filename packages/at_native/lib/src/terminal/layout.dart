@@ -3,6 +3,8 @@
 /// per-em values in.
 library;
 
+import 'dart:math' as math;
+
 final class TerminalLayout {
   const TerminalLayout({
     required this.fontSize,
@@ -35,9 +37,43 @@ TerminalLayout layoutTerminal({
     minFontSize,
     maxFontSize,
   );
-  return TerminalLayout(
+  return layoutAtSize(
     fontSize: fontSize,
-    cellWidth: fontSize * advancePerEm,
-    cellHeight: fontSize * lineHeightPerEm,
+    advancePerEm: advancePerEm,
+    lineHeightPerEm: lineHeightPerEm,
   );
+}
+
+TerminalLayout layoutAtSize({
+  required double fontSize,
+  required double advancePerEm,
+  required double lineHeightPerEm,
+}) =>
+    TerminalLayout(
+      fontSize: fontSize,
+      cellWidth: fontSize * advancePerEm,
+      cellHeight: fontSize * lineHeightPerEm,
+    );
+
+/// Text below this is hard to read on a phone, so the raw view opens here
+/// when fitting the width would go smaller (Open Design decision BB).
+const double readableFontSize = 11;
+
+/// The largest a pinch zooms the raw view to.
+const double maxZoomFontSize = 16;
+
+/// The size the raw view opens at: readable, or the fit when that is larger.
+double openingFontSize(double fit) => math.max(fit, readableFontSize);
+
+/// [fontSize] kept between fitting the width and [maxZoomFontSize] (or the
+/// fit, when it is larger).
+double clampZoom(double fontSize, double fit) =>
+    fontSize.clamp(fit, math.max(maxZoomFontSize, fit));
+
+/// Where a double tap goes from [current]: fitted when zoomed in, readable
+/// when fitted. Null when the fit is already readable, so there is nothing
+/// to toggle.
+double? toggledFontSize(double current, double fit) {
+  if (fit >= readableFontSize) return null;
+  return current > fit + 0.5 ? fit : readableFontSize;
 }

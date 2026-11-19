@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 
 import '../../at_native.dart';
+import 'double_tap.dart';
 import 'layout.dart';
 import 'palette.dart';
 import 'selection.dart';
@@ -19,12 +20,44 @@ const String _family = 'GeistMono';
 const String _package = 'at_native';
 const double _lineHeightPerEm = 1.3;
 
-TerminalLayout _layoutFor(double width, int cols) => layoutTerminal(
+/// The layout that fits [cols] across [width].
+TerminalLayout _fitFor(double width, int cols) => layoutTerminal(
       availableWidth: math.max(width, 1),
       cols: math.max(cols, 1),
       advancePerEm: _advancePerEm(),
       lineHeightPerEm: _lineHeightPerEm,
     );
+
+TerminalLayout _layoutAt(double fontSize) => layoutAtSize(
+      fontSize: fontSize,
+      advancePerEm: _advancePerEm(),
+      lineHeightPerEm: _lineHeightPerEm,
+    );
+
+/// A double tap's zoom: the app's `--ease-out` over 240ms (decision BB).
+const Duration _toggleTime = Duration(milliseconds: 240);
+const Cubic _easeOut = Cubic(0.23, 1, 0.32, 1);
+
+/// The raw view's text size, kept by the app per pane while it runs, and the
+/// way the screen's pinch reaches the view: the screen's two-finger
+/// recognizer owns the fingers, not the view.
+class TerminalZoom {
+  /// The size the view was left at; null opens it readable.
+  double? fontSize;
+
+  /// Left fitted to the width: it keeps fitting when the grid changes.
+  bool fitted = false;
+
+  _TerminalViewState? _view;
+
+  void pinchStart() => _view?._pinchStart();
+
+  /// [ratio] is the fingers' distance over their distance at [pinchStart];
+  /// [focal] their midpoint, in global coordinates.
+  void pinchUpdate(double ratio, Offset focal) => _view?._pinchUpdate(ratio, focal);
+
+  void pinchEnd() => _view?._pinchEnd();
+}
 
 double? _advanceCache;
 
@@ -51,8 +84,10 @@ double _advancePerEm() {
   return advance;
 }
 
-/// The raw view: the grid in Geist Mono across the full width, its whole
-/// history reachable by a one-finger drag the way a native terminal scrolls.
+/// The raw view: the grid in Geist Mono, its whole history reachable by a
+/// one-finger drag the way a native terminal scrolls. It opens readable and
+/// pans sideways when the grid is wider than the screen; [zoom] carries a
+/// pinch in and keeps the size, and a double tap toggles fit ⇄ readable.
 ///
 /// A program that takes the mouse wheel (a full-screen agent TUI) scrolls its
 /// own history, so a drag there becomes wheel events for the pane instead.
@@ -61,9 +96,13 @@ double _advancePerEm() {
 /// finger and drags out from it, handles adjust either end, and the toolbar
 /// copies. The selection stays local; nothing of it reaches the pane.
 class TerminalView extends StatefulWidget {
-  const TerminalView({super.key, required this.terminal, this.onSend});
+  const TerminalView({super.key, required this.terminal, this.onSend, this.zoom});
 
   final RawTerminal terminal;
+
+  /// Kept by the app so the pane reopens at its size; without it the view
+  /// keeps its own and opens readable each time.
+  final TerminalZoom? zoom;
 
   /// Bytes for the pane. Only a mouse-tracking program's wheel events use it;
   /// without it such a drag sends nothing.
@@ -73,8 +112,31 @@ class TerminalView extends StatefulWidget {
   State<TerminalView> createState() => _TerminalViewState();
 }
 
-class _TerminalViewState extends State<TerminalView> {
+class _TerminalViewState extends State<TerminalView> with SingleTickerProviderStateMixin {
   final _scroll = ScrollController();
+  final _hscroll = ScrollController();
+  late final _scrolled = Listenable.merge([_scroll, _hscroll]);
+  final _ownZoom = TerminalZoom();
+  late final _toggle = AnimationController(vsync: this, duration: _toggleTime);
+
+  TerminalZoom get _zoom => widget.zoom ?? _ownZoom;
+
+  /// The box and the layout the last build drew, for the gestures that follow it.
+  Size _box = Size.zero;
+  TerminalLayout _laid = const TerminalLayout(fontSize: 12, cellWidth: 7, cellHeight: 15);
+
+  /// Where a zoom holds still: a point in the content, in ems, and the spot in
+  /// the view it stays under.
+  Offset _anchorEm = Offset.zero;
+  Offset _anchorAt = Offset.zero;
+  double _toggleFrom = 0;
+  double _toggleTo = 0;
+  double _pinchFrom = 0;
+  bool _pinchAnchored = false;
+
+  /// A pinch or a double tap is running; text is re-laid out once it ends.
+  bool _zooming = false;
+  final _taps = DoubleTapWatch();
   final _wheel = WheelDrag();
   final _runs = _RunCache();
 
@@ -107,12 +169,19 @@ class _TerminalViewState extends State<TerminalView> {
     super.initState();
     _portal.show();
     widget.terminal.addListener(_onTerminal);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+    _zoom._view = this;
+    _toggle.addListener(_toggleTick);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
   @override
   void didUpdateWidget(TerminalView old) {
     super.didUpdateWidget(old);
+    final oldZoom = old.zoom ?? _ownZoom;
+    if (!identical(oldZoom, _zoom)) {
+      if (identical(oldZoom._view, this)) oldZoom._view = null;
+      _zoom._view = this;
+    }
     if (identical(old.terminal, widget.terminal)) return;
     old.terminal.removeListener(_onTerminal);
     widget.terminal.addListener(_onTerminal);
@@ -123,16 +192,148 @@ class _TerminalViewState extends State<TerminalView> {
     _rows = widget.terminal.rows;
     _total = widget.terminal.totalRows;
     _mouse = widget.terminal.mouseTracking;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
   @override
   void dispose() {
     widget.terminal.removeListener(_onTerminal);
+    if (identical(_zoom._view, this)) _zoom._view = null;
+    _toggle.dispose();
     _menu.remove();
     _runs.dispose();
     _scroll.dispose();
+    _hscroll.dispose();
     super.dispose();
+  }
+
+  /// At the bottom, with the cursor's column in view: where typing shows.
+  void _open() {
+    _toBottom();
+    final ref = widget.terminal;
+    if (!mounted || !_hscroll.hasClients || ref is! SnapshotSource) return;
+    final source = ref as SnapshotSource;
+    final snapshot = source.captureWindow(
+      firstRow: math.max(0, ref.totalRows - ref.rows),
+      rows: ref.rows,
+    );
+    final col = snapshot.cursorCol;
+    if (col == null) return;
+    final position = _hscroll.position;
+    // The cursor sits two thirds across, so what was typed before it shows too.
+    position.jumpTo(
+      (col * _laid.cellWidth - _box.width * 0.66).clamp(0.0, position.maxScrollExtent),
+    );
+  }
+
+  double get _hoff => _hscroll.hasClients ? _hscroll.position.pixels : 0;
+
+  double get _fit => _fitFor(_box.width, _cols).fontSize;
+
+  /// The size this build draws at: the zoom it was left at within the range
+  /// this grid allows, or readable on first open.
+  double _fontSize(double fit) {
+    final zoom = _zoom;
+    final size = zoom.fontSize;
+    if (zoom.fitted || size == null) return zoom.fitted ? fit : openingFontSize(fit);
+    return clampZoom(size, fit);
+  }
+
+  void _anchor(Offset at) {
+    _anchorAt = at;
+    _anchorEm = Offset(_hoff + at.dx, _offset + at.dy) / _laid.fontSize;
+  }
+
+  /// Draws at [fontSize] with the anchored content still under its spot. The
+  /// offsets are set before the layout that uses them, so no frame shows the
+  /// new size at the old place.
+  void _zoomTo(double fontSize) {
+    final fit = _fit;
+    final size = clampZoom(fontSize, fit);
+    _zoom
+      ..fontSize = size
+      ..fitted = (size - fit).abs() < 0.01;
+    final next = _layoutAt(size);
+    final wide = math.max(_box.width, next.cellWidth * _cols);
+    final tall = math.max(_box.height, next.cellHeight * math.max(_total, 1));
+    final x = (_anchorEm.dx * size - _anchorAt.dx).clamp(0.0, wide - _box.width);
+    final y = (_anchorEm.dy * size - _anchorAt.dy).clamp(0.0, tall - _box.height);
+    if (size == _laid.fontSize) {
+      // Held at an end of the range, the fingers only pan: the extents are
+      // current, and a jump tells the viewports to move.
+      if (_hscroll.hasClients) _hscroll.jumpTo(x);
+      if (_scroll.hasClients) _scroll.jumpTo(y);
+      return;
+    }
+    if (_hscroll.hasClients) _hscroll.position.correctPixels(x);
+    if (_scroll.hasClients) _scroll.position.correctPixels(y);
+    setState(() {});
+  }
+
+  /// After a zoom the view follows output again only from the bottom.
+  void _followIfAtEnd() {
+    if (_scroll.hasClients) _follow = _scroll.position.extentAfter <= 1;
+  }
+
+  void _pinchStart() {
+    _toggle.stop();
+    _menu.remove();
+    _follow = false;
+    _zooming = true;
+    _pinchFrom = _laid.fontSize;
+    _pinchAnchored = false;
+  }
+
+  void _pinchUpdate(double ratio, Offset focal) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final at = box.globalToLocal(focal);
+    // The content under the fingers when they started stays under their
+    // midpoint, so moving them pans while they zoom.
+    if (!_pinchAnchored) {
+      _pinchAnchored = true;
+      _anchorEm = Offset(_hoff + at.dx, _offset + at.dy) / _laid.fontSize;
+    }
+    _anchorAt = at;
+    _zoomTo(_pinchFrom * ratio);
+  }
+
+  void _pinchEnd() {
+    _followIfAtEnd();
+    setState(() => _zooming = false);
+    if (_selection != null) _showMenu();
+  }
+
+  void _onPointer(PointerEvent event) {
+    final at = _taps.handle(event);
+    if (at != null) _doubleTap(at);
+  }
+
+  void _doubleTap(Offset at) {
+    final to = toggledFontSize(_laid.fontSize, _fit);
+    if (to == null) return;
+    _menu.remove();
+    _anchor(at);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _zoomTo(to);
+      _settleZoom();
+      return;
+    }
+    _toggleFrom = _laid.fontSize;
+    _toggleTo = to;
+    _zooming = true;
+    _toggle.forward(from: 0).whenComplete(_settleZoom);
+  }
+
+  void _toggleTick() {
+    final t = _easeOut.transform(_toggle.value);
+    _zoomTo(_toggleFrom + (_toggleTo - _toggleFrom) * t);
+  }
+
+  void _settleZoom() {
+    if (!mounted) return;
+    _followIfAtEnd();
+    setState(() => _zooming = false);
   }
 
   /// Only the geometry the view lays out on changes here; content repaints
@@ -224,7 +425,7 @@ class _TerminalViewState extends State<TerminalView> {
   /// The cell under [local], a point in the view's box.
   GridPoint _cellAt(Offset local, TerminalLayout layout) {
     final row = ((local.dy + _offset) / layout.cellHeight).floor();
-    final col = (local.dx / layout.cellWidth).floor();
+    final col = ((local.dx + _hoff) / layout.cellWidth).floor();
     return GridPoint(
       row.clamp(0, math.max(widget.terminal.totalRows - 1, 0)),
       col.clamp(0, math.max(widget.terminal.cols - 1, 0)),
@@ -316,11 +517,12 @@ class _TerminalViewState extends State<TerminalView> {
     final selection = _selection;
     final box = context.findRenderObject();
     if (selection == null || box is! RenderBox || !box.hasSize) return;
-    final layout = _layoutFor(box.size.width, widget.terminal.cols);
+    final layout = _laid;
     final top = selection.start.row * layout.cellHeight - _offset;
     final bottom = (selection.end.row + 1) * layout.cellHeight - _offset;
     final x = selection.start.row == selection.end.row
-        ? (selection.start.col + selection.end.col + 1) / 2 * layout.cellWidth
+        ? ((selection.start.col + selection.end.col + 1) / 2 * layout.cellWidth - _hoff)
+            .clamp(0.0, box.size.width)
         : box.size.width / 2;
     final anchors = TextSelectionToolbarAnchors(
       primaryAnchor: box.localToGlobal(Offset(x, math.max(top, 0))),
@@ -390,9 +592,12 @@ class _TerminalViewState extends State<TerminalView> {
     const pad = 12.0;
     Widget? handle(bool start) {
       final at = start ? selection.start : selection.end;
-      final point = _handlePoint(at, layout, start: start) - Offset(0, _offset);
-      // A handle whose row is scrolled out of the view is not drawn.
-      if (point.dy < layout.cellHeight / 2 || point.dy > height + layout.cellHeight / 2) {
+      final point = _handlePoint(at, layout, start: start) - Offset(_hoff, _offset);
+      // A handle whose cell is scrolled out of the view is not drawn.
+      if (point.dy < layout.cellHeight / 2 ||
+          point.dy > height + layout.cellHeight / 2 ||
+          point.dx < -layout.cellWidth ||
+          point.dx > _box.width + layout.cellWidth) {
         return null;
       }
       final type = start ? TextSelectionHandleType.left : TextSelectionHandleType.right;
@@ -431,7 +636,7 @@ class _TerminalViewState extends State<TerminalView> {
     final cols = math.max(widget.terminal.cols, 1);
     final rows = math.max(widget.terminal.rows, 1);
     final top = _scroll.hasClients ? _scroll.position.pixels ~/ layout.cellHeight : 0;
-    final col = details.localPosition.dx ~/ layout.cellWidth;
+    final col = (details.localPosition.dx + _hoff) ~/ layout.cellWidth;
     // Mouse reports address the live screen, below any scrollback.
     final row = top +
         details.localPosition.dy ~/ layout.cellHeight -
@@ -453,8 +658,11 @@ class _TerminalViewState extends State<TerminalView> {
             const Color(0x6633B5E5);
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
-        final layout = _layoutFor(width, _cols);
+        _box = Size(width, height);
+        final layout = _layoutAt(_fontSize(_fitFor(width, _cols).fontSize));
+        _laid = layout;
         final content = layout.cellHeight * math.max(_total, 1);
+        final wide = math.max(width, layout.cellWidth * math.max(_cols, 1));
         final scroll = SingleChildScrollView(
           controller: _scroll,
           // A terminal's history has ends; it does not spring back.
@@ -462,13 +670,15 @@ class _TerminalViewState extends State<TerminalView> {
               ? const NeverScrollableScrollPhysics()
               : const ClampingScrollPhysics(),
           child: SizedBox(
-            width: width,
+            width: wide,
             height: math.max(content, height),
             child: CustomPaint(
               painter: _TerminalPainter(
                 terminal: widget.terminal,
                 scroll: _scroll,
                 runs: _runs,
+                layout: layout,
+                settled: !_zooming,
                 viewport: height,
                 selection: _selection,
                 selectionColor: selectionColor,
@@ -476,9 +686,16 @@ class _TerminalViewState extends State<TerminalView> {
             ),
           ),
         );
-        final list = NotificationListener<UserScrollNotification>(
+        final rows = NotificationListener<UserScrollNotification>(
           onNotification: _onUserScroll,
           child: scroll,
+        );
+        // A grid wider than the screen pans sideways under one finger.
+        final list = SingleChildScrollView(
+          controller: _hscroll,
+          scrollDirection: Axis.horizontal,
+          physics: const ClampingScrollPhysics(),
+          child: SizedBox(width: wide, height: height, child: rows),
         );
         final selecting = _selection != null;
         final view = GestureDetector(
@@ -497,7 +714,12 @@ class _TerminalViewState extends State<TerminalView> {
           onVerticalDragUpdate: _mouse ? (details) => _wheelDrag(details, layout) : null,
           onVerticalDragEnd: _mouse && selecting ? (_) => _showMenu() : null,
           onVerticalDragCancel: _mouse ? _wheel.reset : null,
-          child: list,
+          child: Listener(
+            onPointerDown: _onPointer,
+            onPointerUp: _onPointer,
+            onPointerCancel: _onPointer,
+            child: list,
+          ),
         );
         // Handles hang below their row, past the view's bottom edge when the
         // selection ends on the last row, so they live in the overlay where
@@ -507,7 +729,7 @@ class _TerminalViewState extends State<TerminalView> {
         return OverlayPortal(
           controller: _portal,
           overlayChildBuilder: (context) => ListenableBuilder(
-            listenable: _scroll,
+            listenable: _scrolled,
             builder: (context, _) => Stack(
               clipBehavior: Clip.none,
               children: _handles(context, layout, height),
@@ -581,26 +803,22 @@ final class _RunCache {
   static const int _capacity = 400;
 
   final LinkedHashMap<int, _LaidRow> _rows = LinkedHashMap<int, _LaidRow>();
-  TerminalLayout _layout = const TerminalLayout(
-    fontSize: 12,
-    cellWidth: 7,
-    cellHeight: 15,
-  );
-  double _width = 0;
-  int _cols = 0;
+  TerminalLayout? _layout;
   int _version = -1;
 
-  TerminalLayout layout(double width, int cols) {
-    if (width != _width || cols != _cols) {
-      _width = width;
-      _cols = cols;
-      _layout = _layoutFor(width, cols);
-      clear();
-    }
-    return _layout;
+  /// The size rows are laid out at. While a zoom runs it stays where the zoom
+  /// started and the painter scales it: laying every row out again on each
+  /// move of the fingers would cost the frame. Settled, rows laid out at
+  /// another size are dropped.
+  TerminalLayout use(TerminalLayout layout, {required bool settled}) {
+    final current = _layout;
+    if (current != null && (!settled || current.fontSize == layout.fontSize)) return current;
+    _layout = layout;
+    clear();
+    return layout;
   }
 
-  void absorb(TerminalSnapshot snapshot) {
+  void absorb(TerminalSnapshot snapshot, TerminalLayout layout) {
     if (snapshot.version != _version) {
       _version = snapshot.version;
       clear();
@@ -610,7 +828,7 @@ final class _RunCache {
       final cells = snapshot.rowsData[i];
       // Within one version a row's content is fixed, whichever window read it,
       // so a fling lays out only the rows it brings into view.
-      _rows[absolute] = _rows.remove(absolute) ?? _LaidRow(cells, _layout);
+      _rows[absolute] = _rows.remove(absolute) ?? _LaidRow(cells, layout);
     }
     while (_rows.length > _capacity) {
       _rows.remove(_rows.keys.first)?.dispose();
@@ -637,6 +855,8 @@ class _TerminalPainter extends CustomPainter {
     required this.terminal,
     required this.scroll,
     required this.runs,
+    required this.layout,
+    required this.settled,
     required this.viewport,
     required this.selection,
     required this.selectionColor,
@@ -645,6 +865,10 @@ class _TerminalPainter extends CustomPainter {
   final RawTerminal terminal;
   final ScrollController scroll;
   final _RunCache runs;
+  final TerminalLayout layout;
+
+  /// No zoom is running: text is laid out at [layout]'s own size.
+  final bool settled;
 
   /// Height of the box the view scrolls inside, in pixels.
   final double viewport;
@@ -665,13 +889,15 @@ class _TerminalPainter extends CustomPainter {
     // RawTerminal and SnapshotSource are unrelated interfaces, so the check
     // above cannot promote; the cast is what the check just proved.
     final source = ref as SnapshotSource;
-    final layout = runs.layout(size.width, ref.cols);
+    final textLayout = runs.use(layout, settled: settled);
+    // Text laid out at another size during a zoom is drawn scaled to this one.
+    final k = layout.fontSize / textLayout.fontSize;
     final cellHeight = layout.cellHeight;
     final offset = scroll.hasClients ? scroll.position.pixels : 0.0;
     final firstRow = offset <= 0 ? 0 : (offset / cellHeight).floor();
     final visible = (viewport / cellHeight).ceil() + 2;
     final snapshot = source.captureWindow(firstRow: firstRow, rows: visible);
-    runs.absorb(snapshot);
+    runs.absorb(snapshot, textLayout);
 
     final background = snapshot.background;
     // Only the band the user can see is filled: the content behind it may be
@@ -728,14 +954,15 @@ class _TerminalPainter extends CustomPainter {
         final drawn = run.text.width;
         // Glyphs Geist Mono lacks (❯, ⚠, braille) come from a fallback font
         // with another advance; pin the run to its cells so columns line up.
-        if (drawn <= 0 || (drawn - run.span).abs() < 0.5) {
+        final pinned = drawn <= 0 || (drawn - run.span).abs() < 0.5;
+        if (pinned && k == 1) {
           run.text.paint(canvas, Offset(run.x, y + textTop));
           continue;
         }
         canvas
           ..save()
-          ..translate(run.x, y + textTop)
-          ..scale(run.span / drawn, 1);
+          ..translate(run.x * k, y + textTop)
+          ..scale(k * (pinned ? 1 : run.span / drawn), k);
         run.text.paint(canvas, Offset.zero);
         canvas.restore();
       }
@@ -775,6 +1002,8 @@ class _TerminalPainter extends CustomPainter {
       !identical(oldDelegate.terminal, terminal) ||
       !identical(oldDelegate.scroll, scroll) ||
       oldDelegate.viewport != viewport ||
+      oldDelegate.layout.fontSize != layout.fontSize ||
+      oldDelegate.settled != settled ||
       oldDelegate.selection != selection ||
       oldDelegate.selectionColor != selectionColor;
 }

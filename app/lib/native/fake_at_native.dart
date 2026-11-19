@@ -53,6 +53,7 @@ final class FakeAtNative implements AtNative {
     RawTerminal terminal, {
     Key? key,
     ValueChanged<Uint8List>? onSend,
+    TerminalZoom? zoom,
   }) =>
       FakeTerminalView(terminal: terminal, key: key);
 

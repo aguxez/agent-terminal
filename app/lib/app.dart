@@ -78,6 +78,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     captureRoot: Platform.isAndroid ? () async => Directory('${(await getApplicationCacheDirectory()).path}/voice-capture') : null,
   );
   final _navigator = GlobalKey<NavigatorState>();
+
+  /// Each raw view's text size while the app runs (decision BB), by session
+  /// and pane, since pane ids repeat across herdr sessions.
+  final _rawZooms = <String, TerminalZoom>{};
   bool _settingsOpen = false;
   final _appLinks = AppLinks();
   StreamSubscription<Uri>? _links;
@@ -537,6 +541,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           sinceLeft: since,
           hasRawPath: _controller.hasRawPath,
           openRaw: _controller.openRaw,
+          zoomFor: (id) => _rawZooms.putIfAbsent('${_controller.state.session}/$id', TerminalZoom.new),
           onSend: (text) => _controller.sendPrompt(pane.id, text),
           onSendMedia: (text, media) => _controller.sendMedia(pane.id, text, media),
           onResend: (prompt) => _controller.resendPrompt(pane.id, prompt),

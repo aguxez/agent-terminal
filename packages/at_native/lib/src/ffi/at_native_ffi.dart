@@ -84,6 +84,7 @@ final class AtNativeFfi implements AtNative {
     RawTerminal terminal, {
     Key? key,
     ValueChanged<Uint8List>? onSend,
+    TerminalZoom? zoom,
   }) =>
-      TerminalView(key: key, terminal: terminal, onSend: onSend);
+      TerminalView(key: key, terminal: terminal, onSend: onSend, zoom: zoom);
 }

@@ -8,6 +8,9 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 
 import 'src/ffi/at_native_ffi.dart';
+import 'src/terminal/terminal_view.dart' show TerminalZoom;
+
+export 'src/terminal/terminal_view.dart' show TerminalZoom;
 
 enum LinkState { connecting, connected, reconnecting, closed }
 
@@ -117,10 +120,11 @@ abstract interface class AtNative {
 
   /// The raw view: paints [terminal] in Geist Mono, its history scrolling like
   /// a native terminal. [onSend] takes the wheel events of a pane that asked
-  /// for mouse reports.
+  /// for mouse reports; [zoom] keeps its text size and carries a pinch in.
   Widget terminalView(
     RawTerminal terminal, {
     Key? key,
     ValueChanged<Uint8List>? onSend,
+    TerminalZoom? zoom,
   });
 }

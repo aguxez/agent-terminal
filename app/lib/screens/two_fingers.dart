@@ -1,29 +1,33 @@
 /// Two fingers on the terminal: swiped up they open the switcher where there
-/// is no zen message box (decisions Z and AR), pinched together they switch
-/// zen ⇄ raw (decision AJ).
+/// is no zen message box (decisions Z and AR), moved sideways they switch
+/// zen ⇄ raw, and pinched either way they zoom the raw view (Open Design
+/// decision BB).
 library;
 
 import 'package:flutter/foundation.dart' show ValueChanged, VoidCallback;
 import 'package:flutter/gestures.dart';
 
-/// Owns any two fingers on the terminal and reports either an upward swipe or
-/// a pinch until the first finger lifts. One finger is left to the scroll and
-/// drag recognizers.
+/// Owns any two fingers on the terminal and reports one gesture until the
+/// first finger lifts. One finger is left to the scroll and drag recognizers.
 ///
 /// It claims the fingers as soon as the second one lands: the scroll counts
 /// both fingers against a phone's 8 dp slop, so waiting for movement lost
 /// every race on a device. Which gesture it is gets decided once the fingers
-/// pass [slop]: closing faster than their midpoint rises is a pinch, the
-/// midpoint rising is a swipe, anything else (down, sideways, spreading) is
-/// neither.
+/// pass [slop], in this order: their distance changing more than their
+/// midpoint moves is a pinch, the midpoint moving more sideways than up or
+/// down is a sideways swipe, the midpoint rising is a swipe up, and down is
+/// none of them.
 class TwoFingers extends OneSequenceGestureRecognizer {
   TwoFingers({super.debugOwner});
 
-  /// Travel (midpoint up, or the fingers closing) that decides the gesture.
+  /// Travel (the midpoint, or the fingers' distance) that decides the gesture.
   static const slop = 8.0;
 
-  /// Off for panes with one view (shells): a pinch there is nothing.
-  bool canPinch = true;
+  /// Off for panes with one view (shells): sideways there is nothing.
+  bool canSide = true;
+
+  /// On only while the raw view shows: zen has nothing to zoom.
+  bool canZoom = false;
 
   /// Off while the zen message box shows: one finger swiped up from it opens
   /// the switcher instead.
@@ -37,15 +41,25 @@ class TwoFingers extends OneSequenceGestureRecognizer {
   /// Upward velocity in px/s when the first finger lifts.
   ValueChanged<double>? onSwipeEnd;
 
-  VoidCallback? onPinchStart;
+  VoidCallback? onSideStart;
 
-  /// The fingers' distance over their distance at [onPinchStart]: below 1
-  /// while they close.
-  ValueChanged<double>? onPinchUpdate;
+  /// Pixels the midpoint moved right since [onSideStart] (negative: left).
+  ValueChanged<double>? onSideUpdate;
 
-  /// When the first finger lifts: how fast the fingers were closing in px/s,
-  /// and that speed as a share of the starting distance per second.
-  void Function(double closing, double ratioPerSecond)? onPinchEnd;
+  /// Rightward velocity in px/s when the first finger lifts.
+  ValueChanged<double>? onSideEnd;
+
+  /// The system took the fingers (a gesture of its own, palm rejection):
+  /// nothing was let go, so nothing should switch.
+  VoidCallback? onSideCancel;
+
+  VoidCallback? onZoomStart;
+
+  /// The fingers' distance over their distance at [onZoomStart], and their
+  /// midpoint in global coordinates.
+  void Function(double ratio, Offset focal)? onZoomUpdate;
+
+  VoidCallback? onZoomEnd;
 
   final _at = <int, Offset>{};
   final _trackers = <int, VelocityTracker>{};
@@ -92,17 +106,20 @@ class TwoFingers extends OneSequenceGestureRecognizer {
       final lifted = event is PointerUpEvent;
       switch (_mode) {
         case _Mode.swipe:
-          final up = -_trackers.values
-                  .map((t) => t.getVelocity().pixelsPerSecond.dy)
-                  .reduce((a, b) => a + b) /
-              _trackers.length;
+          final up = -_velocity().dy;
           _finish();
           onSwipeEnd?.call(lifted ? up : 0);
-        case _Mode.pinch:
-          final closing = lifted ? _closing() : 0.0;
-          final span = _spanFrom;
+        case _Mode.side:
+          final right = _velocity().dx;
           _finish();
-          onPinchEnd?.call(closing, span > 0 ? closing / span : 0);
+          if (lifted) {
+            onSideEnd?.call(right);
+          } else {
+            onSideCancel?.call();
+          }
+        case _Mode.zoom:
+          _finish();
+          onZoomEnd?.call();
         case _Mode.undecided:
           _at.remove(event.pointer);
           _trackers.remove(event.pointer);
@@ -112,16 +129,10 @@ class TwoFingers extends OneSequenceGestureRecognizer {
     stopTrackingIfPointerNoLongerDown(event);
   }
 
-  /// How fast the two fingers approach each other, along the line between them.
-  double _closing() {
-    final ids = _at.keys.toList();
-    final apart = _at[ids.first]! - _at[ids.last]!;
-    if (apart.distance == 0) return 0;
-    final along = apart / apart.distance;
-    final relative = _trackers[ids.first]!.getVelocity().pixelsPerSecond -
-        _trackers[ids.last]!.getVelocity().pixelsPerSecond;
-    return -(relative.dx * along.dx + relative.dy * along.dy);
-  }
+  /// The midpoint's velocity: the mean of both fingers'.
+  Offset _velocity() =>
+      _trackers.values.map((t) => t.getVelocity().pixelsPerSecond).reduce((a, b) => a + b) /
+      _trackers.length.toDouble();
 
   void _moved() {
     final from = _from;
@@ -131,22 +142,41 @@ class TwoFingers extends OneSequenceGestureRecognizer {
       case _Mode.swipe:
         onSwipeUpdate?.call(-d.dy);
         return;
-      case _Mode.pinch:
-        onPinchUpdate?.call(_spanFrom > 0 ? _span / _spanFrom : 1);
+      case _Mode.side:
+        onSideUpdate?.call(d.dx);
+        return;
+      case _Mode.zoom:
+        onZoomUpdate?.call(_spanFrom > 0 ? _span / _spanFrom : 1, _mid);
         return;
       case _Mode.undecided:
         break;
     }
-    final closed = _spanFrom - _span;
-    if (d.distance < slop && closed.abs() < slop) return;
-    if (canPinch && closed >= slop && closed > -d.dy) {
-      _mode = _Mode.pinch;
+    final spread = (_span - _spanFrom).abs();
+    if (d.distance < slop && spread < slop) return;
+    if (spread >= slop && spread > d.distance) {
+      // In zen there is nothing to zoom; the fingers stay ours all the same.
+      if (!canZoom) {
+        _out = true;
+        return;
+      }
+      _mode = _Mode.zoom;
       _spanFrom = _span;
-      onPinchStart?.call();
+      onZoomStart?.call();
       return;
     }
-    if (!canSwipe || -d.dy <= d.dx.abs()) {
-      // Down, sideways or spreading: neither gesture, and the fingers stay ours.
+    if (d.dx.abs() > d.dy.abs()) {
+      if (!canSide) {
+        _out = true;
+        return;
+      }
+      // Tracked from here, so the view does not jump by the slop.
+      _mode = _Mode.side;
+      _from = _mid;
+      onSideStart?.call();
+      return;
+    }
+    if (!canSwipe || d.dy >= 0) {
+      // Down, or up where the message box takes the swipe: nothing, and the fingers stay ours.
       _out = true;
       return;
     }
@@ -167,7 +197,7 @@ class TwoFingers extends OneSequenceGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
-    // Another recognizer owns one of the fingers: neither gesture.
+    // Another recognizer owns one of the fingers: no gesture.
     if (_mode == _Mode.undecided) _out = true;
   }
 
@@ -185,4 +215,4 @@ class TwoFingers extends OneSequenceGestureRecognizer {
   String get debugDescription => 'two fingers';
 }
 
-enum _Mode { undecided, swipe, pinch }
+enum _Mode { undecided, swipe, side, zoom }

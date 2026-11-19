@@ -78,11 +78,13 @@ class TerminalScreen extends StatefulWidget {
     this.turned = false,
     this.voice,
     this.onVoiceSettings,
+    this.zoomFor,
     super.key,
   });
 
-  /// Decision AJ: a pinched view has faded out at 0.7 of its size.
-  static double pinchFade(double scale) => ((scale - 0.7) / 0.3).clamp(0.0, 1.0);
+  /// Decision BB: a view carried sideways fades with the share of its width
+  /// it moved, gone at the full width.
+  static double slideFade(double share) => (1 - share.abs()).clamp(0.0, 1.0);
 
   static const viewFadeKey = ValueKey('view fade');
   static const ghostFadeKey = ValueKey('old view fade');
@@ -91,6 +93,10 @@ class TerminalScreen extends StatefulWidget {
   final AppState state;
   final String paneId;
   final AtNative native;
+
+  /// The raw view's text size for a pane, kept by the app while it runs
+  /// (decision BB). Without it the size lasts as long as this screen.
+  final TerminalZoom Function(String paneId)? zoomFor;
   final TerminalView initialView;
 
   /// Opens (or reuses) the osewa session that mirrors this pane.
@@ -327,11 +333,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double _pulled = 0;
   double _dragFrom = 0;
 
-  /// Decision AJ: the view's scale while a pinch holds or releases it. Its
-  /// opacity is read from the same value, so the two never drift apart.
-  late final _zoom = AnimationController.unbounded(vsync: this, value: 1);
-  double _pinchFrom = 1;
-  bool _pinchArmed = false;
+  /// Decision BB: how far, in pixels, two fingers moved sideways carry the
+  /// view while they switch it. Its opacity is read from the same value, so
+  /// the two never drift apart.
+  late final _slide = AnimationController.unbounded(vsync: this);
+  double _slideFrom = 0;
+  bool _slideArmed = false;
+  double _viewWidth = 1;
+  final _zooms = <String, TerminalZoom>{};
 
   /// The crossfade after a switch: the other view fading in, 0 to 1, and the
   /// old view's image fading out over it.
@@ -348,7 +357,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     curve: AtMotion.easeOut,
     reverseCurve: AtMotion.reverseEaseOut,
   );
-  late final _viewMotion = Listenable.merge([_zoom, _arriveCurve]);
+  late final _viewMotion = Listenable.merge([_slide, _arriveCurve]);
   final _viewKey = GlobalKey();
   final _viewSwitchFocus = FocusNode(debugLabel: 'switch view');
   _Ghost? _ghost;
@@ -359,12 +368,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   static const _flick = 500.0;
   static const _elastic = 0.2;
 
-  /// A pinch let go below this scale, or closing this fast (px/s), switches.
-  static const _pinchAt = 0.88;
-  static const _pinchFlick = 300.0;
-
-  /// Past this scale the view rubber-bands.
-  static const _pinchFloor = 0.8;
+  /// Two fingers let go past this share of the width, or flicked this fast
+  /// (px/s) the way they moved, switch the view.
+  static const _slideAt = 0.4;
+  static const _slideFlick = 500.0;
 
 
   /// Shortest swipe that moves the tray, as in the design.
@@ -614,7 +621,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _landedCurve.dispose();
     _landed.dispose();
     _switcher.dispose();
-    _zoom.dispose();
+    _slide.dispose();
     _arriveCurve.dispose();
     _arrive.dispose();
     _leaveCurve.dispose();
@@ -718,51 +725,52 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
-  void _pinchStart() {
-    _zoom.stop();
-    _pinchFrom = math.min(1, _zoom.value);
-    _pinchArmed = _pinchFrom <= _pinchAt;
+  void _slideStart() {
+    _viewWidth = math.max(_viewKey.currentContext?.size?.width ?? 1, 1);
+    _slide.stop();
+    _slideFrom = _slide.value;
+    _slideArmed = _slide.value.abs() >= _slideAt * _viewWidth;
   }
 
-  void _pinchTo(double ratio) {
-    final r = _pinchFrom * ratio;
-    if (r > 1) {
-      _zoom.value = 1 + (r - 1) * _elastic;
-    } else if (r >= _pinchFloor) {
-      _zoom.value = r;
-    } else {
-      _zoom.value = _pinchFloor - (_pinchFloor - r) * _elastic;
-    }
+  void _slideTo(double dx) {
+    _slide.value = _slideFrom + dx;
     // One tick where letting go starts to switch, so the fingers know before they lift.
-    final armed = _zoom.value <= _pinchAt;
-    if (armed && !_pinchArmed) HapticFeedback.selectionClick();
-    _pinchArmed = armed;
+    final armed = _slide.value.abs() >= _slideAt * _viewWidth;
+    if (armed && !_slideArmed) HapticFeedback.selectionClick();
+    _slideArmed = armed;
   }
 
-  /// Released: below the switch point or on a quick pinch, the views
-  /// crossfade; otherwise a critically damped spring seeded with the fingers'
-  /// speed brings the view back.
-  void _pinchEnd(double closing, double ratioPerSecond) {
-    if (_zoom.value <= _pinchAt || closing >= _pinchFlick) {
+  /// Released: past the switch point or on a flick the way they moved, the
+  /// views crossfade; otherwise a critically damped spring seeded with the
+  /// fingers' speed brings the view back.
+  void _slideEnd(double velocity) {
+    final x = _slide.value;
+    final flicked = x != 0 && velocity.abs() >= _slideFlick && velocity.sign == x.sign;
+    if (_slideArmed || flicked) {
       _crossfade();
       return;
     }
-    _springTo(
-      _zoom,
-      1,
-      -ratioPerSecond * _pinchFrom,
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1),
-    );
+    _slideBack(velocity);
   }
 
-  /// Decision AJ's switch: a still image of the old view, at the scale and
-  /// fade the fingers left it, fades out over the other view fading in at
-  /// full size. The image is taken after the next paint, so it is never stale.
+  void _slideBack(double velocity) => _springTo(
+    _slide,
+    0,
+    velocity,
+    SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1),
+  );
+
+  TerminalZoom get _rawZoom =>
+      widget.zoomFor?.call(widget.paneId) ?? _zooms.putIfAbsent(widget.paneId, TerminalZoom.new);
+
+  /// The switch (decision BB, AJ's crossfade): a still image of the old view,
+  /// where the fingers left it and as faded, fades out over the other view
+  /// fading in. The image is taken after the next paint, so it is never stale.
   void _crossfade() {
     if (_crossfading) return;
-    _zoom.stop();
+    _slide.stop();
     if (MediaQuery.disableAnimationsOf(context)) {
-      _zoom.value = 1;
+      _slide.value = 0;
       _switchView();
       return;
     }
@@ -775,8 +783,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       final boundary = _viewKey.currentContext?.findRenderObject();
       final image = boundary is RenderRepaintBoundary ? boundary.toImageSync(pixelRatio: pixelRatio) : null;
       _dropGhost();
-      if (image != null) _ghost = (image: image, scale: _zoom.value, opacity: _viewOpacity);
-      _zoom.value = 1;
+      if (image != null) _ghost = (image: image, dx: _slide.value, opacity: _viewOpacity);
+      _slide.value = 0;
       _switchView();
       unawaited(_leave.forward(from: 0));
       unawaited(_arrive.forward(from: 0));
@@ -805,14 +813,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
   }
 
-  /// The pinch's own fade times the arriving fade, so a pinch caught while
-  /// the view fades in jumps nowhere.
-  double get _viewOpacity => TerminalScreen.pinchFade(_zoom.value) * _arriveCurve.value;
+  /// The sideways fade times the arriving fade, so two fingers caught while
+  /// the view fades in jump nowhere.
+  double get _viewOpacity => TerminalScreen.slideFade(_slide.value / _viewWidth) * _arriveCurve.value;
 
-  /// Decision AJ: the log and the foot as one view, scaled and faded by a
-  /// pinch, with the old view's image over it while they crossfade. Always the
-  /// same widgets, so nothing inside remounts when a pinch starts.
-  Widget _zoomed(Widget view) => Stack(
+  /// Decision BB: the log and the foot as one view, carried and faded by two
+  /// fingers moved sideways, with the old view's image over it while they
+  /// crossfade. Always the same widgets, so nothing inside remounts when the
+  /// fingers land.
+  Widget _sliding(Widget view) => Stack(
     fit: StackFit.expand,
     children: [
       AnimatedBuilder(
@@ -820,7 +829,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         builder: (context, child) => Opacity(
           key: TerminalScreen.viewFadeKey,
           opacity: _viewOpacity,
-          child: Transform.scale(scale: _zoom.value, child: child),
+          child: Transform.translate(offset: Offset(_slide.value, 0), child: child),
         ),
         child: RepaintBoundary(
           key: _viewKey,
@@ -837,8 +846,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               opacity: ghost.opacity * (1 - _leaveCurve.value),
               child: child,
             ),
-            child: Transform.scale(
-              scale: ghost.scale,
+            child: Transform.translate(
+              offset: Offset(ghost.dx, 0),
               child: RawImage(image: ghost.image, fit: BoxFit.fill, filterQuality: FilterQuality.low),
             ),
           ),
@@ -1368,7 +1377,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       );
     }
     final agent = pane.agent;
-    // Only agents have a zen view to switch to (decision AJ).
+    // Only agents have a zen view to switch to (decisions AJ, BB).
     final twoViews = agent != null;
     // Until the gateway is live there is nothing to send a prompt down.
     final trouble = widget.state.connection != Connection.live;
@@ -1383,7 +1392,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             _top(pane, trouble, twoViews),
             _pageTurn(_head(pane)),
             Expanded(
-              child: _zoomed(
+              child: _sliding(
                 // The foot gets at most the whole view, so a tall question
                 // shrinks to fit instead of pushing its answers under the keyboard.
                 LayoutBuilder(builder: (context, box) => Column(
@@ -1448,13 +1457,18 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             TwoFingers: GestureRecognizerFactoryWithHandlers<TwoFingers>(
               () => TwoFingers(debugOwner: this),
               (r) => r
-                ..canPinch = twoViews
+                ..canSide = twoViews
+                ..canZoom = _view == TerminalView.raw && _session != null
                 ..canSwipe = !_composing(pane, agent)
                 ..onSwipeStart = _pullStart
                 ..onSwipeUpdate = _pullTo
-                ..onPinchStart = _pinchStart
-                ..onPinchUpdate = _pinchTo
-                ..onPinchEnd = _pinchEnd
+                ..onSideStart = _slideStart
+                ..onSideUpdate = _slideTo
+                ..onSideEnd = _slideEnd
+                ..onSideCancel = (() => _slideBack(0))
+                ..onZoomStart = _rawZoom.pinchStart
+                ..onZoomUpdate = _rawZoom.pinchUpdate
+                ..onZoomEnd = _rawZoom.pinchEnd
                 ..onSwipeEnd = (velocity) => _pullEnd(velocity, opening: true),
             ),
         },
@@ -1502,7 +1516,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           Expanded(
             // Decision Z: a label, not a control. A swipe up from the message box
             // (two fingers where there is none) opens the switcher; screen readers
-            // get the action, and the view switch (decision AJ) beside it.
+            // get the action, and the view switch (decision BB) beside it.
             child: Semantics(
               button: true,
               label: 'Switch pane. Now on ${panePath(widget.state, pane)}',
@@ -1549,8 +1563,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             ),
           ),
           if (twoViews)
-            // Decision AJ: keyboards keep a way between the views; it draws
-            // nothing, as the pinch is the visible way.
+            // Keyboards keep a way between the views; it draws nothing, as
+            // two fingers moved sideways are the visible way (decision BB).
             ExcludeSemantics(
               child: FocusableActionDetector(
                 key: TerminalScreen.viewSwitchKey,
@@ -1721,7 +1735,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (session == null) {
       return const Center(child: Lbl('// opening the pane'));
     }
-    return widget.native.terminalView(session.terminal, onSend: session.send);
+    return widget.native.terminalView(session.terminal, onSend: session.send, zoom: _rawZoom);
   }
 
   /// The agent waiting after this one (decision AG): the queue without this
@@ -2935,9 +2949,9 @@ class _TrayButton extends StatelessWidget {
 /// Where the composer is in dictation (decision AF). [leaving] follows ✕,
 /// [finishing] follows ✓ while the row folds back; [transcribing] is the
 /// composer again, waiting for the words.
-/// The old view while the views crossfade: a still image, drawn at the scale
-/// and fade the fingers left it at.
-typedef _Ghost = ({ui.Image image, double scale, double opacity});
+/// The old view while the views crossfade: a still image, drawn where the
+/// fingers left it and as faded.
+typedef _Ghost = ({ui.Image image, double dx, double opacity});
 
 enum _Voice { idle, listening, leaving, finishing, transcribing }
 
