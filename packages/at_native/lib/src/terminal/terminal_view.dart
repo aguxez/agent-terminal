@@ -172,6 +172,8 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   late int _total = _terminal.totalRows;
   late bool _mouse = _terminal.mouseTracking;
 
+  bool get _pinLiveScreen => widget.onResize != null && _mouse;
+
   /// The view follows new output while it sits at the bottom (decision J).
   /// Scrolled up it stays put: the offset is measured from the top of the
   /// content, so lines arriving below never move the rows on screen.
@@ -301,7 +303,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     final anchorCell = _anchorCell;
     final row = anchorCell == null ? null : _wrapped?.grid.displayPoint(anchorCell).row;
     final anchorY = row == null ? _anchorEm.dy * size : (row + _anchorRowFraction) * next.cellHeight;
-    final y = (anchorY - _anchorAt.dy).clamp(0.0, tall - _box.height);
+    final y = _pinLiveScreen
+        ? tall - _box.height
+        : (anchorY - _anchorAt.dy).clamp(0.0, tall - _box.height);
     if (size == _laid.fontSize) {
       // Held at an end of the range, the fingers only pan: the extents are
       // current, and a jump tells the viewports to move.
@@ -387,7 +391,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   void _onTerminal() {
     _wrapped?.invalidate();
     setState(() => _mouse = widget.terminal.mouseTracking);
-    if (_follow) _scheduleBottom();
+    if (_follow || _pinLiveScreen) _scheduleBottom();
   }
 
   void _scheduleBottom() {
@@ -648,7 +652,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   void _wheelDrag(DragUpdateDetails details, TerminalLayout layout) {
     final send = widget.onSend;
     var travel = details.delta.dy;
-    if (_scroll.hasClients) {
+    if (!_pinLiveScreen && _scroll.hasClients) {
       final position = _scroll.position;
       final next = (position.pixels - travel).clamp(0.0, position.maxScrollExtent);
       final consumed = position.pixels - next;
@@ -705,7 +709,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
             const Color(0x6633B5E5);
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
-        _box = Size(width, height);
+        final box = Size(width, height);
+        if (_pinLiveScreen && box != _box) _scheduleBottom();
+        _box = box;
         final layout = _layoutAt(_fontSize(_fitFor(width, widget.terminal.cols).fontSize));
         final previousCols = _cols;
         final previousTotal = _total;

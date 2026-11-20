@@ -14,7 +14,7 @@ const _style = CellStyle(fg: Color(0xFF000000), bg: Color(0xFFFFFFFF));
 /// A pane as wide as the desk left it: [cols] columns, the cursor at [cursorCol]
 /// on the live screen's last row.
 final class _WideTerminal extends ChangeNotifier implements RawTerminal, SnapshotSource {
-  _WideTerminal({this.cols = 120, this.cursorCol = 100, this.mouse = false});
+  _WideTerminal({this.cols = 120, this.rows = 10, this.cursorCol = 100, this.mouse = false});
 
   final bool mouse;
 
@@ -22,7 +22,7 @@ final class _WideTerminal extends ChangeNotifier implements RawTerminal, Snapsho
   final int cols;
 
   @override
-  final int rows = 10;
+  final int rows;
 
   final int cursorCol;
 
@@ -190,6 +190,39 @@ void main() {
     await _doubleTap(tester, const Offset(180, 130));
     expect(sizes, hasLength(3));
     expect(sizes.last, initial);
+  });
+
+  testWidgets('a phone-sized mouse screen sends swipes without moving the live grid', (tester) async {
+    final zoom = TerminalZoom();
+    final sent = <int>[];
+    await tester.pumpWidget(_host(
+      _WideTerminal(cols: 30, rows: 44, cursorCol: 0, mouse: true),
+      zoom,
+      onResize: (_, _) {},
+      onSend: sent.addAll,
+    ));
+    await tester.pump();
+    final down = _down(tester);
+    expect(down.pixels, down.maxScrollExtent);
+
+    Future<void> swipe(Offset delta, int button) async {
+      final before = down.pixels;
+      sent.clear();
+      await tester.dragFrom(const Offset(100, 150), delta);
+      await tester.pumpAndSettle();
+      expect(String.fromCharCodes(sent), contains('\x1b[<$button;'));
+      expect(down.pixels, before);
+    }
+
+    await swipe(const Offset(0, 80), 64);
+
+    zoom
+      ..pinchStart()
+      ..pinchUpdate(1.3, const Offset(100, 150))
+      ..pinchEnd();
+    await tester.pumpAndSettle();
+    expect(down.pixels, down.maxScrollExtent);
+    await swipe(const Offset(0, -80), 65);
   });
 
   testWidgets('a wide pane opens readable and wrapped at the bottom', (tester) async {
