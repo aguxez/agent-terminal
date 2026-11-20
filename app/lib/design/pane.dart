@@ -34,8 +34,8 @@ class AtPaneSeat extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: atPaneDocked,
       builder: (context, docked, child) {
-        final width = MediaQuery.sizeOf(context).width;
-        final seat = docked && atWindowOf(width) == AtWindow.expanded ? atPaneWidth(width) : 0.0;
+        final size = MediaQuery.sizeOf(context);
+        final seat = docked && atDocksBeside(size.width, size.height) ? atPaneWidth(size.width) : 0.0;
         return AnimatedPadding(
           padding: EdgeInsets.only(right: seat),
           duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
@@ -59,14 +59,19 @@ Future<T?> atSheet<T>({
   bool isScrollControlled = false,
   AnimationStyle? sheetAnimationStyle,
 }) async {
-  final width = MediaQuery.sizeOf(context).width;
-  if (atWindowOf(width) != AtWindow.expanded) {
+  final size = MediaQuery.sizeOf(context);
+  final width = size.width;
+  if (!atDocksBeside(size.width, size.height)) {
     return showModalBottomSheet<T>(
       context: context,
       backgroundColor: backgroundColor,
       barrierColor: barrierColor,
       isScrollControlled: isScrollControlled,
       sheetAnimationStyle: sheetAnimationStyle,
+      // A sheet belongs to the column under it, not to the whole window
+      // (decision BD): 412 is the phone, 820 and a phone in landscape are 720.
+      // Tight, so the sheet still fills that column instead of hugging its text.
+      constraints: BoxConstraints.tightFor(width: atColumnMax(width)),
       builder: builder,
     );
   }

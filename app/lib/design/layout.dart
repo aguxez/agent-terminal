@@ -16,6 +16,15 @@ const double atMediumMin = 600;
 /// At and above this a sheet docks beside the content.
 const double atExpandedMin = 840;
 
+/// Height a window needs before anything docks beside the content: a phone in
+/// landscape is 1040 x 480 (expanded width, compact height), and Android's own
+/// guidance is that two panes are not practical there, since the keyboard alone
+/// leaves 200 of 480. Below this the sheet stays a sheet.
+const double atDockMinHeight = 600;
+
+/// Whether a window has room to put a pane beside its content (decision BD).
+bool atDocksBeside(double width, double height) => width >= atExpandedMin && height >= atDockMinHeight;
+
 AtWindow atWindowOf(double width) {
   if (width >= atExpandedMin) return AtWindow.expanded;
   if (width >= atMediumMin) return AtWindow.medium;
@@ -45,7 +54,10 @@ class AtColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (context.atWindow != AtWindow.medium) return child;
+    final size = MediaQuery.sizeOf(context);
+    // One column on a medium window, and also on a window too short to dock a
+    // pane in: a phone in landscape is expanded width, and still one column.
+    if (size.width < atMediumMin || atDocksBeside(size.width, size.height)) return child;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: AtSizes.colMax),

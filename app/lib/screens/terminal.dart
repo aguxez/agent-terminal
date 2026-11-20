@@ -351,13 +351,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     reverseCurve: AtMotion.reverseEaseOut,
   );
 
-  /// The window class the last build saw: crossing 840 opens or shuts the
-  /// switcher, settled, because a rotation changes what is already open and
-  /// never what a gesture means.
-  AtWindow? _window;
+  /// Whether the window the last build saw has room for a pane: it needs width
+  /// *and* height (decision BD), so a phone in landscape keeps its sheet.
+  /// Crossing that line opens or shuts the switcher, settled, because a
+  /// rotation changes what is already open and never what a gesture means.
+  bool? _docks;
 
   /// The switcher is a supporting pane, not a sheet (decision BD).
-  bool get _docked => _window == AtWindow.expanded;
+  bool get _docked => _docks ?? false;
 
   /// Decision BB: how far, in pixels, two fingers moved sideways carry the
   /// view while they switch it. Its opacity is read from the same value, so
@@ -449,9 +450,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final window = context.atWindow;
-    if (window == _window) return;
-    _window = window;
+    final size = MediaQuery.sizeOf(context);
+    final docks = atDocksBeside(size.width, size.height);
+    if (docks == _docks) return;
+    _docks = docks;
     // Nothing has read the switcher's state yet on the first pass, and a later
     // pass is inside a build: settle the window class after the frame either
     // way, so no notifier fires mid-build.
@@ -1079,7 +1081,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               left: 0,
               right: 0,
               bottom: 0,
-              child: FractionalTranslation(
+              child: Center(
+                child: ConstrainedBox(
+                  // The sheet rides on the column under it (decision BD).
+                  constraints: BoxConstraints(maxWidth: atColumnMax(MediaQuery.sizeOf(context).width)),
+                  child: FractionalTranslation(
                 translation: Offset(0, 1 - v),
                 child: GestureDetector(
                   // One finger drags it back down from its head; the list keeps its own scroll.
@@ -1110,6 +1116,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     ),
                   ),
                 ),
+              ),
+              ),
               ),
             ),
           ],

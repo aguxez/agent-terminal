@@ -127,6 +127,13 @@ void main() {
       expect(rows.left, (752 - AtSizes.colMax) / 2);
     });
 
+    testWidgets('Home: a phone in landscape is one column too', (tester) async {
+      await _window(tester, const Size(1040, 480));
+      final rows = tester.getRect(find.byType(SingleChildScrollView));
+      expect(rows.width, AtSizes.colMax, reason: 'expanded width, compact height');
+      expect(rows.left, (1040 - AtSizes.colMax) / 2);
+    });
+
     testWidgets('Home: an expanded window is not capped', (tester) async {
       await _window(tester, const Size(1203, 752));
       final rows = tester.getRect(find.byType(SingleChildScrollView));

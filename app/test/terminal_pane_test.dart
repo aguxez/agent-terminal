@@ -212,4 +212,16 @@ void main() {
       expect(find.byType(PaneSwitcher), findsNothing);
     });
   });
+
+  group('a phone in landscape is wide but not tall (decision BD)', () {
+    testWidgets('1040 x 480 keeps the sheet: no glyph, nothing docked', (tester) async {
+      await _open(tester, const Size(1040, 480));
+      expect(atPaneDocked.value, isFalse, reason: 'nothing takes a column');
+      expect(find.byKey(TerminalScreen.paneGlyphKey), findsNothing,
+          reason: 'a pull gesture is enough where the pane never stays out');
+      expect(find.byType(PaneSwitcher), findsNothing, reason: 'the sheet is shut');
+      expect(tester.getRect(find.byType(ListView)).width, AtSizes.colMax,
+          reason: 'one column: expanded width, compact height');
+    });
+  });
 }

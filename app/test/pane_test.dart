@@ -93,4 +93,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byKey(const Key('content'))).width, 820);
   });
+
+  testWidgets('a wide but short window keeps the bottom sheet', (tester) async {
+    _window(tester, const Size(1040, 480));
+    late BuildContext ctx;
+    await tester.pumpWidget(_app(Builder(builder: (c) {
+      ctx = c;
+      return const SizedBox.expand();
+    })));
+    unawaited(atSheet<void>(context: ctx, builder: (_) => const SheetSurface(child: Text('sheet'))));
+    await tester.pumpAndSettle();
+
+    final sheet = tester.getRect(find.byType(SheetSurface));
+    expect(sheet.bottom, 480, reason: 'it comes up from the foot');
+    expect(sheet.width, AtSizes.colMax, reason: 'on the one column a short window keeps');
+    expect(atPaneDocked.value, isFalse, reason: 'no column is given up');
+  });
 }
