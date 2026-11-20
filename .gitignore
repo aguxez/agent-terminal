@@ -1,6 +1,7 @@
 target/
 .cache/
 *.apk
+PROGRESS-*.md
 vendor/osewa/
 app/android/build/
 __pycache__/

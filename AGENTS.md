@@ -28,7 +28,7 @@ A change made for one harness is made for every harness that has the same thing,
 - Comments only for a non-obvious why. No phase-narrating comments, no TODOs, no commented-out code.
 - Name the data shape first; keep business logic pure and I/O at the edges.
 - `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart.
-- Commit early: at least after every verified step, so a cut-off run loses nothing. Keep `PROGRESS.md` in your worktree root (not committed) with what is done, what is next and the evidence.
+- Commit early: at least after every verified step, so a cut-off run loses nothing. Keep your notes in `PROGRESS-<wp>.md` in your worktree root (gitignored, scratch): `PROGRESS.md` is tracked and is not a scratch pad.
 
 ## Safety on devbox
 
@@ -41,8 +41,9 @@ A change made for one harness is made for every harness that has the same thing,
 
 ## Git
 
-- Work on your own branch in your own worktree (`git worktree add ../agent-terminal-<wp> -b <wp>`). Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
+- **A worktree before the first edit.** Reading, searching, planning, reviewing and answering need no worktree; the first change to a file under `crates/`, `app/`, `packages/`, `scripts/`, `fixtures/` or `docs/` does. That change goes in your own worktree and branch (`git worktree add ../agent-terminal-<wp> -b <wp>`) and never in the main checkout, which stays on `main`. Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
 - Commit messages: imperative subject, body says why.
+- **Leave nothing behind.** The change that merges a PR also removes what the work made: `git worktree remove ../agent-terminal-<wp>`, `git branch -D <wp>` (a squash merge never marks the branch merged, so `-d` refuses), its scratch files (`$TMPDIR/<wp>-*`, `PROGRESS-<wp>.md`, capture scripts, logs), and the herdr sessions, `devbox-expose` slots, emulators, `systemd-run` units and `at-dev-*` device lines it started. Keep one only while a later step still needs it (an APK worktree, a branch waiting on Miguel to review) and say which and why in the reply. `git worktree list` goes back to the checkouts that were already there before you started.
 
 ## Design
 
