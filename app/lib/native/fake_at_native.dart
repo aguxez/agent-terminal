@@ -253,7 +253,7 @@ class FakeTerminalView extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: terminal,
         builder: (context, _) => SingleChildScrollView(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(vertical: 12),
           child: Text(
             terminal.visibleText(),
             style: const TextStyle(

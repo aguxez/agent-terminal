@@ -1735,7 +1735,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (session == null) {
       return const Center(child: Lbl('// opening the pane'));
     }
-    return widget.native.terminalView(session.terminal, onSend: session.send, zoom: _rawZoom);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: widget.native.terminalView(session.terminal, onSend: session.send, zoom: _rawZoom),
+    );
   }
 
   /// The agent waiting after this one (decision AG): the queue without this
