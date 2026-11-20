@@ -30,9 +30,8 @@ impl Adapter for Codex {
         "codex"
     }
 
-    /// None: the user's `~/.codex/config.toml` decides model, sandbox and approvals.
     fn launch_args(&self) -> &'static [&'static str] {
-        &[]
+        &["--approve-for-me"]
     }
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {

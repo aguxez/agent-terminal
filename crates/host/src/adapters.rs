@@ -70,7 +70,7 @@ mod tests {
         let offered: Vec<(String, Vec<String>)> = launchers().into_iter().map(|launcher| (launcher.kind, launcher.args)).collect();
         assert_eq!(
             offered,
-            vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec![])]
+            vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec!["--approve-for-me".to_owned()])]
         );
     }
 }

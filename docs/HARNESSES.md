@@ -74,7 +74,7 @@ Captured from Claude Code 2.1.318 (Ink) in a scratch herdr session; screens in `
 
 ## Codex
 
-Captured from Codex CLI 0.166.0 (ratatui) in a scratch herdr session; screens in `crates/codex/tests/fixtures/`. The host starts plain `codex`: `~/.codex/config.toml` decides model, sandbox and approval policy.
+Captured from Codex CLI 0.166.0 (ratatui) in a scratch herdr session; screens in `crates/codex/tests/fixtures/`. The host starts `codex --approve-for-me`, routing approval requests through automatic review with the workspace-write sandbox. `~/.codex/config.toml` still decides the model.
 
 | | Codex |
 | --- | --- |
