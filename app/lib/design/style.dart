@@ -271,6 +271,7 @@ class AgentLogo extends StatelessWidget {
     'hermes': 'assets/logos/hermes.svg',
     'claude': 'assets/logos/claude.svg',
     'codex': 'assets/logos/codex.svg',
+    'agy': 'assets/logos/antigravity.svg',
     'opencode': 'assets/logos/opencode.svg',
     'pi': 'assets/logos/pi.svg',
   };
