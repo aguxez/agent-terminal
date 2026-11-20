@@ -335,10 +335,10 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                     size: 22,
                     color: canStart ? AtColors.ink : AtColors.mu,
                   ),
-                  name: launcher.kind,
+                  name: launcher.name,
                   detail: launcher.command,
                   action: starting?.kind == launcher.kind ? 'starting …' : 'start',
-                  semanticsLabel: 'Start ${launcher.kind} in ${widget.workspace.label}',
+                  semanticsLabel: 'Start ${launcher.name} in ${widget.workspace.label}',
                   onTap: canStart ? () => widget.onStart(launcher) : null,
                 ),
             ],
@@ -459,7 +459,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                     ),
                     for (final l in state.launchers)
                       _StartPick(
-                        semanticsLabel: 'Start ${l.kind} in it, ${l.command}',
+                        semanticsLabel: 'Start ${l.name} in it, ${l.command}',
                         selected: _start == l.kind,
                         onTap: off ? null : () => _pick(l.kind),
                         child: AgentLogo(l.kind, size: 22, color: off ? AtColors.mu : AtColors.ink),
@@ -501,7 +501,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
               ? 'Creating …'
               : launcher == null
                   ? 'Create worktree'
-                  : 'Create worktree, start ${launcher.kind}',
+                  : 'Create worktree, start ${launcher.name}',
           onPressed: _canCreate ? _create : null,
         ),
       ],

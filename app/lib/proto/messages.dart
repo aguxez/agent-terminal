@@ -395,6 +395,8 @@ final class Launcher {
   final String kind;
   final List<String> args;
 
+  String get name => kind == 'agy' ? 'antigravity' : kind;
+
   /// The command as the menu prints it: `hermes --tui`.
   String get command => [kind, ...args].join(' ');
 
