@@ -790,8 +790,7 @@ impl Host {
             host: self.host_name.clone(),
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
-            phone_sizing: matches!(&self.runtime, Runtime::Tui(herdr)
-                if crate::herdr::socket_path(&self.session).is_ok_and(|path| path == herdr.socket())),
+            phone_sizing: phone_sizing(&self.session, &self.runtime),
             launchers: adapters::launchers(),
         }
     }
@@ -1000,6 +999,17 @@ fn resolved_questions(asked: &Asked, state: &Fleet) -> Vec<(PaneId, u64)> {
         })
         .map(|(pane, episode)| (pane.clone(), episode))
         .collect()
+}
+
+/// Whether the phone may size the pane itself. On core the mirror is the
+/// terminal's only viewer, so what the phone asks for is the size the program
+/// gets; on the TUI herdr owns the pane's size and only the session the host
+/// was started for may change it (`PhoneSizing` resizes through herdr).
+fn phone_sizing(session: &str, runtime: &Runtime) -> bool {
+    match runtime {
+        Runtime::Core(_) => true,
+        Runtime::Tui(herdr) => crate::herdr::socket_path(session).is_ok_and(|path| path == herdr.socket()),
+    }
 }
 
 /// osewa runs sessions with a minimal PATH, so the mirror argv is absolute.
@@ -2381,6 +2391,14 @@ mod tests {
         let core = Runtime::Core(Core::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into())));
         let argv = mirror_argv("s", &core);
         assert_eq!(argv[5..], ["--runtime", "core", "--socket", "/run/user/1/herdr-core/s.sock"]);
+    }
+
+    #[test]
+    fn a_core_host_lets_the_phone_size_itself() {
+        let core = Runtime::Core(Core::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into())));
+        assert!(phone_sizing("at-core", &core), "the mirror is the core terminal's only viewer");
+        let tui = Runtime::Tui(Herdr::new("/run/user/1/herdr/pi.sock".into()));
+        assert!(!phone_sizing("at-core", &tui), "herdr owns the size of a session the host was not started for");
     }
 
     #[test]

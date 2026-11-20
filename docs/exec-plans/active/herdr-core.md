@@ -305,6 +305,21 @@ the ghostty submodule; the install script restarts a core, so neither was used.
     raw view stayed in Codex's draft.
   Phase D is done except a logged-in Claude turn. What is left is the
   migration itself, which waits for Miguel.
+- 2026-11-20: the tryout on Miguel's phone (scratch core `at-phone`, test host
+  on 27491/27492, real osewa, `at-dev-` enrollment) found the raw view broken
+  on core: no zoom resize and no swipe. Not a stale binary — the installed
+  host was built from `origin/main` — but two gaps that never had a core path.
+  `phone_sizing` was true only for the TUI (it is what appends `--phone-size`
+  and wraps the session in `PhoneSizedSession`), and `run_core` relayed stdin
+  straight to the program, so the phone's JSON would have been typed into it
+  once sizing was on; it also never enabled SGR mouse, which is the only way a
+  swipe reaches a program that does not ask for the mouse itself. Fixed on
+  branch `core-raw`: `phone_sizing` for core too, `CoreSizing` reads the same
+  commands the TUI mirror does and answers a resize with a RESIZE frame, and
+  an agent takes the wheel as it does on the TUI. Verified with a pty probe
+  against the scratch core: grid 200x120 → 100x40 while attached, `echo`
+  reaching the program, no phone JSON in its input, SGR mouse on for a
+  labelled agent and off for a shell.
 
 ## Decision Log
 
@@ -314,3 +329,6 @@ the ghostty submodule; the install script restarts a core, so neither was used.
 - 2026-11-15: stay on the TUI for now. Hermes reporting OSC 7501 and the
   `Runtime` boundary come first, because both pay off whether or not we
   switch.
+- 2026-11-20: the raw view on core is expected to behave like the TUI's —
+  zoom resizes the program, a swipe reaches an agent — so a difference is a
+  bug in the core path, not a property of the runtime.

@@ -150,7 +150,7 @@ fn main() -> Result<()> {
                         Some(socket) => socket,
                         None => hc::socket_path(&args.session)?,
                     };
-                    runtime.block_on(mirror::run_core(socket, &args.pane))
+                    runtime.block_on(mirror::run_core(socket, &args.pane, args.phone_size))
                 }
             }
         }
