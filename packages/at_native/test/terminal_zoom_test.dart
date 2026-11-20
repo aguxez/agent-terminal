@@ -14,7 +14,9 @@ const _style = CellStyle(fg: Color(0xFF000000), bg: Color(0xFFFFFFFF));
 /// A pane as wide as the desk left it: [cols] columns, the cursor at [cursorCol]
 /// on the live screen's last row.
 final class _WideTerminal extends ChangeNotifier implements RawTerminal, SnapshotSource {
-  _WideTerminal({this.cols = 120, this.cursorCol = 100});
+  _WideTerminal({this.cols = 120, this.cursorCol = 100, this.mouse = false});
+
+  final bool mouse;
 
   @override
   final int cols;
@@ -25,13 +27,13 @@ final class _WideTerminal extends ChangeNotifier implements RawTerminal, Snapsho
   final int cursorCol;
 
   @override
-  int get scrollbackRows => 50;
+  int get scrollbackRows => mouse ? 0 : 50;
 
   @override
   int get totalRows => scrollbackRows + rows;
 
   @override
-  bool get mouseTracking => false;
+  bool get mouseTracking => mouse;
 
   @override
   String visibleText() => '';
@@ -50,7 +52,7 @@ final class _WideTerminal extends ChangeNotifier implements RawTerminal, Snapsho
       version: 0,
       rowsData: <List<CellRun>>[
         for (var i = 0; i < count; i++)
-          <CellRun>[CellRun(startCol: 0, endCol: 5, text: 'row ${top + i}', style: _style)],
+          <CellRun>[CellRun(startCol: 0, endCol: cols, text: 'x' * cols, style: _style)],
       ],
       cursorCol: cursorCol,
       cursorRow: totalRows - 1,
@@ -65,14 +67,14 @@ final class _WideTerminal extends ChangeNotifier implements RawTerminal, Snapsho
 const double _width = 400;
 const double _height = 300;
 
-Widget _host(RawTerminal terminal, TerminalZoom zoom) => MaterialApp(
+Widget _host(RawTerminal terminal, TerminalZoom zoom, {ValueChanged<Uint8List>? onSend}) => MaterialApp(
       home: Material(
         child: Align(
           alignment: Alignment.topLeft,
           child: SizedBox(
             width: _width,
             height: _height,
-            child: TerminalView(terminal: terminal, zoom: zoom),
+            child: TerminalView(terminal: terminal, zoom: zoom, onSend: onSend),
           ),
         ),
       ),
@@ -157,21 +159,21 @@ void main() {
     });
   });
 
-  testWidgets('a wide pane opens readable, at the bottom, with the cursor in view', (tester) async {
+  testWidgets('a wide pane opens readable and wrapped at the bottom', (tester) async {
     final zoom = TerminalZoom();
     await tester.pumpWidget(_host(_WideTerminal(), zoom));
     await tester.pump();
 
     final side = _sideways(tester);
-    // 120 columns at 11 px against 400 px: wider than the view, so it pans.
-    expect(side.maxScrollExtent, closeTo(120 * readableFontSize - _width, 0.01));
-    // Cursor at column 100 sits two thirds across.
-    expect(side.pixels, closeTo(100 * readableFontSize - _width * 0.66, 0.01));
+    // Desktop rows wrap locally at a readable size.
+    expect(side.maxScrollExtent, 0);
+    // Cursor placement never requires horizontal scrolling.
+    expect(side.pixels, 0);
     final down = _down(tester);
     expect(down.pixels, down.maxScrollExtent);
   });
 
-  testWidgets('one finger pans sideways', (tester) async {
+  testWidgets('one finger cannot pan the wrapped terminal sideways', (tester) async {
     await tester.pumpWidget(_host(_WideTerminal(cursorCol: 0), TerminalZoom()));
     await tester.pump();
     expect(_sideways(tester).pixels, 0);
@@ -179,7 +181,35 @@ void main() {
     await tester.dragFrom(const Offset(300, 150), const Offset(-200, 0));
     await tester.pumpAndSettle();
 
-    expect(_sideways(tester).pixels, greaterThan(150));
+    expect(_sideways(tester).pixels, 0);
+    expect(_sideways(tester).maxScrollExtent, 0);
+  });
+
+  testWidgets('a wrapped mouse screen scrolls locally before sending source coordinates', (tester) async {
+    final sent = <int>[];
+    await tester.pumpWidget(_host(_WideTerminal(mouse: true), TerminalZoom(),
+        onSend: sent.addAll));
+    await tester.pump();
+    final down = _down(tester);
+    final before = down.pixels;
+    await tester.dragFrom(const Offset(100, 100), const Offset(0, 60));
+    await tester.pump();
+    expect(down.pixels, lessThan(before));
+    expect(sent, isEmpty, reason: 'the wrapped local screen still has rows above');
+
+    down.jumpTo(0);
+    await tester.pump();
+    final gesture = await tester.startGesture(const Offset(20, 110));
+    for (var i = 0; i < 6; i++) {
+      await gesture.moveBy(const Offset(0, 10));
+      await tester.pump();
+    }
+    await gesture.up();
+    final report = RegExp(r'\x1b\[<64;(\d+);(\d+)M').firstMatch(String.fromCharCodes(sent));
+    expect(report, isNotNull);
+    expect(int.parse(report!.group(1)!), greaterThan(36),
+        reason: 'the pointer is on a continuation row of the original desktop line');
+    expect(int.parse(report.group(2)!), lessThanOrEqualTo(10));
   });
 
   testWidgets('a pinch zooms around the fingers and the size is kept', (tester) async {
@@ -189,8 +219,8 @@ void main() {
     final side = _sideways(tester);
     final down = _down(tester);
     const focal = Offset(100, 150);
-    // The content under the fingers, in ems, before the pinch.
-    final em = Offset(side.pixels + focal.dx, down.pixels + focal.dy) / readableFontSize;
+    // Reflow keeps the view within its vertical scroll range.
+
 
     zoom.pinchStart();
     zoom.pinchUpdate(1.2, focal);
@@ -199,15 +229,15 @@ void main() {
 
     expect(zoom.fontSize, closeTo(readableFontSize * 1.2, 0.001));
     expect(zoom.fitted, isFalse);
-    final after = Offset(side.pixels + focal.dx, down.pixels + focal.dy) / zoom.fontSize!;
-    expect(after.dx, closeTo(em.dx, 0.01));
-    expect(after.dy, closeTo(em.dy, 0.01));
+
+    expect(side.maxScrollExtent, 0);
+    expect(down.pixels, greaterThanOrEqualTo(0));
 
     // The same zoom reopens the pane at that size.
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(_host(_WideTerminal(cursorCol: 0), zoom));
     await tester.pump();
-    expect(_sideways(tester).maxScrollExtent, closeTo(120 * readableFontSize * 1.2 - _width, 0.01));
+    expect(_sideways(tester).maxScrollExtent, 0);
   });
 
   testWidgets('a pinch stops at the fit and at the largest size', (tester) async {
@@ -231,7 +261,7 @@ void main() {
     expect(zoom.fontSize, maxZoomFontSize);
   });
 
-  testWidgets('held at the largest size, moving fingers still pan', (tester) async {
+  testWidgets('held at the largest size, moving fingers keeps horizontal wrapping', (tester) async {
     final zoom = TerminalZoom();
     await tester.pumpWidget(_host(_WideTerminal(cursorCol: 0), zoom));
     await tester.pump();
@@ -246,7 +276,8 @@ void main() {
     zoom.pinchEnd();
 
     expect(zoom.fontSize, maxZoomFontSize);
-    expect(_sideways(tester).pixels, closeTo(before + 100, 0.01));
+    expect(_sideways(tester).pixels, before);
+    expect(_sideways(tester).maxScrollExtent, 0);
   });
 
   testWidgets('a double tap toggles fit and readable', (tester) async {

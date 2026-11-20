@@ -15,6 +15,7 @@ import 'palette.dart';
 import 'selection.dart';
 import 'snapshot.dart';
 import 'wheel.dart';
+import 'wrapped.dart';
 
 const String _family = 'GeistMono';
 const String _package = 'at_native';
@@ -86,8 +87,8 @@ double _advancePerEm() {
 
 /// The raw view: the grid in Geist Mono, its whole history reachable by a
 /// one-finger drag the way a native terminal scrolls. It opens readable and
-/// pans sideways when the grid is wider than the screen; [zoom] carries a
-/// pinch in and keeps the size, and a double tap toggles fit ⇄ readable.
+/// wraps long rows to the device width; [zoom] carries a pinch in and keeps
+/// the size, and a double tap toggles fit ⇄ readable.
 ///
 /// A program that takes the mouse wheel (a full-screen agent TUI) scrolls its
 /// own history, so a drag there becomes wheel events for the pane instead.
@@ -117,6 +118,21 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   final _hscroll = ScrollController();
   late final _scrolled = Listenable.merge([_scroll, _hscroll]);
   final _ownZoom = TerminalZoom();
+  _WrappedTerminal? _wrapped;
+  RawTerminal get _terminal => _wrapped ?? widget.terminal;
+
+  void _wrap(TerminalLayout layout) {
+    final original = widget.terminal;
+    if (original is! SnapshotSource) return;
+    final columns = math.max(2, (_box.width / layout.cellWidth).floor());
+    if (_wrapped == null || !identical(_wrapped!.original, original)) {
+      _wrapped = _WrappedTerminal(original, original as SnapshotSource, columns);
+    } else {
+      _wrapped!.update(columns);
+    }
+    _cols = _terminal.cols;
+    _total = _terminal.totalRows;
+  }
   late final _toggle = AnimationController(vsync: this, duration: _toggleTime);
 
   TerminalZoom get _zoom => widget.zoom ?? _ownZoom;
@@ -128,6 +144,8 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   /// Where a zoom holds still: a point in the content, in ems, and the spot in
   /// the view it stays under.
   Offset _anchorEm = Offset.zero;
+  GridPoint? _anchorCell;
+  double _anchorRowFraction = 0;
   Offset _anchorAt = Offset.zero;
   double _toggleFrom = 0;
   double _toggleTo = 0;
@@ -140,10 +158,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   final _wheel = WheelDrag();
   final _runs = _RunCache();
 
-  late int _cols = widget.terminal.cols;
-  late int _rows = widget.terminal.rows;
-  late int _total = widget.terminal.totalRows;
-  late bool _mouse = widget.terminal.mouseTracking;
+  late int _cols = _terminal.cols;
+  late int _total = _terminal.totalRows;
+  late bool _mouse = _terminal.mouseTracking;
 
   /// The view follows new output while it sits at the bottom (decision J).
   /// Scrolled up it stays put: the offset is measured from the top of the
@@ -187,11 +204,11 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     widget.terminal.addListener(_onTerminal);
     _runs.clear();
     _clearSelection();
+    _wrapped = null;
     _follow = true;
-    _cols = widget.terminal.cols;
-    _rows = widget.terminal.rows;
-    _total = widget.terminal.totalRows;
-    _mouse = widget.terminal.mouseTracking;
+    _cols = _terminal.cols;
+    _total = _terminal.totalRows;
+    _mouse = _terminal.mouseTracking;
     WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
@@ -210,7 +227,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   /// At the bottom, with the cursor's column in view: where typing shows.
   void _open() {
     _toBottom();
-    final ref = widget.terminal;
+    final ref = _terminal;
     if (!mounted || !_hscroll.hasClients || ref is! SnapshotSource) return;
     final source = ref as SnapshotSource;
     final snapshot = source.captureWindow(
@@ -228,7 +245,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
 
   double get _hoff => _hscroll.hasClients ? _hscroll.position.pixels : 0;
 
-  double get _fit => _fitFor(_box.width, _cols).fontSize;
+  double get _fit => _fitFor(_box.width, widget.terminal.cols).fontSize;
 
   /// The size this build draws at: the zoom it was left at within the range
   /// this grid allows, or readable on first open.
@@ -242,6 +259,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   void _anchor(Offset at) {
     _anchorAt = at;
     _anchorEm = Offset(_hoff + at.dx, _offset + at.dy) / _laid.fontSize;
+    final display = _cellAt(at, _laid);
+    _anchorCell = _wrapped?.grid.sourcePoint(display);
+    _anchorRowFraction = ((_offset + at.dy) / _laid.cellHeight) % 1;
   }
 
   /// Draws at [fontSize] with the anchored content still under its spot. The
@@ -254,10 +274,19 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
       ..fontSize = size
       ..fitted = (size - fit).abs() < 0.01;
     final next = _layoutAt(size);
+    final oldCols = _cols;
+    _wrap(next);
+    if (_cols != oldCols) {
+      _runs.clear();
+      _dropSelection();
+    }
     final wide = math.max(_box.width, next.cellWidth * _cols);
     final tall = math.max(_box.height, next.cellHeight * math.max(_total, 1));
     final x = (_anchorEm.dx * size - _anchorAt.dx).clamp(0.0, wide - _box.width);
-    final y = (_anchorEm.dy * size - _anchorAt.dy).clamp(0.0, tall - _box.height);
+    final anchorCell = _anchorCell;
+    final row = anchorCell == null ? null : _wrapped?.grid.displayPoint(anchorCell).row;
+    final anchorY = row == null ? _anchorEm.dy * size : (row + _anchorRowFraction) * next.cellHeight;
+    final y = (anchorY - _anchorAt.dy).clamp(0.0, tall - _box.height);
     if (size == _laid.fontSize) {
       // Held at an end of the range, the fingers only pan: the extents are
       // current, and a jump tells the viewports to move.
@@ -292,7 +321,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     // midpoint, so moving them pans while they zoom.
     if (!_pinchAnchored) {
       _pinchAnchored = true;
-      _anchorEm = Offset(_hoff + at.dx, _offset + at.dy) / _laid.fontSize;
+      _anchor(at);
     }
     _anchorAt = at;
     _zoomTo(_pinchFrom * ratio);
@@ -336,40 +365,12 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     setState(() => _zooming = false);
   }
 
-  /// Only the geometry the view lays out on changes here; content repaints
-  /// through the painter's own listener.
+  // Output chunks can arrive several times per frame. Reproject in build so
+  // a burst reads the native history once rather than once per chunk.
   void _onTerminal() {
-    final terminal = widget.terminal;
-    final total = terminal.totalRows;
-    final mouse = terminal.mouseTracking;
-    final shrank = total < _total;
-    if (terminal.cols == _cols &&
-        terminal.rows == _rows &&
-        total == _total &&
-        mouse == _mouse) {
-      if (_follow || mouse) _scheduleBottom();
-      return;
-    }
-    setState(() {
-      _cols = terminal.cols;
-      _rows = terminal.rows;
-      _total = total;
-      _mouse = mouse;
-      // Rows it named may be gone or hold other text now.
-      if (shrank || terminal.cols != _selectionCols) _dropSelection();
-    });
-    // A program that takes the wheel owns the screen: there is no history to
-    // stay parked on, so land on the live screen.
-    if (mouse || _follow) {
-      _scheduleBottom();
-    } else if (shrank) {
-      // herdr's history was rewritten and the view clamped to its new bottom:
-      // it follows the live screen from there again.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scroll.hasClients) return;
-        if (_scroll.position.extentAfter <= 1) _follow = true;
-      });
-    }
+    _wrapped?.invalidate();
+    setState(() => _mouse = widget.terminal.mouseTracking);
+    if (_follow) _scheduleBottom();
   }
 
   void _scheduleBottom() {
@@ -396,7 +397,6 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     return false;
   }
 
-  int _selectionCols = 0;
 
   void _dropSelection() {
     _selection = null;
@@ -416,7 +416,6 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   }
 
   void _select(GridSelection selection) {
-    _selectionCols = widget.terminal.cols;
     setState(() => _selection = selection);
   }
 
@@ -427,14 +426,14 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     final row = ((local.dy + _offset) / layout.cellHeight).floor();
     final col = ((local.dx + _hoff) / layout.cellWidth).floor();
     return GridPoint(
-      row.clamp(0, math.max(widget.terminal.totalRows - 1, 0)),
-      col.clamp(0, math.max(widget.terminal.cols - 1, 0)),
+      row.clamp(0, math.max(_terminal.totalRows - 1, 0)),
+      col.clamp(0, math.max(_terminal.cols - 1, 0)),
     );
   }
 
   /// Cells of rows [first, first + count), by absolute row.
   Map<int, List<String?>> _cells(int first, int count) {
-    final ref = widget.terminal;
+    final ref = _terminal;
     if (ref is! SnapshotSource) return const <int, List<String?>>{};
     final source = ref as SnapshotSource;
     final snapshot = source.captureWindow(firstRow: first, rows: count);
@@ -445,7 +444,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   }
 
   void _holdStart(LongPressStartDetails details, TerminalLayout layout) {
-    if (widget.terminal is! SnapshotSource || Overlay.maybeOf(context) == null) {
+    if (_terminal is! SnapshotSource || Overlay.maybeOf(context) == null) {
       return;
     }
     final at = _cellAt(details.localPosition, layout);
@@ -500,8 +499,8 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     final edge = (_dragPoint.dx / layout.cellWidth).round();
     final col = start ? edge : edge - 1;
     final at = GridPoint(
-      row.clamp(0, math.max(widget.terminal.totalRows - 1, 0)),
-      col.clamp(0, math.max(widget.terminal.cols - 1, 0)),
+      row.clamp(0, math.max(_terminal.totalRows - 1, 0)),
+      col.clamp(0, math.max(_terminal.cols - 1, 0)),
     );
     final next = GridSelection(fixed, at);
     if (next != _selection) _select(next);
@@ -550,9 +549,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     if (selection == null) return;
     final count = selection.end.row - selection.start.row + 1;
     final rows = _cells(selection.start.row, count);
-    final text = selectedText(
+    final text = _wrapped?.grid.copy(selection) ?? selectedText(
       selection,
-      widget.terminal.cols,
+      _terminal.cols,
       (row) => rows[row] ?? const <String?>[],
     );
     unawaited(Clipboard.setData(ClipboardData(text: text)));
@@ -560,12 +559,12 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   }
 
   void _selectAll() {
-    final total = widget.terminal.totalRows;
+    final total = _terminal.totalRows;
     if (total <= 0) return;
     _menu.remove();
     _select(GridSelection(
       const GridPoint(0, 0),
-      GridPoint(total - 1, math.max(widget.terminal.cols - 1, 0)),
+      GridPoint(total - 1, math.max(_terminal.cols - 1, 0)),
     ));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _showMenu();
@@ -631,20 +630,32 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   /// One notch per row of finger travel, at the cell under the finger.
   void _wheelDrag(DragUpdateDetails details, TerminalLayout layout) {
     final send = widget.onSend;
-    final notches = _wheel.travel(details.delta.dy, layout.cellHeight);
+    var travel = details.delta.dy;
+    if (_scroll.hasClients) {
+      final position = _scroll.position;
+      final next = (position.pixels - travel).clamp(0.0, position.maxScrollExtent);
+      final consumed = position.pixels - next;
+      if (consumed != 0) {
+        position.jumpTo(next);
+        travel -= consumed;
+        _followIfAtEnd();
+      }
+    }
+    final notches = _wheel.travel(travel, layout.cellHeight);
     if (send == null || notches.isEmpty) return;
     final cols = math.max(widget.terminal.cols, 1);
     final rows = math.max(widget.terminal.rows, 1);
     final top = _scroll.hasClients ? _scroll.position.pixels ~/ layout.cellHeight : 0;
     final col = (details.localPosition.dx + _hoff) ~/ layout.cellWidth;
     // Mouse reports address the live screen, below any scrollback.
-    final row = top +
-        details.localPosition.dy ~/ layout.cellHeight -
-        widget.terminal.scrollbackRows;
+    final displayRow = top + details.localPosition.dy ~/ layout.cellHeight;
+    final point = _wrapped?.grid.sourcePoint(GridPoint(displayRow, col)) ??
+        GridPoint(displayRow, col);
+    final row = point.row - widget.terminal.scrollbackRows;
     final bytes = BytesBuilder(copy: false);
     for (final notch in notches) {
       bytes.add(
-        sgrWheel(up: notch > 0, col: col, row: row, cols: cols, rows: rows),
+        sgrWheel(up: notch > 0, col: point.col, row: row, cols: cols, rows: rows),
       );
     }
     send(bytes.takeBytes());
@@ -659,7 +670,19 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
         _box = Size(width, height);
-        final layout = _layoutAt(_fontSize(_fitFor(width, _cols).fontSize));
+        final layout = _layoutAt(_fontSize(_fitFor(width, widget.terminal.cols).fontSize));
+        final previousCols = _cols;
+        final previousTotal = _total;
+        _wrap(layout);
+        if (_cols != previousCols) {
+          _dropSelection();
+          _runs.clear();
+          if (_follow) _scheduleBottom();
+        }
+        if (_total < previousTotal) {
+          _dropSelection();
+          WidgetsBinding.instance.addPostFrameCallback((_) => _followIfAtEnd());
+        }
         _laid = layout;
         final content = layout.cellHeight * math.max(_total, 1);
         final wide = math.max(width, layout.cellWidth * math.max(_cols, 1));
@@ -674,7 +697,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
             height: math.max(content, height),
             child: CustomPaint(
               painter: _TerminalPainter(
-                terminal: widget.terminal,
+                terminal: _terminal,
                 scroll: _scroll,
                 runs: _runs,
                 layout: layout,
@@ -690,7 +713,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
           onNotification: _onUserScroll,
           child: scroll,
         );
-        // A grid wider than the screen pans sideways under one finger.
+        // Both viewports keep the gesture tree stable while text reflows.
         final list = SingleChildScrollView(
           controller: _hscroll,
           scrollDirection: Axis.horizontal,
@@ -1006,4 +1029,49 @@ class _TerminalPainter extends CustomPainter {
       oldDelegate.settled != settled ||
       oldDelegate.selection != selection ||
       oldDelegate.selectionColor != selectionColor;
+}
+
+/// The renderer, selection and hit testing share the same projected coordinates.
+/// Only mouse reports and copied text are mapped back to the source grid.
+final class _WrappedTerminal implements RawTerminal, SnapshotSource {
+  _WrappedTerminal(this.original, this.source, this.columns);
+
+  final RawTerminal original;
+  final SnapshotSource source;
+  int columns;
+  WrappedGrid? _grid;
+
+  WrappedGrid get grid => _grid ??= WrappedGrid(
+        source.captureWindow(firstRow: 0, rows: original.totalRows), columns);
+
+  void update(int value) {
+    if (columns == value) return;
+    columns = value;
+    invalidate();
+  }
+
+  void invalidate() => _grid = null;
+
+  @override
+  int get cols => grid.cols;
+  @override
+  int get totalRows => grid.rows.length;
+  @override
+  int get scrollbackRows => grid.starts.isEmpty ? 0 :
+      grid.displayPoint(GridPoint(original.scrollbackRows, 0)).row;
+  @override
+  int get rows => totalRows - scrollbackRows;
+  @override
+  bool get mouseTracking => original.mouseTracking;
+  @override
+  String visibleText() => original.visibleText();
+  @override
+  Uint8List encodeKey(RawKey key, {bool ctrl = false, bool alt = false, bool shift = false}) =>
+      original.encodeKey(key, ctrl: ctrl, alt: alt, shift: shift);
+  @override
+  void addListener(VoidCallback listener) => original.addListener(listener);
+  @override
+  void removeListener(VoidCallback listener) => original.removeListener(listener);
+  @override
+  TerminalSnapshot captureWindow({required int firstRow, required int rows}) => grid.window(firstRow, rows);
 }

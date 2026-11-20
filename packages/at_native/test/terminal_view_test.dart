@@ -21,8 +21,6 @@ final class _FakeTerminal extends ChangeNotifier
   bool mouse = false;
   int version = 0;
 
-  int? lastFirstRow;
-  int? lastRows;
   final sent = <int>[];
 
   @override
@@ -67,8 +65,6 @@ final class _FakeTerminal extends ChangeNotifier
 
   @override
   TerminalSnapshot captureWindow({required int firstRow, required int rows}) {
-    lastFirstRow = firstRow;
-    lastRows = rows;
     final top = firstRow < 0 ? 0 : math.min(firstRow, scrollback);
     final count = math.max(0, math.min(rows, totalRows - top));
     return TerminalSnapshot(
@@ -103,36 +99,32 @@ Widget _host(Widget child) => Directionality(
       ),
     );
 
+ScrollPosition _position(WidgetTester tester) => tester
+    .stateList<ScrollableState>(find.byType(Scrollable))
+    .firstWhere((state) => state.position.axis == Axis.vertical).position;
+
 void main() {
   testWidgets('opens on the live screen with the history above it', (tester) async {
     final terminal = _FakeTerminal();
     await tester.pumpWidget(_host(TerminalView(terminal: terminal)));
     await tester.pump();
 
-    expect(terminal.lastFirstRow, isNotNull);
-    expect(
-      terminal.lastFirstRow! + terminal.lastRows!,
-      greaterThanOrEqualTo(terminal.totalRows),
-      reason: 'the window ends with the live screen',
-    );
+    expect(_position(tester).pixels, _position(tester).maxScrollExtent);
+    expect(_position(tester).maxScrollExtent, greaterThan(0));
   });
 
   testWidgets('one finger drags through the whole history', (tester) async {
     final terminal = _FakeTerminal();
     await tester.pumpWidget(_host(TerminalView(terminal: terminal)));
     await tester.pump();
-    final atBottom = terminal.lastFirstRow!;
+    final atBottom = _position(tester).pixels;
 
     // A finger moving down walks back into the history.
     await tester.drag(find.byType(TerminalView), const Offset(0, 120));
     await tester.pump();
 
-    expect(terminal.lastFirstRow, lessThan(atBottom));
-    expect(
-      terminal.lastFirstRow! + terminal.lastRows!,
-      lessThan(terminal.totalRows),
-      reason: 'the live screen is off the bottom of the view',
-    );
+    expect(_position(tester).pixels, lessThan(atBottom));
+    expect(_position(tester).extentAfter, greaterThan(0));
   });
 
   testWidgets('scrolled up, new output leaves the rows on screen alone',
@@ -142,12 +134,12 @@ void main() {
     await tester.pump();
     await tester.drag(find.byType(TerminalView), const Offset(0, 120));
     await tester.pump();
-    final parked = terminal.lastFirstRow;
+    final parked = _position(tester).pixels;
 
     terminal.grow(5);
     await tester.pump();
 
-    expect(terminal.lastFirstRow, parked);
+    expect(_position(tester).pixels, parked);
   });
 
   testWidgets('at the bottom, new output keeps the view at the bottom',
@@ -160,10 +152,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(
-      terminal.lastFirstRow! + terminal.lastRows!,
-      greaterThanOrEqualTo(terminal.totalRows),
-    );
+    expect(_position(tester).pixels, _position(tester).maxScrollExtent);
   });
 
   testWidgets('a rewritten history clamps, then follows its new output',
@@ -177,31 +166,25 @@ void main() {
     terminal.rewrite(4);
     await tester.pump();
     await tester.pump();
-    expect(
-      terminal.lastFirstRow! + terminal.lastRows!,
-      greaterThanOrEqualTo(terminal.totalRows),
-      reason: 'the window was clamped to the shorter history',
-    );
+    expect(_position(tester).pixels, _position(tester).maxScrollExtent,
+        reason: 'the window was clamped to the shorter history');
 
     terminal.grow(6);
     await tester.pump();
     await tester.pump();
-    expect(
-      terminal.lastFirstRow! + terminal.lastRows!,
-      greaterThanOrEqualTo(terminal.totalRows),
-      reason: 'the view follows the live screen again',
-    );
+    expect(_position(tester).pixels, _position(tester).maxScrollExtent,
+        reason: 'the view follows the live screen again');
   });
 
   testWidgets('a mouse-tracking program gets the wheel, not the scroll',
       (tester) async {
-    final terminal = _FakeTerminal()..trackMouse(true);
+    final terminal = _FakeTerminal()..scrollback = 0..trackMouse(true);
     await tester.pumpWidget(_host(TerminalView(
       terminal: terminal,
       onSend: (bytes) => terminal.sent.addAll(bytes),
     )));
     await tester.pump();
-    final before = terminal.lastFirstRow;
+    final before = _position(tester).pixels;
 
     // The finger moves down: wheel up, as a phone scrolls naturally.
     final gesture = await tester.startGesture(tester.getCenter(find.byType(TerminalView)));
@@ -218,7 +201,7 @@ void main() {
       startsWith('\x1b[<64;'),
       reason: 'wheel up at the cell under the finger',
     );
-    expect(terminal.lastFirstRow, before, reason: 'the view did not scroll');
+    expect(_position(tester).pixels, before, reason: 'the view did not scroll');
   });
 
   testWidgets('without mouse tracking a drag never sends anything',
