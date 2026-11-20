@@ -1,0 +1,56 @@
+import 'package:flutter/widgets.dart';
+
+import 'tokens.dart';
+
+/// Window size classes (OD decision BD), Material 3's bands.
+///
+/// The app lays itself out to the window it is in: a phone stays a phone, a
+/// medium window gets one column, and an expanded window puts a sheet beside
+/// the content instead of over it. Numbers come from tokens.css; this file is
+/// the one place that turns a width into a decision.
+enum AtWindow { compact, medium, expanded }
+
+/// Below this the window is a phone.
+const double atMediumMin = 600;
+
+/// At and above this a sheet docks beside the content.
+const double atExpandedMin = 840;
+
+AtWindow atWindowOf(double width) {
+  if (width >= atExpandedMin) return AtWindow.expanded;
+  if (width >= atMediumMin) return AtWindow.medium;
+  return AtWindow.compact;
+}
+
+extension AtWindowContext on BuildContext {
+  AtWindow get atWindow => atWindowOf(MediaQuery.sizeOf(this).width);
+}
+
+/// The width a docked pane takes on an expanded window: a share of the window,
+/// held between [AtSizes.paneWMin] and [AtSizes.paneW] so the content beside it
+/// keeps a readable measure (627→320, 1003→401, 1203→480).
+double atPaneWidth(double windowWidth) =>
+    (windowWidth * AtSizes.paneFrac).clamp(AtSizes.paneWMin, AtSizes.paneW);
+
+/// The width a single column may take on a medium window, centred.
+double atColumnMax(double windowWidth) => windowWidth < AtSizes.colMax ? windowWidth : AtSizes.colMax;
+
+/// One column on a medium window (decision BD): the screen keeps its own layout,
+/// capped at [AtSizes.colMax] and centred, rail and foot included. Compact and
+/// expanded pass straight through; a sheet beside the content is the pane's job.
+class AtColumn extends StatelessWidget {
+  const AtColumn({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.atWindow != AtWindow.medium) return child;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: AtSizes.colMax),
+        child: child,
+      ),
+    );
+  }
+}

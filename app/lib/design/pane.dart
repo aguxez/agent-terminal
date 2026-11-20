@@ -1,0 +1,142 @@
+import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
+
+import 'layout.dart';
+import 'tokens.dart';
+
+/// Whether a pane is docked on the right (decision BD). A screen reads it to
+/// give up that column; [atSheet] sets it for as long as its pane is open.
+final ValueNotifier<bool> atPaneDocked = ValueNotifier<bool>(false);
+
+/// Tells a sheet body it is drawn in a docked pane rather than in a bottom
+/// sheet: no grab bar, no top edge, because the pane has a left one.
+class AtPaneScope extends InheritedWidget {
+  const AtPaneScope({super.key, required this.docked, required super.child});
+
+  final bool docked;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AtPaneScope>()?.docked ?? false;
+
+  @override
+  bool updateShouldNotify(AtPaneScope old) => old.docked != docked;
+}
+
+/// The column a screen gives up while a pane is docked, animated. Zero on a
+/// phone, and zero whenever nothing is docked.
+class AtPaneSeat extends StatelessWidget {
+  const AtPaneSeat({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: atPaneDocked,
+      builder: (context, docked, child) {
+        final width = MediaQuery.sizeOf(context).width;
+        final seat = docked && atWindowOf(width) == AtWindow.expanded ? atPaneWidth(width) : 0.0;
+        return AnimatedPadding(
+          padding: EdgeInsets.only(right: seat),
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
+          curve: AtMotion.easeOut,
+          child: child,
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// Opens a sheet: a bottom sheet on a phone or a medium window, and a pane
+/// docked on the right on an expanded one (decision BD). Same body either way,
+/// same return value, so every caller keeps its shape.
+Future<T?> atSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  Color? backgroundColor,
+  Color? barrierColor,
+  bool isScrollControlled = false,
+  AnimationStyle? sheetAnimationStyle,
+}) async {
+  final width = MediaQuery.sizeOf(context).width;
+  if (atWindowOf(width) != AtWindow.expanded) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: backgroundColor,
+      barrierColor: barrierColor,
+      isScrollControlled: isScrollControlled,
+      sheetAnimationStyle: sheetAnimationStyle,
+      builder: builder,
+    );
+  }
+  atPaneDocked.value = true;
+  try {
+    return await Navigator.of(context).push<T>(_AtPaneRoute<T>(builder: builder, width: atPaneWidth(width)));
+  } finally {
+    atPaneDocked.value = false;
+  }
+}
+
+/// A pane, not a sheet: it comes in from the right, takes the full height, and
+/// has no scrim. Dismissal is Back, or a tap on what is beside it.
+final class _AtPaneRoute<T> extends PopupRoute<T> {
+  _AtPaneRoute({required this.builder, required this.width});
+
+  final WidgetBuilder builder;
+  final double width;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String get barrierLabel => 'Dismiss';
+
+  @override
+  Duration get transitionDuration => AtMotion.tEnter;
+
+  @override
+  Duration get reverseTransitionDuration => AtMotion.tExit;
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: AtPaneScope(
+        docked: true,
+        child: SizedBox(
+          width: width,
+          height: double.infinity,
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              color: AtColors.paper,
+              border: Border(left: BorderSide(color: AtColors.line)),
+            ),
+            child: SafeArea(left: false, child: builder(context)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return SlideTransition(
+      position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(CurvedAnimation(
+        parent: animation,
+        curve: AtMotion.easeOut,
+        reverseCurve: AtMotion.reverseEaseOut,
+      )),
+      child: child,
+    );
+  }
+}

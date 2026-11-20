@@ -66,9 +66,15 @@ abstract final class AtSpace {
   static const edgeHome = 18.0;
   static const edgeSheet = 20.0;
   static const edgeInput = 12.0;
+  static const edgeSeam = 12.0;
 }
 
 abstract final class AtSizes {
+  static const colMax = 720.0;
+  static const paneW = 480.0;
+  static const paneWMin = 320.0;
+  static const paneFrac = 0.4;
+  static const msgYouMax = 480.0;
   static const hit = 44.0;
   static const tileSize = 50.0;
   static const glyphSize = 24.0;

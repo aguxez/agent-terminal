@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'pane.dart';
 import 'tokens.dart';
 
 TextStyle _style({
@@ -322,7 +323,7 @@ class Glyph extends StatelessWidget {
       );
 }
 
-enum GlyphShape { back, chevronDown, settings, shell, check, camera, mic, close, plus, play, media, file }
+enum GlyphShape { back, chevronDown, settings, shell, check, camera, mic, close, plus, play, media, file, pane }
 
 class _GlyphPainter extends CustomPainter {
   _GlyphPainter(this.shape, this.color, this.stroke);
@@ -497,6 +498,20 @@ class _GlyphPainter extends CustomPainter {
             ..lineTo(15 * u, 16 * u),
           paint,
         );
+      // The design's 24-unit window with its right column: the pane switcher.
+      case GlyphShape.pane:
+        final u = w / 24;
+        canvas.drawPath(
+          Path()
+            ..moveTo(3.5 * u, 5 * u)
+            ..lineTo(20.5 * u, 5 * u)
+            ..lineTo(20.5 * u, 19 * u)
+            ..lineTo(3.5 * u, 19 * u)
+            ..close()
+            ..moveTo(15 * u, 5 * u)
+            ..lineTo(15 * u, 19 * u),
+          paint,
+        );
     }
   }
 
@@ -594,25 +609,33 @@ class SheetSurface extends StatelessWidget {
   final EdgeInsets? padding;
 
   @override
-  Widget build(BuildContext context) => Container(
-        decoration: const BoxDecoration(
-          color: AtColors.paper,
-          border: Border(top: BorderSide(color: AtColors.line)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 10),
-            Container(width: 32, height: 3, color: AtColors.line),
-            Padding(
-              padding: padding ?? const EdgeInsets.fromLTRB(
-                AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5,
-              ),
-              child: child,
-            ),
-          ],
-        ),
-      );
+  Widget build(BuildContext context) {
+    final body = Padding(
+      padding: padding ?? const EdgeInsets.fromLTRB(
+        AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5,
+      ),
+      child: child,
+    );
+    // In a docked pane the paper and the left edge are the pane's, and the grab
+    // bar goes: this surface is not a sheet you pull (decision BD).
+    if (AtPaneScope.of(context)) {
+      return Column(mainAxisSize: MainAxisSize.max, children: [body]);
+    }
+    return Container(
+      decoration: const BoxDecoration(
+        color: AtColors.paper,
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 10),
+          Container(width: 32, height: 3, color: AtColors.line),
+          body,
+        ],
+      ),
+    );
+  }
 }
 
 /// `// value` in the app's orange-as-text, for host labels and the breadcrumb.

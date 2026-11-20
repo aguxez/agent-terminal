@@ -270,6 +270,10 @@ void main() {
     });
 
     testWidgets("a new worktree's light reaches past its project's hairline to the screen's edge", (tester) async {
+      // A phone: at 800 wide the window is medium and the edge is the column's (decision BD).
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(_frame(_home(_state(), fresh: 'w2')));
       await tester.pump(const Duration(milliseconds: 600));
       final light = find.descendant(of: find.byType(RowLight), matching: find.byType(ColoredBox)).first;

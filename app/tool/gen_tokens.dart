@@ -23,6 +23,11 @@ const _groups = <String, String>{
   'space-1': 'space', 'space-2': 'space', 'space-3': 'space', 'space-4': 'space',
   'space-5': 'space', 'space-6': 'space', 'space-half': 'space',
   'edge-home': 'space', 'edge-sheet': 'space', 'edge-input': 'space',
+  // window sizes (decision BD): the seam beside a pane, the medium column, the
+  // docked pane's bounds and the cap on your own message.
+  'edge-seam': 'space',
+  'col-max': 'sizes', 'pane-w': 'sizes', 'pane-w-min': 'sizes', 'pane-frac': 'sizes',
+  'msg-you-max': 'sizes',
   'hit': 'sizes', 'tile-size': 'sizes', 'glyph-size': 'sizes', 'row-min': 'sizes',
   'btn-h': 'sizes', 'opt-h': 'sizes', 'pane-row-h': 'sizes', 'key-h': 'sizes',
   'mark': 'sizes', 'dot': 'sizes',
@@ -69,8 +74,11 @@ void main(List<String> args) {
 
   /// px values are Flutter logical pixels and em values (tracking) are
   /// fractions of the font size, so both become doubles; weights stay ints.
+  /// A percentage (the pane's share of the window) becomes a bare fraction.
   String number(String raw) {
-    final v = double.parse(raw.replaceAll('px', '').replaceAll('em', '').replaceAll('ms', '').trim());
+    final t = raw.trim();
+    if (t.endsWith('%')) return (double.parse(t.substring(0, t.length - 1)) / 100).toString();
+    final v = double.parse(t.replaceAll('px', '').replaceAll('em', '').replaceAll('ms', '').trim());
     return v == v.roundToDouble() ? v.toStringAsFixed(1) : v.toString();
   }
 

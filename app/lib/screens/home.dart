@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
+import '../design/layout.dart';
+import '../design/pane.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
@@ -206,7 +208,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final voice = widget.voice;
     return ColoredBox(
       color: AtColors.bg,
-      child: SafeArea(
+      // A docked pane takes its column from the screen, and a medium window
+      // draws one column, rail and foot included (decision BD).
+      child: AtPaneSeat(
+        child: AtColumn(
+        child: SafeArea(
         bottom: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -259,6 +265,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
           ],
         ),
+      ),
+      ),
       ),
     );
   }

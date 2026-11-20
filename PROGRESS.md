@@ -1,16 +1,13 @@
-# wp-flutter progress
+# PROGRESS: tablet windows (decision BD)
 
-## Done
-- Scaffolded `app/` (Flutter 3.50, Android+iOS, applicationId dev.aguxez.agentterminal, minSdk 26,
-  label "Agent Terminal", `agentterminal://pair` intent filter, singleTask).
-- `tool/gen_tokens.dart` generates `lib/design/tokens.dart` from the Open Design tokens.css (67 tokens).
-- Geist/GeistMono bundled; hermes/claude/codex/opencode/pi logos copied from Open Design + a generic mark.
-- `lib/proto`: typed models for every ServerMsg/ClientMsg/PairCode/PairRequest/PairResponse, PairLink
-  encode/decode. `test/proto_test.dart`: 31 tests, every fixtures/proto/messages.jsonl line round-trips.
+Plan: docs/exec-plans/active/tablet-layouts.md (merged, cfdf5f0). Design: OD decision BD.
 
-## Next
-- state reducer, gateway client, pairing service, screens, goldens, apk.
-
-## Notes
-- `packages/at_native/pubspec.yaml` is created locally (untracked) so `pub get` can resolve the path
-  dependency before wp-native lands; not committed.
+1. [x] tokens + AtWindow helper: gen_tokens knows edge-seam/col-max/pane-w/pane-w-min/pane-frac (%),
+       tokens.dart hand-added to match; generator parity proved by writing to /tmp and diffing
+       (only reverseEaseOut/reverseDrawer/FlippedCurve differ, as documented). flutter analyze clean,
+       test/design/layout_test.dart 5/5 (bands 599/600/839/840, pane 627->320, 1003->401.2, 1203->480,
+       column cap, context.atWindow).
+2. [ ] medium 600-839: cap Home rows and the zen log at 720, centre; sheet constraints on the column
+3. [ ] expanded: Home/Settings sheets as right-hand panes at atPaneWidth, body padded, no scrim/handle
+4. [ ] expanded terminal: switcher pane open by default, no Close, header toggle
+5. [ ] message block: hug + min(78%, 480) cap

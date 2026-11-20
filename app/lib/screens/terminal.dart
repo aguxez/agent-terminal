@@ -23,6 +23,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
+import '../design/layout.dart';
+import '../design/pane.dart';
 import '../design/tokens.dart';
 import '../native/phone_sized_session.dart';
 import '../proto/messages.dart';
@@ -90,6 +92,7 @@ class TerminalScreen extends StatefulWidget {
   static const viewFadeKey = ValueKey('view fade');
   static const ghostFadeKey = ValueKey('old view fade');
   static const viewSwitchKey = ValueKey('switch view');
+  static const paneGlyphKey = ValueKey('pane switcher glyph');
 
   final AppState state;
   final String paneId;
@@ -334,6 +337,28 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   double _pulled = 0;
   double _dragFrom = 0;
 
+  /// Decision BD: at an expanded window the switcher is a supporting pane on
+  /// the right, so it slides in from the window's edge instead of up from the
+  /// foot, and it does not bounce ([_moveDock]).
+  late final _dock = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tExit,
+  );
+  late final _dockCurve = CurvedAnimation(
+    parent: _dock,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+
+  /// The window class the last build saw: crossing 840 opens or shuts the
+  /// switcher, settled, because a rotation changes what is already open and
+  /// never what a gesture means.
+  AtWindow? _window;
+
+  /// The switcher is a supporting pane, not a sheet (decision BD).
+  bool get _docked => _window == AtWindow.expanded;
+
   /// Decision BB: how far, in pixels, two fingers moved sideways carry the
   /// view while they switch it. Its opacity is read from the same value, so
   /// the two never drift apart.
@@ -419,6 +444,33 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         _composerFocus.requestFocus();
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final window = context.atWindow;
+    if (window == _window) return;
+    _window = window;
+    // Nothing has read the switcher's state yet on the first pass, and a later
+    // pass is inside a build: settle the window class after the frame either
+    // way, so no notifier fires mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _settleWindow();
+    });
+  }
+
+  /// Decision BD: the switcher is a supporting pane at an expanded window and
+  /// a shut sheet below it. A rotation opens or shuts it at once, since it
+  /// changes what is already open and never what a gesture means.
+  void _settleWindow() {
+    final docked = _docked;
+    final at = docked ? 1.0 : 0.0;
+    if (_switcherOpen == docked && _switcher.value == 0 && _dock.value == at) return;
+    setState(() => _switcherOpen = docked);
+    _switcher.value = 0;
+    _dock.value = at;
+    atPaneDocked.value = docked;
   }
 
   @override
@@ -632,6 +684,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _landedCurve.dispose();
     _landed.dispose();
     _switcher.dispose();
+    _dockCurve.dispose();
+    _dock.dispose();
+    // The column is a global the next screen would otherwise inherit.
+    if (_switcherOpen && _docked) atPaneDocked.value = false;
     _slide.dispose();
     _arriveCurve.dispose();
     _arrive.dispose();
@@ -888,17 +944,41 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     ],
   );
 
-  /// Opened without a gesture (the breadcrumb's accessibility action): no
-  /// force was applied, so no bounce.
+  /// Opened without a gesture (the breadcrumb's accessibility action, or the
+  /// header glyph at an expanded window): no force was applied, so no bounce.
   void _openSwitcher() {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _switcherOpen = true);
+    if (_docked) {
+      // The log gives up the column the pane takes, and the pane comes in from
+      // the window's edge (decision BD).
+      atPaneDocked.value = true;
+      _moveDock(to: 1);
+      return;
+    }
     _moveSwitcher(1, AtMotion.tEnter, AtMotion.easeDrawer);
   }
 
   void _closeSwitcher() {
     setState(() => _switcherOpen = false);
+    if (_docked) {
+      atPaneDocked.value = false;
+      _moveDock(to: 0);
+      return;
+    }
     _moveSwitcher(0, AtMotion.tExit, AtMotion.easeOut);
+  }
+
+  void _toggleSwitcher() => _switcherOpen ? _closeSwitcher() : _openSwitcher();
+
+  /// The docked pane's own 0 → 1, [AtMotion.tEnter] in and [AtMotion.tExit]
+  /// back, ease-out both ways with the exit flipped ([_dockCurve]).
+  void _moveDock({required double to}) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _dock.value = to;
+      return;
+    }
+    unawaited(to == 1 ? _dock.forward() : _dock.reverse());
   }
 
   void _moveSwitcher(double to, Duration duration, Curve curve) {
@@ -914,12 +994,68 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       _closeSwitcher();
       return;
     }
+    if (_docked) {
+      // The switcher is navigation at an expanded window, so it stays out
+      // across the change; no sheet to drop (decision BD).
+      widget.onSwitch(pane);
+      return;
+    }
     _switcher.value = 0;
     setState(() => _switcherOpen = false);
     widget.onSwitch(pane);
   }
 
-  Widget _switcherLayer() => AnimatedBuilder(
+  Widget _switcherLayer() => _docked ? _dockedPane() : _sheetLayer();
+
+  /// The switcher as a supporting pane (decision BD): the column
+  /// [atPaneWidth] wide that the screen has given up, full height, the pane's
+  /// own 1px left edge and no scrim, because nothing here is modal.
+  Widget _dockedPane() => AnimatedBuilder(
+    animation: _dockCurve,
+    builder: (context, _) {
+      final v = _dockCurve.value;
+      if (v <= 0) return const SizedBox.shrink();
+      return IgnorePointer(
+        // While it drops back, taps reach the log again.
+        ignoring: !_switcherOpen,
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: FractionalTranslation(
+            translation: Offset(1 - v, 0),
+            child: SizedBox(
+              width: atPaneWidth(MediaQuery.sizeOf(context).width),
+              height: double.infinity,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: AtColors.paper,
+                  border: Border(left: BorderSide(color: AtColors.line)),
+                ),
+                // The pane is the screen's sibling, so it keeps the insets the
+                // screen already keeps for itself.
+                child: SafeArea(
+                  left: false,
+                  child: PaneSwitcher(
+                    state: widget.state,
+                    currentPaneId: widget.paneId,
+                    onPick: _pick,
+                    onClose: _closeSwitcher,
+                    onWorkspaceMenu: widget.onWorkspaceMenu,
+                    onAgentMenu: widget.onAgentMenu,
+                    priority: widget.priority,
+                    activeOnly: widget.switcherActive,
+                    onActiveOnly: widget.onSwitcherActive,
+                    docked: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _sheetLayer() => AnimatedBuilder(
     animation: _switcher,
     builder: (context, _) {
       final v = _switcher.value;
@@ -1417,7 +1553,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
     final screen = ColoredBox(
       color: AtColors.bg,
-      child: SafeArea(
+      // A docked pane takes its column from the screen, and a medium window
+      // draws one column, header and foot included (decision BD).
+      child: AtPaneSeat(
+        child: AtColumn(
+        child: SafeArea(
         bottom: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1477,6 +1617,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           ],
         ),
       ),
+      ),
+      ),
     );
 
     return PopScope(
@@ -1486,13 +1628,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       },
       child: RawGestureDetector(
         gestures: {
-          if (!_switcherOpen)
+          // A docked pane keeps the fingers: two going sideways still switch
+          // the view beside it, and the pull has nothing left to open.
+          if (!_switcherOpen || _docked)
             TwoFingers: GestureRecognizerFactoryWithHandlers<TwoFingers>(
               () => TwoFingers(debugOwner: this),
               (r) => r
                 ..canSide = twoViews
                 ..canZoom = _view == TerminalView.raw && _session != null
-                ..canSwipe = !_composing(pane, agent)
+                ..canSwipe = !_docked && !_composing(pane, agent)
                 ..onSwipeStart = _pullStart
                 ..onSwipeUpdate = _pullTo
                 ..onSideStart = _slideStart
@@ -1508,7 +1652,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         child: Stack(
           children: [
             Positioned.fill(
-              child: ExcludeSemantics(excluding: _switcherOpen, child: screen),
+              // A sheet covers the log, so its voice goes with it; a docked
+              // pane sits beside it and both stay readable (decision BD).
+              child: ExcludeSemantics(excluding: _switcherOpen && !_docked, child: screen),
             ),
             _switcherLayer(),
           ],
@@ -1604,6 +1750,28 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 focusNode: _viewSwitchFocus,
                 actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _crossfade())},
                 child: const SizedBox.shrink(),
+              ),
+            ),
+          if (_docked)
+            // Decision BD: the pane is out with the screen, and a gesture
+            // alone leaves a keyboard with no way back to it, so the header
+            // carries the control that shuts and reopens it.
+            FocusableActionDetector(
+              actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _toggleSwitcher())},
+              child: Semantics(
+                key: TerminalScreen.paneGlyphKey,
+                container: true,
+                button: true,
+                expanded: _switcherOpen,
+                label: 'Show or hide the pane switcher',
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Pressable(
+                    onTap: _toggleSwitcher,
+                    child: const Center(child: Glyph(GlyphShape.pane, size: 20)),
+                  ),
+                ),
               ),
             ),
         ],
@@ -3432,19 +3600,28 @@ class _YouBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final from = inkFrom;
     final face = _face(outlined: outlined, label: label);
+    final content = from == null
+        ? face
+        : _PlayOnce(
+            onDone: onInked,
+            build: (progress) => Stack(
+              children: [
+                _face(outlined: true, label: from),
+                Positioned.fill(child: ClipRect(clipper: _Wipe(progress), child: face)),
+              ],
+            ),
+          );
     final block = Padding(
       padding: const EdgeInsets.only(top: 20, left: 56),
-      child: from == null
-          ? face
-          : _PlayOnce(
-              onDone: onInked,
-              build: (progress) => Stack(
-                children: [
-                  _face(outlined: true, label: from),
-                  Positioned.fill(child: ClipRect(clipper: _Wipe(progress), child: face)),
-                ],
-              ),
-            ),
+      // Your message ends where its text ends and stops at 78% / 480 (decision
+      // BD): a block that always filled the row read as a fixed black stripe.
+      child: LayoutBuilder(builder: (context, box) {
+        final cap = math.min(box.maxWidth * 0.78, AtSizes.msgYouMax);
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(constraints: BoxConstraints(maxWidth: cap), child: content),
+        );
+      }),
     );
     final arrived = onArrived;
     final shown = arrived == null

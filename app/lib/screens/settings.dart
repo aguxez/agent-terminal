@@ -6,8 +6,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
 
+import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../pairing/saved_pairing.dart';
@@ -69,7 +69,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   /// A sheet like every other one: it slides, the scrim and a drag down cancel.
   Future<void> _confirmForget(String host) async {
-    final forget = await showModalBottomSheet<bool>(
+    final forget = await atSheet<bool>(
       context: context,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,

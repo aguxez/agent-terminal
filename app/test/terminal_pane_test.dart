@@ -1,0 +1,215 @@
+import 'dart:ui' as ui;
+
+import 'package:agent_terminal/design/layout.dart';
+import 'package:agent_terminal/design/pane.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/pane_switcher.dart';
+import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["agent-terminal-host","mirror","{pane}"]}';
+
+/// Two panes in one project: the current one, and one to switch to.
+const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
+ {"id":"w1","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[
+   {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"blocked","completion_seq":2,"state_change_seq":30},"title":"Fix the build","size":null,"seen":true},
+   {"id":"w1:p2","tab":2,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"idle","completion_seq":0,"state_change_seq":2},"title":"Devices","size":null,"seen":true}]}]}''';
+
+const _turns =
+    r'{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false},{"kind":"agent","text":"Done.","complete":true}]}';
+
+AppState _state() {
+  var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_fleet))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
+  return reduce(state, ConnectionEvent(Connection.live));
+}
+
+Widget _frame(Widget child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(color: AtColors.bg, child: child),
+    );
+
+Widget _terminal({ValueChanged<Pane>? onSwitch}) => TerminalScreen(
+      state: _state(),
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (_) => true,
+      onResend: (_) {},
+      onAnswer: (_) {},
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: onSwitch ?? (_) {},
+    );
+
+Future<void> _open(WidgetTester tester, Size size, {ValueChanged<Pane>? onSwitch}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  // The phone's own slop, so the two-finger gesture wins its race for real.
+  tester.view.gestureSettings = const ui.GestureSettings(physicalTouchSlop: 8);
+  addTearDown(tester.view.reset);
+  addTearDown(() => atPaneDocked.value = false);
+  await tester.pumpWidget(_frame(_terminal(onSwitch: onSwitch)));
+  await tester.pumpAndSettle();
+}
+
+/// One finger from the zen message box moving [up], 3 px a step at first, like
+/// a phone's moves, so the row claims the drag at its 8 px slop (decision AR).
+Future<void> _pullUp(WidgetTester tester, {required double up}) async {
+  const steps = 10;
+  const over = Duration(milliseconds: 250);
+  final finger = await tester.startGesture(tester.getCenter(find.byType(TextField)), pointer: 41);
+  final step = over ~/ steps;
+  for (var i = 0; i < steps; i++) {
+    await finger.moveBy(Offset(0, -up / steps), timeStamp: step * (i + 1));
+    await tester.pump(step);
+  }
+  await finger.up(timeStamp: step * steps);
+}
+
+/// The 32x3 grab bar a sheet wears and a pane does not.
+bool _grab(Widget w) =>
+    w is Container && w.constraints == BoxConstraints.tightFor(width: 32, height: 3);
+
+/// The scrim only a sheet puts over the log.
+Finder get _scrim => find.byWidgetPredicate((w) => w is ColoredBox && w.color == AtColors.scrim);
+
+void main() {
+  setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
+
+  group('an expanded window holds the switcher beside the log (decision BD)', () {
+    testWidgets('it is a full-height pane 480 wide, open with no tap', (tester) async {
+      await _open(tester, const Size(1203, 752));
+
+      expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'open with the screen');
+      final pane = tester.getRect(find.byType(PaneSwitcher));
+      expect(pane.width, atPaneWidth(1203));
+      expect(pane.width, AtSizes.paneW, reason: '1203 x 40% is past the 480 cap');
+      expect(pane.right, 1203, reason: 'it sits on the window edge');
+      expect(pane.left, 1203 - AtSizes.paneW);
+      expect(pane.height, 752, reason: "a pane takes the height, not a sheet's 85%");
+      expect(
+        tester.getRect(find.byType(ListView)).width,
+        723,
+        reason: 'the log gives the pane its column',
+      );
+      expect(atPaneDocked.value, isTrue, reason: 'the screen gives up the column');
+    });
+
+    testWidgets('it is not modal: no scrim, no grab bar, no Close', (tester) async {
+      await _open(tester, const Size(1203, 752));
+
+      expect(_scrim, findsNothing, reason: 'nothing is covered, so nothing dims');
+      expect(
+        find.descendant(of: find.byType(PaneSwitcher), matching: find.byWidgetPredicate(_grab)),
+        findsNothing,
+        reason: 'a pane is not pulled up from the foot',
+      );
+      expect(
+        find.descendant(of: find.byType(PaneSwitcher), matching: find.text('Close')),
+        findsNothing,
+        reason: 'not modal, so it has nothing to close',
+      );
+      final edges = tester
+          .widgetList<DecoratedBox>(
+            find.ancestor(of: find.byType(PaneSwitcher), matching: find.byType(DecoratedBox)),
+          )
+          .map((b) => b.decoration)
+          .whereType<BoxDecoration>()
+          .where((d) => d.color == AtColors.paper && (d.border as Border?)?.left.color == AtColors.line);
+      expect(edges, isNotEmpty, reason: 'one 1px line on its left edge is the only separation');
+    });
+
+    testWidgets('the header glyph shuts it and gives the log the window back', (tester) async {
+      await _open(tester, const Size(1203, 752));
+
+      final glyph = find.byKey(TerminalScreen.paneGlyphKey);
+      expect(glyph, findsOneWidget, reason: 'a keyboard needs its own way to the pane');
+      expect(tester.widget<Semantics>(glyph).properties.expanded, isTrue);
+      expect(tester.widget<Semantics>(glyph).properties.label, 'Show or hide the pane switcher');
+
+      await tester.tap(glyph);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PaneSwitcher), findsNothing);
+      expect(tester.getRect(find.byType(ListView)).width, 1203, reason: 'the log takes it all back');
+      expect(atPaneDocked.value, isFalse);
+      expect(tester.widget<Semantics>(glyph).properties.expanded, isFalse);
+
+      await tester.tap(glyph);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'and tapping again reopens it');
+      expect(tester.getRect(find.byType(ListView)).width, 723);
+      expect(atPaneDocked.value, isTrue);
+    });
+
+    testWidgets('a pane pick keeps the pane out', (tester) async {
+      final picked = <Pane>[];
+      await _open(tester, const Size(1203, 752), onSwitch: picked.add);
+
+      await tester.tap(find.text('claude 01'));
+      await tester.pumpAndSettle();
+
+      expect(picked.map((p) => p.id), ['w1:p2']);
+      expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'the pane is navigation; it stays');
+      expect(atPaneDocked.value, isTrue);
+    });
+
+    testWidgets('Back shuts it too', (tester) async {
+      await _open(tester, const Size(1203, 752));
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PaneSwitcher), findsNothing);
+      expect(tester.getRect(find.byType(ListView)).width, 1203);
+    });
+  });
+
+  group('a phone keeps the sheet (decision BD)', () {
+    testWidgets('no glyph, and the pull still opens a sheet with a Close', (tester) async {
+      await _open(tester, const Size(412, 915));
+
+      expect(find.byKey(TerminalScreen.paneGlyphKey), findsNothing);
+      expect(find.byType(PaneSwitcher), findsNothing, reason: 'a phone starts with it shut');
+
+      await _pullUp(tester, up: 500);
+      await tester.pumpAndSettle();
+
+      final sheet = tester.getRect(find.byType(PaneSwitcher));
+      expect(sheet.width, 412);
+      expect(sheet.bottom, 915);
+      expect(sheet.height, lessThan(915), reason: 'it grows from the foot, it is not a pane');
+      expect(
+        find.descendant(of: find.byType(PaneSwitcher), matching: find.byWidgetPredicate(_grab)),
+        findsOneWidget,
+      );
+      expect(find.text('Close'), findsOneWidget);
+      expect(_scrim, findsOneWidget, reason: 'a sheet covers the log, so it dims it');
+      expect(atPaneDocked.value, isFalse, reason: 'a sheet covers; it takes no column');
+    });
+
+    testWidgets('Back still shuts the sheet', (tester) async {
+      await _open(tester, const Size(412, 915));
+      await _pullUp(tester, up: 500);
+      await tester.pumpAndSettle();
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PaneSwitcher), findsNothing);
+    });
+  });
+}

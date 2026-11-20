@@ -26,6 +26,7 @@ class PaneSwitcher extends StatefulWidget {
     this.priority = const {},
     this.activeOnly = false,
     this.onActiveOnly,
+    this.docked = false,
     super.key,
   });
 
@@ -33,6 +34,11 @@ class PaneSwitcher extends StatefulWidget {
   final String currentPaneId;
   final ValueChanged<Pane> onPick;
   final VoidCallback onClose;
+
+  /// Drawn in a supporting pane rather than in a bottom sheet (decision BD):
+  /// the pane owns the paper, the left edge and the height, and a pane is not
+  /// something you pull or dismiss with a button, so the grab bar and Close go.
+  final bool docked;
 
   /// Holds a workspace's heading: the same workspace menu as on Home.
   final ValueChanged<Workspace>? onWorkspaceMenu;
@@ -99,6 +105,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
     // herdr numbers workspaces in the order the host sends them.
     String number(Workspace w) =>
         (state.workspaces.indexOf(w) + 1).toString().padLeft(2, '0');
+    final docked = widget.docked;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.85;
     final filter = widget.onActiveOnly;
     final list = Column(
@@ -128,19 +135,32 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
 
     // SheetSurface pads its child, which a scrolling list can't flex inside.
     return Container(
-      constraints: BoxConstraints(maxHeight: maxHeight, minHeight: math.min(_held ?? 0, maxHeight)),
-      decoration: const BoxDecoration(
-        color: AtColors.paper,
-        border: Border(top: BorderSide(color: AtColors.line)),
-      ),
+      // A docked pane fills the height it was given; a sheet only takes what
+      // its list needs, up to 85% of the screen.
+      constraints: docked
+          ? const BoxConstraints.expand()
+          : BoxConstraints(maxHeight: maxHeight, minHeight: math.min(_held ?? 0, maxHeight)),
+      decoration: docked
+          ? null
+          : const BoxDecoration(
+              color: AtColors.paper,
+              border: Border(top: BorderSide(color: AtColors.line)),
+            ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: docked ? MainAxisSize.max : MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 10),
-          Center(child: Container(width: 32, height: 3, color: AtColors.line)),
+          if (!docked) ...[
+            const SizedBox(height: 10),
+            Center(child: Container(width: 32, height: 3, color: AtColors.line)),
+          ],
           Padding(
-            padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, 12, 8),
+            padding: EdgeInsets.fromLTRB(
+              AtSpace.edgeSheet,
+              docked ? 10 : 4,
+              12,
+              8,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -172,13 +192,16 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
                   ),
                   const SizedBox(width: 8),
                 ],
-                AtButton(
-                  label: 'Close',
-                  look: ButtonLook.ghost,
-                  small: true,
-                  expand: false,
-                  onPressed: widget.onClose,
-                ),
+                if (!docked)
+                  // A supporting pane is not modal, so it has nothing to close:
+                  // Back and the header glyph do that (decision BD).
+                  AtButton(
+                    label: 'Close',
+                    look: ButtonLook.ghost,
+                    small: true,
+                    expand: false,
+                    onPressed: widget.onClose,
+                  ),
               ],
             ),
           ),

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_controller.dart';
+import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/tokens.dart';
 import 'pairing/pair_store.dart';
@@ -297,7 +298,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   Future<void> _openAgent(Pane pane) async {
     _controller.setOpenPane(pane.id);
     _controller.noteOpened(pane);
-    await showModalBottomSheet<void>(
+    await atSheet<void>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
@@ -327,7 +328,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   /// terminal opens once the drawer is gone.
   Future<void> _openWorkspaceDrawer(Workspace workspace) async {
     final context = _navigator.currentContext!;
-    final terminal = await showModalBottomSheet<Pane>(
+    final terminal = await atSheet<Pane>(
       context: context,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
@@ -366,7 +367,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.clearStartNotes();
     _controller.clearWorkspaceClosure();
     _controller.clearWorktree();
-    final pane = await showModalBottomSheet<String>(
+    final pane = await atSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
@@ -418,7 +419,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   /// New workspace. It closes onto Home, not into the new shell (decision AA).
   Future<void> _openHomeMenu() async {
     _controller.clearCreation();
-    final made = await showModalBottomSheet<String>(
+    final made = await atSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
@@ -442,7 +443,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   Future<void> _openSessions() async {
     _controller.clearSessionSwitch();
     _controller.listSessions();
-    await showModalBottomSheet<void>(
+    await atSheet<void>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
@@ -463,7 +464,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     if (agent == null) return;
     final name = '${agent.harness.name} ${agentNumbers(state)[pane.id] ?? '01'}';
     final path = panePath(state, pane);
-    await showModalBottomSheet<void>(
+    await atSheet<void>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
