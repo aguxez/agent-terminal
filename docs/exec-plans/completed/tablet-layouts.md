@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-20
 
-Status: approved in Open Design (decision BD), app not started
+Status: shipped (decision BD, #104 `bd3e16b`)
 Owner: unassigned
 Final outcome: the app reads a window class and lays itself out to it; on an
 expanded window a sheet sits beside the content instead of over it.
@@ -102,6 +102,41 @@ fine pointers, tabletop posture.
   deliberate golden update.
 - Checked on an AVD with a tablet profile and on the Pad Mini itself: the pane at
   1003 leaves the log 602, which is the tightest real case.
+
+## Final outcome
+
+Shipped in #104 (`bd3e16b`), five commits, each verified before the next.
+
+- **Window model.** `atWindowOf` (Material's 600 / 840), `atPaneWidth` (40%,
+  clamped 320–480), `atColumnMax` (720) in `app/lib/design/layout.dart`; the
+  tokens from `tokens.css` in the generator and `tokens.dart`, parity proved by
+  generating into `/tmp` and diffing.
+- **Medium.** `AtColumn` caps Home and the terminal at 720 and centres them:
+  measured 820 → 720 at x=50, 752 → 720 at x=16, 412 and 1203 untouched.
+- **Expanded.** One `atSheet` route turns all six navigation sheets and
+  Settings' Forget into a right-hand pane (480 at 1203, 401 at 1003, full
+  height, 1px left edge, no scrim, no grab); `AtPaneSeat` makes the screen give
+  up that column so nothing is hidden.
+- **The terminal's switcher** opens with the screen at ≥840, has no Close, and a
+  44×44 header glyph (semantics label, expanded state, Enter/Space) toggles it.
+  Rotation settles it without animating. Portrait is the pull-up sheet, as
+  before.
+- **Your message** hugs its text at `min(78%, 480)` at every size; the ink wipe
+  is preserved inside the cap.
+
+Evidence: `flutter analyze` clean; per-file `flutter test --no-pub` runs,
+`terminal_pane` 7, `tablet` 9, `pane` 5, `screens` 53, `switcher_filter` 5,
+`two_fingers` 4, `zen_scroll` 9, `question_controls` 12, `home_menu` 27,
+`sessions` 9, `workspace_*` 33, `agent_menu` 15, `return` 8, `next` 11,
+`settings_*` 7, `offline_foot` 6, `attach` 24, `motion` 10. Regression proofs:
+disabling the column cap fails 3 tests, not settling the switcher fails 3,
+dropping `atPaneDocked` on open fails the reopen assertion.
+`docs/screens/terminal-*.png` regenerated (they are written, never diffed).
+
+What was kept out and why: the OD edge-drag dismissal (OD defers it: "the drag
+lands with the app"), the hinge, keyboard and hover for fine pointers, and the
+tabletop posture. The APK was not rebuilt, so the phone in Miguel's hand still
+draws the old single-width layout until he asks for one.
 
 ## Evidence
 
