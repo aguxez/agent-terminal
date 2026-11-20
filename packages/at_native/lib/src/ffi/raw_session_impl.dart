@@ -155,6 +155,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
     _states.close();
   }
 
+  @override
   void kill() {
     if (_closed) return;
     _closed = true;

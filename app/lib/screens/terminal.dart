@@ -24,6 +24,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
+import '../native/phone_sized_session.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/attach_files.dart';
@@ -394,6 +395,16 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void initState() {
     super.initState();
     _view = widget.initialView;
+    _rawLifecycle = AppLifecycleListener(
+      onPause: () {
+        _foreground = false;
+        if (_session is PhoneSizedSession) setState(_closePhoneRaw);
+      },
+      onResume: () {
+        _foreground = true;
+        if (_view == TerminalView.raw) unawaited(_ensureSession());
+      },
+    );
     _since = widget.sinceLeft && _view == TerminalView.zen;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
     _log.addListener(_onScroll);
@@ -628,20 +639,39 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _leave.dispose();
     _ghost?.image.dispose();
     _viewSwitchFocus.dispose();
+    _rawLifecycle.dispose();
     _session?.close();
     super.dispose();
   }
 
+  bool _openingRaw = false;
+  bool _foreground = true;
+  late final AppLifecycleListener _rawLifecycle;
+
+  void _closePhoneRaw() {
+    final session = _session;
+    if (session is PhoneSizedSession) {
+      _session = null;
+      session.close();
+    }
+  }
+
   Future<void> _ensureSession() async {
-    if (_session != null) return;
+    if (_session != null || _openingRaw || !_foreground) return;
     final pane = _pane;
     if (pane == null) return;
-    final session = await widget.openRaw(pane);
-    if (!mounted) {
-      session.close();
-      return;
+    _openingRaw = true;
+    try {
+      final session = await widget.openRaw(pane);
+      if (!mounted ||
+          (session is PhoneSizedSession && (_view != TerminalView.raw || !_foreground))) {
+        session.close();
+        return;
+      }
+      setState(() => _session = session);
+    } finally {
+      _openingRaw = false;
     }
-    setState(() => _session = session);
   }
 
   /// With [glide], the end is near and you just sent: get there over
@@ -806,7 +836,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void _switchView() {
     final next = _view == TerminalView.zen ? TerminalView.raw : TerminalView.zen;
     if (_voice == _Voice.listening) _dropVoice(widget.voice);
-    setState(() => _view = next);
+    setState(() {
+      _view = next;
+      if (next == TerminalView.zen) _closePhoneRaw();
+    });
     if (next == TerminalView.raw) unawaited(_ensureSession());
     if (next == TerminalView.zen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
@@ -1737,7 +1770,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: widget.native.terminalView(session.terminal, onSend: session.send, zoom: _rawZoom),
+      child: widget.native.terminalView(
+        session.terminal,
+        onSend: session.send,
+        zoom: _rawZoom,
+        onResize: session is PhoneSizedSession ? session.resize : null,
+      ),
     );
   }
 

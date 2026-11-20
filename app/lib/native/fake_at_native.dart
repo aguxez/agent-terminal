@@ -54,6 +54,7 @@ final class FakeAtNative implements AtNative {
     Key? key,
     ValueChanged<Uint8List>? onSend,
     TerminalZoom? zoom,
+    void Function(int cols, int rows)? onResize,
   }) =>
       FakeTerminalView(terminal: terminal, key: key);
 
@@ -186,6 +187,9 @@ final class FakeRawSession implements RawSession {
 
   @override
   Future<void> get sized => Future<void>.value();
+
+  @override
+  void kill() => close();
 
   @override
   void close() {

@@ -357,6 +357,7 @@ mod tests {
             host: "devbox".into(),
             session: "at-test".into(),
             mirror_argv: vec![],
+            phone_sizing: false,
             launchers: vec![Launcher { kind: "hermes".into(), args: vec![] }, Launcher { kind: "codex".into(), args: vec![] }],
         });
         view.apply(&fleet(1, vec![agent("w1:p1", AgentStatus::Working, 0)]));

@@ -414,6 +414,8 @@ pub enum ServerMsg {
         host: String,
         session: String,
         mirror_argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        phone_sizing: bool,
         #[serde(default)]
         launchers: Vec<Launcher>,
     },

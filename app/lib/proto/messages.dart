@@ -1025,6 +1025,7 @@ sealed class ServerMsg {
           host: jsonStr(m, 'host'),
           session: jsonStr(m, 'session'),
           mirrorArgv: jsonStrList(m, 'mirror_argv'),
+          phoneSizing: m['phone_sizing'] == true,
           // Hosts without a workspace menu cannot start anything: no launchers.
           launchers: m['launchers'] == null
               ? const []
@@ -1116,6 +1117,7 @@ final class Welcome extends ServerMsg {
     required this.host,
     required this.session,
     required this.mirrorArgv,
+    this.phoneSizing = false,
     this.launchers = const [],
   });
 
@@ -1125,6 +1127,7 @@ final class Welcome extends ServerMsg {
 
   /// osewa session argv for a pane's raw view, with the literal `{pane}`.
   final List<String> mirrorArgv;
+  final bool phoneSizing;
 
   /// The agents this host can start; empty when it has no workspace menu.
   final List<Launcher> launchers;
@@ -1136,6 +1139,7 @@ final class Welcome extends ServerMsg {
         'host': host,
         'session': session,
         'mirror_argv': mirrorArgv,
+        if (phoneSizing) 'phone_sizing': true,
         'launchers': launchers.map((l) => l.toJson()).toList(growable: false),
       };
 }

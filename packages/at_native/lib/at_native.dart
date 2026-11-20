@@ -81,6 +81,9 @@ abstract interface class RawSession {
 
   /// Detach; the session keeps running on the host.
   void close();
+
+  /// End this mirror session and its child process.
+  void kill();
 }
 
 /// A libghostty-vt terminal. [changes] fires after output was applied.
@@ -126,5 +129,6 @@ abstract interface class AtNative {
     Key? key,
     ValueChanged<Uint8List>? onSend,
     TerminalZoom? zoom,
+    void Function(int cols, int rows)? onResize,
   });
 }

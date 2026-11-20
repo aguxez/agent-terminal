@@ -790,6 +790,8 @@ impl Host {
             host: self.host_name.clone(),
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
+            phone_sizing: matches!(&self.runtime, Runtime::Tui(herdr)
+                if crate::herdr::socket_path(&self.session).is_ok_and(|path| path == herdr.socket())),
             launchers: adapters::launchers(),
         }
     }

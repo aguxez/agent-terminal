@@ -97,7 +97,11 @@ double _advancePerEm() {
 /// finger and drags out from it, handles adjust either end, and the toolbar
 /// copies. The selection stays local; nothing of it reaches the pane.
 class TerminalView extends StatefulWidget {
-  const TerminalView({super.key, required this.terminal, this.onSend, this.zoom});
+  const TerminalView({
+    super.key, required this.terminal, this.onSend, this.zoom, this.onResize,
+  });
+
+  final void Function(int cols, int rows)? onResize;
 
   final RawTerminal terminal;
 
@@ -123,6 +127,12 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
 
   void _wrap(TerminalLayout layout) {
     final original = widget.terminal;
+    if (widget.onResize != null) {
+      _wrapped = null;
+      _cols = original.cols;
+      _total = original.totalRows;
+      return;
+    }
     if (original is! SnapshotSource) return;
     final columns = math.max(2, (_box.width / layout.cellWidth).floor());
     if (_wrapped == null || !identical(_wrapped!.original, original)) {
@@ -252,6 +262,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   double _fontSize(double fit) {
     final zoom = _zoom;
     final size = zoom.fontSize;
+    if (widget.onResize != null) {
+      return (size ?? readableFontSize).clamp(8.0, maxZoomFontSize);
+    }
     if (zoom.fitted || size == null) return zoom.fitted ? fit : openingFontSize(fit);
     return clampZoom(size, fit);
   }
@@ -269,10 +282,12 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   /// new size at the old place.
   void _zoomTo(double fontSize) {
     final fit = _fit;
-    final size = clampZoom(fontSize, fit);
+    final size = widget.onResize == null
+        ? clampZoom(fontSize, fit)
+        : fontSize.clamp(8.0, maxZoomFontSize);
     _zoom
       ..fontSize = size
-      ..fitted = (size - fit).abs() < 0.01;
+      ..fitted = widget.onResize == null && (size - fit).abs() < 0.01;
     final next = _layoutAt(size);
     final oldCols = _cols;
     _wrap(next);
@@ -339,7 +354,9 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
   }
 
   void _doubleTap(Offset at) {
-    final to = toggledFontSize(_laid.fontSize, _fit);
+    final to = widget.onResize == null
+        ? toggledFontSize(_laid.fontSize, _fit)
+        : readableFontSize;
     if (to == null) return;
     _menu.remove();
     _anchor(at);
@@ -661,6 +678,25 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
     send(bytes.takeBytes());
   }
 
+  (int, int)? _requestedGrid;
+  bool _resizeScheduled = false;
+
+  void _scheduleResize() {
+    if (_resizeScheduled || _zooming || widget.onResize == null) return;
+    _resizeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _resizeScheduled = false;
+      if (!mounted || _zooming || _box.isEmpty) return;
+      final grid = (
+        (_box.width / _laid.cellWidth).floor().clamp(8, 512),
+        (_box.height / _laid.cellHeight).floor().clamp(4, 256),
+      );
+      if (grid == _requestedGrid) return;
+      _requestedGrid = grid;
+      widget.onResize?.call(grid.$1, grid.$2);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -684,6 +720,7 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
           WidgetsBinding.instance.addPostFrameCallback((_) => _followIfAtEnd());
         }
         _laid = layout;
+        _scheduleResize();
         final content = layout.cellHeight * math.max(_total, 1);
         final wide = math.max(width, layout.cellWidth * math.max(_cols, 1));
         final scroll = SingleChildScrollView(
@@ -714,12 +751,14 @@ class _TerminalViewState extends State<TerminalView> with SingleTickerProviderSt
           child: scroll,
         );
         // Both viewports keep the gesture tree stable while text reflows.
-        final list = SingleChildScrollView(
-          controller: _hscroll,
-          scrollDirection: Axis.horizontal,
-          physics: const ClampingScrollPhysics(),
-          child: SizedBox(width: wide, height: height, child: rows),
-        );
+        final list = widget.onResize == null
+            ? SingleChildScrollView(
+                controller: _hscroll,
+                scrollDirection: Axis.horizontal,
+                physics: const ClampingScrollPhysics(),
+                child: SizedBox(width: wide, height: height, child: rows),
+              )
+            : ClipRect(child: rows);
         final selecting = _selection != null;
         final view = GestureDetector(
           behavior: HitTestBehavior.opaque,

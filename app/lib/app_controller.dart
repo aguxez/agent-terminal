@@ -11,6 +11,7 @@ import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart';
 
 import 'gateway/gateway.dart';
+import 'native/phone_sized_session.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
@@ -684,8 +685,10 @@ final class AppController extends ChangeNotifier {
   Future<RawSession> openRaw(Pane pane) async {
     final link = _link;
     if (link == null) throw StateError('no link');
+    final phoneSizing = _state.phoneSizing;
     final argv = [
       for (final arg in _state.mirrorArgv) arg.replaceAll('{pane}', pane.id),
+      if (phoneSizing) '--phone-size',
     ];
     final size = pane.size;
     final pairing = _pairing;
@@ -696,10 +699,11 @@ final class AppController extends ChangeNotifier {
         : 'pane:${_state.session}/${pane.id}';
     final session = await link.openSession(
       argv: argv,
-      tag: tag,
+      tag: phoneSizing ? 'phone:$tag:${DateTime.now().microsecondsSinceEpoch}' : tag,
       cols: size?.cols ?? 100,
       rows: size?.rows ?? 40,
     );
+    if (phoneSizing) return PhoneSizedSession(session);
     // herdr's layout rect is not the pane's grid; the mirror asks for the grid
     // on its first read. Waiting for that keeps the view from drawing at one
     // size and jumping to another. A host that never asks costs one wait.

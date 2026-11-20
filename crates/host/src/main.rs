@@ -100,6 +100,9 @@ struct MirrorArgs {
     /// herdr socket, instead of deriving it from the session name.
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Let an attached phone size this pane while it stays connected.
+    #[arg(long)]
+    phone_size: bool,
     /// Which terminal runtime the pane lives in.
     #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
     runtime: RuntimeArg,
@@ -141,7 +144,7 @@ fn main() -> Result<()> {
                 .enable_all()
                 .build()?;
             match args.runtime {
-                RuntimeArg::Tui => runtime.block_on(mirror::run(&args.session, &args.pane, args.socket)),
+                RuntimeArg::Tui => runtime.block_on(mirror::run(&args.session, &args.pane, args.socket, args.phone_size)),
                 RuntimeArg::Core => {
                     let socket = match args.socket {
                         Some(socket) => socket,

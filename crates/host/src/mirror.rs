@@ -22,6 +22,9 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthChar;
 
@@ -431,11 +434,14 @@ pub async fn run_core(socket: std::path::PathBuf, terminal: &str) -> Result<()> 
 }
 
 /// Mirror one pane until it closes or stdin ends.
-pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf>) -> Result<()> {
+pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf>, phone_size: bool) -> Result<()> {
     let herdr = match socket {
         Some(path) => Herdr::new(path),
         None => Herdr::for_session(session)?,
     };
+    if phone_size {
+        anyhow::ensure!(crate::herdr::socket_path(session)? == herdr.socket(), "phone sizing requires the named session socket");
+    }
     // Fail early and loudly if the pane is gone, before seizing the terminal.
     herdr.pane(pane_id).await.with_context(|| format!("pane {pane_id} is not readable"))?;
 
@@ -455,6 +461,7 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
     let mut wheel: Option<bool> = None;
     let mut history = History::new();
     let mut pending: Vec<u8> = Vec::new();
+    let mut sizing = PhoneSizing::new();
     let mut ticker = tokio::time::interval(POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -466,7 +473,16 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                     return Ok(());
                 }
                 pending.extend_from_slice(&bytes);
-                if let Some(text) = split_utf8(&mut pending) {
+                let text = if phone_size {
+                    match sizing.receive(&mut pending, session, pane_id).await? {
+                        PhoneInput::Text(text) => text,
+                        PhoneInput::Idle => continue,
+                        PhoneInput::Release => break,
+                    }
+                } else {
+                    split_utf8(&mut pending).unwrap_or_default()
+                };
+                if !text.is_empty() {
                     if let Err(error) = relay(&herdr, pane_id, &text).await {
                         eprintln!("mirror: writing to {pane_id} failed: {error:#}");
                         return Ok(());
@@ -474,6 +490,14 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                 }
             }
             _ = ticker.tick() => {
+                if phone_size {
+                    if sizing.expired()? {
+                        break;
+                    }
+                    if sizing.grid.is_none() {
+                        continue;
+                    }
+                }
                 let read = async {
                     let pane = herdr.pane(pane_id).await?;
                     let screen = herdr.pane_ansi(pane_id).await?;
@@ -515,10 +539,10 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                 // line that is clipped stays clipped in the client's scrollback,
                 // and a client that loses rows scrolls its screen into it.
                 let viewport = pane.scroll.as_ref().and_then(|scroll| scroll.viewport_rows);
-                let grid = screen_grid.map(|grid| Grid {
+                let grid = sizing.grid.or_else(|| screen_grid.map(|grid| Grid {
                     cols: grid.cols.max(history.widest),
                     rows: viewport.and_then(|rows| u16::try_from(rows).ok()).map_or(grid.rows, |rows| grid.rows.max(rows)),
-                });
+                }));
                 if let Some(grid) = grid.filter(|grid| ask_due(*grid, pty, asked)) {
                     ask_for(grid)?;
                     asked = Some((grid, Instant::now()));
@@ -536,6 +560,105 @@ pub async fn run(session: &str, pane_id: &str, socket: Option<std::path::PathBuf
                 out.flush().context("flushing the pane")?;
             }
         }
+    }
+    sizing.release().await
+}
+
+const PHONE_LEASE: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PhoneCommand {
+    Resize { cols: u16, rows: u16 },
+    Input { bytes: String },
+    Keep,
+    Release,
+}
+
+enum PhoneInput {
+    Text(String),
+    Idle,
+    Release,
+}
+
+struct PhoneSizing {
+    grid: Option<Grid>,
+    controller: Option<tokio::process::Child>,
+    renewed: Instant,
+}
+
+impl PhoneSizing {
+    fn new() -> Self {
+        Self { grid: None, controller: None, renewed: Instant::now() }
+    }
+
+    fn expired(&mut self) -> Result<bool> {
+        if let Some(controller) = &mut self.controller {
+            if let Some(status) = controller.try_wait()? {
+                anyhow::bail!("herdr terminal controller stopped ({status})");
+            }
+        }
+        Ok(self.renewed.elapsed() >= PHONE_LEASE)
+    }
+
+    async fn receive(&mut self, pending: &mut Vec<u8>, session: &str, pane: &str) -> Result<PhoneInput> {
+        anyhow::ensure!(pending.len() <= 2 * 1024 * 1024, "phone terminal input exceeded its buffer");
+        let mut text = String::new();
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let command = serde_json::from_slice::<PhoneCommand>(&pending[..end])?;
+            pending.drain(..=end);
+            self.renewed = Instant::now();
+            match command {
+                PhoneCommand::Resize { cols, rows } => self.resize(session, pane, Grid { cols, rows }).await?,
+                PhoneCommand::Input { bytes } => {
+                    if self.controller.is_some() {
+                        text.push_str(std::str::from_utf8(&STANDARD.decode(bytes)?)?);
+                    }
+                }
+                PhoneCommand::Keep => {}
+                PhoneCommand::Release => return Ok(PhoneInput::Release),
+            }
+        }
+        Ok(if text.is_empty() { PhoneInput::Idle } else { PhoneInput::Text(text) })
+    }
+
+    async fn resize(&mut self, session: &str, pane: &str, grid: Grid) -> Result<()> {
+        anyhow::ensure!((8..=512).contains(&grid.cols) && (4..=256).contains(&grid.rows), "unsupported phone terminal size");
+        if self.grid == Some(grid) {
+            return Ok(());
+        }
+        if let Some(controller) = &mut self.controller {
+            let stdin = controller.stdin.as_mut().context("herdr terminal controller has no input")?;
+            let command = format!("{{\"type\":\"terminal.resize\",\"cols\":{},\"rows\":{}}}\n", grid.cols, grid.rows);
+            stdin.write_all(command.as_bytes()).await?;
+        } else {
+            let executable = std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join(".local/bin/herdr"))
+                .filter(|path| path.is_file())
+                .unwrap_or_else(|| "herdr".into());
+            let controller = tokio::process::Command::new(executable)
+                .args(["--session", session, "terminal", "session", "control", pane, "--cols"])
+                .arg(grid.cols.to_string()).arg("--rows").arg(grid.rows.to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .context("starting herdr terminal controller")?;
+            self.controller = Some(controller);
+        }
+        self.grid = Some(grid);
+        ask_for(grid)
+    }
+
+    async fn release(mut self) -> Result<()> {
+        if let Some(mut controller) = self.controller.take() {
+            if let Some(mut stdin) = controller.stdin.take() {
+                let _ = stdin.write_all(b"{\"type\":\"terminal.release\"}\n").await;
+            }
+            tokio::time::timeout(Duration::from_secs(2), controller.wait()).await??;
+        }
+        Ok(())
     }
 }
 

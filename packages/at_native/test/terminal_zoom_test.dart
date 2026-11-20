@@ -67,14 +67,19 @@ final class _WideTerminal extends ChangeNotifier implements RawTerminal, Snapsho
 const double _width = 400;
 const double _height = 300;
 
-Widget _host(RawTerminal terminal, TerminalZoom zoom, {ValueChanged<Uint8List>? onSend}) => MaterialApp(
+Widget _host(
+  RawTerminal terminal,
+  TerminalZoom zoom, {
+  ValueChanged<Uint8List>? onSend,
+  void Function(int, int)? onResize,
+}) => MaterialApp(
       home: Material(
         child: Align(
           alignment: Alignment.topLeft,
           child: SizedBox(
             width: _width,
             height: _height,
-            child: TerminalView(terminal: terminal, zoom: zoom, onSend: onSend),
+            child: TerminalView(terminal: terminal, zoom: zoom, onSend: onSend, onResize: onResize),
           ),
         ),
       ),
@@ -157,6 +162,34 @@ void main() {
         ..handle(up(3, const Duration(milliseconds: 170)));
       expect(watch.handle(up(2, const Duration(milliseconds: 180))), isNull);
     });
+  });
+
+  testWidgets('phone-owned zoom resizes on release without sideways scrolling', (tester) async {
+    final zoom = TerminalZoom();
+    final sizes = <(int, int)>[];
+    await tester.pumpWidget(_host(_WideTerminal(), zoom, onResize: (cols, rows) {
+      sizes.add((cols, rows));
+    }));
+    expect(sizes, hasLength(1));
+    final initial = sizes.single;
+    expect(
+      tester.stateList<ScrollableState>(find.byType(Scrollable)).map((state) => state.position.axis),
+      everyElement(Axis.vertical),
+    );
+
+    zoom.pinchStart();
+    zoom.pinchUpdate(1.35, const Offset(180, 130));
+    await tester.pump();
+    expect(sizes, [initial]);
+
+    zoom.pinchEnd();
+    await tester.pump();
+    expect(sizes, hasLength(2));
+    expect(sizes.last.$1, lessThan(initial.$1));
+
+    await _doubleTap(tester, const Offset(180, 130));
+    expect(sizes, hasLength(3));
+    expect(sizes.last, initial);
   });
 
   testWidgets('a wide pane opens readable and wrapped at the bottom', (tester) async {
