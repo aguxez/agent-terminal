@@ -102,7 +102,7 @@ void main() {
     // w1:p1 was pi's pane; the same id in at-voice-lab is another agent, never resumed
     expect(gw.received.whereType<Watch>(), hasLength(1));
     expect(controller.state.mirrorArgv, contains('at-voice-lab'));
-    expect((await settings.read()).lastSession, {'devbox': 'at-voice-lab'});
+    expect((await settings.read()).lastSession, {_pairing(gw.port).id: 'at-voice-lab'});
     controller.dispose();
     native.dispose();
 
@@ -115,6 +115,48 @@ void main() {
     await gw.stop();
   });
 
+  test('host switches discard watches and remember sessions independently', () async {
+    final gw = await _host();
+    final other = await _host();
+    final first = _pairing(gw.port);
+    final second = _pairing(other.port);
+    final store = MemoryPairStore();
+    await store.write(second);
+    await store.write(first);
+    final settings = MemorySettingsStore(const Settings(lastSession: {'devbox': 'at-voice-lab'}));
+    final native = FakeAtNative(connectDelay: Duration.zero);
+    final controller = AppController(native: native, pairStore: store, settingsStore: settings);
+    addTearDown(() async {
+      controller.dispose();
+      native.dispose();
+      await gw.stop();
+      await other.stop();
+    });
+
+    await controller.boot();
+    await _until(() => controller.state.fleetKnown);
+    expect(controller.state.session, 'at-voice-lab');
+    controller.watch('w1:p1');
+    await _until(() => gw.received.whereType<Watch>().isNotEmpty);
+
+    await controller.switchHost(second);
+    expect(controller.state.workspaces, isEmpty);
+    expect(controller.watches('w1:p1'), isFalse);
+    await _until(() => controller.state.fleetKnown);
+    expect(controller.state.session, 'pi');
+    expect(other.received.whereType<Watch>(), isEmpty);
+    expect(await store.readHosts(), [second, first]);
+
+    await controller.switchHost(first);
+    await _until(() => controller.state.fleetKnown);
+    expect(gw.hellos.last.session, 'at-voice-lab');
+
+    await controller.forget();
+    await _until(() => controller.state.fleetKnown);
+    expect(controller.state.session, 'pi');
+    expect(await store.readHosts(), [second]);
+  });
+
   test('a session that stopped meanwhile lands on the host\'s own and says so', () async {
     final gw = await _host();
     final settings = MemorySettingsStore();
@@ -123,7 +165,7 @@ void main() {
     await _until(() => controller.state.sessionSwitch is SwitchMissed);
     expect(controller.state.session, 'pi');
     expect((controller.state.sessionSwitch! as SwitchMissed).target, 'at-gone');
-    expect((await settings.read()).lastSession, {'devbox': 'pi'});
+    expect((await settings.read()).lastSession, {_pairing(gw.port).id: 'pi'});
     controller.clearSessionSwitch();
     expect(controller.state.sessionSwitch, isNull);
     controller.dispose();

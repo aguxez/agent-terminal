@@ -15,6 +15,7 @@ import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/tokens.dart';
 import 'pairing/pair_store.dart';
+import 'pairing/saved_pairing.dart';
 import 'pairing/pairing_service.dart';
 import 'proto/messages.dart';
 import 'screen_awake.dart';
@@ -23,6 +24,7 @@ import 'screens/agent_sheet.dart';
 import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
+import 'screens/menu_parts.dart';
 import 'screens/sessions_sheet.dart';
 import 'screens/settings.dart';
 import 'screens/terminal.dart';
@@ -124,11 +126,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ConnectScreen(
         key: ValueKey(link),
         pair: _controller.pairFromLink,
-        initial: ConnectState.lost,
-        lastHost: _controller.pairing?.host,
-        lastSession: _controller.pairing?.session,
+        initial: ConnectState.scan,
         autoLink: link,
         onBack: () => _navigator.currentState?.maybePop(),
+        onPaired: _returnHome,
       ),
     );
   }
@@ -188,6 +189,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                 : _settingsOpen
                 ? _settingsScreen(onBack: () => setState(() => _settingsOpen = false))
                 : HomeScreen(
+                    key: ValueKey(_controller.pairing?.id),
                     state: state,
                     settings: _controller.settings,
                     onOpenAgent: _openAgent,
@@ -196,6 +198,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onAgentMenu: _openAgentMenu,
                     onHomeMenu: _openHomeMenu,
                     onSessions: _openSessions,
+                    onHosts: _openHosts,
                     onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
                     priority: _controller.priority,
@@ -210,6 +213,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                           lastHost: _controller.pairing?.host,
                           lastSession: _controller.pairing?.session,
                           onBack: () => _navigator.currentState?.maybePop(),
+                          onPaired: _returnHome,
                         ),
                       );
                     },
@@ -237,6 +241,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
               lastHost: _controller.pairing?.host,
               lastSession: _controller.pairing?.session,
               onBack: () => _navigator.currentState?.maybePop(),
+              onPaired: _returnHome,
             ),
           );
         },
@@ -437,6 +442,77 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     if (_controller.state.creation is! CreateSent) _controller.clearCreation();
     if (made == null || !mounted) return;
     await _light(made);
+  }
+
+  void _returnHome() {
+    setState(() => _settingsOpen = false);
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+  }
+
+  Future<void> _openHosts() async {
+    final hosts = _controller.hosts;
+    final current = hosts.firstOrNull;
+    if (current == null) return;
+    final others = hosts.skip(1).toList()..sort((a, b) => a.host.compareTo(b.host));
+    final choice = await atSheet<({SavedPairing? host})>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
+      builder: (sheet) => SheetSurface(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.7),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Lbl('// hosts'),
+                MenuRows(
+                  children: [
+                    MenuRow(
+                      name: current.host,
+                      action: 'current',
+                      semanticsLabel: '${current.host}, current host',
+                      onTap: () => Navigator.of(sheet).pop(),
+                    ),
+                    for (final host in others)
+                      MenuRow(
+                        name: host.host,
+                        detail: hosts.where((other) => other.host == host.host).length > 1
+                            ? host.addr
+                            : null,
+                        action: '›',
+                        semanticsLabel: '${host.host}, ${host.addr}',
+                        onTap: () => Navigator.of(sheet).pop((host: host)),
+                      ),
+                    MenuRow(
+                      name: 'Add host',
+                      action: '+',
+                      semanticsLabel: 'Add host',
+                      onTap: () => Navigator.of(sheet).pop((host: null)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice.host case final host?) {
+      await _controller.switchHost(host);
+      return;
+    }
+    _push(ConnectScreen(
+      pair: _controller.pairFromLink,
+      initial: ConnectState.scan,
+      onBack: () => _navigator.currentState?.maybePop(),
+      onPaired: _returnHome,
+    ));
   }
 
   /// Tapping `[ session ]` on Home: the host's running sessions (decision AX).

@@ -32,7 +32,7 @@ class MenuRows extends StatelessWidget {
 class MenuRow extends StatelessWidget {
   const MenuRow({
     required this.name,
-    required this.detail,
+    this.detail,
     required this.action,
     required this.semanticsLabel,
     this.leading,
@@ -42,7 +42,7 @@ class MenuRow extends StatelessWidget {
   });
 
   final String name;
-  final String detail;
+  final String? detail;
 
   /// `›` to go deeper, `start` to do it; `starting …` while the host works.
   final String action;
@@ -92,8 +92,10 @@ class MenuRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AtText.ui.copyWith(fontSize: 17, color: ink),
                     ),
-                    const SizedBox(height: 2),
-                    Lbl(detail),
+                    if (detail case final subtitle?) ...[
+                      const SizedBox(height: 2),
+                      Lbl(subtitle),
+                    ],
                   ],
                 ),
               ),

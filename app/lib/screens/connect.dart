@@ -18,6 +18,7 @@ class ConnectScreen extends StatefulWidget {
     this.lastSession,
     this.fromSettings = false,
     this.onBack,
+    this.onPaired,
     this.autoLink,
     super.key,
   });
@@ -33,6 +34,7 @@ class ConnectScreen extends StatefulWidget {
   /// Pair again was reached from Settings, so Back returns there.
   final bool fromSettings;
   final VoidCallback? onBack;
+  final VoidCallback? onPaired;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -69,8 +71,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
     final outcome = await widget.pair(link);
     if (!mounted) return;
     // A pushed Connect (pair again, or a link while paired) leaves once Home has the new host.
-    if (outcome is PairSucceeded && widget.onBack != null) {
-      widget.onBack!();
+    final onPaired = widget.onPaired ?? widget.onBack;
+    if (outcome is PairSucceeded && onPaired != null) {
+      onPaired();
       return;
     }
     setState(() {
@@ -102,7 +105,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
               _viewfinder(),
               _how(),
               _pasteField(),
-              if (_view == ConnectState.lost && widget.onBack != null)
+              if (_view != ConnectState.pairing && widget.onBack != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AtSpace.edgeSheet,

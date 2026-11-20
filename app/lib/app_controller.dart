@@ -80,8 +80,11 @@ final class AppController extends ChangeNotifier {
   Settings _settings = const Settings();
   Settings get settings => _settings;
 
-  SavedPairing? _pairing;
+  List<SavedPairing> _hosts = const [];
+  List<SavedPairing> get hosts => List.unmodifiable(_hosts);
+  SavedPairing? get _pairing => _hosts.firstOrNull;
   SavedPairing? get pairing => _pairing;
+  bool _changingHost = false;
 
   OsewaLink? _link;
   GatewayClient? _gateway;
@@ -111,7 +114,15 @@ final class AppController extends ChangeNotifier {
 
   Future<void> boot() async {
     _settings = await settingsStore.read();
-    _pairing = await pairStore.read();
+    _hosts = await pairStore.readHosts();
+    final active = _pairing;
+    if (active != null && _settings.lastSession[active.id] == null) {
+      final previous = _settings.lastSession[active.host];
+      if (previous != null) {
+        _settings = _settings.withLastSession(active.host, null).withLastSession(active.id, previous);
+        await settingsStore.write(_settings);
+      }
+    }
     _started = true;
     if (_pairing != null) start();
     _notify();
@@ -130,7 +141,7 @@ final class AppController extends ChangeNotifier {
       deviceName: pairing.deviceName,
     ));
     _link = link;
-    final asked = _settings.lastSession[pairing.host];
+    final asked = _settings.lastSession[pairing.id];
     // Name the host from the pairing until its welcome does, so Home never draws `// ` and `[ ]`.
     _state = _state.copyWith(
       host: _state.host.isEmpty ? pairing.host : null,
@@ -265,7 +276,7 @@ final class AppController extends ChangeNotifier {
   /// The session the host served is the one to ask for next time; a session
   /// that stopped meanwhile was answered with the host's own, which then sticks.
   void _remember(String session) {
-    final host = _pairing?.host;
+    final host = _pairing?.id;
     if (host == null || _settings.lastSession[host] == session) return;
     _settings = _settings.withLastSession(host, session);
     unawaited(settingsStore.write(_settings));
@@ -603,17 +614,21 @@ final class AppController extends ChangeNotifier {
   }
 
   Future<void> _deliver(String paneId, String text, List<Attachment> media, int at) async {
+    final gateway = _gateway;
     try {
       final total = media.fold<int>(0, (sum, item) => sum + item.size);
       var done = 0;
       for (final item in media) {
         final before = done;
-        await _upload(item.name, await item.read(), (acked) {
+        final bytes = await item.read();
+        if (!identical(gateway, _gateway)) return;
+        await _upload(item.name, bytes, (acked) {
           _state = updatePending(_state, paneId, at, (p) => p.withUploaded((before + acked) / total));
           _notify();
         }, file: item.kind == MediaKind.file);
         done += item.size;
       }
+      if (!identical(gateway, _gateway)) return;
       final files = [
         for (final m in media)
           if (m.file case final file?) SentFile(upload: m.name, name: file.name),
@@ -622,6 +637,7 @@ final class AppController extends ChangeNotifier {
         throw UploadError('the link to ${_state.host} dropped');
       }
     } on Object catch (error) {
+      if (!identical(gateway, _gateway)) return;
       // Anything else (a video gone from the gallery) would leave it sending forever.
       final reason = error is UploadError ? error.reason : '$error';
       debugPrint('upload for $paneId failed: $reason');
@@ -660,7 +676,7 @@ final class AppController extends ChangeNotifier {
         );
       }
     } finally {
-      _uploads.remove(name);
+      if (identical(_uploads[name], upload)) _uploads.remove(name);
     }
   }
 
@@ -714,16 +730,54 @@ final class AppController extends ChangeNotifier {
   bool get hasRawPath => _state.mirrorArgv.isNotEmpty;
 
   Future<PairOutcome> pairFromLink(String link) async {
-    final outcome = await _pairingService.pairFromLink(link);
-    if (outcome is PairSucceeded) {
-      _pairing = outcome.pairing;
-      // A new pairing opens the session its code names.
-      _settings = _settings.withLastSession(outcome.pairing.host, null);
-      unawaited(settingsStore.write(_settings));
-      start();
+    if (_changingHost) return const PairFailed(PairProblemKind.unreachable);
+    _changingHost = true;
+    try {
+      final outcome = await _pairingService.pairFromLink(link);
+      if (outcome is PairSucceeded) {
+        final pairing = outcome.pairing;
+        _hosts = [pairing, ..._hosts.where((host) => host.id != pairing.id)];
+        _settings = _settings.withLastSession(pairing.id, null);
+        unawaited(settingsStore.write(_settings));
+        _resetHost();
+      }
+      return outcome;
+    } finally {
+      _changingHost = false;
     }
-    _notify();
-    return outcome;
+  }
+
+  Future<void> switchHost(SavedPairing host) async {
+    if (_changingHost || host.id == _pairing?.id) return;
+    _changingHost = true;
+    try {
+      final reordered = [host, ..._hosts.where((other) => other.id != host.id)];
+      await pairStore.writeHosts(reordered);
+      _hosts = reordered;
+      _resetHost();
+    } finally {
+      _changingHost = false;
+    }
+  }
+
+  void _resetHost() {
+    _watched.clear();
+    _syncAsked.clear();
+    _syncRetried.clear();
+    _syncRedialed = false;
+    _sends.clear();
+    for (final upload in _uploads.values) {
+      upload.fail('the link to ${_state.host} dropped');
+    }
+    _uploads.clear();
+    mediaPreviews.clear();
+    _state = const AppState();
+    if (isPaired) {
+      start();
+    } else {
+      _teardownLink();
+      _notify();
+    }
   }
 
   Future<void> setLabels({required bool on}) async {
@@ -811,11 +865,16 @@ final class AppController extends ChangeNotifier {
   }
 
   Future<void> forget() async {
-    _teardownLink();
-    await pairStore.clear();
-    _pairing = null;
-    _state = const AppState();
-    _notify();
+    if (_changingHost) return;
+    _changingHost = true;
+    try {
+      final remaining = _hosts.skip(1).toList();
+      await pairStore.writeHosts(remaining);
+      _hosts = remaining;
+      _resetHost();
+    } finally {
+      _changingHost = false;
+    }
   }
 
   void _teardownLink() {

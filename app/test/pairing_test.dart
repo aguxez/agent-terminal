@@ -4,6 +4,7 @@ import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/pairing/pairing_service.dart';
 import 'package:agent_terminal/proto/pair.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -75,6 +76,24 @@ void main() {
       (first as PairSucceeded).pairing.clientId,
       (second as PairSucceeded).pairing.clientId,
     );
+  });
+
+  test('pairing a second host keeps a pre-upgrade pairing in secure storage', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final original = await _service(MockClient(
+      (_) async => http.Response('{"result":"paired","server_key":"first","port":7322}', 200),
+    )).pair(_code()) as PairSucceeded;
+    FlutterSecureStorage.setMockInitialValues({'at.pairing': original.pairing.encode()});
+    final result = await _service(
+      MockClient(
+        (_) async => http.Response('{"result":"paired","server_key":"second","port":7322}', 200),
+      ),
+      store: SecurePairStore(),
+    ).pair(_code()) as PairSucceeded;
+
+    final hosts = await SecurePairStore().readHosts();
+    expect(hosts.map((host) => host.id), [result.pairing.id, original.pairing.id]);
+    expect(hosts.last.deviceKeyPkcs8, original.pairing.deviceKeyPkcs8);
   });
 
   test('an expired code never leaves the phone', () async {

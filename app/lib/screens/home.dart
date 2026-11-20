@@ -32,6 +32,7 @@ class HomeScreen extends StatefulWidget {
     required this.onPairAgain,
     this.onOpenDrawer,
     this.onSessions,
+    this.onHosts,
     this.onNext,
     this.freshWorkspace,
     this.priority = const {},
@@ -64,6 +65,7 @@ class HomeScreen extends StatefulWidget {
 
   /// Taps `[ session ]` in the rail: the sessions sheet (decision AX); null leaves it a label.
   final VoidCallback? onSessions;
+  final VoidCallback? onHosts;
   final VoidCallback onSettings;
   final VoidCallback onRetry;
   final VoidCallback onPairAgain;
@@ -217,7 +219,7 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Rail(state: state, onSessions: widget.onSessions, onSettings: widget.onSettings),
+            _Rail(state: state, onSessions: widget.onSessions, onHosts: widget.onHosts, onSettings: widget.onSettings),
             Expanded(
               // The glyph and the band float over the rows, anchored to the top
               // of the foot: 16px above whatever it holds, and on it (decision
@@ -311,10 +313,11 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _Rail extends StatelessWidget {
-  const _Rail({required this.state, required this.onSessions, required this.onSettings});
+  const _Rail({required this.state, required this.onSessions, required this.onHosts, required this.onSettings});
 
   final AppState state;
   final VoidCallback? onSessions;
+  final VoidCallback? onHosts;
   final VoidCallback onSettings;
 
   @override
@@ -344,7 +347,27 @@ class _Rail extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, 8, 0),
       child: Row(
         children: [
-          Expanded(child: host),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(
+                button: onHosts != null,
+                label: 'Host ${state.host}, switch host',
+                onTap: onHosts,
+                child: Pressable(
+                  onTap: onHosts,
+                  child: SizedBox(
+                    height: 44,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: 1,
+                      child: host,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
           Semantics(
             button: true,
             label: 'Session ${state.session}, switch session',

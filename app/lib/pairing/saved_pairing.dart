@@ -41,6 +41,8 @@ final class SavedPairing {
   final String serverKey;
   final String session;
 
+  String get id => '$serverKey:$gatewayPort';
+
   /// The host's gateway port, reached through a forward to the host's loopback.
   final int gatewayPort;
 
