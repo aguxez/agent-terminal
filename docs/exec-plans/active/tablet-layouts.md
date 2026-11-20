@@ -1,105 +1,112 @@
 # Tablets and wide windows
 
-Last verified: 2026-11-14
+Last verified: 2026-11-20
 
-Status: drafting
+Status: approved in Open Design (decision BD), app not started
 Owner: unassigned
-Final outcome:
+Final outcome: the app reads a window class and lays itself out to it; on an
+expanded window a sheet sits beside the content instead of over it.
 
 ## Objective
 
 - Task: give the app proper layouts on tablets, foldables, landscape and
   split-screen windows, built only from the components and rules the design
-  system already has. Design in Open Design first, then the app.
-- Why now: Miguel asked during the 14 Nov review of the Open Design project
-  ("in case we design for tablets we need to properly support that") and then
-  set it aside for its own session.
+  system already has.
+- Why now: Miguel reviewed it on his Xiaomi Pad Mini (20 Nov 2026) and settled
+  the open questions below; the design is written into Open Design as **decision
+  BD** (`specs/flow.md`, `design-system/DESIGN.md` §4, §5, §6, §9). This plan is
+  the app side of that decision.
 - Non-goals: a separate tablet look, new components, the horizontal-hinge
   (tabletop) posture.
 
-## What a wide window gets today (measured 14 Nov)
-
-Open Design screens, `.device` forced full-bleed:
+## What a wide window gets today (measured 14 Nov, still true of the app)
 
 | Window | Zen text per line | Agent sheet | Home row |
 | --- | --- | --- | --- |
 | 412 × 915 (reference) | 43 ch | 412 px | name 84 px, tiles 284 px |
-| 673 × 841 (Fold inner) | the 915 px phone frame overflows the window | — | — |
 | 800 × 1280 | 87 ch | 800 px, Deny/Allow 376 px each | tiles 672 px |
 | 1280 × 800 | 142 ch | 1280 px, Deny/Allow 616 px each | ~1000 px empty between name and tiles |
 
-- The only responsive rule is `@media (max-width: 500px)` (`app/shared/base.css`).
-  `tokens.css` has no breakpoint, measure or width token.
 - App: rotation and split-screen are allowed (no `screenOrientation`,
   `resizeableActivity` default, `configChanges` handles resizes) but there is no
   width class anywhere. `MediaQuery.sizeOf` only sizes sheet heights. The seven
   `showModalBottomSheet` calls have no `constraints`, and `useMaterial3: false`
   drops Material's cap, so sheets span the window. `home.dart` copies the 84 px
   column, the zen log has no measure, raw grows its font to 14 px and then
-  leaves an empty strip. There are no hover handlers, and the insets cover the bottom only.
+  leaves an empty strip. There are no hover handlers, and the insets cover the
+  bottom only.
+- Open Design is no longer part of this gap: decision BD gives every screen the
+  window model, so the screens fill the window at 360, 390, 412, 752, 820, 1003
+  and 1203 wide with no sideways scroll.
 
-## Proposal to draw
+## What decision BD settled
 
-Width classes (Material's): compact < 600, medium 600–839, expanded ≥ 840 and at
-least 480 tall (a phone in landscape stays one column).
+Breakpoints are Material 3's. The Xiaomi Pad Mini (8.8 in, 3008 × 1880, 403 ppi)
+is 627–752 dp wide in portrait and about 1003–1146 in landscape, so the device
+itself lives in medium and expanded.
 
-- **Compact:** unchanged.
-- **Medium:** Home rows capped at `--row-max` 720 and centred; sheets
-  bottom-anchored, capped at `--sheet-max` 640 and centred; terminal head, log and
-  foot capped at `--measure` 72ch; raw uncapped.
-- **Expanded:** a list beside the detail. The list is the pane switcher's rows
-  (decision Z's content, always visible: workspaces, worktrees, agent names,
-  titles, status dots), 376 px wide; the detail is the terminal as built inside
-  `--measure`; nothing open shows Home's foot (`N ready` + Next, decision AG).
-- Keyboard (Tab between list and detail, arrows and Enter on rows) and hover for
-  fine pointers (`FocusableActionDetector`), which DESIGN.md §7 asks for and the
-  app does not do today.
-- A vertical hinge is a real gap between list and detail
-  (`MediaQuery.displayFeaturesOf`).
-- Open Design: a `// device` row in every demo bar (phone · fold · tablet ·
-  landscape · fit) that resizes `.device`, shared through `app/shared/`.
+| Window | Layout |
+| --- | --- |
+| compact < 600 | unchanged phone layout |
+| medium 600–839 | one column capped at 720 and centred; sheets stay bottom sheets **on that column** |
+| expanded ≥ 840 | a sheet docks right at 480; the screen gives up that column (`padding-right`); no scrim |
 
-New tokens (into `tokens.css`, then `AtLayout` through `tool/gen_tokens.dart`,
-whose list must grow): `--bp-medium` 600, `--bp-expanded` 840, `--bp-short` 480,
-`--measure` 72ch, `--sheet-max` 640, `--side-sheet-w` 400, `--pane-list-w` 376,
-`--row-max` 720, `--name-col` 84. No phone value changes.
+Per surface at expanded:
 
-## Questions for Miguel (recommendation first)
+- **Home** — the agent sheet, workspace menu, sessions and agent options dock right; the rows keep the left.
+- **Settings** — the Forget confirm docks right.
+- **Terminal** — the pane switcher is a **supporting pane**: open with the screen, no Close button, a 44 px panel glyph in the header toggles it, width `clamp(320px, 40%, 480px)`. The log keeps a 720 measure and takes the whole window back when the pane is shut.
+- **Photo picker** — stays a bottom sheet at every size: it is a picker, not navigation.
+- **Your message** — an ink block that hugs its text, capped at `min(78%, 480px)`, at every size. It used to be a fixed 86 % band, a full-width stripe for one line.
+- **Seam** — 12 px on each side of the divider between a docked pane and its content, not 20 + 20.
+- **Dismissal** — the docked pane has no scrim: drag its left edge right past 140 px, Back, or (terminal) the header glyph. Same gesture in both orientations; orientation changes what is already open, never what a gesture means.
 
-1. **Agent sheet at expanded (extends decision E).** A 400 px panel on the right,
-   no scrim, so you answer while watching the terminal (recommended: two-handed
-   thumbs are at the sides), or a bottom sheet capped at 640 and centred.
-2. **Left column at expanded.** Switcher rows with names and titles
-   (recommended), or Home's icon tiles.
-3. **Two-finger switcher (Z) at expanded.** Keep it (recommended: redundant, not
-   wrong), or turn it off while the list shows.
-4. **Next (AG) at expanded.** Unchanged: the next row heads the foot, `N ready` +
-   Next sit at the bottom of the list (recommended).
-5. **Raw view.** No measure cap, so a tablet shows more columns (recommended;
-   write it in DESIGN.md §5 so it isn't "fixed" later).
-6. **Tabletop posture.** Park (recommended).
+## What this supersedes in the 14 Nov draft
+
+| Draft (14 Nov) | Now |
+| --- | --- |
+| Expanded: the switcher's rows as a permanent **left** list (376 px), the terminal as the detail | A sheet docks **right** at 480 and the existing screen keeps the left; no new shell, no new page. A permanent left list would have moved navigation somewhere the phone never had it |
+| Question 1 (agent sheet at expanded: 400 px right panel, no scrim) | **Settled: yes**, at 480 (`--pane-w`) |
+| Question 2 (left column: switcher rows or Home tiles) | **Moot** — nothing sits on the left but the screen that was already there |
+| Question 3 (two-finger switcher at expanded) | **Settled: it stays** — the pane is open by default, so the gesture only has to shut it |
+| Medium: sheets capped at 640 and centred | One column capped at 720; sheets stay on that column |
+| Tokens `--row-max`, `--sheet-max`, `--measure`, `--side-sheet-w`, `--pane-list-w` | `--col-max` 720, `--pane-w` 480, `--pane-w-min` 320, `--pane-frac` 40%, `--edge-seam` 12, `--msg-you-max` 480 (written into `tokens.css` with BD) |
+| Question 4 (Next at expanded) | Unchanged, as recommended: no separate decision |
+| Question 5 (raw view keeps no measure cap) | Unchanged, as recommended; state it in `DESIGN.md` §5 when the build lands |
+
+Still open, and none of them blocks step 1: the hinge, keyboard and hover for
+fine pointers, tabletop posture.
 
 ## Steps
 
-1. Ask the questions above in one form.
-2. Open Design: tokens, the device row, medium caps, the expanded shell in
-   `sheet.html`/`terminal.html` (or a new `app/tablet.html` if the shell needs
-   its own page), `components.html` and DESIGN.md §5 "Widths"; review frames per
-   `open-design-runtime-inspection` §5, sent to Telegram; lettered decision rows
-   once answered.
-3. App, in this order, each a PR: tokens + width class helper; medium caps
-   (sheet `constraints`, Home row cap, terminal measure); expanded list-detail
-   shell; keyboard and hover; hinge.
+1. Tokens and a window-class helper: `AtLayout.of(width)` → compact / medium /
+   expanded, one place. Add the BD tokens through `tool/gen_tokens.dart` and
+   `app/lib/design/tokens.dart`, then prove them equal by generating into a
+   scratch file and diffing.
+2. Medium: cap Home's rows and the terminal's log at 720 and centre them; give
+   every `showModalBottomSheet` a `constraints` that follows the same column.
+3. Expanded, Home and Settings: the agent sheet, workspace menu, sessions,
+   options and the Forget confirm become a right-hand pane 480 wide, with the
+   body padded by it, no scrim and no drag handle.
+4. Expanded, terminal: the pane switcher opens with the screen, drops Close, and
+   gets the header toggle. Reuse `AtSegmented` for the filter as today.
+5. The message block: hug + cap, one widget change, phone included.
+6. Then the leftovers (hinge, keyboard/hover, tabletop) as their own PRs.
 
 ## Acceptance
 
-- Each answered question has a lettered decision in `specs/flow.md`.
-- Widget tests at 412, 673, 800 and 1280 dp wide (and 915 × 412) assert the class,
-  the caps and the expanded shell; existing phone goldens unchanged.
-- Checked on an emulator AVD with a tablet profile and on a resizable window.
+- Widget tests at 412, 627, 752, 820, 1003 and 1203 dp wide (and 915 × 412)
+  assert the class, the 720 cap, the docked pane's width, and that a docked pane
+  is not modal (no scrim, Back closes it).
+- Existing phone goldens are unchanged except your message, which is one
+  deliberate golden update.
+- Checked on an AVD with a tablet profile and on the Pad Mini itself: the pane at
+  1003 leaves the log 602, which is the tightest real case.
 
 ## Evidence
 
-Measurements and screenshots from the audit:
-`~/.hermes/cache/scratch/od-review/tablet/` (REPORT.md, `shots/`,
-`measure_*.json`); scratch, so it may be pruned.
+- Open Design decision BD: `specs/flow.md` (row BD and "Tablet windows"),
+  `design-system/DESIGN.md` §4/§5/§6/§9, and the `// 11 window` section of
+  `design-system/components.html`, in the `agent-terminal` OD project.
+- Review sheets went to Telegram on 20 Nov 2026. The review workspace was
+  scratch and may be pruned; the decision does not depend on it.
