@@ -45,21 +45,10 @@ pub(crate) fn from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
             _ => {}
         }
     }
-    mark_answered(&mut turns);
+    at_harness::transcript::mark_answered(&mut turns);
     turns
 }
 
-/// A `You` turn counts as answered once the agent has produced anything after it.
-fn mark_answered(turns: &mut [Turn]) {
-    let mut answered = false;
-    for turn in turns.iter_mut().rev() {
-        match turn {
-            Turn::You { answered: mark, .. } => *mark = answered,
-            Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
-            Turn::Note { .. } | Turn::Compacted { .. } => {}
-        }
-    }
-}
 
 /// A user row is your message, a steer you sent mid-turn, or a notice Hermes
 /// injected (`display_kind` names which).

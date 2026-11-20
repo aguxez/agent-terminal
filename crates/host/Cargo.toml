@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = "1"
+at-antigravity.workspace = true
 at-claude.workspace = true
 at-codex.workspace = true
 at-harness.workspace = true

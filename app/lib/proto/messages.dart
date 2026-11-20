@@ -40,6 +40,7 @@ sealed class Harness {
         'hermes' => const HermesHarness(),
         'claude' => const ClaudeHarness(),
         'codex' => const CodexHarness(),
+        'agy' => const AntigravityHarness(),
         'other' => OtherHarness(jsonStr(m, 'raw')),
         final name => OtherHarness(name),
       };
@@ -78,6 +79,16 @@ final class CodexHarness extends Harness {
 
   @override
   Map<String, Object?> toJson() => {'name': 'codex'};
+}
+
+final class AntigravityHarness extends Harness {
+  const AntigravityHarness();
+
+  @override
+  String get name => 'agy';
+
+  @override
+  Map<String, Object?> toJson() => {'name': 'agy'};
 }
 
 final class OtherHarness extends Harness {

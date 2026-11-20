@@ -218,6 +218,7 @@ pub fn harness_name(harness: &Harness) -> &str {
         Harness::Hermes => "hermes",
         Harness::Claude => "claude",
         Harness::Codex => "codex",
+        Harness::Antigravity => "agy",
         Harness::Other(name) => name,
     }
 }

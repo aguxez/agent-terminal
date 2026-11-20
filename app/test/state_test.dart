@@ -282,11 +282,12 @@ void main() {
             agent('h', const HermesHarness()),
             agent('cl', const ClaudeHarness()),
             agent('cx', const CodexHarness()),
+            agent('ag', const AntigravityHarness()),
             agent('o', const OtherHarness('opencode')),
           ]),
         ])),
       );
-      expect([for (final id in ['h', 'cl', 'cx', 'o', 'missing']) hasTurns(state, id)], [true, true, true, false, false]);
+      expect([for (final id in ['h', 'cl', 'cx', 'ag', 'o', 'missing']) hasTurns(state, id)], [true, true, true, true, false, false]);
     });
 
     test('off the link the connection line speaks, not the sync', () {

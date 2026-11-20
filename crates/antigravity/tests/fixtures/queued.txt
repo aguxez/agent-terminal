@@ -1,0 +1,40 @@
+────────────────────────────────────────────────────────────
+> Reply with exactly ANTIGRAVITY_ADAPTER_OK. No tools.
+
+  ANTIGRAVITY_ADAPTER_OK
+
+────────────────────────────────────────────────────────────
+> Run exactly this shell command: printf ANTIGRAVITY_TOOL_OK . Do not read files or run any other tool.
+
+● Ran (printf ANTIGRAVITY_TOOL_OK) (ctrl+o to expand)
+
+Command
+  ⎿  User declined the tool call
+
+────────────────────────────────────────────────────────────
+> Run exactly this shell command: printf ANTIGRAVITY_TOOL_OK . Do not read files or run any other tool.
+
+● Ran (printf ANTIGRAVITY_TOOL_OK) (ctrl+o to expand)
+
+  The command printf ANTIGRAVITY_TOOL_OK executed successfully with output:
+
+    ANTIGRAVITY_TOOL_OK
+
+────────────────────────────────────────────────────────────
+> Use your structured question tool to ask me to choose Red or Blue. Wait for my answer. Do not run any commands or
+  read files.
+
+? Please choose a color
+> Purple
+
+  Thank you. You selected Purple.
+
+────────────────────────────────────────────────────────────
+> Without tools, count slowly from one to one hundred in words, one number per line.
+⣯  Working...
+└ Tip: Use /model to switch between available models.
+▸ After that, reply with QUEUED_OK. (alt+m to send immediately)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                                              Gemini 3.8 Flash · high

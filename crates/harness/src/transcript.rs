@@ -67,6 +67,18 @@ pub fn window<T>(mut turns: Vec<T>) -> Vec<T> {
     turns
 }
 
+/// Mark user messages answered once an agent response or tool follows them.
+pub fn mark_answered(turns: &mut [at_proto::Turn]) {
+    let mut answered = false;
+    for turn in turns.iter_mut().rev() {
+        match turn {
+            at_proto::Turn::You { answered: mark, .. } => *mark = answered,
+            at_proto::Turn::Agent { .. } | at_proto::Turn::Tool { .. } => answered = true,
+            at_proto::Turn::Note { .. } | at_proto::Turn::Compacted { .. } => {}
+        }
+    }
+}
+
 /// Unix seconds of a UTC RFC 3339 stamp as both harnesses write it
 /// (`2026-11-12T16:28:22.518Z`).
 pub fn unix_seconds(stamp: &str) -> Option<i64> {

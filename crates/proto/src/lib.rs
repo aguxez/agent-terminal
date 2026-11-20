@@ -46,6 +46,8 @@ pub enum Harness {
     Hermes,
     Claude,
     Codex,
+    #[serde(rename = "agy")]
+    Antigravity,
     Other(String),
 }
 

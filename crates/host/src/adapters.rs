@@ -3,6 +3,7 @@
 //! goes through the pane's adapter; a harness without one shows its herdr
 //! status and opens raw. Adding a harness is one more entry in [`ALL`].
 
+use at_antigravity::Antigravity;
 use at_claude::Claude;
 use at_codex::Codex;
 use at_harness::Adapter;
@@ -10,7 +11,7 @@ use at_hermes::Hermes;
 use at_proto::{Harness, Launcher, PaneKind};
 
 /// Every adapter, in the order the workspace menu lists their launchers.
-pub static ALL: &[&dyn Adapter] = &[&Hermes, &Claude, &Codex];
+pub static ALL: &[&dyn Adapter] = &[&Hermes, &Claude, &Codex, &Antigravity];
 
 /// The adapter for herdr's agent kind (`hermes`, `claude`, `codex`).
 pub fn by_agent(agent: &str) -> Option<&'static dyn Adapter> {
@@ -52,6 +53,7 @@ mod tests {
         assert_eq!(harness_of("hermes"), Harness::Hermes);
         assert_eq!(harness_of("claude"), Harness::Claude);
         assert_eq!(harness_of("codex"), Harness::Codex);
+        assert_eq!(harness_of("agy"), Harness::Antigravity);
         assert_eq!(harness_of("opencode"), Harness::Other("opencode".to_owned()));
         assert!(for_harness(&Harness::Other("opencode".to_owned())).is_none());
         assert!(for_pane(&PaneKind::Shell).is_none());
@@ -70,7 +72,7 @@ mod tests {
         let offered: Vec<(String, Vec<String>)> = launchers().into_iter().map(|launcher| (launcher.kind, launcher.args)).collect();
         assert_eq!(
             offered,
-            vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec!["--approve-for-me".to_owned()])]
+            vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec!["--approve-for-me".to_owned()]), ("agy".to_owned(), vec![])]
         );
     }
 }

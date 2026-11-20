@@ -1,0 +1,158 @@
+use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::time::Duration;
+
+use at_harness::{media, tool, transcript, PaneView};
+use at_proto::{Media, MediaKind, Turn};
+use serde_json::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+fn log_path(home: &Path, session: &str) -> Option<PathBuf> {
+    if session.len() != 36 || !session.bytes().enumerate().all(|(at, byte)| {
+        if [8, 13, 18, 23].contains(&at) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+    }) { return None; }
+    Some(home.join(".gemini/antigravity-cli/brain").join(session).join(".system_generated/logs/transcript.jsonl"))
+}
+
+pub(crate) fn turns(view: &PaneView) -> Option<Vec<Turn>> {
+    if view.session.is_none() { return Some(Vec::new()); }
+    let path = log_path(&PathBuf::from(std::env::var_os("HOME")?), &session_id(view)?)?;
+    let records = match std::fs::metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+        Ok(_) => transcript::records(&path)?,
+    };
+    let mut turns = read(&records);
+    for text in super::composer::queued(view.screen) {
+        let (text, media) = media::caption(&text);
+        turns.push(Turn::You { text, at: None, answered: false, queued: true, media });
+    }
+    Some(transcript::window(turns))
+}
+
+pub(crate) fn session_id(view: &PaneView) -> Option<String> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    root_session(&home, view.session?)
+}
+
+// PreInvocation also runs in children and herdr reports the last child's id.
+// Only the recorded parent chain can identify the conversation this pane owns.
+fn root_session(home: &Path, session: &str) -> Option<String> {
+    let conn = Connection::open_with_flags(home.join(".gemini/antigravity-cli/conversation_summaries.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(Duration::from_millis(200)).ok()?;
+    let mut current = session.to_owned();
+    let mut seen = HashSet::new();
+    for _ in 0..64 {
+        log_path(home, &current)?;
+        if !seen.insert(current.clone()) { return None; }
+        let parent: String = conn.query_row("SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?1", [&current], |row| row.get(0)).optional().ok()??;
+        if parent.is_empty() { return Some(current); }
+        current = parent;
+    }
+    None
+}
+
+fn read(records: &[Value]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    let mut answering = false;
+    for record in records {
+        let field = |name: &str| record.get(name).and_then(Value::as_str);
+        let content = field("content").unwrap_or_default();
+        match field("type") {
+            Some("USER_INPUT") if field("source") == Some("USER_EXPLICIT") => {
+                let text = content.strip_prefix("<USER_REQUEST>\n")
+                    .and_then(|text| text.rsplit_once("\n</USER_REQUEST>").map(|(text, _)| text)).unwrap_or(content);
+                let (text, mut media) = media::caption(text);
+                if let Some(images) = record.get("media").and_then(Value::as_array) {
+                    let photos = images.iter().filter(|image| image.get("mime_type").and_then(Value::as_str).is_some_and(|mime| mime.starts_with("image/")))
+                        .map(|image| Media {
+                            id: image.get("uri").and_then(Value::as_str).and_then(media::media_id).unwrap_or_default(),
+                            kind: MediaKind::Photo,
+                            file: None,
+                        });
+                    media.splice(0..0, photos);
+                }
+                if !text.is_empty() || !media.is_empty() {
+                    turns.push(Turn::You { text, at: field("created_at").and_then(transcript::unix_seconds), answered: false, queued: false, media });
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                if !content.is_empty() {
+                    turns.push(Turn::Agent { text: content.to_owned(), complete: field("status") == Some("DONE") });
+                }
+                if let Some(calls) = record.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        let Some(name) = call.get("name").and_then(Value::as_str) else { continue; };
+                        answering = name == "ask_question";
+                        let args = call.get("args").cloned().unwrap_or_default();
+                        let args = match args {
+                            Value::Object(fields) => Value::Object(fields.into_iter().map(|(key, value)| {
+                                let decoded = value.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(value);
+                                (key, decoded)
+                            }).collect()),
+                            other => other,
+                        };
+                        let title = ["CommandLine", "TargetFile", "AbsolutePath", "Path", "Question", "toolSummary"].iter()
+                            .find_map(|key| args.get(*key).and_then(Value::as_str)).map(tool::elide).unwrap_or_else(|| tool::title(&args));
+                        turns.push(Turn::Tool { verb: if name == "run_command" { "ran".into() } else { tool::verb(name) }, title });
+                    }
+                }
+            }
+            Some("GENERIC") if answering => {
+                if let Some((_, answer)) = content.split_once("\nA1: ").or_else(|| content.strip_prefix("A1: ").map(|answer| ("", answer))) {
+                    turns.push(Turn::You { text: answer.trim_end().to_owned(), at: field("created_at").and_then(transcript::unix_seconds), answered: true, queued: false, media: vec![] });
+                }
+                answering = false;
+            }
+            Some("ERROR_MESSAGE") if !content.is_empty() => turns.push(Turn::Note { text: content.to_owned() }),
+            _ => {}
+        }
+    }
+    transcript::mark_answered(&mut turns);
+    turns
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_turns_keep_user_text_replies_tools_and_question_answers_without_scaffolding() {
+        let records: Vec<Value> = include_str!("../tests/fixtures/transcript.jsonl").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
+        let turns = read(&records);
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, answered: true, .. } if text == "Reply with exactly ANTIGRAVITY_ADAPTER_OK. No tools.")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::Agent { text, complete: true } if text == "ANTIGRAVITY_ADAPTER_OK")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::Tool { verb, title } if verb == "ran" && title == "printf ANTIGRAVITY_TOOL_OK")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, .. } if text == "Purple")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, .. } if text == "Purple\nand teal")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::You { media, .. } if media.iter().any(|item| item.file.as_ref().is_some_and(|file| file.name == "adapter-notes.txt" && file.bytes == 41)))));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, media, .. } if text == "Reply with only IMAGE_OK. No tools." && media.iter().any(|item| item.kind == MediaKind::Photo))));
+        for turn in turns {
+            if let Turn::You { text, .. } = turn {
+                assert!(!text.contains("ADDITIONAL_METADATA") && !text.contains("USER_SETTINGS_CHANGE"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_report_for_a_child_resolves_only_through_its_recorded_parent_chain() {
+        let home = std::env::temp_dir().join(format!("at-agy-session-{}", std::process::id()));
+        let folder = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let db = folder.join("conversation_summaries.db");
+        let conn = Connection::open(&db).expect("db");
+        conn.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT NOT NULL)").expect("schema");
+        let parent = "ff8ce920-f2e2-4e83-85ca-5e56b1fde44d";
+        let child = "19da7755-7e35-491f-81a5-138fcfdc9164";
+        for (id, parent_id) in [(parent, ""), (child, parent)] {
+            conn.execute("INSERT INTO conversation_summaries VALUES (?1, ?2)", [id, parent_id]).expect("row");
+        }
+        assert_eq!(root_session(&home, child).as_deref(), Some(parent));
+        assert_eq!(root_session(&home, "../../elsewhere"), None);
+        conn.execute("UPDATE conversation_summaries SET parent_conversation_id = ?1 WHERE conversation_id = ?2", [child, parent]).expect("cycle");
+        assert_eq!(root_session(&home, child), None, "a corrupt cycle must not select another chat");
+        drop(conn);
+        std::fs::remove_file(db).expect("remove db");
+        for dir in [&folder, &home.join(".gemini"), &home] { std::fs::remove_dir(dir).expect("remove dir"); }
+    }
+}

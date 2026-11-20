@@ -16,6 +16,7 @@ pub async fn all() -> Vec<(Harness, Result<Vec<SlashCommand>>)> {
         (Harness::Hermes, hermes().await),
         (Harness::Claude, claude().await),
         (Harness::Codex, Ok(at_codex::slash_commands())),
+        (Harness::Antigravity, Ok(at_antigravity::slash_commands())),
     ]
 }
 

@@ -110,6 +110,7 @@ void main() {
     expect(panes[2].kind, isA<ShellKind>());
     expect(panes[3].agent!.harness, isA<CodexHarness>());
     expect(panes[4].agent!.harness.name, 'opencode');
+    expect(panes[5].agent!.harness, isA<AntigravityHarness>());
   });
 
   test('a harness this build does not know keeps its name instead of failing the fleet', () {

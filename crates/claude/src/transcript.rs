@@ -113,7 +113,7 @@ pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
             _ => {}
         }
     }
-    mark_answered(&mut turns);
+    at_harness::transcript::mark_answered(&mut turns);
     transcript::window(turns)
 }
 
@@ -321,17 +321,6 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[start..end].trim())
 }
 
-/// A `You` turn counts as answered once Claude has produced anything after it.
-fn mark_answered(turns: &mut [Turn]) {
-    let mut answered = false;
-    for turn in turns.iter_mut().rev() {
-        match turn {
-            Turn::You { answered: mark, .. } => *mark = answered,
-            Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
-            Turn::Note { .. } | Turn::Compacted { .. } => {}
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

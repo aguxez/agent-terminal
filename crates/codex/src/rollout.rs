@@ -76,7 +76,7 @@ pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
         let at = record.get("timestamp").and_then(Value::as_str).and_then(transcript::unix_seconds);
         turns.extend(item_turn(item, at));
     }
-    mark_answered(&mut turns);
+    at_harness::transcript::mark_answered(&mut turns);
     transcript::window(turns)
 }
 
@@ -170,16 +170,6 @@ fn short_paths(paths: &[&str]) -> String {
     names.join(", ")
 }
 
-fn mark_answered(turns: &mut [Turn]) {
-    let mut answered = false;
-    for turn in turns.iter_mut().rev() {
-        match turn {
-            Turn::You { answered: mark, .. } => *mark = answered,
-            Turn::Agent { .. } | Turn::Tool { .. } => answered = true,
-            Turn::Note { .. } | Turn::Compacted { .. } => {}
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -851,7 +851,7 @@ AppState updatePending(
 /// Panes whose harness has a host adapter have turns; the host sends none for
 /// shells or any other harness.
 bool hasTurns(AppState state, String paneId) => switch (state.paneById(paneId)?.agent?.harness) {
-      HermesHarness() || ClaudeHarness() || CodexHarness() => true,
+      HermesHarness() || ClaudeHarness() || CodexHarness() || AntigravityHarness() => true,
       OtherHarness() || null => false,
     };
 

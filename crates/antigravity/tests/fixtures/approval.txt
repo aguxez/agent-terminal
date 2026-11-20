@@ -1,0 +1,40 @@
+
+  ANTIGRAVITY_ADAPTER_OK
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Resume with -c (or command below):
+agy --conversation=f463587d-f94f-4d3d-8bbf-414966a4db57
+[account]:/tmp/agent-terminal-antigravity$ agy --settings '{"agentMode":"","toolPermission":"strict","useG1Credits"
+:false}'
+
+      ▄▀▀▄        Antigravity CLI 1.5.13
+     ▀▀▀▀▀▀       [account] (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (High)
+   ▄▀▀    ▀▀▄     /tmp/agent-terminal-antigravity
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Reply with exactly ANTIGRAVITY_ADAPTER_OK. No tools.
+
+  ANTIGRAVITY_ADAPTER_OK
+
+────────────────────────────────────────────────────────────
+> Run exactly this shell command: printf ANTIGRAVITY_TOOL_OK . Do not read files or run any other tool.
+
+● Ran (printf ANTIGRAVITY_TOOL_OK) (ctrl+o to expand)
+
+Command
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   printf ANTIGRAVITY_TOOL_OK
+
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                                   Gemini 3.8 Flash · high

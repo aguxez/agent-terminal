@@ -42,7 +42,7 @@ pub const FRAME_RESIZE: u8 = 3;
 const HEADLESS: (u16, u16) = (200, 120);
 
 /// Programs the host recognises from a terminal's command line.
-const AGENTS: [&str; 3] = ["hermes", "claude", "codex"];
+const AGENTS: [&str; 4] = ["hermes", "claude", "codex", "agy"];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Terminal {
@@ -413,6 +413,9 @@ pub fn agent_of(terminal: &Terminal) -> Option<String> {
         return Some(agent.clone());
     }
     let app = terminal.status.as_ref().map(|status| status.app.to_lowercase()).unwrap_or_default();
+    if app.contains("antigravity") {
+        return Some("agy".to_owned());
+    }
     if let Some(known) = AGENTS.iter().find(|known| app.contains(*known)) {
         return Some((*known).to_owned());
     }
@@ -614,6 +617,22 @@ mod tests {
         assert_eq!(agent_of(&by_path).as_deref(), Some("codex"));
         assert_eq!(agent_of(&foreground).as_deref(), Some("hermes"));
         assert_eq!(agent_of(&shell), None);
+    }
+
+    #[test]
+    fn antigravity_is_an_agent_in_core_snapshots() {
+        for (index, shape) in [
+            json!({ "argv": ["/home/u/.local/bin/agy"] }),
+            json!({ "argv": ["bash"], "foreground": { "name": "agy", "argv": ["agy"] } }),
+            json!({ "argv": ["bash"], "status": { "state": "working", "app": "Antigravity" } }),
+        ].into_iter().enumerate() {
+            let mut shape = shape;
+            shape["address"] = json!(format!("agy-{index}"));
+            shape["cwd"] = json!("/src/redil");
+            let snapshot = snapshot_of(&[terminal(shape)], &BTreeMap::new());
+            assert_eq!(snapshot.agents.len(), 1, "Antigravity must not become a shell");
+            assert_eq!(snapshot.agents[0].agent.as_deref(), Some("agy"));
+        }
     }
 
     #[test]

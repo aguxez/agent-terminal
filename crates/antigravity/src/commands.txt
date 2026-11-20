@@ -1,0 +1,48 @@
+/add-dir Add a directory to the workspace
+/agents List available custom agents
+/artifact View and review artifacts
+/btw Ask a side question without interrupting the current task
+/changelog Show release notes and changes
+/clear (new)         Clear conversation and start a new one
+/codesearch (cs)     Search code in the workspace (usage: /codesearch <query>)
+/config (settings)   Open settings panel
+/context Visualize current context usage
+/copy Copy the last planner response to the clipboard, the n-th with '/copy n', or the /btw answer...
+/credits Show remaining G1 credits and purchase link
+/diff View uncommitted changes and per-turn diffs
+/effort Set the reasoning effort
+/exit (quit)         Exit the CLI
+/feedback Submit qualitative feedback to improve the agent
+/fork (branch)       Create a branch of the current conversation at this point, optionally specifying a project I...
+/help Show available commands and keybindings
+/hooks Manage hook configurations for tool events
+/keybindings Set custom keybindings
+/logout Log out
+/mcp Manage MCP servers
+/model Set a model, or run a single prompt on another model
+/open Open a file or view opened/edited files
+/permissions Manage tool permissions
+/plugin Manage, discover, install, uninstall, enable, and disable plugins
+/projects Create and edit projects
+/record Dictate a prompt using your microphone
+/remote-control Turn on remote control for this session (off to disable)
+/rename Rename the current conversation
+/resume (switch)     Browse and resume past conversations
+/rewind (undo)       Rewind conversation to a previous message
+/skills List available skills
+/statusline Toggle the statusline
+/tasks View background tasks
+/title Toggle custom terminal window title
+/usage (quota)       View model quota usage
+/voice Dictate a prompt or talk with the agent by voice
+/goal Run until the specified goal is completely finished.
+/compact Compact the conversation now (summarize history to free up the context window).
+/schedule Run an instruction on a recurring schedule or as a one-time timer.
+/browser Invoke a browser agent for web tasks.
+/plan Plan carefully before executing a task.
+/grill-me Interview me to align on a plan.
+/learn Reflect on recent successes or corrections to capture reusable skills or rules.
+/agy-customizations Comprehensive guide and reference for the Antigravity Customization System. Use to explain h...
+/antigravity-guide Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), i...
+/run-workflow How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script...
+/swarm (Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in...

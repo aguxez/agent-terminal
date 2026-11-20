@@ -1,0 +1,40 @@
+
+────────────────────────────────────────────────────────────
+> Run exactly this shell command: printf ANTIGRAVITY_TOOL_OK . Do not read files or run any other tool.
+
+● Ran (printf ANTIGRAVITY_TOOL_OK) (ctrl+o to expand)
+
+Command
+  ⎿  User declined the tool call
+
+────────────────────────────────────────────────────────────
+> Run exactly this shell command: printf ANTIGRAVITY_TOOL_OK . Do not read files or run any other tool.
+
+● Ran (printf ANTIGRAVITY_TOOL_OK) (ctrl+o to expand)
+
+  The command printf ANTIGRAVITY_TOOL_OK executed successfully with output:
+
+    ANTIGRAVITY_TOOL_OK
+
+────────────────────────────────────────────────────────────
+> Use your structured question tool to ask me to choose Red or Blue. Wait for my answer. Do not run any commands or
+  read files.
+
+? Please choose a color
+
+Question
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Please choose a color
+
+  1. (Recommended) Red
+  2. Blue
+> 3. Write-in...
+
+  Your answer:
+
+
+
+
+  enter Submit · esc Back
+esc to cancel                                                                                   Gemini 3.8 Flash · high

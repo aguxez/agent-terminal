@@ -24,6 +24,7 @@ fn main() -> serde_json::Result<()> {
                 Pane { size: None, ..pane("w1:p3", PaneKind::Shell) },
                 pane("w1:p4", PaneKind::Agent { harness: Harness::Codex, status: AgentStatus::Idle, completion_seq: 3, state_change_seq: 5 }),
                 pane("w1:p5", PaneKind::Agent { harness: Harness::Other("opencode".into()), status: AgentStatus::Idle, completion_seq: 0, state_change_seq: 1 }),
+                pane("w1:p6", PaneKind::Agent { harness: Harness::Antigravity, status: AgentStatus::Idle, completion_seq: 0, state_change_seq: 1 }),
             ],
         }],
     };

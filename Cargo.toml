@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/harness", "crates/hermes", "crates/claude", "crates/codex", "crates/host", "crates/voice"]
+members = ["crates/proto", "crates/harness", "crates/hermes", "crates/claude", "crates/codex", "crates/antigravity", "crates/host", "crates/voice"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,5 +13,6 @@ at-harness = { path = "crates/harness" }
 at-hermes = { path = "crates/hermes" }
 at-claude = { path = "crates/claude" }
 at-codex = { path = "crates/codex" }
+at-antigravity = { path = "crates/antigravity" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
