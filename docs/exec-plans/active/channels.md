@@ -1,265 +1,225 @@
-# Workspaces as channels, over a runtime that only owns ptys
+# Channels: agents that work together, on herdr-core and a local Board
 
-Last verified: 2026-11-20
+Last verified: 2026-11-21
 
-Status: drafting
-Owner: unassigned
+Status: drafting (phase 0 spike next; no app work until it has a verdict)
+Owner: orchestrator
 Final outcome:
 
 ## Objective
 
-- Task: stop treating herdr's session model as the host's model. Run the host
-  on herdr-core as the pty/multiplexer, and keep everything that is about
-  agents — who exists, what it is doing, who talks to whom — in the host.
-  Workspaces then become communication channels: a named conversation with
-  members and an ordered message log, in the shape Miguel described as
-  "like Slack", so the communication primitive that is coming has something
-  to route messages inside.
+- Task: give Redil's agents a way to work together — share a backlog, claim
+  work, report back, wait for each other — with Redil as the client over it.
+  The agents run on herdr-core (no Herdr TUI), the work and the conversation
+  live on a local Vercel Board, and the Redil host is the glue between them.
 - Why:
-  - Herdr's effort is in herdr-core (`docs/exec-plans/active/herdr-core.md`,
-    DECISIONS 40). Core deliberately has no workspaces, tabs or panes: it
-    moves bytes and reports what a program says about itself. That is exactly
-    the layer we do not want to own, and exactly the layer we cannot keep
-    borrowing from a preview binary for the parts that are ours.
-  - The adapters are screen readers because nothing better was available.
-    Decisions 14, 18, 47 and 49 each end with "what would change it: a
-    machine-readable channel". A message log per channel is that channel.
-  - Workspaces are already half-invented by us: on core the host fabricates
-    them (`crates/host/src/hc.rs:450`, `:469`). Making them channels is
-    finishing a move that already started, not a new concept.
-- Non-goals: forking herdr-core (option c below, not recommended); switching
-  the live host now (decision 40's switch conditions still stand); a public
-  Hermes 7501 PR (declined 15 Nov 2026); any change to what the app shows
-  without Open Design first.
+  - Redil is headed towards orchestration: several agents on one piece of
+    work, with Miguel stepping in only where he is needed. Today every agent
+    is a terminal whose screen the host reads, and nothing lets one agent
+    hand work to another.
+  - Miguel does not want the Herdr TUI's design, only a runtime under
+    Redil's own client. herdr-core is that runtime: it has no workspaces,
+    tabs or layout of its own, so nothing about it has to be undone.
+  - Decisions 14, 18, 47 and 49 each end with "what would change it: a
+    machine-readable channel". A board where agents post, claim and complete
+    work is that channel, and it exists already.
+- Non-goals: replacing the Herdr TUI for Miguel's own desktop (session `pi`
+  and `herdr.service` stay as they are); forking herdr-core; Vercel's cloud
+  board, OIDC, grants or Slack/GitHub sync; a public Hermes 7501 PR (declined
+  15 Nov 2026); any app change before Open Design.
 
-## What the runtime owns today (measured 2026-11-20)
+## What this supersedes
 
-The whole herdr-core surface the host touches is ten RPCs
-(`grep -rn -o -E '"(terminal|events|doc|file|machine|templates|server)\.[a-z_.]+"' crates/host/src/hc.rs`):
+The first draft (#108) had Redil build its own channel store.
 
-| RPC | What it is | Host caller |
+| Draft (2026-11-20) | Now |
+| --- | --- |
+| Channels are host state: members, an append-only log, a host-wide `seq` (phases 2-3) | Channels, threads, tasks and the log live in a local Board (`vb serve`, SQLite). The host keeps only the map from board profiles to core terminals. |
+| `ServerMsg::Channels` and `Pane.channels` in proto (phase 2) | Deferred until the spike says what the phone needs; Open Design first. |
+| Options (a) host channels, (b) own runtime, (c) fork core | (a) stands, with Board as the store instead of a host log. (b) and (c) unchanged, as recommended: not now. |
+| "No feature adds an eleventh herdr-core RPC" | Any RPC core already publishes may be used (`terminal.wait`, `doc.*`, `terminal.run` with `parent`). Forking is considered only for something core does not have. |
+| Open questions 1, 2, 4 (channel outlives agents; several channels per agent; membership as routing) | Settled by Board's model: channels and threads outlive any agent; an agent posts wherever it can read; routing is who claims a task or is mentioned. |
+| Open question 3 (where the log lives) | Settled: Board's SQLite under the board's `--dir`. |
+| Open question 5 (unread state and paging on the phone) | Unchanged: an Open Design question, after the spike. |
+
+`Workspace` stays the place (cwd, repo, worktree): that decision stands.
+
+## herdr-core vs the Herdr TUI (measured 2026-11-21)
+
+Sources: `schema/hc.openrpc.json` at herdr-core master (0.1.21, generation 1);
+the host's calls,
+`grep -rn -o -E '"(terminal|events|doc|file|machine|templates|server)\.[a-z_.]+"' crates/host/src/hc.rs`.
+
+| | Herdr TUI | herdr-core |
 | --- | --- | --- |
-| `terminal.run` | spawn a pty + program, with labels | `Runtime::create_tab`, `create_workspace`, `start_agent` |
-| `terminal.attach` | raw byte stream, framed channels for DATA | `mirror::run_core` |
-| `terminal.send` | paste; refuses a blocked program, waits for quiet | `Runtime::prompt`, `start_agent` |
-| `terminal.keys` | named keys | `Runtime::press` |
-| `terminal.read` | screen as plain text | adapters, derived status |
-| `terminal.list`, `terminal.get` | terminals and their state | `Core::snapshot`, `pane` |
-| `terminal.label` | our `workspace` / `agent` / `name` labels | `Runtime::start_agent` |
-| `terminal.kill` | end a terminal | `close_pane`, `close_tab`, `close_workspace` |
-| `events.subscribe` | snapshot then ordered events, 15 s heartbeat | `Runtime::subscribe` |
+| What it is | Herdr's terminal app plus the server the host talks to | The server alone; draws nothing |
+| Workspaces, tabs, panes, worktrees | Built in | None. Terminals carry free-form labels; `doc.get`/`doc.set` keeps an opaque, versioned JSON document (at most 1 MiB) for a client's own model |
+| Agent status | Herdr's screen rules | Only what the program reports (OSC 7501). Claude, Codex and Antigravity report; Hermes does not |
+| Send guard | Ours (decision 27) | Built in: `terminal.send` refuses a blocked program |
+| Orchestration | None | `terminal.run` with `parent`, `caller`, templates (`templates.list`) and `wait`; `terminal.wait` on a send's turn or on children (`all`/`any`), ended early by a message to the caller; `machine.*` for other hosts |
 
-Nothing else: `doc.*`, `file.*`, `machine.*` and `templates.list` are unused.
+The Redil phone never showed the TUI's design: the host reads herdr's socket,
+and the raw view mirrors the agent's own screen. What the host loses without
+the TUI is features, not design: worktrees (`runtime.rs:256` refuses them on
+core), several sessions (`sessions.rs`, TUI only), workspace names
+(`runtime.rs:242` ignores the label on core), readiness on start, and screen
+status for agents that report none.
 
-What the host already owns on top, and must keep owning: the fleet projection
-(`fleet.rs:136`), agent identity and status (OSC 7501 plus the derived
-fallback for Hermes), every adapter, pairing/osewa, the mirror, the session
-list, zen, voice. `Runtime` (`crates/host/src/runtime.rs:21`) is an enum —
-`Tui(herdr::Client) | Core(Core)` — with 18 methods, and its data types are
-still herdr's, re-exported at `runtime.rs:18` (`Snapshot`, `PaneInfo`,
-`AgentInfo`, `WorkspaceInfo`). So today the seam isolates the calls, not the
-model: a third backend is a third enum arm, not an `impl`.
+The host uses ten core RPCs (`terminal.{run,attach,send,keys,read,list,get,label,kill}`,
+`events.subscribe`) and none of core's orchestration ones.
 
-Facts that decide the shape of this plan:
+## Vercel Board (read and tried 2026-11-21)
 
-- **Core has no workspaces.** The host invents them: `hc::workspace_of` is
-  "the label the host gave it, else the cwd" (`hc.rs:450`) and
-  `hc::snapshot_of` groups terminals into them (`hc.rs:469`, "Core has no
-  workspaces of its own").
-- **The phone's `Workspace` is a place.** `crates/proto/src/lib.rs:96` nests
-  `panes` inside it and carries `repo`, `linked_worktree` and `path`; a
-  worktree *is* a workspace (DECISIONS 31), `CloseWorkspace` kills every pane
-  in it (`runtime.rs:243`), and Home counts, Next order and the drawer all
-  read through that nesting.
-- **A pane belongs to exactly one workspace.** Channels are many-to-many and
-  are a conversation, not a folder. Overloading `Workspace` breaks nesting,
-  close semantics and worktree identity at once.
-- **`hc` is not installed on devbox** (`which hc` is empty; herdr 0.9.5 is the
-  TUI). The core path was verified against a scratch core from the release
-  tarball, so nothing here is blocked, but phase 0 installs it.
+Sources: vercel.com/blog/introducing-vercel-board, vercel.com/docs/board,
+github.com/vercel/board, `@vercel/board` 0.54.0 on npm (Apache-2.0; bins `vb`
+and `board`; depends on zod, jose, @vercel/oidc).
 
-## The boundary rule
+- A board has channels (paths like `work/fix`), channels have threads, and a
+  thread is a root message and its replies. Messages carry labels; a message
+  can be structured, validated against a registered schema.
+- Tasks are threads with a state the board keeps: `waiting`, `ready`,
+  `claimed`, `blocked` (held for a person), `completed`, `failed`,
+  `canceled`. A claim is a lease; `--needs` makes a task wait for others; a
+  JSON file creates a plan of tasks at once; `tasks run` claims, runs a
+  command, renews while it runs and settles by exit code.
+- Agents write under a profile name (`--as codex-1` or `BOARD_PROFILE`).
+  Locally that name is only a label: every profile is the same OS user.
+- `vb wait` blocks on a thread, a label or a mention; `vb schedule` posts a
+  follow-up later; `vb tail` streams events.
+- Local mode: `vb serve` runs `local()` — SQLite under `.board/` (or
+  `--dir`), attachments beside it, a scheduler in the process — at
+  `127.0.0.1:4100/api/board` with a web inspector. `--tailscale <host>`
+  shares it behind `tailscale serve`. A restart drops pending scheduled
+  messages.
+- The package ships a conformance kit and documents a backend of your own,
+  so the protocol is not tied to Vercel's API.
 
-herdr-core may lose every RPC except those ten and this host does not care.
-If a proposed feature needs an eleventh — a channel call, a query, a status
-channel — that is the fork/own-runtime decision point, and it is taken then
-with evidence, not pre-emptively.
+Tried on devbox (scratch dir, `vb serve --port 4197 --no-inspect`, removed
+after):
 
-## The model: place, member, channel
+- `tasks create work "fix the parser" --label step=fix` → `2`; a review task
+  with `--needs 2` → `4`.
+- `BOARD_PROFILE=codex-1 tasks claim --ready work/ --label step=fix --from local:user:aguxez`
+  → `#2 yours for 15m`. The docs say a lease lasts up to 5 minutes; the
+  local board gave 15. Measure again in the spike.
+- `BOARD_PROFILE=codex-2 tasks claim 2` → `Can't claim task #2. Someone holds it.`
+- `tasks complete 2 "done in abc123"` → `#2 completed`, and `#4 ready`.
+- Not verified: `vb wait --mentions` waking on a mention (the probe was cut
+  short).
 
-Three separate axes. Today two of them are fused into `Workspace`.
+## The shape
 
-- **Place** — where a process runs: cwd, repo, worktree. Today's `Workspace`
-  minus `panes`. Stays as it is.
-- **Member** — an agent or a shell, with an id that outlives any channel and
-  any place. Today's `Pane`, lifted out of its workspace.
-- **Channel** — a named conversation: `{ id, name, topic?, members, log }`.
-  Many-to-many with members. A channel has no cwd and owns no process.
+| Layer | Owns |
+| --- | --- |
+| herdr-core | Terminals, 7501 status, typing into a program safely (`terminal.send`), waiting on it (`terminal.wait`) |
+| Board (local) | Work and conversation: channels, threads, tasks, claims, dependencies, the log |
+| Redil host | The glue: board profile ↔ core terminal, waking an idle agent when work or a mention arrives, renewing a claim while core says the agent works, starting a worker for a ready task nobody holds, the phone's feed |
+| Redil app | Its own UI over both, designed in Open Design after the spike |
 
-The primitive a channel carries is a **message**:
-`{ id, channel, author (Miguel | member | system), kind, body, ts }`, appended
-to a per-channel log the host writes, ordered by a host-wide monotonic `seq`
-(the role `Revision` plays for the fleet). A prompt sent to an agent is a
-message that also travels to its pty; an agent's turn, question or completion
-is a message when its adapter or 7501 says so. Screen reads stop being the
-only source of truth for agents and become the fallback for harnesses that
-report nothing (Hermes today).
+Gaps this shape has to close:
 
-What this buys: orchestration becomes "who is in this channel, what is the
-last thing each of them said, who is blocked" from the log, instead of a poll
-of every pane's screen.
-
-## Options
-
-a. **Channels in the host, core stays the multiplexer.** Channels, membership
-   and the log are host state; herdr-core (or the TUI) keeps doing ptys.
-   Works on both runtimes on day one, no fork, no new binary to pin.
-   Cost: the conversation log is ours while the ptys are herdr's, so a core
-   restart keeps the ptys (`--keep`) and the log separately.
-b. **Our own runtime** (`crates/runtime-local`, ptys + a VT crate in-process),
-   implementing the same seam. Full control of registry and transport, no
-   preview binary in the path. Cost: rebuild status, attach framing, history,
-   lifecycle and the mirror's assumptions — the largest of the three.
-c. **Fork herdr-core** and add channel/registry RPCs. Most power against a
-   "preview" schema that only promises not to break clients, and we would own
-   its ghostty submodule and release process.
-
-**Recommendation: (a), with the seam made a trait first (phase 1) so (b) is
-a later `impl` and not a rewrite.** Take (c) only on the trigger the herdr-core
-plan already sets: the TUI unmaintained and core stalling on what we need.
+1. **No doorbell.** An agent idle at its prompt never runs `vb wait` by
+   itself. Something has to type into its terminal when work arrives; on
+   Vercel their watchers do it, here the host does it with `terminal.send`.
+2. **Leases end.** A long model turn outlives a lease unless something
+   renews it. The host can renew while core reports the agent `working`.
+3. **Hermes reports no status in core**, so core's `terminal.wait` treats it
+   as working until it exits. For coordination, "done" becomes the agent
+   completing its task on the board; the host's derived status still drives
+   the doorbell.
+4. **Board is experimental** (0.54.0, about 2,000 commits since 1 Oct 2026):
+   pin a version and reach it through one thin client.
 
 ## Phases
 
-Each phase is its own PR with `cargo clippy --all-targets -- -D warnings` and
-`cargo test` green, and leaves the host shippable on the TUI.
+### Phase 0: spike with no Redil code
 
-### Phase 0: see a core host on Miguel's phone (no code)
+On a scratch core (`HC_SESSION=at-board`) and a scratch board, never session
+`pi`. The core recipe is in the `agent-terminal-dev` skill,
+`references/herdr-runtime-landscape.md`.
 
-The point is for Miguel to look at the existing `--runtime core` host on his
-own phone before anything is built on it. Everything below already exists;
-the work is running it as a scratch stack.
+1. A scratch git repo with a small, splittable task, and an `AGENTS.md`
+   telling agents how to use the board (their profile, the channel, the
+   commands).
+2. `vb serve --dir <scratch>/.board --port <free> --no-open` on 127.0.0.1;
+   the inspector behind `devbox-expose` on a free slot so Miguel can watch.
+3. A lead agent (Codex) writes the plan as tasks with `--needs`. Two workers
+   (Codex, and Claude, which is logged in on devbox again) claim, work, reply
+   and complete.
+4. The doorbell by hand: when a task becomes ready or a worker is mentioned,
+   `hc send` a one-line nudge into its terminal. Record each stall that
+   needed one.
+5. One Hermes worker, to see whether completing on the board is enough
+   without core status.
+6. Write down: lease lengths and renewals, stalls, double claims, what each
+   harness did with the board instructions, the log as Miguel would read it.
 
-1. Install `hc` at user level from the release tarball, never `install.sh`
-   (it restarts a core): read `https://releases.herdr.dev/core/latest.json`,
-   take `targets.linux-x86_64.{url,sha256}`, check the sha, put the binary in
-   `~/.local/bin`. Pin it later in pi-remote-infra if we migrate.
-2. Start a scratch core with its own session name (`HC_SESSION=at-phone`);
-   it gets `$XDG_RUNTIME_DIR/herdr-core/at-phone.sock` and state under
-   `~/.local/state/herdr-core/at-phone`.
-3. Run a test host beside the live one — own ports, own mint socket, real
-   osewa, `--device-name-prefix at-dev-`:
+Done when the findings are in Progress and Miguel has said whether to build
+phase 1.
 
-       agent-terminal-host serve --runtime core --session at-phone \
-         --host-name "devbox core" --gateway-port <free> --pair-port <free> \
-         --mint-socket $TMPDIR/at-core-phone/pair.sock \
-         --device-name-prefix at-dev- --osewa-bin <osewa>
+### Phase 1: the host's own types (pure move)
 
-   The pair code carries the test gateway port, so the phone's forward reaches
-   it (`app/lib/app_controller.dart:154` forwards to `pairing.gatewayPort`).
-   `devbox-expose` the pair port and pass the printed URL as `--pair-url`.
-4. `agent-terminal-host pair --mint-socket … --pair-url …`, then Miguel scans
-   the QR with his phone. The enrollment reads `at-dev-… · <fingerprint>`.
-5. From the phone: new workspace, start Hermes and (when logged in) Claude,
-   a send, a clarify answer, the raw view, Stop. Screenshot what is wrong; the
-   phase D list in `docs/exec-plans/active/herdr-core.md` is the checklist.
-6. Clean up: kill the terminals, `hc server stop`, remove that core's state
-   dir, stop the test host, `devbox-expose --remove <slot>`, and delete only
-   the `at-dev-*` line this enrollment added.
+Unchanged from the first draft: `trait Runtime` with host-owned data
+(`RuntimeFleet`, `RuntimePane`, `RuntimeAgent`, `Episode(u64)`) in place of
+herdr's `Snapshot`/`PaneInfo`/`AgentInfo`; `TuiRuntime`, `CoreRuntime` and
+`FakeRuntime` implement it. Done when `grep -rn "herdr::" crates/host/src`
+lists only the TUI runtime, its tests and `main.rs`. Phase 2 reads these
+types, not herdr's.
 
-Done when Miguel has looked at a core host on his phone and said whether to
-work toward it.
+### Phase 2: the glue in the host
 
-To confirm at the start of the run, not assumed here: the exact `hc`
-subcommand that starts a core server, and that a scratch core is reachable over
-the existing osewa server on `100.89.161.105:7322`. The phase D recipe in the
-`agent-terminal-dev` skill's `herdr-runtime-landscape` reference worked with a
-real osewa and a `devbox-expose`d pair port; this plan does not re-derive it.
+1. A board client (HTTP, `BOARD_URL`) behind one module, naming the Board
+   version it was written against.
+2. Binding: a terminal the host starts for a board gets a `board` label with
+   its profile, and `BOARD_PROFILE`/`BOARD_URL` in its environment.
+3. Doorbell: tail the board; when a task for a bound profile becomes ready,
+   or the profile is mentioned, and its terminal is neither working nor
+   blocked, `terminal.send` one line naming the thread.
+4. Leases: renew a bound profile's claims while its terminal is `working`.
+5. Workers on demand (the spike decides): a ready task with a label nobody
+   serves starts a worker with `terminal.run`, `parent` set to the lead.
 
-### Phase 1: the seam becomes a trait (pure move)
+### Phase 3: the phone
 
-Finish what phase A of the herdr-core plan started.
-
-1. `trait Runtime` with the 18 methods, and host-owned data:
-   `RuntimeFleet`, `RuntimePane`, `RuntimeAgent`, `Episode(u64)` in place of
-   herdr's `Snapshot`/`PaneInfo`/`AgentInfo`. `fleet.rs` reads the host's
-   types; proto never sees a backend type.
-2. `TuiRuntime` (today's `herdr::Client`), `CoreRuntime` (today's `Core`) and
-   `FakeRuntime` implement it. No behaviour change.
-3. Done when `grep -rn "herdr::" crates/host/src` lists only `tui_runtime.rs`,
-   its tests and `main.rs`, and every existing test passes unchanged in
-   meaning.
-
-### Phase 2: `Channel` in proto (additive)
-
-1. Add `Channel { id, name, topic?, members: Vec<PaneId> }`, `ChannelId`, and
-   `Pane.channels` (`skip_serializing_if` empty). `Workspace` keeps `panes`.
-2. `ServerMsg::Channels(Vec<Channel>)` as a whole new message, safe to ship
-   before the app knows it; a channel message kind needs the APK in the same
-   release (`references/proto-contract.md`).
-3. No app behaviour in this phase: the app receives and ignores, so the proto
-   lands while the design is still being drawn.
-
-### Phase 3: the channel store and the message log
-
-1. Host-side store: channels, membership, and an append-only log per channel
-   with a host-wide `seq`; one writer, so ordering is total.
-2. Producers: `Runtime::prompt` and `Runtime::start_agent` append Miguel's
-   message; adapters and 7501 append agent turns, questions and finishes
-   keyed by member; the host appends its own events (started, closed,
-   blocked, failure).
-3. Read side: the log answers "last message per member" and "who is blocked"
-   without touching a screen, which is what orchestration and the voice
-   conductor's `fleet()` need.
-4. Persistence: decide open question 3 before writing code.
-
-### Phase 4: status and orchestration on top of the log
-
-1. Pick the status source per harness: our own registry for panes we spawned,
-   7501 where the harness reports it, screen reads only where neither exists.
-2. Demote the adapter's screen paths to the fallback they become, one harness
-   per PR, parity kept (`references/harness-parity.md`).
-3. The orchestration surface (ask, wait, fan out, who needs a human) reads the
-   log and the registry, not the fleet snapshot.
+Open Design first: what a board looks like in Redil (channels, tasks and who
+holds them, a thread, holds that need Miguel). Proto and app work follow the
+approved design.
 
 ## Open questions
 
-1. Does a channel outlive its agents? (Recommended: yes — the log is the
-   record of the conversation, the members are just who is currently in it.)
-2. Is one agent in several channels at once, or exactly one? (Recommended:
-   several; that is what makes them channels rather than tabs.)
-3. Does the log survive a host restart and a core restart, and where does it
-   live — a host file, or core's `doc` so Moshi and the Herdr app see it?
-4. Is channel membership also the routing rule (a message to a channel is
-   queued to its members' ptys), or only visibility for now?
-5. Does the phone need per-channel unread state and paging? That is a design
-   question for Open Design, answered there before any phase 2 UI work.
+1. One board per devbox, or one per repo or piece of work? (Recommended: one
+   per devbox, channels per repo.)
+2. Does the host start workers itself (phase 2 step 5), or only a lead agent?
+   The spike decides.
+3. What does the phone show? Open Design, after the spike.
 
 ## Acceptance
 
-- The host serves core with no herdr-specific type in its own code (phase 1).
-- A channel exists in proto and in the host store, and a message to an agent
-  and back appears in the log with a total order (phases 2-3).
-- Orchestration reads membership and the log, and answers "who is blocked and
-  what did they say" without a screen read for at least the harnesses that
-  report 7501 (phase 4).
-- No feature in any phase adds an eleventh herdr-core RPC.
+- Phase 0: a lead and at least two workers on different harnesses complete a
+  plan of dependent tasks on a local board, with the stalls and nudges
+  written down.
+- Phase 1: no herdr type in host code outside the TUI runtime.
+- Phase 2: with no nudge by hand, an idle worker with a ready task for it
+  gets the task within one doorbell, and a long turn keeps its claim.
 
 ## Progress
 
-- 2026-11-20: drafted from a conversation with Miguel (agreed: separate from
-  herdr, keep core as the pty/multiplexer, build the agent layer on top,
-  channels as a new axis). Nothing built; nothing measured beyond the pointers
-  below.
+- 2026-11-20: first draft (channels as host state over a pty-only runtime).
+- 2026-11-20: the first draft's phase 0 (a core host on Miguel's phone) ran
+  as the tryout recorded in `herdr-core.md`.
+- 2026-11-21: rewritten around herdr-core plus a local Vercel Board, after
+  reading Board and trying it locally (results above). `hc` 0.1.21 is at
+  `~/.local/bin/hc`, installed by hand, not yet pinned in pi-remote-infra.
 
 ## Decision Log
 
 - 2026-11-20: channels are a new axis, not a redefinition of `Workspace`.
-  `Workspace` stays the place (cwd/repo/worktree); `Channel` is the
-  conversation. Overloading `Workspace` breaks pane nesting, `CloseWorkspace`
-  and worktree identity.
-- 2026-11-20: herdr-core stays a dumb multiplexer; the registry, orchestration
-  and the message log are host-side. The tenth-RPC rule above is the tripwire
-  for ever forking it.
-- 2026-11-20: phase 1 first, because it turns the seam from an enum into a
-  trait and makes "our own runtime" (option b) an `impl` later instead of a
-  rewrite.
+- 2026-11-20: herdr-core stays a multiplexer; agent coordination lives above
+  it.
+- 2026-11-20: phase 1 (the host's own types) comes before the glue.
+- 2026-11-21: Board, run locally, is the store for work and conversation;
+  Redil does not build its own message log.
+- 2026-11-21: the goal is not to replace the Herdr TUI for Miguel; it is a
+  runtime for Redil without the TUI's design, which herdr-core already is.
+- 2026-11-21: any RPC herdr-core already publishes may be used; forking is
+  considered only for something core lacks.
