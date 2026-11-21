@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show showModalBottomSheet;
+import 'package:material_ui/material_ui.dart' show Material, MaterialType, showModalBottomSheet;
 
 import 'layout.dart';
 import 'tokens.dart';
@@ -120,7 +120,10 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
               color: AtColors.paper,
               border: Border(left: BorderSide(color: AtColors.line)),
             ),
-            child: SafeArea(left: false, child: builder(context)),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SafeArea(left: false, child: Builder(builder: builder)),
+            ),
           ),
         ),
       ),

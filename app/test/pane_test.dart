@@ -32,6 +32,11 @@ void main() {
     unawaited(atSheet<void>(context: ctx, builder: (_) => const SheetSurface(child: Text('pane'))));
     await tester.pumpAndSettle();
 
+    final label = tester.widget<RichText>(
+      find.descendant(of: find.byType(SheetSurface), matching: find.byType(RichText)),
+    );
+    expect(label.text.style?.decoration, anyOf(isNull, TextDecoration.none));
+
     final pane = tester.getRect(find.byType(SheetSurface));
     expect(pane.width, AtSizes.paneW, reason: 'the pane is 480 wide');
     expect(pane.right, 1203, reason: 'it sits on the window edge');
