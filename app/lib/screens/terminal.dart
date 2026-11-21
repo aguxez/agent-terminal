@@ -345,11 +345,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     duration: AtMotion.tEnter,
     reverseDuration: AtMotion.tExit,
   );
-  late final _dockCurve = CurvedAnimation(
-    parent: _dock,
-    curve: AtMotion.easeOut,
-    reverseCurve: AtMotion.reverseEaseOut,
-  );
+  bool _draggingDock = false;
+  double _dockDragFrom = 0;
+  double _dockDragDx = 0;
+
+  static const _dockSwipeDistance = 140.0;
+  static const _dockSwipeTarget = 44.0;
 
   /// Whether the window the last build saw has room for a pane: it needs width
   /// *and* height (decision BD), so a phone in landscape keeps its sheet.
@@ -468,6 +469,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void _settleWindow() {
     final docked = _docked;
     final at = docked ? 1.0 : 0.0;
+    _draggingDock = false;
     if (_switcherOpen == docked && _switcher.value == 0 && _dock.value == at) return;
     setState(() => _switcherOpen = docked);
     _switcher.value = 0;
@@ -686,7 +688,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _landedCurve.dispose();
     _landed.dispose();
     _switcher.dispose();
-    _dockCurve.dispose();
     _dock.dispose();
     // The column is a global the next screen would otherwise inherit.
     if (_switcherOpen && _docked) atPaneDocked.value = false;
@@ -973,14 +974,57 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   void _toggleSwitcher() => _switcherOpen ? _closeSwitcher() : _openSwitcher();
 
-  /// The docked pane's own 0 → 1, [AtMotion.tEnter] in and [AtMotion.tExit]
-  /// back, ease-out both ways with the exit flipped ([_dockCurve]).
   void _moveDock({required double to}) {
+    _draggingDock = false;
     if (MediaQuery.disableAnimationsOf(context)) {
       _dock.value = to;
       return;
     }
-    unawaited(to == 1 ? _dock.forward() : _dock.reverse());
+    unawaited(to == 1
+        ? _dock.animateTo(1, curve: AtMotion.easeOut)
+        : _dock.animateBack(0, curve: AtMotion.easeOut));
+  }
+
+  void _startDockDrag() {
+    _dock.stop();
+    _draggingDock = true;
+    _dockDragFrom = _dock.value;
+    _dockDragDx = 0;
+  }
+
+  void _updateDockDrag(double dx, double width) {
+    if (!_draggingDock) return;
+    _dockDragDx += dx;
+    _dock.value = _dockDragFrom - _dockDragDx / width;
+  }
+
+  void _endDockDrag(double velocity, double width) {
+    if (!_draggingDock) return;
+    final flicked = velocity.abs() >= _flick && velocity.sign == _dockDragDx.sign;
+    final open = flicked
+        ? velocity < 0
+        : _switcherOpen
+            ? (1 - _dock.value) * width <= _dockSwipeDistance
+            : _dock.value * width > _dockSwipeDistance;
+    _settleDockDrag(open, -velocity / width);
+  }
+
+  void _settleDockDrag(bool open, double velocity) {
+    if (!_draggingDock) return;
+    _draggingDock = false;
+    if (_switcherOpen != open) {
+      if (open) FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => _switcherOpen = open);
+      atPaneDocked.value = open;
+    }
+    final target = open ? 1.0 : 0.0;
+    if (_dock.value == target) return;
+    _springTo(
+      _dock,
+      target,
+      velocity,
+      SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
+    );
   }
 
   void _moveSwitcher(double to, Duration duration, Curve curve) {
@@ -1009,53 +1053,75 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   Widget _switcherLayer() => _docked ? _dockedPane() : _sheetLayer();
 
-  /// The switcher as a supporting pane (decision BD): the column
-  /// [atPaneWidth] wide that the screen has given up, full height, the pane's
-  /// own 1px left edge and no scrim, because nothing here is modal.
-  Widget _dockedPane() => AnimatedBuilder(
-    animation: _dockCurve,
-    builder: (context, _) {
-      final v = _dockCurve.value;
-      if (v <= 0) return const SizedBox.shrink();
-      return IgnorePointer(
-        // While it drops back, taps reach the log again.
-        ignoring: !_switcherOpen,
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: FractionalTranslation(
-            translation: Offset(1 - v, 0),
-            child: SizedBox(
-              width: atPaneWidth(MediaQuery.sizeOf(context).width),
-              height: double.infinity,
-              child: DecoratedBox(
-                decoration: const BoxDecoration(
-                  color: AtColors.paper,
-                  border: Border(left: BorderSide(color: AtColors.line)),
-                ),
-                // The pane is the screen's sibling, so it keeps the insets the
-                // screen already keeps for itself.
-                child: SafeArea(
-                  left: false,
-                  child: PaneSwitcher(
-                    state: widget.state,
-                    currentPaneId: widget.paneId,
-                    onPick: _pick,
-                    onClose: _closeSwitcher,
-                    onWorkspaceMenu: widget.onWorkspaceMenu,
-                    onAgentMenu: widget.onAgentMenu,
-                    priority: widget.priority,
-                    activeOnly: widget.switcherActive,
-                    onActiveOnly: widget.onSwitcherActive,
-                    docked: true,
-                  ),
-                ),
-              ),
+  Widget _dockedPane() {
+    final windowWidth = MediaQuery.sizeOf(context).width;
+    final width = atPaneWidth(windowWidth);
+    final backInset = MediaQuery.systemGestureInsetsOf(context).right;
+    return AnimatedBuilder(
+      animation: _dock,
+      child: SizedBox(
+        width: width,
+        height: double.infinity,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            color: AtColors.paper,
+            border: Border(left: BorderSide(color: AtColors.line)),
+          ),
+          child: SafeArea(
+            left: false,
+            child: PaneSwitcher(
+              state: widget.state,
+              currentPaneId: widget.paneId,
+              onPick: _pick,
+              onClose: _closeSwitcher,
+              onWorkspaceMenu: widget.onWorkspaceMenu,
+              onAgentMenu: widget.onAgentMenu,
+              priority: widget.priority,
+              activeOnly: widget.switcherActive,
+              onActiveOnly: widget.onSwitcherActive,
+              docked: true,
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+      builder: (context, child) {
+        final progress = _dock.value;
+        final seam = windowWidth - progress * width;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (progress > 0)
+              IgnorePointer(
+                ignoring: !_switcherOpen,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FractionalTranslation(
+                    translation: Offset(1 - progress, 0),
+                    child: child,
+                  ),
+                ),
+              ),
+            Positioned(
+              // Follow the moving seam so a swipe can catch it. At the window
+              // edge, leave Android's system Back gesture its own strip.
+              left: math.min(seam, windowWidth - backInset - _dockSwipeTarget),
+              width: _dockSwipeTarget,
+              top: 0,
+              bottom: 0,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                excludeFromSemantics: true,
+                onHorizontalDragStart: (_) => _startDockDrag(),
+                onHorizontalDragUpdate: (details) => _updateDockDrag(details.delta.dx, width),
+                onHorizontalDragEnd: (details) => _endDockDrag(details.velocity.pixelsPerSecond.dx, width),
+                onHorizontalDragCancel: () => _settleDockDrag(_switcherOpen, 0),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   Widget _sheetLayer() => AnimatedBuilder(
     animation: _switcher,

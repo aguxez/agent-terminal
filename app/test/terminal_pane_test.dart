@@ -155,6 +155,73 @@ void main() {
       expect(atPaneDocked.value, isTrue);
     });
 
+    testWidgets('the dock follows right and left swipes, and can be caught', (tester) async {
+      const size = Size(1203, 752);
+      await _open(tester, size);
+      final panel = find.byType(PaneSwitcher);
+      final seam = tester.getTopLeft(panel).dx;
+      const y = 350.0;
+
+      var finger = await tester.startGesture(Offset(seam + 10, y));
+      await finger.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await finger.moveBy(const Offset(70, 0));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.getTopLeft(panel).dx, closeTo(seam + 70, 0.01));
+      await finger.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dx, seam);
+
+      await tester.timedDragFrom(Offset(seam + 10, y), const Offset(180, 0), const Duration(seconds: 1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      final movingSeam = tester.getTopLeft(panel).dx;
+      expect(movingSeam, greaterThan(seam + 140));
+      finger = await tester.startGesture(Offset(movingSeam + 10, y));
+      await finger.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      await finger.moveBy(const Offset(-180, 0));
+      await tester.pump();
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dx, seam);
+
+      await tester.timedDragFrom(Offset(seam + 10, y), const Offset(180, 0), const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(tester.getRect(find.byType(ListView)).width, size.width);
+
+      await tester.timedDragFrom(const Offset(1180, y), const Offset(-180, 0), const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dx, seam);
+      expect(tester.getRect(find.byType(ListView)).width, seam);
+    });
+
+    testWidgets('a short flick opens the dock inside the system Back inset', (tester) async {
+      const size = Size(1003, 627);
+      await _open(tester, size);
+      tester.view.systemGestureInsets = const FakeViewPadding(right: 24);
+      await tester.pumpAndSettle();
+      final panel = find.byType(PaneSwitcher);
+      final seam = tester.getTopLeft(panel).dx;
+
+      await tester.timedDragFrom(Offset(seam + 10, 350), const Offset(70, 0), const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dx, seam);
+
+      await tester.flingFrom(Offset(seam + 10, 350), const Offset(70, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+
+      await tester.flingFrom(const Offset(995, 350), const Offset(-70, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+
+      await tester.flingFrom(const Offset(970, 350), const Offset(-70, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dx, seam);
+    });
+
     testWidgets('a pane pick keeps the pane out', (tester) async {
       final picked = <Pane>[];
       await _open(tester, const Size(1203, 752), onSwitch: picked.add);
