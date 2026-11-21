@@ -239,6 +239,116 @@ void main() {
     expect(tester.getTopLeft(find.text('what is wrong here')).dy, greaterThan(tile.bottom));
   });
 
+  testWidgets('three photos show in one row and a larger stack opens into rows of three', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    try {
+      final ids = [for (var i = 0; i < 5; i++) 'a${i + 1}' * 32];
+      for (final id in ids) {
+        mediaPreviews[id] = MediaPreview(bytes: _png, width: 160, height: 120);
+      }
+      AppState withPhotos(int count) => _state(
+            turns: _turns(jsonEncode([
+              for (final id in ids.take(count)) {'id': id, 'kind': 'photo'},
+            ])),
+          );
+      Finder photo(int i, int total) => find.bySemanticsLabel('Open photo $i of $total');
+
+      await tester.pumpWidget(_screen(withPhotos(3)));
+      await tester.pumpAndSettle();
+      expect(find.text('3 photos'), findsNothing);
+      final firstRow = tester.getTopLeft(photo(1, 3)).dy;
+      expect(tester.getTopLeft(photo(2, 3)).dy, firstRow);
+      expect(tester.getTopLeft(photo(3, 3)).dy, firstRow);
+
+      await tester.pumpWidget(_screen(withPhotos(5)));
+      await tester.pumpAndSettle();
+      final stack = find.text('5 photos');
+      final reply = find.text('The button overlaps the bar.');
+      final collapsed = tester.getTopLeft(reply).dy - tester.getTopLeft(stack).dy;
+      expect(photo(1, 5), findsNothing);
+
+      await tester.tap(stack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final during = tester.getTopLeft(reply).dy - tester.getTopLeft(stack).dy;
+      await tester.pumpAndSettle();
+      final expanded = tester.getTopLeft(reply).dy - tester.getTopLeft(stack).dy;
+      expect(during, greaterThan(collapsed));
+      expect(during, lessThan(expanded));
+
+      final top = tester.getTopLeft(photo(1, 5));
+      expect(tester.getTopLeft(photo(3, 5)).dy, top.dy);
+      final secondRow = tester.getTopLeft(photo(4, 5));
+      expect(secondRow.dx, top.dx);
+      expect(secondRow.dy, greaterThan(top.dy));
+      expect(tester.getTopLeft(photo(5, 5)).dy, secondRow.dy);
+
+      await tester.tap(photo(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Photo 5 of 5'), findsOneWidget);
+      await tester.drag(find.byType(PageView), const Offset(300, 0));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Photo 4 of 5'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Show photo 2'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Photo 2 of 5'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(photo(5, 5), findsOneWidget);
+
+      await tester.tap(stack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(photo(1, 5).hitTestable(), findsNothing);
+      await tester.tap(stack);
+      await tester.pumpAndSettle();
+      expect(photo(5, 5), findsOneWidget);
+      await tester.tap(stack);
+      await tester.pumpAndSettle();
+      expect(photo(5, 5), findsNothing);
+      expect(tester.getTopLeft(reply).dy - tester.getTopLeft(stack).dy, collapsed);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('four photos open immediately under reduced motion and older photos keep their placeholder', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    try {
+      mediaPreviews[_photoId] = MediaPreview(bytes: _png, width: 160, height: 120);
+      await tester.pumpWidget(_screen(_state(turns: _turns(jsonEncode([
+        {'id': _photoId, 'kind': 'photo'},
+        for (final id in ['a1', 'b2', 'c3']) {'id': id * 32, 'kind': 'photo'},
+      ])))));
+      await tester.pumpAndSettle();
+
+      final stack = find.text('4 photos');
+      final open = find.bySemanticsLabel('Open photo 1 of 4');
+      expect(open, findsNothing);
+      await tester.tap(stack);
+      await tester.pump();
+      expect(tester.getSize(open).height, greaterThan(0));
+      expect(tester.getTopLeft(open).dy + tester.getSize(open).height,
+          lessThanOrEqualTo(tester.getTopLeft(find.text('what is wrong here')).dy));
+      expect(find.bySemanticsLabel(RegExp(r'^Open photo [2-4]')), findsNothing);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 4'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(open, findsOneWidget);
+      await tester.tap(stack);
+      await tester.pump();
+      expect(open, findsNothing);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets('a message on its way says how much of its media arrived, then that it was not sent', (tester) async {
     _phone(tester);
     final preview = MediaPreview(bytes: _png, width: 160, height: 120);

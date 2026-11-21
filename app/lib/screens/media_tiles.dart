@@ -1,6 +1,7 @@
 /// Photos and videos as tiles: in a sent message and in the media sheet.
 library;
 
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -9,6 +10,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/media.dart';
+import 'photo_viewer.dart';
 
 /// A square crop, or the full frame for a lone photo. Media this phone has no
 /// preview of (sent from elsewhere, or before a restart) is a plain ink tile.
@@ -34,7 +36,7 @@ class MediaTile extends StatelessWidget {
       child: Stack(
         fit: StackFit.passthrough,
         children: [
-          if (image != null)
+          if (image != null && image.isNotEmpty)
             Image.memory(image, fit: fit, gaplessPlayback: true, width: double.infinity, height: double.infinity)
           else
             Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
@@ -67,64 +69,408 @@ class DurationBadge extends StatelessWidget {
       );
 }
 
-/// The media above a message's text: the full frame when alone, a square
-/// grid of two or three columns when several. Files follow as hairline rows.
+/// The media above a message's text. Only photos go in the photo stack.
 class MessageMedia extends StatelessWidget {
   const MessageMedia({required this.media, super.key});
 
   final List<Media> media;
 
-  static const _gap = 2.0;
-
   @override
   Widget build(BuildContext context) {
-    final photos = [for (final item in media) if (item.kind != MediaKind.file) item];
-    final files = [for (final item in media) if (item.kind == MediaKind.file) item];
-    if (files.isEmpty) return _photos(photos);
+    final visuals = media.where((item) => item.kind != MediaKind.file).toList();
+    final photos = visuals
+        .where((item) => item.kind == MediaKind.photo)
+        .toList();
+    final files = media.where((item) => item.kind == MediaKind.file);
+    final Widget pictures;
+    if (photos.length > 3) {
+      final videos = visuals
+          .where((item) => item.kind == MediaKind.video)
+          .toList();
+      pictures = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _PhotoStack(
+            key: ValueKey(photos.map((photo) => photo.id).join('/')),
+            photos: photos,
+          ),
+          if (videos.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _MediaGrid(videos),
+          ],
+        ],
+      );
+    } else {
+      pictures = _MediaGrid(visuals);
+    }
+    if (files.isEmpty) return pictures;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (photos.isNotEmpty) ...[_photos(photos), const SizedBox(height: 10)],
-        for (final item in files) Padding(padding: const EdgeInsets.only(bottom: 2), child: _FileRow(item)),
+        if (visuals.isNotEmpty) ...[pictures, const SizedBox(height: 10)],
+        for (final item in files)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: _FileRow(item),
+          ),
       ],
     );
   }
+}
 
-  Widget _photos(List<Media> media) {
-    if (media.length == 1) {
-      final item = media.single;
-      final preview = mediaPreviews[item.id];
-      final ratio = preview == null || preview.height == 0 ? 1.0 : preview.width / preview.height;
+class _MediaGrid extends StatelessWidget {
+  const _MediaGrid(this.items, {this.reveal});
+
+  final List<Media> items;
+  final Animation<double>? reveal;
+
+  static const _gap = 2.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    final photos = [
+      for (final item in items)
+        if (item.kind == MediaKind.photo) mediaPreviews[item.id],
+    ];
+    var photoIndex = 0;
+    final tiles = [
+      for (final item in items)
+        _tile(
+          context,
+          item,
+          photos,
+          item.kind == MediaKind.photo ? photoIndex++ : null,
+        ),
+    ];
+    if (items.length == 1) {
+      final preview = mediaPreviews[items.single.id];
+      final ratio = preview == null || preview.height <= 0 || preview.width <= 0
+          ? 1.0
+          : preview.width / preview.height;
       return ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
-        child: AspectRatio(
-          aspectRatio: ratio,
-          child: _tile(item, preview, BoxFit.contain),
-        ),
+        child: AspectRatio(aspectRatio: ratio, child: tiles.single),
       );
     }
-    final columns = media.length >= 3 ? 3 : 2;
+    final columns = math.min(items.length, 3);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final side = (constraints.maxWidth - _gap * (columns - 1)) / columns;
+        final side = math.max(
+          0.0,
+          (constraints.maxWidth - _gap * (columns - 1)) / columns,
+        );
         return Wrap(
           spacing: _gap,
           runSpacing: _gap,
           children: [
-            for (final item in media)
-              SizedBox.square(dimension: side, child: _tile(item, mediaPreviews[item.id], BoxFit.cover)),
+            for (var i = 0; i < tiles.length; i++)
+              SizedBox.square(
+                dimension: side,
+                child: reveal == null
+                    ? tiles[i]
+                    : _PhotoReveal(
+                        index: i,
+                        progress: reveal!,
+                        child: tiles[i],
+                      ),
+              ),
           ],
         );
       },
     );
   }
 
-  Widget _tile(Media item, MediaPreview? preview, BoxFit fit) => Semantics(
-        image: true,
-        label: item.kind == MediaKind.video ? 'Video' : 'Photo',
-        child: MediaTile(kind: item.kind, bytes: preview?.bytes, seconds: preview?.seconds, fit: fit),
+  Widget _tile(
+    BuildContext context,
+    Media item,
+    List<MediaPreview?> photos,
+    int? photoIndex,
+  ) {
+    final preview = mediaPreviews[item.id];
+    final tile = MediaTile(
+      kind: item.kind,
+      bytes: preview?.bytes,
+      seconds: preview?.seconds,
+      fit: items.length == 1 ? BoxFit.contain : BoxFit.cover,
+    );
+    if (photoIndex != null && preview != null && preview.bytes.isNotEmpty) {
+      final label = photos.length == 1
+          ? 'Open photo'
+          : 'Open photo ${photoIndex + 1} of ${photos.length}';
+      return _AttachmentButton(
+        label: label,
+        onPressed: () => showPhotoViewer(context, photos, photoIndex),
+        child: tile,
       );
+    }
+    return Semantics(
+      image: true,
+      label: item.kind == MediaKind.video ? 'Video' : 'Photo',
+      child: tile,
+    );
+  }
+}
+
+class _PhotoStack extends StatefulWidget {
+  const _PhotoStack({required this.photos, super.key});
+
+  final List<Media> photos;
+
+  @override
+  State<_PhotoStack> createState() => _PhotoStackState();
+}
+
+class _PhotoStackState extends State<_PhotoStack>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tClose,
+  )..addStatusListener(_settled);
+  late final _size = CurvedAnimation(
+    parent: _controller,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+  late final _peek = ReverseAnimation(_size);
+  late final _chevron = Tween<double>(begin: 0, end: .5).animate(_size);
+  bool _expanded = false;
+
+  void _settled(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !_expanded && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _toggle({bool animate = true}) {
+    setState(() => _expanded = !_expanded);
+    if (!animate || MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = _expanded ? 1 : 0;
+    } else if (_expanded) {
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_controller.isAnimating && MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = _expanded ? 1 : 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_settled);
+    _size.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = '${widget.photos.length} photos';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AttachmentButton(
+          label: label,
+          expanded: _expanded,
+          onPressed: _toggle,
+          onActivate: () => _toggle(animate: false),
+          child: ColoredBox(
+            color: AtColors.ink2,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: AtSizes.btnH),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2),
+                child: Row(
+                  children: [
+                    SizeTransition(
+                      axis: Axis.horizontal,
+                      alignment: Alignment.centerLeft,
+                      sizeFactor: _peek,
+                      child: FadeTransition(
+                        opacity: _peek,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: _StackPreview(photos: widget.photos.take(3)),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: Lbl(label, color: AtColors.paper)),
+                    RotationTransition(
+                      turns: _chevron,
+                      child: const Glyph(
+                        GlyphShape.chevronDown,
+                        size: 17,
+                        color: AtColors.paper,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_expanded || !_controller.isDismissed)
+          ExcludeFocus(
+            excluding: !_expanded,
+            child: ExcludeSemantics(
+              excluding: !_expanded,
+              child: IgnorePointer(
+                ignoring: !_expanded,
+                child: SizeTransition(
+                  alignment: Alignment.topCenter,
+                  sizeFactor: _size,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: _MediaGrid(widget.photos, reveal: _controller),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _StackPreview extends StatelessWidget {
+  const _StackPreview({required this.photos});
+
+  final Iterable<Media> photos;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 78,
+    height: 36,
+    child: Stack(
+      children: [
+        for (final (index, photo) in photos.indexed)
+          Positioned(
+            left: index * 20,
+            width: 38,
+            top: 0,
+            bottom: 0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: AtColors.ink),
+              ),
+              position: DecorationPosition.foreground,
+              child: MediaTile(
+                kind: MediaKind.photo,
+                bytes: mediaPreviews[photo.id]?.bytes,
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _PhotoReveal extends StatelessWidget {
+  const _PhotoReveal({
+    required this.index,
+    required this.progress,
+    required this.child,
+  });
+
+  final int index;
+  final Animation<double> progress;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    // Cap the stagger after one row so a large attachment set reveals within the same budget.
+    final delay = math.min(index, 2) * AtMotion.tStagger.inMilliseconds;
+    final duration = AtMotion.tEnter.inMilliseconds;
+    final curve = Interval(
+      delay / duration,
+      (delay + AtMotion.tFade.inMilliseconds) / duration,
+      curve: AtMotion.easeOut,
+    );
+    return AnimatedBuilder(
+      animation: progress,
+      child: child,
+      builder: (context, child) {
+        final t = curve.transform(progress.value);
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, -8 * (1 - t)),
+            child: Transform.scale(scale: .96 + .04 * t, child: child),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _AttachmentButton extends StatefulWidget {
+  const _AttachmentButton({
+    required this.label,
+    required this.onPressed,
+    required this.child,
+    this.expanded,
+    this.onActivate,
+  });
+
+  final String label;
+  final bool? expanded;
+  final VoidCallback onPressed;
+  final VoidCallback? onActivate;
+  final Widget child;
+
+  @override
+  State<_AttachmentButton> createState() => _AttachmentButtonState();
+}
+
+class _AttachmentButtonState extends State<_AttachmentButton> {
+  bool _highlight = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final face = DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: _highlight
+          ? BoxDecoration(border: Border.all(color: AtColors.paper, width: 2))
+          : const BoxDecoration(),
+      child: widget.child,
+    );
+    return FocusableActionDetector(
+      onShowFocusHighlight: (highlight) =>
+          setState(() => _highlight = highlight),
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            (widget.onActivate ?? widget.onPressed)();
+            return null;
+          },
+        ),
+      },
+      child: Semantics(
+        button: true,
+        expanded: widget.expanded,
+        label: widget.label,
+        onTap: widget.onActivate ?? widget.onPressed,
+        excludeSemantics: true,
+        child: MediaQuery.disableAnimationsOf(context)
+            ? GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onPressed,
+                child: face,
+              )
+            : Pressable(onTap: widget.onPressed, child: face),
+      ),
+    );
+  }
 }
 
 /// A file in the message box, as tall as a thumbnail and wider: its type and

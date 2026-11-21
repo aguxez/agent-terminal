@@ -280,6 +280,12 @@ void main() {
     ]), still: still));
     await tester.pump(AtMotion.tEnter * 0.2);
     final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper != null);
+    if (still) {
+      expect(find.text('you · sending …'), findsNothing);
+      expect(find.text('yes, flip it'), findsOneWidget);
+      expect(wipe, findsNothing);
+      return const Rect.fromLTRB(0, 0, 1, 1);
+    }
     final clip = tester.renderObject<RenderClipRect>(wipe);
     final inked = clip.clipper!.getClip(clip.size);
     final size = clip.size;

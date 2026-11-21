@@ -3674,12 +3674,22 @@ class _YouBlock extends StatelessWidget {
         ? face
         : _PlayOnce(
             onDone: onInked,
-            build: (progress) => Stack(
-              children: [
-                _face(outlined: true, label: from),
-                Positioned.fill(child: ClipRect(clipper: _Wipe(progress), child: face)),
-              ],
-            ),
+            build: (progress) => progress.isCompleted
+                ? face
+                : ExcludeFocus(
+                    child: IgnorePointer(
+                      child: Stack(
+                        children: [
+                          _face(outlined: true, label: from),
+                          Positioned.fill(
+                            child: ExcludeSemantics(
+                              child: ClipRect(clipper: _Wipe(progress), child: face),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
           );
     final block = Padding(
       padding: const EdgeInsets.only(top: 20, left: 56),
@@ -3746,7 +3756,10 @@ class _PlayOnce extends StatefulWidget {
 class _PlayOnceState extends State<_PlayOnce> with SingleTickerProviderStateMixin {
   late final _play = AnimationController(vsync: this, duration: AtMotion.tEnter)
     ..addStatusListener((status) {
-      if (status == AnimationStatus.completed) widget.onDone?.call();
+      if (status == AnimationStatus.completed) {
+        widget.onDone?.call();
+        if (mounted) setState(() {});
+      }
     });
   late final _curve = CurvedAnimation(parent: _play, curve: AtMotion.easeOut);
 
