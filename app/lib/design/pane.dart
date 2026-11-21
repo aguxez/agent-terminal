@@ -4,8 +4,7 @@ import 'package:material_ui/material_ui.dart' show Material, MaterialType, showM
 import 'layout.dart';
 import 'tokens.dart';
 
-/// Whether a pane is docked on the right (decision BD). A screen reads it to
-/// give up that column; [atSheet] sets it for as long as its pane is open.
+/// Whether an [atSheet] route is docked on the right (decision BD).
 final ValueNotifier<bool> atPaneDocked = ValueNotifier<bool>(false);
 
 /// Tells a sheet body it is drawn in a docked pane rather than in a bottom
@@ -25,8 +24,9 @@ class AtPaneScope extends InheritedWidget {
 /// The column a screen gives up while a pane is docked, animated. Zero on a
 /// phone, and zero whenever nothing is docked.
 class AtPaneSeat extends StatelessWidget {
-  const AtPaneSeat({super.key, required this.child});
+  const AtPaneSeat({super.key, this.localDocked = false, required this.child});
 
+  final bool localDocked;
   final Widget child;
 
   @override
@@ -35,7 +35,9 @@ class AtPaneSeat extends StatelessWidget {
       valueListenable: atPaneDocked,
       builder: (context, docked, child) {
         final size = MediaQuery.sizeOf(context);
-        final seat = docked && atDocksBeside(size.width, size.height) ? atPaneWidth(size.width) : 0.0;
+        final seat = (localDocked || docked) && atDocksBeside(size.width, size.height)
+            ? atPaneWidth(size.width)
+            : 0.0;
         return AnimatedPadding(
           padding: EdgeInsets.only(right: seat),
           duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,

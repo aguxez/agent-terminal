@@ -454,10 +454,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final size = MediaQuery.sizeOf(context);
     final docks = atDocksBeside(size.width, size.height);
     if (docks == _docks) return;
+    final firstLayout = _docks == null;
     _docks = docks;
-    // Nothing has read the switcher's state yet on the first pass, and a later
-    // pass is inside a build: settle the window class after the frame either
-    // way, so no notifier fires mid-build.
+    if (firstLayout) {
+      _switcherOpen = docks;
+      _dock.value = docks ? 1 : 0;
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _settleWindow();
     });
@@ -474,7 +477,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     setState(() => _switcherOpen = docked);
     _switcher.value = 0;
     _dock.value = at;
-    atPaneDocked.value = docked;
   }
 
   @override
@@ -689,8 +691,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _landed.dispose();
     _switcher.dispose();
     _dock.dispose();
-    // The column is a global the next screen would otherwise inherit.
-    if (_switcherOpen && _docked) atPaneDocked.value = false;
     _slide.dispose();
     _arriveCurve.dispose();
     _arrive.dispose();
@@ -953,9 +953,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _switcherOpen = true);
     if (_docked) {
-      // The log gives up the column the pane takes, and the pane comes in from
-      // the window's edge (decision BD).
-      atPaneDocked.value = true;
       _moveDock(to: 1);
       return;
     }
@@ -965,7 +962,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void _closeSwitcher() {
     setState(() => _switcherOpen = false);
     if (_docked) {
-      atPaneDocked.value = false;
       _moveDock(to: 0);
       return;
     }
@@ -1015,7 +1011,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (_switcherOpen != open) {
       if (open) FocusManager.instance.primaryFocus?.unfocus();
       setState(() => _switcherOpen = open);
-      atPaneDocked.value = open;
     }
     final target = open ? 1.0 : 0.0;
     if (_dock.value == target) return;
@@ -1630,6 +1625,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       // A docked pane takes its column from the screen, and a medium window
       // draws one column, header and foot included (decision BD).
       child: AtPaneSeat(
+        localDocked: _docked && _switcherOpen,
         child: AtColumn(
         child: SafeArea(
         bottom: false,

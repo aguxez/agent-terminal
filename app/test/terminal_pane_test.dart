@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:agent_terminal/design/layout.dart';
-import 'package:agent_terminal/design/pane.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -25,10 +25,14 @@ const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
 const _turns =
     r'{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false},{"kind":"agent","text":"Done.","complete":true}]}';
 
+const _otherTurns =
+    r'{"type":"turns","pane":"w1:p2","from":0,"turns":[{"kind":"you","text":"check devices","at":1762880000,"answered":false}]}';
+
 AppState _state() {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_fleet))));
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_otherTurns))));
   return reduce(state, ConnectionEvent(Connection.live));
 }
 
@@ -38,9 +42,9 @@ Widget _frame(Widget child) => MaterialApp(
       home: Material(color: AtColors.bg, child: child),
     );
 
-Widget _terminal({ValueChanged<Pane>? onSwitch}) => TerminalScreen(
+Widget _terminal({String paneId = 'w1:p1', ValueChanged<Pane>? onSwitch}) => TerminalScreen(
       state: _state(),
-      paneId: 'w1:p1',
+      paneId: paneId,
       native: FakeAtNative(),
       initialView: TerminalView.zen,
       openRaw: (_) async => throw StateError('the zen view never opens a session'),
@@ -53,14 +57,13 @@ Widget _terminal({ValueChanged<Pane>? onSwitch}) => TerminalScreen(
       onSwitch: onSwitch ?? (_) {},
     );
 
-Future<void> _open(WidgetTester tester, Size size, {ValueChanged<Pane>? onSwitch}) async {
+Future<void> _open(WidgetTester tester, Size size, {Widget? screen}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   // The phone's own slop, so the two-finger gesture wins its race for real.
   tester.view.gestureSettings = const ui.GestureSettings(physicalTouchSlop: 8);
   addTearDown(tester.view.reset);
-  addTearDown(() => atPaneDocked.value = false);
-  await tester.pumpWidget(_frame(_terminal(onSwitch: onSwitch)));
+  await tester.pumpWidget(_frame(screen ?? _terminal()));
   await tester.pumpAndSettle();
 }
 
@@ -104,7 +107,6 @@ void main() {
         723,
         reason: 'the log gives the pane its column',
       );
-      expect(atPaneDocked.value, isTrue, reason: 'the screen gives up the column');
     });
 
     testWidgets('it is not modal: no scrim, no grab bar, no Close', (tester) async {
@@ -144,7 +146,6 @@ void main() {
 
       expect(find.byType(PaneSwitcher), findsNothing);
       expect(tester.getRect(find.byType(ListView)).width, 1203, reason: 'the log takes it all back');
-      expect(atPaneDocked.value, isFalse);
       expect(tester.widget<Semantics>(glyph).properties.expanded, isFalse);
 
       await tester.tap(glyph);
@@ -152,7 +153,6 @@ void main() {
 
       expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'and tapping again reopens it');
       expect(tester.getRect(find.byType(ListView)).width, 723);
-      expect(atPaneDocked.value, isTrue);
     });
 
     testWidgets('the dock follows right and left swipes, and can be caught', (tester) async {
@@ -222,16 +222,26 @@ void main() {
       expect(tester.getTopLeft(panel).dx, seam);
     });
 
-    testWidgets('a pane pick keeps the pane out', (tester) async {
-      final picked = <Pane>[];
-      await _open(tester, const Size(1203, 752), onSwitch: picked.add);
+    testWidgets('switching conversations keeps the new log and composer beside the pane', (tester) async {
+      await _open(tester, const Size(1003, 627), screen: Builder(builder: (context) {
+        return _terminal(onSwitch: (pane) {
+          unawaited(Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
+            transitionDuration: AtMotion.tExit,
+            pageBuilder: (_, _, _) => Material(child: _terminal(paneId: pane.id)),
+            transitionsBuilder: (_, animation, _, child) =>
+                FadeTransition(opacity: animation, child: child),
+          )));
+        });
+      }));
 
       await tester.tap(find.text('claude 01'));
       await tester.pumpAndSettle();
 
-      expect(picked.map((p) => p.id), ['w1:p2']);
-      expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'the pane is navigation; it stays');
-      expect(atPaneDocked.value, isTrue);
+      expect(find.text('check devices'), findsOneWidget);
+      final seam = tester.getRect(find.byType(PaneSwitcher)).left;
+      expect(tester.getRect(find.byType(ListView)).right, closeTo(seam, 0.01));
+      expect(tester.getRect(find.text('check devices')).right, lessThan(seam));
+      expect(tester.getRect(find.byType(TextField)).right, lessThan(seam));
     });
 
     testWidgets('Back shuts it too', (tester) async {
@@ -265,7 +275,7 @@ void main() {
       );
       expect(find.text('Close'), findsOneWidget);
       expect(_scrim, findsOneWidget, reason: 'a sheet covers the log, so it dims it');
-      expect(atPaneDocked.value, isFalse, reason: 'a sheet covers; it takes no column');
+      expect(tester.getRect(find.byType(ListView)).width, 412);
     });
 
     testWidgets('Back still shuts the sheet', (tester) async {
@@ -283,7 +293,6 @@ void main() {
   group('a phone in landscape is wide but not tall (decision BD)', () {
     testWidgets('1040 x 480 keeps the sheet: no glyph, nothing docked', (tester) async {
       await _open(tester, const Size(1040, 480));
-      expect(atPaneDocked.value, isFalse, reason: 'nothing takes a column');
       expect(find.byKey(TerminalScreen.paneGlyphKey), findsNothing,
           reason: 'a pull gesture is enough where the pane never stays out');
       expect(find.byType(PaneSwitcher), findsNothing, reason: 'the sheet is shut');
