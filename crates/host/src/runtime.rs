@@ -57,26 +57,22 @@ impl Core {
                 title: &terminal.title,
                 screen: &screen,
             };
-            let word = if adapter.question(&view, 0).is_some() {
-                "blocked"
+            let seen = if adapter.question(&view, 0).is_some() {
+                Some("blocked")
             } else if adapter.working(&view).is_some() {
-                "working"
+                Some("working")
             } else {
-                "idle"
+                None
             };
-            words.push((terminal.address.clone(), word));
+            words.push((terminal.address.clone(), seen));
         }
         let now = now_ms();
         let Ok(mut derived) = self.derived.lock() else {
             return BTreeMap::new();
         };
         derived.retain(|address, _| words.iter().any(|(seen, _)| seen == address));
-        for (address, word) in words {
-            let next = match derived.get(&address) {
-                Some(last) if last.word == word => *last,
-                Some(last) => Derived { word, since_ms: now, turn: last.turn + u64::from(last.word == "working") },
-                None => Derived { word, since_ms: now, turn: 0 },
-            };
+        for (address, seen) in words {
+            let next = advance(derived.get(&address).copied(), seen, now);
             derived.insert(address, next);
         }
         derived.clone()
@@ -114,6 +110,27 @@ impl Core {
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What the host reports for a pane whose program says nothing itself, one
+/// screen read at a time. A screen that stopped working without a question is
+/// a finished turn: herdr reports `done` there and keeps it until the agent
+/// works again, so `idle` (the app's resting) belongs to an agent that has not
+/// run a turn yet.
+fn advance(previous: Option<Derived>, seen: Option<&'static str>, now: u64) -> Derived {
+    let word = match seen {
+        Some("blocked") => "blocked",
+        Some("working") => "working",
+        _ => match previous {
+            Some(last) if last.word == "working" || last.word == "done" => "done",
+            _ => "idle",
+        },
+    };
+    match previous {
+        Some(last) if last.word == word => last,
+        Some(last) => Derived { word, since_ms: now, turn: last.turn + u64::from(last.word == "working") },
+        None => Derived { word, since_ms: now, turn: 0 },
+    }
 }
 
 impl Runtime {
@@ -321,6 +338,30 @@ mod tests {
             derived.insert("t1".into(), Derived { word: "idle", since_ms: 1, turn: 0 });
         }
         assert!(runtime.derives());
+    }
+
+    #[test]
+    fn a_derived_agent_that_stops_working_has_finished() {
+        let now = 1_000;
+        let resting = advance(None, None, now);
+        assert_eq!((resting.word, resting.turn), ("idle", 0), "an agent that has not run a turn is resting");
+
+        let working = advance(Some(resting), Some("working"), now + 1);
+        assert_eq!((working.word, working.turn), ("working", 0));
+
+        let finished = advance(Some(working), None, now + 2);
+        assert_eq!((finished.word, finished.turn), ("done", 1), "the turn ended, which herdr reports as done");
+        assert_eq!(finished.since_ms, now + 2, "a finished turn is a new episode");
+
+        assert_eq!(advance(Some(finished), None, now + 3), finished, "done holds until the agent works again");
+        assert_eq!(advance(Some(finished), Some("working"), now + 4).word, "working");
+    }
+
+    #[test]
+    fn a_question_outranks_a_finished_turn() {
+        let working = advance(None, Some("working"), 1);
+        let finished = advance(Some(working), None, 2);
+        assert_eq!(advance(Some(finished), Some("blocked"), 3).word, "blocked");
     }
 
     #[test]

@@ -320,6 +320,13 @@ the ghostty submodule; the install script restarts a core, so neither was used.
   against the scratch core: grid 200x120 → 100x40 while attached, `echo`
   reaching the program, no phone JSON in its input, SGR mouse on for a
   labelled agent and off for a shell.
+- 2026-11-20 (later): Miguel's second check found a Hermes turn on core ending
+  as resting, never finished. The derived status was stateless — question,
+  working bar, else idle — so a turn that ended had no `done`, which is the
+  check and the Next entry the TUI gets from herdr. The derivation now
+  remembers it was working and reports `done` when the screen stops without a
+  question, holding it until the agent works again. Every harness that reports
+  7501 (Claude, Codex, Antigravity) was already unaffected.
 
 ## Decision Log
 
