@@ -107,7 +107,9 @@ pub trait Adapter: Sync {
     /// The status bar while a turn runs; None when it shows no running turn.
     fn working(&self, view: &PaneView) -> Option<Busy>;
     /// The zen transcript. None when it could not be read, so a passing lock
-    /// is not mistaken for an emptied chat.
+    /// is not mistaken for an emptied chat; `Some(Vec::new())` when the pane
+    /// names no session of its own, which reads as an empty chat and never as
+    /// another pane's conversation from the same folder (DECISIONS 18).
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>>;
     /// How many entries at the end of [`Adapter::turns`] are queued prompts.
     fn queued(&self, view: &PaneView) -> usize;

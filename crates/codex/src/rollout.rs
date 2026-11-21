@@ -69,11 +69,23 @@ fn thread_for(db: &Path, view: &PaneView) -> Option<Thread> {
         .ok()?;
     let rows = statement.query_map([&view.cwd], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).ok()?;
     let candidates: Vec<(String, String)> = rows.flatten().collect();
-    // The exact name wins; a name Codex shortened in the title, or stored
-    // shorter in its own row, still matches on what both kept.
-    let exact = candidates.iter().find(|(thread, _)| thread == name);
-    let shortened = candidates.iter().find(|(thread, _)| thread.starts_with(name) || name.starts_with(thread.as_str()));
-    match exact.or(shortened) {
+    // One thread may claim the title. Two that carry the same name, or two the
+    // name could have been shortened from, belong to no pane in particular:
+    // guessing one is how a pane showed another pane's chat.
+    let exact: Vec<&(String, String)> = candidates.iter().filter(|(thread, _)| thread == name).collect();
+    let claimed = match exact.as_slice() {
+        [one] => Some(*one),
+        [] => {
+            let shortened: Vec<&(String, String)> =
+                candidates.iter().filter(|(thread, _)| thread.starts_with(name) || name.starts_with(thread.as_str())).collect();
+            match shortened.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    match claimed {
         Some((_, path)) => Some(Thread::Rollout(PathBuf::from(path))),
         None => Some(Thread::Unnamed),
     }
@@ -195,6 +207,28 @@ mod tests {
     fn records() -> Vec<Value> {
         let path = format!("{}/tests/fixtures/rollout.jsonl", env!("CARGO_MANIFEST_DIR"));
         transcript::tail(Path::new(&path), TAIL_BYTES).expect("fixture")
+    }
+
+    #[test]
+    fn two_threads_with_one_name_are_claimed_by_neither_pane() {
+        let dir = std::env::temp_dir().join(format!("at-codex-ambiguous-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = dir.join("state.sqlite");
+        let conn = Connection::open(&db).expect("db");
+        conn.execute_batch(
+            "CREATE TABLE threads (rollout_path TEXT, cwd TEXT, source TEXT, archived INTEGER, name TEXT, updated_at_ms INTEGER);
+             INSERT INTO threads VALUES ('/r/one.jsonl', '/p', 'cli', 0, 'Fix the build', 1);
+             INSERT INTO threads VALUES ('/r/two.jsonl', '/p', 'cli', 0, 'Fix the build', 2);",
+        )
+        .expect("rows");
+        let view = |title| PaneView { herdr_session: "at-test", pane_id: "w1:p1", cwd: "/p", agent_name: None, session: None, title, screen: "" };
+        assert_eq!(
+            thread_for(&db, &view("Fix the build | p")),
+            Some(Thread::Unnamed),
+            "two threads carry the name, so neither is certainly this pane's"
+        );
+        assert_eq!(thread_for(&db, &view("Some other work | p")), Some(Thread::Unnamed));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

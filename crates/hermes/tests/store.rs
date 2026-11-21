@@ -132,11 +132,19 @@ fn a_full_session_id_matches_as_printed() {
 }
 
 #[test]
-fn an_unknown_pane_loads_no_turns() {
-    let scratch = Scratch::new("unknown");
+fn a_pane_that_names_no_session_reads_empty_rather_than_the_folders_newest() {
+    let scratch = Scratch::new("unnamed");
     scratch.add_session(SESSION, "/tmp", 1_794_423_000.0);
+    scratch.add_message(SESSION, "user", "another pane's turn", 1_794_423_001.0);
+    scratch.add_session("local-98526faa2c0f39dbf7f27a67cd9df6d0b7f64e3a24d7753fc18790aba27ed175", "/tmp", 1_794_423_100.0);
     let store = Store::open(scratch.path());
-    assert_eq!(store.turns_for(&view("no banner here\n❯\n", Some("hermes-999999"), "/nowhere")), None);
+    let unbound = view("no banner here\n❯\n", Some("hermes-999999"), "/tmp");
+    assert_eq!(store.session_id(&unbound), None);
+    assert_eq!(
+        store.turns_for(&unbound),
+        Some(Vec::new()),
+        "another pane's session in the same folder is never stood in"
+    );
 }
 
 /// `/clear` prints a new banner whose session has no rows yet; that is an
@@ -429,10 +437,13 @@ type StoredRow<'a> = (i64, &'a str, &'a str, f64, i64, i64, i64, Option<i64>, Op
 #[test]
 fn compacted_history_stays_readable_with_a_marker() {
     let scratch = Scratch::new("compacted");
-    scratch.add_session("local-c", "/tmp/c", 1.0);
-    let sql = "INSERT INTO messages (id, session_id, role, content, timestamp, active, compacted,
+    scratch.add_session(SESSION, "/tmp/c", 1.0);
+    let sql = format!(
+        "INSERT INTO messages (id, session_id, role, content, timestamp, active, compacted,
                                      _compressed_summary, display_order, display_kind, display_metadata)
-               VALUES (?1, 'local-c', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+               VALUES (?1, '{SESSION}', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+    );
+    let sql = sql.as_str();
     let conn = scratch.connect();
     let rows: [StoredRow; 7] = [
         (1, "user", "first ask", 10.0, 0, 1, 0, Some(1), None, None),
@@ -450,7 +461,7 @@ fn compacted_history_stays_readable_with_a_marker() {
             .expect("row");
     }
     let store = Store::open(scratch.path());
-    let turns = store.turns_for(&view("Session: c", None, "/tmp/c")).expect("readable");
+    let turns = store.turns_for(&view("Session: cfe62b46\n\u{276f}\n", None, "/tmp/c")).expect("readable");
     assert_eq!(
         turns,
         vec![

@@ -120,7 +120,7 @@ impl Store {
     fn read_turns(&self, view: &PaneView) -> Result<Option<Vec<Turn>>, Fault> {
         self.with_store(|conn| {
             let Some(session) = session_for(conn, view, self.agent.as_ref())? else {
-                return Ok(None);
+                return Ok(Some(Vec::new()));
             };
             Ok(Some(turns::from_messages(&messages(conn, &session)?)))
         })
@@ -243,7 +243,9 @@ fn session_for(conn: &Connection, view: &PaneView, agent: Option<&Agent>) -> Res
     if let Some(session) = agent.map(|agent| by_process(conn, agent, view.cwd)).transpose()?.flatten() {
         return current(conn, session).map(Some);
     }
-    newest_in(conn, view.cwd)
+    // No identity from the pane: an empty chat, never the folder's newest
+    // session, which belongs to another pane of the same workspace.
+    Ok(None)
 }
 
 /// Each `/new` hop is one row; more than this is a loop, not a pane's history.
@@ -304,18 +306,6 @@ fn by_title(conn: &Connection, view: &PaneView) -> Result<Option<String>, Fault>
     )
 }
 
-fn newest_in(conn: &Connection, cwd: &str) -> Result<Option<String>, Fault> {
-    if cwd.is_empty() {
-        return Ok(None);
-    }
-    query_id(
-        conn,
-        "SELECT id FROM sessions
-          WHERE cwd = ?1 AND source IN ('cli', 'local', 'tui')
-          ORDER BY started_at DESC LIMIT 1",
-        [cwd],
-    )
-}
 
 fn title_prefix(title: &str) -> String {
     let first = title.split(" · ").next().unwrap_or("");

@@ -72,27 +72,14 @@ enum Log {
     Fresh,
 }
 
-/// The pane's session log: the one herdr names, else the newest in its folder.
-/// A named session without a log is never stood in for by another pane's
-/// session from the same folder.
+/// The pane's session log: the one herdr or the harness names, else none. A
+/// pane that cannot name its own session shows an empty chat: standing in the
+/// folder's newest log is how one pane came to show another pane's
+/// conversation (DECISIONS 18).
 fn log_for(dir: &Path, session: Option<&str>) -> Option<Log> {
-    match session {
-        Some(session) => {
-            let path = dir.join(format!("{session}.jsonl"));
-            Some(if path.is_file() { Log::File(path) } else { Log::Fresh })
-        }
-        None => newest_log(dir).map(Log::File),
-    }
-}
-
-fn newest_log(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, path)| path)
+    let Some(session) = session else { return Some(Log::Fresh) };
+    let path = dir.join(format!("{session}.jsonl"));
+    Some(if path.is_file() { Log::File(path) } else { Log::Fresh })
 }
 
 /// Your messages, Claude's replies, one line per tool call, notices and compactions.
@@ -341,16 +328,20 @@ mod tests {
     }
 
     #[test]
-    fn the_log_is_herdrs_session_else_the_newest_and_a_fresh_session_is_empty() {
+    fn the_log_is_the_named_session_or_empty() {
         let dir = std::env::temp_dir().join(format!("at-claude-logs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         std::fs::write(dir.join("old.jsonl"), "").expect("write");
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.join("new.jsonl"), "").expect("write");
         assert_eq!(log_for(&dir, Some("old")), Some(Log::File(dir.join("old.jsonl"))));
-        assert_eq!(log_for(&dir, None), Some(Log::File(dir.join("new.jsonl"))));
         assert_eq!(log_for(&dir, Some("not-written-yet")), Some(Log::Fresh));
-        assert_eq!(log_for(&dir.join("missing"), None), None);
+        assert_eq!(
+            log_for(&dir, None),
+            Some(Log::Fresh),
+            "a pane that names no session shows an empty chat, not the folder's newest log"
+        );
+        assert_eq!(log_for(&dir.join("missing"), None), Some(Log::Fresh));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

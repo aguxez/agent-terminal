@@ -24,7 +24,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
-use crate::herdr::{AgentInfo, LayoutPane, LayoutSnapshot, PaneInfo, Rect, Snapshot, TabInfo, WorkspaceInfo};
+use crate::herdr::{AgentInfo, AgentSession, LayoutPane, LayoutSnapshot, PaneInfo, Rect, Snapshot, TabInfo, WorkspaceInfo};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -87,6 +87,10 @@ pub struct Status {
     pub msg: String,
     #[serde(default)]
     pub app: String,
+    /// The harness's own session id, when it reports one: on core this is the
+    /// only thing that ties a terminal to one transcript.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -558,7 +562,7 @@ pub fn snapshot_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) 
                 terminal_title: title.clone(),
                 terminal_title_stripped: title,
                 interactive_ready: terminal.reported || !shell,
-                agent_session: None,
+                agent_session: terminal.status.as_ref().and_then(|status| status.id.clone()).map(|value| AgentSession { value }),
             });
         }
     }

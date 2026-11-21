@@ -329,9 +329,12 @@ the ghostty submodule; the install script restarts a core, so neither was used.
   braille spinner, for the display title too) and the folder fallback is gone:
   a title that names no thread is an empty chat, which is what decision 18
   asks for. Verified live on the scratch core, two Codex panes in one
-  workspace, each zen chat holding its own thread. Claude on core has the same
-  shape of gap — it resolves its log by herdr's `agent_session`, which core
-  does not have — and would need core's 7501 `id` carried into the pane.
+  workspace, each zen chat holding its own thread. Claude on core had the same
+  shape of gap — it resolved its log by herdr's `agent_session`, which core
+  did not carry — and that is addressed in
+  `docs/exec-plans/active/pane-identity.md`: no adapter stands in the folder's
+  newest log any more, core's 7501 `id` is carried into the pane, and what is
+  left is verifying that id per harness once Miguel's Claude Code login is back.
 - 2026-11-20 (later): Miguel's second check found a Hermes turn on core ending
   as resting, never finished. The derived status was stateless — question,
   working bar, else idle — so a turn that ended had no `done`, which is the
