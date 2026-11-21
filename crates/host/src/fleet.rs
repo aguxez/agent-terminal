@@ -11,6 +11,7 @@ use at_proto::{
 
 use crate::adapters;
 use crate::runtime::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
+use at_harness::text::strip_status_glyph;
 
 /// herdr's per-pane agent state for `pane_id`, when herdr recognised an agent there.
 pub fn agent_of<'a>(snapshot: &'a Snapshot, pane_id: &str) -> Option<&'a AgentInfo> {
@@ -29,32 +30,6 @@ pub fn status_of(raw: &str) -> AgentStatus {
         "done" => AgentStatus::Done,
         _ => AgentStatus::Idle,
     }
-}
-
-const STATUS_GLYPHS: [char; 18] = [
-    '✓', '✔', '✗', '✘', '✳', '✻', '✽', '✶', '●', '○', '◐', '◓', '◑', '◒', '◔', '⚡', '⏺', '⚙',
-];
-
-/// Drop herdr's leading status glyph and the space after it.
-pub fn strip_status_glyph(title: &str) -> &str {
-    let trimmed = title.trim_start();
-    let mut rest = trimmed;
-    while let Some(first) = rest.chars().next() {
-        if STATUS_GLYPHS.contains(&first) || is_legacy_symbol(first) {
-            rest = &rest[first.len_utf8()..];
-        } else {
-            break;
-        }
-    }
-    if rest.len() == trimmed.len() {
-        trimmed
-    } else {
-        rest.trim_start()
-    }
-}
-
-fn is_legacy_symbol(c: char) -> bool {
-    matches!(c, '·' | '•' | '∗') || (c.is_ascii() && !c.is_ascii_alphanumeric() && !c.is_whitespace())
 }
 
 /// 1-based tab position inside its workspace: herdr's `number` is a session-wide
@@ -390,15 +365,6 @@ mod tests {
         let deltas = diff(&before, &after, Revision(3));
         assert!(deltas.iter().any(|delta| matches!(delta, Delta::Gone { pane } if *pane == removed.id)));
         before.workspaces[0].panes.clear();
-    }
-
-    #[test]
-    fn strips_herdr_status_glyphs_from_titles() {
-        assert_eq!(strip_status_glyph("✓ Two-way content"), "Two-way content");
-        assert_eq!(strip_status_glyph("✳ Screenshots pipeline"), "Screenshots pipeline");
-        assert_eq!(strip_status_glyph("aguxez@devbox: /tmp"), "aguxez@devbox: /tmp");
-        assert_eq!(strip_status_glyph("  ✓  spaced"), "spaced");
-        assert_eq!(strip_status_glyph(""), "");
     }
 
     #[test]

@@ -44,23 +44,39 @@ pub(crate) fn rollout_of(db: &Path, thread: &str) -> Option<PathBuf> {
     conn.query_row("SELECT rollout_path FROM threads WHERE id = ?1", [thread], |row| row.get::<_, String>(0)).ok().map(PathBuf::from)
 }
 
-/// The pane's thread: Codex titles its terminal `<thread name> | <folder>`, so
-/// the newest interactive thread in the pane's folder with that name, else the
-/// newest one there (a name changed since the title was read).
+/// The pane's thread. Codex titles its terminal `<thread name> | <folder>` and
+/// draws a spinner in front of it while a turn runs, so the name is read
+/// without that mark. A title that names no thread in the pane's folder is one
+/// Codex has not written yet: it gets no log at all, never the folder's newest
+/// one, which belongs to another pane of the same workspace.
 fn thread_for(db: &Path, view: &PaneView) -> Option<Thread> {
     if view.cwd.is_empty() {
         return None;
     }
-    let Some((name, _)) = view.title.rsplit_once(" | ") else {
+    let title = at_harness::text::strip_status_glyph(view.title);
+    let Some((name, _)) = title.rsplit_once(" | ") else {
         return Some(Thread::Unnamed);
     };
+    let name = name.trim();
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
-    let query = "SELECT rollout_path FROM threads
-                  WHERE cwd = ?1 AND source = 'cli' AND archived = 0 AND (?2 = '' OR name = ?2)
-                  ORDER BY updated_at_ms DESC LIMIT 1";
-    let find = |name: &str| conn.query_row(query, rusqlite::params![view.cwd, name], |row| row.get::<_, String>(0)).ok();
-    find(name.trim()).or_else(|| find("")).map(|path| Thread::Rollout(PathBuf::from(path)))
+    let mut statement = conn
+        .prepare(
+            "SELECT name, rollout_path FROM threads
+              WHERE cwd = ?1 AND source = 'cli' AND archived = 0
+              ORDER BY updated_at_ms DESC",
+        )
+        .ok()?;
+    let rows = statement.query_map([&view.cwd], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).ok()?;
+    let candidates: Vec<(String, String)> = rows.flatten().collect();
+    // The exact name wins; a name Codex shortened in the title, or stored
+    // shorter in its own row, still matches on what both kept.
+    let exact = candidates.iter().find(|(thread, _)| thread == name);
+    let shortened = candidates.iter().find(|(thread, _)| thread.starts_with(name) || name.starts_with(thread.as_str()));
+    match exact.or(shortened) {
+        Some((_, path)) => Some(Thread::Rollout(PathBuf::from(path))),
+        None => Some(Thread::Unnamed),
+    }
 }
 
 pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
@@ -264,7 +280,21 @@ mod tests {
         .expect("rows");
         let view = |title| PaneView { herdr_session: "at-test", pane_id: "w1:p1", cwd: "/p", agent_name: None, session: None, title, screen: "" };
         assert_eq!(thread_for(&db, &view("Fix the build | p")), Some(Thread::Rollout(PathBuf::from("/r/old.jsonl"))));
-        assert_eq!(thread_for(&db, &view("Renamed since | p")), Some(Thread::Rollout(PathBuf::from("/r/new.jsonl"))));
+        assert_eq!(
+            thread_for(&db, &view("⠹ Fix the build | p")),
+            Some(Thread::Rollout(PathBuf::from("/r/old.jsonl"))),
+            "codex spins the title while a turn runs"
+        );
+        assert_eq!(
+            thread_for(&db, &view("Fix the bui | p")),
+            Some(Thread::Rollout(PathBuf::from("/r/old.jsonl"))),
+            "a name codex shortened still names its own thread"
+        );
+        assert_eq!(
+            thread_for(&db, &view("Renamed since | p")),
+            Some(Thread::Unnamed),
+            "a thread this pane does not name is another pane's, never the folder's newest"
+        );
         assert_eq!(thread_for(&db, &view("p")), Some(Thread::Unnamed), "a fresh codex is not the folder's last thread");
         conn.execute("ALTER TABLE threads ADD COLUMN id TEXT", []).expect("column");
         conn.execute("UPDATE threads SET id = 'child-1' WHERE rollout_path = '/r/guard.jsonl'", []).expect("id");

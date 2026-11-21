@@ -64,6 +64,28 @@ pub fn tail(lines: &[String], end: usize, count: usize) -> Vec<String> {
     kept
 }
 
+/// herdr's own status marks: a finished turn's check, a working spinner.
+const STATUS_GLYPHS: [char; 18] =
+    ['✓', '✔', '✗', '✘', '✳', '✻', '✽', '✶', '●', '○', '◐', '◓', '◑', '◒', '◔', '⚡', '⏺', '⚙'];
+
+/// A status mark a program draws in front of its terminal title: herdr's own
+/// glyphs, any braille spinner (Codex spins the title itself), or one bare
+/// ASCII mark left by an older title. Anything else is the title.
+pub fn strip_status_glyph(title: &str) -> &str {
+    let mut rest = title.trim_start();
+    loop {
+        let Some(first) = rest.chars().next() else { return rest };
+        let after = &rest[first.len_utf8()..];
+        let mark = STATUS_GLYPHS.contains(&first)
+            || ('\u{2800}'..='\u{28ff}').contains(&first)
+            || (first.is_ascii_punctuation() && after.starts_with(char::is_whitespace));
+        if !mark {
+            return rest;
+        }
+        rest = after.trim_start();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +110,17 @@ mod tests {
     fn wrapped_lines_run_on_and_short_ones_keep_their_break() {
         let lines = ["Trust this folder? Codex can read and", "run files here.", "", "Reason: network", "$ curl x"];
         assert_eq!(prose(&lines, 40, 4), "Trust this folder? Codex can read and run files here.\n\nReason: network\n$ curl x");
+    }
+
+    #[test]
+    fn a_status_mark_comes_off_a_title() {
+        assert_eq!(strip_status_glyph("✓ Two-way content"), "Two-way content");
+        assert_eq!(strip_status_glyph("✳ Screenshots pipeline"), "Screenshots pipeline");
+        assert_eq!(strip_status_glyph("⠹ Fix landscape tablet underline | agent-terminal"), "Fix landscape tablet underline | agent-terminal");
+        assert_eq!(strip_status_glyph("✓ ⠼ two marks"), "two marks");
+        assert_eq!(strip_status_glyph("aguxez@devbox: /tmp"), "aguxez@devbox: /tmp");
+        assert_eq!(strip_status_glyph("  ✓  spaced"), "spaced");
+        assert_eq!(strip_status_glyph("(2) the bracket stays"), "(2) the bracket stays");
+        assert_eq!(strip_status_glyph(""), "");
     }
 }

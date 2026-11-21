@@ -320,6 +320,18 @@ the ghostty submodule; the install script restarts a core, so neither was used.
   against the scratch core: grid 200x120 → 100x40 while attached, `echo`
   reaching the program, no phone JSON in its input, SGR mouse on for a
   labelled agent and off for a shell.
+- 2026-11-21: two Codex in one core workspace showed the same conversation —
+  the second pane's chat was the first one's. Codex spins a braille mark in
+  front of its terminal title (`⠹ <thread> | <folder>`), so the title never
+  matched the thread's own name in `state_5.sqlite`; `thread_for` then fell
+  back to the newest thread in the pane's folder, which was the other pane's
+  log. `strip_status_glyph` moved to `at-harness::text` (it also strips any
+  braille spinner, for the display title too) and the folder fallback is gone:
+  a title that names no thread is an empty chat, which is what decision 18
+  asks for. Verified live on the scratch core, two Codex panes in one
+  workspace, each zen chat holding its own thread. Claude on core has the same
+  shape of gap — it resolves its log by herdr's `agent_session`, which core
+  does not have — and would need core's 7501 `id` carried into the pane.
 - 2026-11-20 (later): Miguel's second check found a Hermes turn on core ending
   as resting, never finished. The derived status was stateless — question,
   working bar, else idle — so a turn that ended had no `done`, which is the
