@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-21
 
-Status: drafting (phase 0 spike next; no app work until it has a verdict)
+Status: drafting (phase 0 spike ran 2026-11-21; next: Miguel's verdict, then the design check)
 Owner: orchestrator
 Final outcome:
 
@@ -210,6 +210,52 @@ approved design.
 - 2026-11-21: rewritten around herdr-core plus a local Vercel Board, after
   reading Board and trying it locally (results above). `hc` 0.1.21 is at
   `~/.local/bin/hc`, installed by hand, not yet pinned in pi-remote-infra.
+- 2026-11-21: phase 0 spike run (scratch core `at-board`, board `vb serve
+  --port 4198` with the inspector on `devbox-expose` slot 8457, a scratch
+  `textstats` repo with an `AGENTS.md` giving the board rules). Agents:
+  `lead` (Codex 0.171.0, profile `codex-lead`), `codex-1`, `claude-1`
+  (Claude Code, `acceptEdits` plus a Bash allowlist), `hermes-1`.
+  - **It worked end to end in about 9 minutes.** The lead planned four tasks
+    from one `--file` plan with `--needs` (tokenize → freq → CLI → review)
+    30 s after its prompt. `codex-1` did #6 and #10, `claude-1` did #8 and
+    the review #12, the lead posted a summary (#40). Three commits, 9/9
+    tests. No double claim. The local lease was 15 min; nothing needed a
+    renew (each task took under 3 min).
+  - **The lead's plan was a straight chain**, so only one worker could work
+    at a time and `hermes-1` lost every claim. Parallelism depends on how the
+    lead splits the work; the lead's instructions have to ask for it.
+  - **Board holds are the "needs Miguel" moments, and they worked.** Codex's
+    `workspace-write` sandbox mounts `.git` read-only, so `codex-1` could not
+    commit and used `tasks block` with a clear question, twice (#6, #10). I
+    committed, ran `tasks unblock`, and `codex-1` carried on by itself (it
+    was waiting on its task). A reply on #6 telling it not to block for this
+    did not change what it did on #10: an agent does not reread a finished
+    thread.
+  - **Harness prompts are the other kind**, and core reports them as
+    `blocked`: Claude asked three times for compound Bash commands with
+    variables despite the allowlist ("A variable in this command can't be
+    checked"). Redil already surfaces this kind on the phone.
+  - **Hermes did not get the terminal's environment.** It started in `~`
+    instead of the repo and its shell had no `BOARD_PROFILE`: Hermes runs
+    tools in its gateway process, not in the terminal (the same reason it
+    cannot write 7501). One nudge fixed the folder; it set the profile itself.
+    A Hermes worker needs its folder and profile in the prompt, not the env.
+  - **No doorbell was needed during the run**, because every worker sat in
+    `vb tasks claim --wait 5m`. That costs two things: core shows a waiting
+    worker as `working` the whole time, and after five minutes with nothing
+    ready the worker gives up and goes idle, which is where the doorbell is
+    needed.
+  - What phase 2 needs from this: a worktree per worker (one shared tree and
+    git index for several agents works only while the plan is a chain, and
+    Codex's sandbox cannot commit in it); the doorbell for workers that went
+    idle; a profile passed in the prompt for Hermes; and both kinds of hold
+    (board `blocked`, core `blocked`) shown to Miguel as one "needs you"
+    list.
+  - Cleaned up: the four terminals, core `at-board` and its state dir, both
+    Codex threads (`codex delete --force`), the Hermes session, the folder's
+    trust block in `~/.codex/config.toml`, its `~/.claude.json` entry, its
+    Claude project dir and history line. The board and its inspector stay up
+    until Miguel has read the log.
 
 ## Decision Log
 
