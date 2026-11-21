@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-21
 
-Status: drafting (phase 0 spike ran 2026-11-21; next: Miguel's verdict, then the design check)
+Status: ready for phase 2 (phase 0 spike ran 2026-11-21; the phone's design was accepted as Open Design decision BG the same day)
 Owner: orchestrator
 Final outcome:
 
@@ -178,12 +178,32 @@ types, not herdr's.
 4. Leases: renew a bound profile's claims while its terminal is `working`.
 5. Workers on demand (the spike decides): a ready task with a label nobody
    serves starts a worker with `terminal.run`, `parent` set to the lead.
+6. A worktree per worker, made by the host when it starts the terminal:
+   the spike showed a shared tree works only while the plan is a chain, and
+   Codex's sandbox cannot commit in it.
+7. A Hermes worker gets its folder and board profile in its first prompt,
+   since its tools do not see the terminal's environment.
+8. One "needs you" list for the phone: board holds and core `blocked`
+   terminals, the input Next already reads.
 
 ### Phase 3: the phone
 
-Open Design first: what a board looks like in Redil (channels, tasks and who
-holds them, a thread, holds that need Miguel). Proto and app work follow the
-approved design.
+Design accepted as Open Design decision BG (`specs/flow.md` step 18,
+`app/channel.html`, `app/sheet.html?demo=channel`):
+
+- every workspace has a channel; holding the workspace opens its menu, and
+  Channel is the first row (a tap still opens the drawer);
+- the log reads as one story: your ink blocks, each agent's run under its
+  32px tile in a left gutter, task lines inline with one right-aligned state
+  column, quiet lines for what the host did;
+- a board hold is a question block under its task with Reply and Resume; it
+  counts in Next, notifies, and Next opens the channel;
+- `@` lists the members; a task line opens its thread;
+- workers a lead starts take AE's light in the member strip (plus a 1px ink
+  edge), the Home row and the drawer.
+
+Proto and app work follow this design; the copy in its frames is invented,
+only the shape comes from the spike.
 
 ## Open questions
 
@@ -191,7 +211,7 @@ approved design.
    per devbox, channels per repo.)
 2. Does the host start workers itself (phase 2 step 5), or only a lead agent?
    The spike decides.
-3. What does the phone show? Open Design, after the spike.
+3. What does the phone show? Answered: decision BG (phase 3).
 
 ## Acceptance
 
@@ -256,6 +276,10 @@ approved design.
     trust block in `~/.codex/config.toml`, its `~/.claude.json` entry, its
     Claude project dir and history line. The board and its inspector stay up
     until Miguel has read the log.
+- 2026-11-21: design rounds v1 and v2 (scratch copies, sent to Miguel on
+  Telegram). He chose holding the workspace as the way in, the gutter author
+  mark and inline tasks with a state column; written into Open Design as
+  decision BG.
 
 ## Decision Log
 
@@ -269,3 +293,5 @@ approved design.
   runtime for Redil without the TUI's design, which herdr-core already is.
 - 2026-11-21: any RPC herdr-core already publishes may be used; forking is
   considered only for something core lacks.
+- 2026-11-21: each workspace is a channel, entered from the workspace menu
+  (decision BG); Home is unchanged.
