@@ -46,6 +46,12 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
+/// How long a harness's new-conversation command gets before the host reads
+/// whether it is ready again.
+const FRESH_SETTLE: Duration = Duration::from_secs(3);
+/// How long after that the host looks for the new conversation, while the
+/// board's loop waits on it.
+const FRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a sent message may sit in the composer before Enter is pressed
 /// again, and how often the composer is read meanwhile.
 const SUBMIT_PATIENCE: Duration = Duration::from_millis(1500);
@@ -1097,6 +1103,44 @@ impl Host {
             eprintln!("refresh after a terminate failed: {error:#}");
         }
         Ok(())
+    }
+
+    /// Start a new conversation in an agent's own program (its harness's
+    /// `/new` or `/clear`), and wait until it takes a line again: a lead's
+    /// next goal starts clean (channels plan, phase 5). `Ok(true)` once the
+    /// zen transcript shows fewer turns than before; `Ok(false)` when the
+    /// command was typed but that was not seen in time, which an idle agent
+    /// alone cannot prove.
+    pub(crate) async fn fresh_conversation(&self, pane: &str, kind: &str) -> Result<bool, String> {
+        let adapter = crate::adapters::by_agent(kind).ok_or_else(|| format!("no adapter for {kind}"))?;
+        let pane_id = PaneId(pane.to_owned());
+        let before = self.read_zen(&pane_id).await.map(|(turns, _, _)| turns.len());
+        self.send(&pane_id, adapter.fresh_command(), &[], &[])
+            .await
+            .map_err(|error| format!("typing {} into {pane} failed: {error:#}", adapter.fresh_command()))?;
+        // The command takes a moment to clear the screen; a read right away
+        // would see the old, idle conversation.
+        tokio::time::sleep(FRESH_SETTLE).await;
+        let deadline = Instant::now() + FRESH_TIMEOUT;
+        loop {
+            let up = self.runtime.snapshot().await.ok().is_some_and(|snapshot| {
+                snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.pane_id == pane && agent.interactive_ready && agent.status != Status::Working)
+            });
+            let emptied = match (before, self.read_zen(&pane_id).await) {
+                (Some(before), Some((turns, _, _))) => turns.len() < before,
+                _ => false,
+            };
+            if up && emptied {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(START_READY_POLL).await;
+        }
     }
 
     /// Close a worker the board glue ended: its work is in its lead's

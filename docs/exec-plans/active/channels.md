@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); worker harness and model configuration parked
+Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); phase 5 (a fresh lead per goal) built on branch `fresh-lead`, acceptance run passed; worker harness and model configuration parked
 Owner: orchestrator
 Final outcome:
 
@@ -232,6 +232,35 @@ From open question 4's recommendation, taken up on 2026-11-22.
 3. Neither step adds anything the phone draws: a closed worker leaves the
    member strip like any closed agent. A quiet "ended" line in the log would
    be new copy and goes through Open Design first.
+
+### Phase 5: a fresh lead for each goal (Miguel, 2026-11-22, #68)
+
+A lead lives as long as its channel, and every ring lands in one
+conversation, so its context only grows: slower, costlier turns, and a
+compacted memory of old goals. Miguel picked option B of #66: every goal
+starts in a clean conversation. The board already keeps what a lead needs
+(tasks, results, holds and answers, threads), so a fresh lead re-reads it
+instead of remembering it. Option C (a brief the lead writes and keeps on
+the board) is parked: it needs more crafting and is easy to get wrong.
+
+1. **Each harness says how it starts a new conversation**:
+   `Adapter::fresh_command` in at-harness (Hermes `/new`, Claude Code
+   `/clear`, Codex `/clear`, Antigravity `/clear`), typed through the
+   composer's path like a slash command the phone sends.
+2. **When.** A new goal is the person speaking to the lead (a message with
+   no `@`, or one that mentions the lead) while the channel is at rest: no
+   task in it is waiting, ready, claimed or on hold, and the lead has been
+   idle for at least 10 minutes. A worker's done line or an agent's message
+   never starts one, so a goal in progress keeps its conversation.
+3. **What the fresh lead is told**, as one line ahead of the ring: the
+   introduction (profile, `--url`, folder), that this is a fresh
+   conversation for a new goal, and the channel's newest top-level messages
+   as `#id author: first line`, so a follow-up like "revert that too" still
+   resolves.
+4. Workers are unchanged: they live within one goal and end once the lead
+   has their work (phase 4).
+5. Nothing new on the phone; zen already follows a harness's own new
+   session. A "start fresh" action on the phone would need Open Design.
 
 ### Parked: choosing workers' harnesses and models (Miguel, 2026-11-22)
 
@@ -657,6 +686,52 @@ whether a lead may choose the model per task.
   `codex` there stays: its branch never moved. A branch ended this way
   loses its commits from the ref even when they cancel out; only their
   net change is guaranteed to be in the lead's checkout.
+- 2026-11-22: phase 5 on branch `fresh-lead`, off main's `7d67c12`.
+  - `Adapter::fresh_command` in at-harness, one per adapter; the Codex and
+    Antigravity tests check it is in their captured slash list.
+  - `board::fresh` (pure): `starts_goal` (lead idle and up, idle for
+    `QUIET_MS` = 10 min by core's `status_ms`, every task in the channel
+    finished) and `brief` (the introduction with `--url` and folder, then
+    the newest 8 top-level messages before the rung one, as `#id author:
+    first line`, cut at 100 characters). The glue checks it for rings from
+    the person's own posts (a `Said`, or a `Mention` of the lead), then
+    `Host::fresh_conversation` types the command through `Host::send`,
+    waits 3 s, then up to 10 s for the agent to be up with fewer zen turns,
+    and the ring goes out behind the brief.
+  - Measured: clippy `--workspace --all-targets -D warnings` clean; `cargo
+    test --workspace --no-fail-fast` 703 passed, 0 failed.
+  - **Acceptance** on a scratch core (`fl-accept`), board (:4262) and a test
+    host from this branch, with a Codex lead. A post told it a code word;
+    after 10 idle minutes a second post was a new goal: the host logged
+    `lead starts a new goal in repo in a fresh conversation`, Codex opened a
+    new thread whose only user message was the brief and the ring.
+  - **The run found a bug, fixed on the branch.** Codex's `/new`, in a git
+    checkout, first asks where the new conversation runs (`Use current Git
+    worktree` / `Create new Git worktree`). The brief typed into that picker
+    until its `1` (in `http://127…`) picked the first row, so the thread
+    began mid-URL. Codex now uses `/clear` (a new chat, no picker); a second
+    run after the fix gave a thread whose first message was the whole
+    brief. Hermes `/new` (`new session started`) and Claude Code `/clear`
+    were typed into scratch terminals too: neither asks anything.
+  - **Independent review** (read-only subagent) found no blocker; its
+    should-fixes are applied: the fresh conversation is confirmed by the zen
+    transcript showing fewer turns (an idle agent alone proved nothing), and
+    when it is not seen within 10 s the brief still goes out with a log line
+    saying so; the at-rest test reads the channel's tasks from the board,
+    not the cache, which reads an unread channel as empty; control
+    characters are dropped from the brief, which is typed into a terminal;
+    the brief reads 200 messages and says "the newest messages", since
+    thread replies count against the page; Claude Code's command is checked
+    against its captured catalog like Codex's and Antigravity's. Left as
+    they are: a refused ring re-sends the whole brief with its next ring (it
+    is the same note), and the glue wiring has no fake-runtime test.
+    After the fixes: clippy clean, `cargo test --workspace --no-fail-fast`
+    705 passed, 0 failed. The confirmation through zen on core was not run
+    live after the fix.
+  - Cleaned up: the test host, board and core units, the core's state dir,
+    six Codex threads, two Hermes sessions, the folder's trust block in
+    `~/.codex/config.toml` (re-parsed), its `~/.claude.json` key, Claude
+    project dir and history line, the scratch dir.
 
 ## Decision Log
 
@@ -725,3 +800,7 @@ whether a lead may choose the model per task.
   4, phase 4): the host rings the lead when a worker completes, and ends a
   worker only when git shows the lead's checkout already has all of its
   branch (`merge-tree`, which survives squash merges and cherry-picks).
+- 2026-11-22: a lead starts each goal in a fresh conversation (Miguel, #68,
+  option B of #66): the person speaking to the lead while the channel is at
+  rest and the lead has been idle for 10 minutes is a new goal. A brief the
+  lead keeps on the board (option C) is parked.

@@ -82,6 +82,10 @@ pub trait Adapter: Sync {
     /// herdr's agent kind; also the executable the host launches.
     fn agent(&self) -> &'static str;
     fn launch_args(&self) -> &'static [&'static str];
+    /// The slash command that starts a new conversation in the same program,
+    /// typed through the composer like any prompt: a lead starts each goal
+    /// clean (channels plan, phase 5).
+    fn fresh_command(&self) -> &'static str;
 
     /// The question a waiting pane asks. A masked prompt (a password, a
     /// secret, a code) is `QuestionKind::Secret`, naming what it needs.

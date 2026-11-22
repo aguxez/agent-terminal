@@ -76,6 +76,10 @@ impl Adapter for Hermes {
         &["--tui"]
     }
 
+    fn fresh_command(&self) -> &'static str {
+        "/new"
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = asked(view.screen)?;
         let kind = asked.kind();

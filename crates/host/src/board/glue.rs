@@ -33,6 +33,10 @@ const LEASE_TICK: Duration = Duration::from_secs(60);
 /// A board that stopped answering is retried, not fatal: the host keeps serving
 /// the phone while it is down.
 const RETRY: Duration = Duration::from_secs(5);
+/// Messages read for a fresh lead's brief: replies in task threads count
+/// against the page, so it is wide enough that the newest top-level ones are
+/// among them.
+const RECENT_READ: u32 = 200;
 
 /// One board, and the CLI that renews a claim.
 pub struct Glue {
@@ -93,8 +97,12 @@ impl Glue {
                     let terminals = self.terminals(&host, &principal, &mut bell).await;
                     let mut notes = answered_to(self.notes_of(&event).await, asked);
                     notes.extend(done_by_worker(&event, &terminals));
+                    let from_person = posted_by(&event) == Some(principal.as_str());
                     for note in notes {
-                        if let Some(ring) = bell.note(note, &terminals) {
+                        if let Some(mut ring) = bell.note(note, &terminals) {
+                            if from_person {
+                                self.freshen(&host, &terminals, &mut ring).await;
+                            }
                             self.deliver(&host, &mut bell, ring).await;
                         }
                     }
@@ -255,6 +263,63 @@ impl Glue {
                 lock(&ledger).finished(&start);
             });
         }
+    }
+
+    /// When the person's message to a lead starts a new goal, start the lead's
+    /// new conversation first and put the brief ahead of the ring. The brief
+    /// is kept as the ring's introduction, so a ring the lead refuses carries
+    /// it again. A command that did not take leaves the ring as it was.
+    async fn freshen(&self, host: &Host, terminals: &[Terminal], ring: &mut Ring) {
+        if !matches!(ring.note, Note::Said { .. } | Note::Mention { .. }) {
+            return;
+        }
+        let channel = ring.note.channel().to_owned();
+        let Some(lead) = workers::lead_of(&channel, terminals).filter(|lead| lead.pane == ring.pane) else { return };
+        if !crate::board::fresh::quiet(lead, unix_now_ms()) {
+            return;
+        }
+        // Read from the board, not the cache: a channel the cache never read
+        // would look like one with no tasks, and this wipes a conversation.
+        let tasks = match self.client.task_threads("all", Some(&channel)).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("board: reading {channel}'s tasks for a fresh lead failed: {error:#}");
+                return;
+            }
+        };
+        if !crate::board::fresh::at_rest(&tasks) {
+            return;
+        }
+        let Some(kind) = lead.kind.as_deref() else { return };
+        let messages = match self.client.messages(&channel, RECENT_READ).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                eprintln!("board: reading {channel} for a fresh lead failed: {error:#}");
+                return;
+            }
+        };
+        match host.fresh_conversation(&lead.pane, kind).await {
+            Ok(true) => eprintln!("board: {} starts a new goal in {channel} in a fresh conversation", lead.profile),
+            // The command was typed, so the old context may be gone: the brief
+            // goes out either way.
+            Ok(false) => eprintln!(
+                "board: {} was told to start fresh for a new goal in {channel}, but its new conversation was not seen",
+                lead.profile
+            ),
+            Err(error) => {
+                eprintln!("board: starting a fresh conversation for {} failed: {error}", lead.profile);
+                return;
+            }
+        }
+        let introduction = crate::board::introduction(&lead.profile, self.client.url(), lead.cwd.as_deref());
+        let current = match &ring.note {
+            Note::Said { id, .. } | Note::Mention { id, .. } => id.as_str(),
+            Note::Ready { .. } | Note::Done { .. } => "",
+        };
+        let brief = crate::board::fresh::brief(&introduction, &channel, &messages, current, self.client.principal());
+        // The brief carries the introduction, so a join's own is not repeated.
+        ring.line = format!("{brief} {}", ring.note.line());
+        ring.introduction = Some(brief);
     }
 
     /// End the idle workers whose work the lead's checkout already has: close
@@ -554,6 +619,18 @@ async fn renew_claim(cli: &Path, url: &str, renew: &Renew) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or_default()
+}
+
+/// The actor that posted the message an event carries, when it is a post.
+fn posted_by(event: &Event) -> Option<&str> {
+    if event.kind != "message.posted" {
+        return None;
+    }
+    event.message.as_ref().and_then(Message::actor).or_else(|| event.payload.by.as_ref().map(|by| by.actor.as_str()))
 }
 
 pub(crate) fn unix_now() -> i64 {

@@ -20,6 +20,7 @@ Shared pieces live in `at-harness`: `screen::lines` (escapes stripped), `list` (
 | Zen transcript, queue | `turns(view)`, `queued(view)` | `Turns` |
 | Failed turn | `failure(view)`, `session_id(view)` | Laid into `Turns` from host memory per pane and session (`crates/host/src/failures.rs`, DECISIONS 23) |
 | Slash list | none: `crates/host/src/commands.rs` runs each harness's catalog every 5 min | `Commands`, one per harness |
+| New conversation | `fresh_command()`: Hermes `/new`, Claude Code `/clear`, Codex `/clear` (its `/new` first asks, in a git checkout, where the conversation runs, and a line typed then lands in that picker), Antigravity `/clear` | A channel's lead starts each new goal clean (channels plan, phase 5), typed like a prompt |
 | Subagents | `subagents(view)` | `Pane.subagents` (every agent pane, polled every 3 s: no herdr event announces them) for Home and the sheet; `Subagents` (watched panes) for the zen strip |
 | Background processes | `processes(view)`, shared shape `at_harness::background` | `Subagents.processes` (watched panes) for the zen strip; read with the zen turns. The harness's own live count wins over its log, which keeps the newest that many |
 

@@ -34,6 +34,12 @@ impl Adapter for Codex {
         &["--approve-for-me"]
     }
 
+    /// `/clear`, not `/new`: in a git checkout `/new` first asks where the
+    /// conversation should run, and a line typed then lands in that picker.
+    fn fresh_command(&self) -> &'static str {
+        "/clear"
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         let kind = asked.kind();

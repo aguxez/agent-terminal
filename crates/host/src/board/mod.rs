@@ -15,6 +15,7 @@ pub mod channel;
 pub mod channels;
 pub mod client;
 pub mod doorbell;
+pub mod fresh;
 pub mod glue;
 pub mod leases;
 pub mod log;

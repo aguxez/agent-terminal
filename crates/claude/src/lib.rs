@@ -34,6 +34,10 @@ impl Adapter for Claude {
         &[]
     }
 
+    fn fresh_command(&self) -> &'static str {
+        "/clear"
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         let kind = asked.kind();

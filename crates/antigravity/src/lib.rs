@@ -21,6 +21,7 @@ impl Adapter for Antigravity {
     fn harness(&self) -> Harness { Harness::Antigravity }
     fn agent(&self) -> &'static str { "agy" }
     fn launch_args(&self) -> &'static [&'static str] { &[] }
+    fn fresh_command(&self) -> &'static str { "/clear" }
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;

@@ -33,4 +33,11 @@ mod tests {
         assert!(commands.iter().any(|command| command.name == "compact"));
         assert!(commands.iter().all(|command| !command.name.is_empty() && !command.description.is_empty()));
     }
+
+    #[test]
+    fn the_fresh_command_is_one_codex_lists() {
+        use at_harness::Adapter;
+        let fresh = crate::Codex.fresh_command().trim_start_matches('/');
+        assert!(slash_commands().iter().any(|command| command.name == fresh), "codex lists /{fresh}");
+    }
 }

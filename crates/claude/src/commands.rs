@@ -82,6 +82,15 @@ mod tests {
     }
 
     #[test]
+    fn the_fresh_command_is_one_claude_lists() {
+        use at_harness::Adapter;
+        let line = std::fs::read_to_string(format!("{}/tests/fixtures/initialize.json", env!("CARGO_MANIFEST_DIR"))).expect("fixture");
+        let fresh = crate::Claude.fresh_command().trim_start_matches('/');
+        let commands = slash_commands(&line).expect("a catalog");
+        assert!(commands.iter().any(|command| command.name == fresh), "claude lists /{fresh}");
+    }
+
+    #[test]
     fn other_lines_are_not_a_catalog() {
         assert_eq!(slash_commands(r#"{"type":"system","subtype":"hook_started"}"#), None);
         assert_eq!(slash_commands("not json"), None);
