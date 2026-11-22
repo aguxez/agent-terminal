@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); device-test follow-ups merged (#129); phase 4 (worker hand-off) built on branch `worker-handoff`, acceptance run passed; worker harness and model configuration pending Miguel's choices
+Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); worker harness and model configuration pending Miguel's choices
 Owner: orchestrator
 Final outcome:
 
@@ -647,6 +647,15 @@ choose the model per task.
   - Cleaned up: the test host, board and core units, the core's state dir,
     two Codex threads, the folder's trust block in `~/.codex/config.toml`
     (re-parsed), the scratch dir.
+- 2026-11-22: #129 and #131 deployed through the `redil` role (empty pin,
+  so main at `e9d16e4`): `built-commit` e9d16e4, built and installed
+  binaries share one sha256, both gateways answer a Hello. Within the first
+  minute the core host ended `codex-3`, `-4` and `-5` (their work was on main
+  through #129) and `codex-2` in `channel-trial`, whose branch held Miguel's
+  reverted work, so it changed nothing against that checkout's `main`.
+  `codex` there stays: its branch never moved. A branch ended this way
+  loses its commits from the ref even when they cancel out; only their
+  net change is guaranteed to be in the lead's checkout.
 
 ## Decision Log
 
