@@ -17,8 +17,16 @@
 //! - at most three workers per channel, the ones still booting included;
 //! - one start per waiting task, ever: a task claimed meanwhile cancels no
 //!   start already made and starts no second one.
+//!
+//! And when a worker ends ([`retirable`]): it is idle, holds no task, is owed
+//! no ring, and its channel still has a lead to have taken its work. Whether it
+//! committed anything and whether the lead's checkout has all of it is git's to
+//! say (`worktree::absorbed`), so it is not decided here.
+
+use std::collections::BTreeSet;
 
 use crate::board::doorbell::{Note, Terminal};
+use crate::runtime::Status;
 
 /// Workers one channel may have, the ones still booting included: three agents
 /// on one repo at once, each in its own tree.
@@ -96,6 +104,40 @@ pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<St
     starts
 }
 
+/// A worker whose end is git's call: its terminal, its tree, and the checkout
+/// of the lead whose branch its work has to be in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retire {
+    pub pane: String,
+    pub profile: String,
+    pub channel: String,
+    pub tree: String,
+    pub lead_cwd: String,
+}
+
+/// The idle workers that hold no task and are owed no ring: `holding` are
+/// actors with a claimed or blocked task (a worker still asking the person
+/// stays), `owed` are profiles the doorbell rang this idle stretch or holds a
+/// note for, since a worker about to start its next task must not be closed.
+pub fn retirable(terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTreeSet<String>) -> Vec<Retire> {
+    terminals
+        .iter()
+        .filter(|terminal| terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
+        .filter(|terminal| terminal.ready && matches!(terminal.status, Status::Idle | Status::Done))
+        .filter(|terminal| !holding.contains(&terminal.actor) && !owed.contains(&terminal.profile))
+        .filter_map(|terminal| {
+            let lead = lead_of(&terminal.channel, terminals)?;
+            Some(Retire {
+                pane: terminal.pane.clone(),
+                profile: terminal.profile.clone(),
+                channel: terminal.channel.clone(),
+                tree: terminal.cwd.clone()?,
+                lead_cwd: lead.cwd.clone()?,
+            })
+        })
+        .collect()
+}
+
 /// The channel's lead: its bound terminal that no other terminal started and
 /// that a join did not mark as not the lead, lowest pane so two hosts reading
 /// one board pick the same one.
@@ -129,7 +171,6 @@ pub(crate) fn pane_rank(pane: &str) -> (u64, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::Status;
 
     fn terminal(pane: &str, kind: &str, parent: Option<&str>) -> Terminal {
         Terminal {
@@ -363,5 +404,55 @@ mod tests {
             });
         }
         assert_eq!(plan(&[ready("14", None)], &[lead()], &ledger).len(), 1, "another channel's starts are not this one's");
+    }
+
+    fn finished_worker(pane: &str) -> Terminal {
+        let mut worker = terminal(pane, "codex", Some("t2"));
+        worker.cwd = Some(format!("/home/u/src/agent-terminal-{pane}"));
+        worker
+    }
+
+    fn actors(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| format!("local:user:ada+{name}")).collect()
+    }
+
+    fn profiles(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_idle_worker_that_holds_nothing_and_is_owed_nothing_is_retirable() {
+        let terminals = vec![lead(), finished_worker("t3")];
+        assert_eq!(
+            retirable(&terminals, &BTreeSet::new(), &BTreeSet::new()),
+            vec![Retire {
+                pane: "t3".into(),
+                profile: "t3".into(),
+                channel: "agent-terminal".into(),
+                tree: "/home/u/src/agent-terminal-t3".into(),
+                lead_cwd: "/home/u/src/agent-terminal".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_worker_that_is_busy_holding_or_owed_a_ring_stays() {
+        let mut working = finished_worker("t3");
+        working.status = Status::Working;
+        let mut asking = finished_worker("t4");
+        asking.status = Status::Blocked;
+        let holding = finished_worker("t5");
+        let rung = finished_worker("t6");
+        let mut booting = finished_worker("t7");
+        booting.ready = false;
+        let terminals = vec![lead(), working, asking, holding, rung, booting];
+        assert_eq!(retirable(&terminals, &actors(&["t5"]), &profiles(&["t6"])), Vec::new());
+    }
+
+    #[test]
+    fn a_lead_and_a_worker_with_no_lead_are_never_retired() {
+        let lone = vec![finished_worker("t3")];
+        assert_eq!(retirable(&lone, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "no lead to have its work");
+        assert_eq!(retirable(&[lead()], &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "a lead is not a worker");
     }
 }

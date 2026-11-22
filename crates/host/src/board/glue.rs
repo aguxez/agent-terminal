@@ -85,12 +85,15 @@ impl Glue {
                 _ = lease_tick.tick() => {
                     let terminals = self.terminals(&host, &principal, &mut bell).await;
                     self.renew(&terminals, &mut leases).await;
+                    self.retire(&host, &terminals, &bell.owed()).await;
                 }
                 Some(event) = feed.recv() => {
                     let asked = self.who_asked(&event).await;
                     self.note_task_event(&mut bell, &event);
                     let terminals = self.terminals(&host, &principal, &mut bell).await;
-                    for note in answered_to(self.notes_of(&event).await, asked) {
+                    let mut notes = answered_to(self.notes_of(&event).await, asked);
+                    notes.extend(done_by_worker(&event, &terminals));
+                    for note in notes {
                         if let Some(ring) = bell.note(note, &terminals) {
                             self.deliver(&host, &mut bell, ring).await;
                         }
@@ -254,6 +257,49 @@ impl Glue {
         }
     }
 
+    /// End the idle workers whose work the lead's checkout already has: close
+    /// the terminal, then remove its tree and branch. A worker git cannot vouch
+    /// for stays, and so does one whose terminal would not close.
+    async fn retire(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
+        let holding = self.holding(terminals);
+        for retire in workers::retirable(terminals, &holding, owed) {
+            match crate::board::worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
+                    continue;
+                }
+            }
+            if let Err(error) = host.retire_worker(&retire.pane).await {
+                eprintln!("board: closing worker {} in {} failed: {error}", retire.profile, retire.channel);
+                continue;
+            }
+            match crate::board::worktree::remove(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+                Ok(()) => eprintln!("board: {} ended; its work is in {}", retire.profile, retire.lead_cwd),
+                Err(error) => eprintln!("board: removing {}'s tree {} failed: {error:#}", retire.profile, retire.tree),
+            }
+        }
+    }
+
+    /// The actors that hold a claimed task, or put one on hold, in the
+    /// channels the terminals serve, as the directory last read them.
+    fn holding(&self, terminals: &[Terminal]) -> BTreeSet<String> {
+        let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
+        let mut holding = BTreeSet::new();
+        for channel in channels {
+            for thread in self.directory.tasks(channel) {
+                let Some(task) = thread.message.task.as_ref() else { continue };
+                match task.state.as_str() {
+                    "claimed" => holding.extend(task.claim.as_ref().map(|claim| claim.actor.clone())),
+                    "blocked" => holding.extend(self.directory.blocked_by(&thread.message.id)),
+                    _ => {}
+                }
+            }
+        }
+        holding
+    }
+
     /// Type one ring, unless the thread it names has moved on: the task was
     /// claimed meanwhile, or the mention was answered.
     async fn deliver(&self, host: &Host, bell: &mut Doorbell, ring: Ring) {
@@ -292,6 +338,7 @@ impl Glue {
                     true
                 }
             },
+            Note::Done { .. } => true,
             Note::Said { root, .. } => {
                 let lead = format!("{}+{}", self.client.principal(), ring.profile);
                 match self.client.thread(root).await {
@@ -418,6 +465,21 @@ fn channel_of(event: &Event) -> Option<String> {
         .map(|message| message.channel.clone())
         .filter(|channel| !channel.is_empty())
         .or_else(|| event.payload.channel.clone())
+}
+
+/// The note a lead gets when one of its workers completed a task: the
+/// completing actor is a terminal with a parent. A lead completing its own
+/// task tells nobody.
+fn done_by_worker(event: &Event, terminals: &[Terminal]) -> Option<Note> {
+    if event.kind != "task.completed" {
+        return None;
+    }
+    let id = event.payload.id.as_deref()?;
+    let actor = &event.payload.by.as_ref()?.actor;
+    terminals
+        .iter()
+        .find(|terminal| &terminal.actor == actor && terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
+        .map(|worker| Note::done(id, &worker.channel, &worker.profile))
 }
 
 /// The actor of the newest `task.blocked` on `task` in a thread's events.
@@ -867,5 +929,34 @@ mod tests {
     async fn a_renewal_the_cli_refuses_is_a_note_and_not_a_crash() {
         let (_, said) = renewed_once(unix_now() + 60, Status::Working, "refused", 1).await;
         assert!(said.is_some(), "the pass ran and came back");
+    }
+
+    #[test]
+    fn a_workers_completion_is_told_to_its_lead() {
+        // As `vb serve` 0.54.0 sends it.
+        let completed = |profile: &str| -> Event {
+            serde_json::from_str(&format!(
+                r#"{{"cursor":"24","type":"task.completed","createdAt":"2026-11-22T15:39:30.000Z",
+                    "payload":{{"id":"6","thread":"6966a1b5","by":{{"actor":"local:user:aguxez+{profile}","principal":"local:user:aguxez","profile":"{profile}"}}}}}}"#
+            ))
+            .expect("an event")
+        };
+        let terminal = |pane: &str, profile: &str, parent: Option<&str>| Terminal {
+            pane: pane.into(),
+            profile: profile.into(),
+            actor: format!("local:user:aguxez+{profile}"),
+            channel: "channel-trial".into(),
+            kind: Some("codex".into()),
+            parent: parent.map(str::to_owned),
+            lead: None,
+            cwd: None,
+            status: Status::Idle,
+            ready: true,
+            since: 1,
+        };
+        let terminals = vec![terminal("t9", "hermes", None), terminal("t11", "codex-2", Some("t9"))];
+        assert_eq!(done_by_worker(&completed("codex-2"), &terminals), Some(Note::done("6", "channel-trial", "codex-2")));
+        assert_eq!(done_by_worker(&completed("hermes"), &terminals), None, "a lead completing its own task tells nobody");
+        assert_eq!(done_by_worker(&event("task.claimed", "6"), &terminals), None);
     }
 }

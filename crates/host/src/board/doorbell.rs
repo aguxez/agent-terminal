@@ -66,20 +66,39 @@ pub enum Note {
     Mention { id: String, root: String, channel: String, actor: String },
     /// The person's message that names nobody: it is for the channel's lead.
     Said { id: String, root: String, channel: String },
+    /// A worker completed task `id` on its own branch: the channel's lead
+    /// reviews it and brings it into its branch. `thread` is `<id>/done`, so
+    /// the lead hears it even when it was told about the task itself before.
+    Done { id: String, thread: String, channel: String, worker: String, branch: String },
 }
 
 impl Note {
+    /// `worker` completed task `id`: the lead hears which branch holds it.
+    pub fn done(id: &str, channel: &str, worker: &str) -> Self {
+        Note::Done {
+            id: id.to_owned(),
+            thread: format!("{id}/done"),
+            channel: channel.to_owned(),
+            worker: worker.to_owned(),
+            branch: crate::board::worktree::branch_of(worker),
+        }
+    }
+
     /// The thread a profile is told about, which is what one ring remembers.
     pub fn thread(&self) -> &str {
         match self {
             Note::Ready { id, .. } => id,
             Note::Mention { root, .. } | Note::Said { root, .. } => root,
+            Note::Done { thread, .. } => thread,
         }
     }
 
     pub fn channel(&self) -> &str {
         match self {
-            Note::Ready { channel, .. } | Note::Mention { channel, .. } | Note::Said { channel, .. } => channel,
+            Note::Ready { channel, .. }
+            | Note::Mention { channel, .. }
+            | Note::Said { channel, .. }
+            | Note::Done { channel, .. } => channel,
         }
     }
 
@@ -99,6 +118,10 @@ impl Note {
             Note::Said { id, channel, .. } => {
                 format!("board: a message for you, the lead, in #{id} in channel {channel}; read it with vb read {id}")
             }
+            Note::Done { id, channel, worker, branch, .. } => format!(
+                "board: {worker} completed task #{id} in channel {channel} on branch {branch}; \
+                 review it and bring it into your branch"
+            ),
         }
     }
 }
@@ -160,7 +183,9 @@ impl Doorbell {
             Note::Mention { actor, .. } => Some(actor.as_str()),
             Note::Ready { assigned: None, .. } => None,
             // A channel with no lead bound here has nobody this host can tell.
-            Note::Said { channel, .. } => Some(crate::board::workers::lead_of(channel, terminals)?.actor.as_str()),
+            Note::Said { channel, .. } | Note::Done { channel, .. } => {
+                Some(crate::board::workers::lead_of(channel, terminals)?.actor.as_str())
+            }
         };
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host
@@ -173,7 +198,7 @@ impl Doorbell {
                     // now is kept for whoever goes idle there next.
                     let channel = match &note {
                         Note::Ready { channel, .. } => channel.clone(),
-                        Note::Mention { .. } | Note::Said { .. } => return None,
+                        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } => return None,
                     };
                     self.wait(note, To::Channel(channel));
                     return None;
@@ -261,6 +286,17 @@ impl Doorbell {
             .collect()
     }
 
+    /// The profiles rung this idle stretch, or with a note held for them: a
+    /// line is on its way to them, so they are not done.
+    pub fn owed(&self) -> BTreeSet<String> {
+        let rung = self.rung.iter().map(|(profile, _)| profile.clone());
+        let held = self.waiting.iter().filter_map(|(_, to)| match to {
+            To::Profile(profile) => Some(profile.clone()),
+            To::Channel(_) => None,
+        });
+        rung.chain(held).collect()
+    }
+
     fn bound<'a>(&self, actor: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
         terminals.iter().find(|terminal| terminal.actor == actor)
     }
@@ -299,7 +335,7 @@ fn busy(status: Status) -> bool {
 fn wanted(note: &Note) -> Option<&str> {
     match note {
         Note::Ready { wanted, .. } => wanted.as_deref(),
-        Note::Mention { .. } | Note::Said { .. } => None,
+        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } => None,
     }
 }
 
@@ -414,6 +450,46 @@ mod tests {
         assert_eq!(ring.pane, "t2", "the lead, not the worker idle longest");
         assert_eq!(ring.line, "board: a message for you, the lead, in #25 in channel agent-terminal; read it with vb read 25");
         assert_eq!(Doorbell::new().note(said, &terminals[..1]), None, "a channel with no lead bound here rings nobody");
+    }
+
+    #[test]
+    fn a_workers_completed_task_rings_the_lead_with_its_branch() {
+        let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
+        worker.parent = Some("t2".into());
+        let working = vec![worker.clone(), terminal("t2", "hermes", Status::Working, 20)];
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2"), &working), None, "a working lead waits");
+        let idle = vec![worker, terminal("t2", "hermes", Status::Idle, 30)];
+        let rings = bell.observe(&idle);
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].pane, "t2");
+        assert_eq!(
+            rings[0].line,
+            "board: codex-2 completed task #12 in channel agent-terminal on branch board/codex-2; \
+             review it and bring it into your branch"
+        );
+    }
+
+    #[test]
+    fn a_lead_told_about_a_task_still_hears_that_it_is_done() {
+        let mut worker = terminal("t3", "codex-2", Status::Working, 5);
+        worker.parent = Some("t2".into());
+        let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
+        let mut bell = Doorbell::new();
+        assert!(bell.note(ready("12", None), &terminals).is_some(), "the idle lead is told the task is ready");
+        assert!(bell.note(Note::done("12", "agent-terminal", "codex-2"), &terminals).is_some());
+    }
+
+    #[test]
+    fn a_rung_or_held_profile_is_owed_until_it_works() {
+        let mut bell = Doorbell::new();
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 10), terminal("t3", "codex-3", Status::Working, 10)];
+        assert!(bell.note(ready("12", Some("local:user:ada+codex-2")), &idle).is_some());
+        assert_eq!(bell.note(ready("14", Some("local:user:ada+codex-3")), &idle), None);
+        assert_eq!(bell.owed(), ["codex-2".to_owned(), "codex-3".to_owned()].into_iter().collect());
+        let working = vec![terminal("t1", "codex-2", Status::Working, 20), terminal("t3", "codex-3", Status::Working, 10)];
+        bell.observe(&working);
+        assert_eq!(bell.owed(), ["codex-3".to_owned()].into_iter().collect(), "a ring taken is no longer owed");
     }
 
     #[test]

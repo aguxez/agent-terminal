@@ -6,8 +6,9 @@
 //! into `<repo parent>/<repo name>-<profile>` on a new branch
 //! `board/<profile>`, and its terminal starts there.
 //!
-//! A worktree is never removed here: it holds the worker's commits, and the
-//! plan leaves merging and cleanup to a person.
+//! A worktree is removed only once the lead's checkout already has everything
+//! its branch changed ([`absorbed`]), so nothing removed holds work the lead
+//! lacks; bringing the work in is the lead's job.
 
 use std::path::Path;
 use std::time::Duration;
@@ -73,7 +74,42 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
     bail!("no free {kind} profile name in {repo} after {NAMES} tries")
 }
 
-fn branch_of(profile: &str) -> String {
+/// Whether the worker did something and the lead has all of it: its tree is
+/// clean, its branch moved since it was made (its reflog's first entry), and
+/// merging the branch into `lead_cwd`'s HEAD gives the lead's own tree. That
+/// last test holds after a merge, a cherry-pick or a squash-merge the lead
+/// already has, and fails while any change is missing or the two conflict. A
+/// worker that never committed stays: nothing says it is done.
+pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool> {
+    if !git(tree, &["status", "--porcelain"]).await?.trim().is_empty() {
+        return Ok(false);
+    }
+    let branch = branch_of(profile);
+    let history = git(lead_cwd, &["reflog", "show", "--format=%H", &format!("refs/heads/{branch}")]).await?;
+    let (Some(tip), Some(made)) = (history.lines().next(), history.lines().last()) else {
+        return Ok(false);
+    };
+    if tip == made {
+        return Ok(false);
+    }
+    let merged = output(lead_cwd, &["merge-tree", "--write-tree", "HEAD", &branch]).await?;
+    if !merged.status.success() {
+        return Ok(false);
+    }
+    let lead = git(lead_cwd, &["rev-parse", "HEAD^{tree}"]).await?;
+    let merged = String::from_utf8_lossy(&merged.stdout);
+    Ok(merged.lines().next().map(str::trim) == Some(lead.trim()))
+}
+
+/// Remove a worker's tree and branch. `worktree remove` without `--force`
+/// refuses a tree that changed since [`absorbed`] read it.
+pub async fn remove(lead_cwd: &str, tree: &str, profile: &str) -> Result<()> {
+    git(lead_cwd, &["worktree", "remove", tree]).await?;
+    git(lead_cwd, &["branch", "-D", &branch_of(profile)]).await?;
+    Ok(())
+}
+
+pub(crate) fn branch_of(profile: &str) -> String {
     format!("board/{profile}")
 }
 
@@ -178,6 +214,58 @@ mod tests {
         std::fs::create_dir_all(&plain).expect("a plain folder");
         let error = make(&plain.to_string_lossy(), "codex", &[]).await.expect_err("refused").to_string();
         assert!(error.contains("not a git checkout"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).expect("the file");
+        assert!(command(dir, &["add", file]));
+        assert!(command(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file]));
+    }
+
+    #[tokio::test]
+    async fn a_workers_branch_is_absorbed_once_the_lead_squashed_it_in() {
+        let base = repo("absorbed");
+        let lead = base.join("textstats");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        let made = make(&lead_cwd, "codex", &[]).await.expect("a tree");
+        let tree = Path::new(&made.path);
+        assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "a worker that never committed is not done");
+        commit(tree, "a.txt", "one\n");
+        commit(tree, "b.txt", "two\n");
+        assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "the lead has none of it");
+
+        commit(&lead, "other.txt", "the lead moved on\n");
+        assert!(command(&lead, &["merge", "-q", "--squash", "board/codex"]));
+        assert!(command(&lead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "squash"]));
+        assert!(absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "a squash-merge has all of it");
+
+        std::fs::write(tree.join("scratch.txt"), "left behind").expect("the file");
+        assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "a dirty tree stays");
+        std::fs::remove_file(tree.join("scratch.txt")).expect("the file");
+
+        remove(&lead_cwd, &made.path, "codex").await.expect("removed");
+        assert!(!tree.exists(), "the tree is gone");
+        assert!(!branch_exists(&lead_cwd, "board/codex").await.expect("git"), "the branch is gone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_a_change_the_lead_lacks_is_not_absorbed() {
+        let base = repo("partial");
+        let lead = base.join("textstats");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        let made = make(&lead_cwd, "codex", &[]).await.expect("a tree");
+        let tree = Path::new(&made.path);
+        commit(tree, "a.txt", "one\n");
+        commit(tree, "b.txt", "two\n");
+        let first = String::from_utf8_lossy(
+            &std::process::Command::new("git").arg("-C").arg(tree).args(["rev-parse", "HEAD~1"]).output().expect("git").stdout,
+        )
+        .trim()
+        .to_owned();
+        assert!(command(&lead, &["-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", &first]));
+        assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "b.txt is only on the branch");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

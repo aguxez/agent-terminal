@@ -1099,6 +1099,17 @@ impl Host {
         Ok(())
     }
 
+    /// Close a worker the board glue ended: its work is in its lead's
+    /// checkout, so its tree and branch go next.
+    pub(crate) async fn retire_worker(&self, pane: &str) -> Result<(), String> {
+        self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a worker ended failed: {error:#}");
+        }
+        self.directory.bump();
+        Ok(())
+    }
+
     async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), String> {
         self.runtime.close_workspace(&workspace.0).await
             .map_err(|error| format!("closing {} failed: {error:#}", workspace.0))?;

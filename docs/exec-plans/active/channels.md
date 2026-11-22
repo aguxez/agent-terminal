@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); device-test follow-ups merged (#129); phase 4 (worker hand-off) in progress; worker harness and model configuration pending Miguel's choices
+Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); device-test follow-ups merged (#129); phase 4 (worker hand-off) built on branch `worker-handoff`, acceptance run passed; worker harness and model configuration pending Miguel's choices
 Owner: orchestrator
 Final outcome:
 
@@ -217,13 +217,18 @@ From open question 4's recommendation, taken up on 2026-11-22.
    nobody.
 2. **The host ends a worker whose work is in.** A worker is closed, and its
    tree and `board/<profile>` branch removed, when all of these hold: it is
-   idle, it holds no claimed or blocked task, it has completed at least one,
-   its tree is clean, and its branch adds nothing to the lead's checkout:
+   idle and up, it holds no claimed or blocked task, the doorbell owes it no
+   ring (rung this idle stretch or a note held for it), its tree is clean,
+   its branch moved since it was made (the branch's reflog), and its branch
+   adds nothing to the lead's checkout:
    `git merge-tree --write-tree <lead HEAD> board/<profile>` gives the
    lead's own tree. That last test holds after a merge, a cherry-pick or a
    squash-merge the lead's checkout already has, and fails while any of the
    worker's changes is missing, so nothing removed holds work the lead
-   lacks. A worker that fails it stays.
+   lacks. A worker that fails it stays, and so does one that never
+   committed: nothing says it is done. The check runs on the 60 s lease
+   tick and reads only the board cache and git, so it survives a host
+   restart.
 3. Neither step adds anything the phone draws: a closed worker leaves the
    member strip like any closed agent. A quiet "ended" line in the log would
    be new copy and goes through Open Design first.
@@ -610,7 +615,38 @@ choose the model per task.
   - Measured on the branch: clippy `--workspace --all-targets -D warnings`
     clean; `cargo test --workspace` 688 passed, 0 failed; the `AT_TEST_VB`
     real-board test passes.
-
+- 2026-11-22: phase 4 on branch `worker-handoff`, off main's `d0187c3`.
+  - `Note::Done` (doorbell): a `task.completed` whose actor is a bound
+    terminal with a `parent` rings the channel's lead once: `board: <worker>
+    completed task #N in channel C on branch board/<worker>; review it and
+    bring it into your branch`. Its thread key is `<id>/done`, so a lead
+    told about the task before still hears it.
+  - `workers::retirable` (pure) picks idle, up workers that hold no claimed
+    or blocked task and are owed no ring (`Doorbell::owed`);
+    `worktree::absorbed` asks git (clean tree, the branch moved since its
+    reflog's first entry, `merge-tree` of the lead's HEAD and the branch
+    equals the lead's tree); `Host::retire_worker` closes the pane, then
+    `worktree::remove` runs `git worktree remove` (no `--force`) and
+    `git branch -D`. A first draft kept an in-memory set of who completed a
+    task; it was replaced by the reflog test because a host restart (every
+    deploy) emptied it and no finished worker would ever have ended, and a
+    completed task on the board does not say who completed it.
+  - Measured: clippy `--workspace --all-targets -D warnings` clean; `cargo
+    test --workspace` 697 passed, 0 failed.
+  - **Acceptance** on a scratch core (`wh-accept`), a scratch board (:4261)
+    and a test host from this branch: a lead terminal (bash, labelled as a
+    bound lead) and one task labelled `agent=codex`. The host started
+    `codex` in `repo-codex`; after its trust prompt it committed `c5e67a8`
+    and completed the task. The worker then stayed through a 70 s wait
+    (the lead lacked its work); after `git merge --squash board/codex` and a
+    commit on the lead's `main`, the host closed `t2` and removed the tree
+    and branch within about 50 s (`board: codex ended; its work is in
+    …/repo`). Not seen live: the lead's done ring, since the stand-in lead
+    was not an agent the doorbell types into; it is covered by unit tests
+    on the event shape the real board sends.
+  - Cleaned up: the test host, board and core units, the core's state dir,
+    two Codex threads, the folder's trust block in `~/.codex/config.toml`
+    (re-parsed), the scratch dir.
 
 ## Decision Log
 
@@ -649,7 +685,10 @@ choose the model per task.
   carries it), so a name taken meanwhile fails the start instead of renaming
   the agent; a task starts at most one worker per host run.
 - 2026-11-22: worker trees sit next to the repo (`<repo>-<profile>`), like the
-  repo's own worktree convention; they are never removed by the host.
+  repo's own worktree convention. They were never removed by the host until
+  phase 4: now a worker whose branch the lead's checkout already has (by
+  `merge-tree`) is closed and its tree and branch removed; one that fails
+  that test still stays.
 - 2026-11-22: a worker opens in its lead's workspace, with its own worktree as
   its folder (decision BG draws workers on the lead's Home row and drawer);
   this replaces step 5's "a worker is its own workspace".
@@ -672,3 +711,7 @@ choose the model per task.
   the board's URL, `--as`) typed with its first ring, since its terminal never
   had `BOARD_URL` or `BOARD_PROFILE`. A joiner never displaces the channel's
   lead; the first joiner of a channel with none is its lead.
+- 2026-11-22: a worker's commits reach main through its lead (open question
+  4, phase 4): the host rings the lead when a worker completes, and ends a
+  worker only when git shows the lead's checkout already has all of its
+  branch (`merge-tree`, which survives squash merges and cherry-picks).
