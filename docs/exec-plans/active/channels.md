@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); follow-ups from the first device test in progress, open question 4 waiting on Miguel
+Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); device-test follow-ups merged (#129); phase 4 (worker hand-off) in progress; worker harness and model configuration pending Miguel's choices
 Owner: orchestrator
 Final outcome:
 
@@ -206,6 +206,49 @@ Design accepted as Open Design decision BG (`specs/flow.md` step 18,
 Proto and app work follow this design; the copy in its frames is invented,
 only the shape comes from the spike.
 
+### Phase 4: a worker's work reaches the lead, and the worker ends
+
+From open question 4's recommendation, taken up on 2026-11-22.
+
+1. **The lead hears about a completed task.** When a task held by a worker
+   (a bound terminal with a `parent`) completes, the lead is rung once with
+   the worker's profile, the task and its branch, and told to review it and
+   bring it into its own branch. A task the lead completes itself rings
+   nobody.
+2. **The host ends a worker whose work is in.** A worker is closed, and its
+   tree and `board/<profile>` branch removed, when all of these hold: it is
+   idle, it holds no claimed or blocked task, it has completed at least one,
+   its tree is clean, and its branch adds nothing to the lead's checkout:
+   `git merge-tree --write-tree <lead HEAD> board/<profile>` gives the
+   lead's own tree. That last test holds after a merge, a cherry-pick or a
+   squash-merge the lead's checkout already has, and fails while any of the
+   worker's changes is missing, so nothing removed holds work the lead
+   lacks. A worker that fails it stays.
+3. Neither step adds anything the phone draws: a closed worker leaves the
+   member strip like any closed agent. A quiet "ended" line in the log would
+   be new copy and goes through Open Design first.
+
+### Pending: choosing workers' harnesses and models (Miguel, 2026-11-22)
+
+Not started; asked in #53 and proposed in #55. Today a worker is the
+harness its task's `agent=` label names, else the lead's, on that harness's
+default model, and nothing limits what a lead asks for. Miguel wants
+spawned workers to prefer harnesses and models he picks, because a lead
+choosing Codex for everything gets expensive. Proposed:
+
+- a host config, deployed by the `redil` role: the harnesses a worker may
+  be, in preference order (the first is the default when a task names
+  none, instead of the lead's kind); a model and extra arguments per
+  harness (`hermes -m`, `claude --model`, `codex -m`); the per-workspace cap
+  of 3;
+- a lead may pick per task within that list with `agent=` and `model=`
+  labels; a choice outside it falls back to the first and the host logs
+  why; the lead's introduction lists what it may pick;
+- per-channel settings from the phone only after an Open Design pass.
+
+Open: his preference order, a model per harness, and whether a lead may
+choose the model per task.
+
 ## Open questions
 
 1. One board per devbox, or one per repo or piece of work? Answered by what
@@ -216,8 +259,12 @@ only the shape comes from the spike.
    its own worktree — the spike's chain left every other worker idle, and
    Codex's sandbox cannot commit in one shared tree.
 3. What does the phone show? Answered: decision BG (phase 3).
-4. Who cleans up after a worker? (Raised by Miguel, 2026-11-22; not for
-   now.) The host never removes a worker's worktree or `board/<profile>`
+4. Who cleans up after a worker? (Raised by Miguel, 2026-11-22.) Taken up
+   as phase 4 on 2026-11-22, when Miguel said to carry on with what was
+   planned: the recommendations below, with the removal test changed from
+   `--is-ancestor` to `merge-tree`, because the repo squash-merges and a
+   lead may cherry-pick, so a worker's commits are never ancestors of
+   main. The host never removes a worker's worktree or `board/<profile>`
    branch, because they hold its commits, so every worker leaves both behind.
    Something has to end them: the worker itself once its task completes and
    its branch is merged, or the host when the PR carrying the branch merges.
