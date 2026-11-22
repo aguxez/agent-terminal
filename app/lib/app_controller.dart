@@ -600,6 +600,7 @@ final class AppController extends ChangeNotifier {
       text: text,
       thread: thread,
       resume: resume,
+      media: media,
     );
     _state = postSent(_state, post);
     _notify();
@@ -623,10 +624,19 @@ final class AppController extends ChangeNotifier {
   Future<void> _deliverPost(PendingPost post, List<Attachment> media, List<String> mentions) async {
     final gateway = _gateway;
     try {
+      final total = media.fold<int>(0, (sum, item) => sum + item.size);
+      var done = 0;
       for (final item in media) {
+        final before = done;
         final bytes = await item.read();
         if (!identical(gateway, _gateway)) return;
-        await _upload(item.name, bytes, (_) {}, file: item.kind == MediaKind.file);
+        await _upload(item.name, bytes, (acked) {
+          final now = _state.posts[post.request];
+          if (now == null || total == 0) return;
+          _state = _state.copyWith(posts: {..._state.posts, post.request: now.withUploaded((before + acked) / total)});
+          _notify();
+        }, file: item.kind == MediaKind.file);
+        done += item.size;
       }
       if (!identical(gateway, _gateway)) return;
       final files = [

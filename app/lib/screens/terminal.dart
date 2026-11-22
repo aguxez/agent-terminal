@@ -16,8 +16,7 @@ import 'package:flutter/rendering.dart'
         RenderAbstractViewport,
         RenderBox,
         RenderProxyBox,
-        RenderRepaintBoundary,
-        ScrollDirection;
+        RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,12 +35,11 @@ import '../state/since_left.dart';
 import '../voice/voice_input.dart';
 import 'attach_menu.dart';
 import 'composer.dart';
-import 'connection_line.dart';
-import 'home.dart' show AgentTile;
+import 'conversation.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
+import 'next_row.dart';
 import 'media_sheet.dart';
-import 'media_tiles.dart';
 import 'menu_parts.dart' show BlurIn;
 import 'pane_switcher.dart';
 import 'question_controls.dart';
@@ -187,10 +185,7 @@ Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> att
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
-final Map<String, double?> _scrollMemory = {};
-
-class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin {
-  final _log = ScrollController();
+class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, ConversationScroll<TerminalScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
@@ -203,22 +198,21 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   String _slashText = '';
   late TerminalView _view;
   RawSession? _session;
-  bool _newBelow = false;
 
   /// Catching up on this agent (decision AH): the divider and the folded runs
   /// until you send or answer, then never again on this screen.
   late bool _since;
   final _sinceKey = GlobalKey();
 
-  /// The view sticks to the latest turn until the user scrolls away from it,
-  /// and again once they scroll back. Decided by what the user did, not by
-  /// geometry: the keyboard or a lazy-list estimate moves the end on its own.
-  bool _follow = true;
   bool _unsent = false;
 
   /// Decision AN: `connected` stays on the connection line for a moment after a drop.
-  bool _back = false;
-  Timer? _backTimer;
+  late final _beat = ConnectionBeat(() {
+    if (mounted) setState(() {});
+  });
+
+  @override
+  String? get scrollKey => _view == TerminalView.zen ? widget.paneId : null;
 
   /// The composer holds text: Enter's slot shows ↵, not stop.
   bool _typed = false;
@@ -294,13 +288,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// Prompts just sent from here, by when they left: each fades in once while
   /// the conversation glides up to make room.
   final _arriving = <int, DateTime>{};
-
-  /// Set before layout, so the longer list does not snap to its end mid-glide.
-  bool _gliding = false;
-
-  /// Only the latest glide's end may settle the list: a second send replaces
-  /// the first glide, whose future still completes.
-  int _glides = 0;
 
   static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
 
@@ -389,12 +376,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   static const _firm = 72.0;
   static const _flickKeys = 300.0;
 
-  bool get _atBottom {
-    if (!_log.hasClients) return true;
-    final position = _log.position;
-    return position.maxScrollExtent - position.pixels <= 8;
-  }
-
   Pane? get _pane => widget.state.paneById(widget.paneId);
 
   @override
@@ -413,7 +394,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
     _since = widget.sinceLeft && _view == TerminalView.zen;
     if (_view == TerminalView.raw) unawaited(_ensureSession());
-    _log.addListener(_onScroll);
     _composer.addListener(_onComposer);
     _composer.addListener(_onInputText);
     _rawInput.addListener(_onInputText);
@@ -461,7 +441,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
-    _noteBack(old.state.connection, widget.state.connection);
+    _beat.note(old.state.connection, widget.state.connection);
     if (_dictation.voicing && (!_canListen || widget.voice == null)) {
       _dictation.drop();
       if (widget.voice == null) unawaited(old.voice?.cancel());
@@ -491,11 +471,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         (now.isNotEmpty &&
             before.isNotEmpty &&
             jsonEncode(now.last.toJson()) != jsonEncode(before.last.toJson()));
-    // Measured before the new turns are laid out: afterwards the list is longer
-    // and nobody looks at the bottom any more (decision J).
-    final follow = _follow || _atBottom;
+    // Measured before the new turns are laid out (decision J).
+    final wasFollowing = following;
     // Your own message: the conversation rises to make room for it instead of jumping.
-    final sent = follow && !MediaQuery.disableAnimationsOf(context)
+    final sent = wasFollowing && !MediaQuery.disableAnimationsOf(context)
         ? [
             for (final p in pendingNow)
               if (!pendingBefore.any(p.sameAs)) p.at,
@@ -503,35 +482,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         : const <int>[];
     final glide = sent.isNotEmpty;
     if (glide) {
-      _gliding = true;
       _arriving.removeWhere((_, at) => !_fresh(at));
       final at = DateTime.now();
       for (final p in sent) {
         _arriving[p] = at;
       }
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (follow) {
-        _toBottom(glide: glide);
-      } else if (tailChanged && !_newBelow) {
-        setState(() => _newBelow = true);
-      }
-    });
-  }
-
-  void _noteBack(Connection before, Connection now) {
-    final dropped = before == Connection.reconnecting || before == Connection.offline;
-    if (now == Connection.live && dropped) {
-      _backTimer?.cancel();
-      _back = true;
-      _backTimer = Timer(ConnectionLine.backFor, () {
-        if (mounted) setState(() => _back = false);
-      });
-    } else if (now != Connection.live && _back) {
-      _backTimer?.cancel();
-      _back = false;
-    }
+    arrived(wasFollowing: wasFollowing, tailChanged: tailChanged, glide: glide);
   }
 
   void _onComposer() {
@@ -544,91 +501,21 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _composerFocus.requestFocus();
   }
 
-  // Saved on every move: by dispose the list has already let go of its position.
-  void _onScroll() {
-    _remember();
-    if (_newBelow && _atBottom) setState(() => _newBelow = false);
-  }
-
-  void _remember() {
-    if (_view != TerminalView.zen || !_log.hasClients) return;
-    _scrollMemory[widget.paneId] = _follow ? null : _log.position.pixels;
-  }
-
-  /// Only user scrolls report a direction; [_settle]'s jumps stay idle.
-  bool _onUserScroll(UserScrollNotification notification) {
-    if (notification.depth != 0) return false;
-    if (notification.direction == ScrollDirection.idle) {
-      _follow = _atBottom;
-      _remember();
-    } else {
-      _follow = false;
-    }
-    return false;
-  }
-
-  /// The keyboard or a re-estimated list moved the end: stay on it.
-  bool _onMetrics(ScrollMetricsNotification notification) {
-    if (notification.depth == 0 && _follow && !_gliding && !_atBottom) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _follow && !_gliding) _toBottom();
-      });
-    }
-    return false;
-  }
-
-  /// Farther than this from the end, a send jumps there: a long glide over a
-  /// lazy list would aim at an estimate.
-  static const _glideReach = 480.0;
-
   void _restore() {
     if (_since) return _openAtDivider();
-    final saved = _scrollMemory[widget.paneId];
-    _follow = saved == null;
-    if (saved == null) {
-      _toBottom();
-    } else {
-      _settle((_) => saved);
-    }
-  }
-
-  /// The list builds lazily, so its length is an estimate until the rows near
-  /// the target are laid out; jump again each frame until the target holds.
-  void _settle(
-    double Function(ScrollPosition position) target, {
-    int round = 0,
-    VoidCallback? onSettled,
-  }) {
-    if (!mounted || !_log.hasClients) return;
-    final position = _log.position;
-    final want = math.min(target(position), position.maxScrollExtent);
-    if ((position.pixels - want).abs() > 0.5) position.jumpTo(want);
-    if (round >= 20) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_log.hasClients) return;
-      final next = _log.position;
-      final settled =
-          (next.pixels - math.min(target(next), next.maxScrollExtent)).abs() <=
-          0.5;
-      if (settled) {
-        onSettled?.call();
-      } else {
-        _settle(target, round: round + 1, onSettled: onSettled);
-      }
-    });
-    WidgetsBinding.instance.scheduleFrame();
+    restoreScroll();
   }
 
   /// Decision AH: the view opens with the divider at the top. Until its row is
   /// laid out the divider has no offset, so the jump goes to the end first (the
   /// list is an estimate until then) and [_settle] takes it from there.
   void _openAtDivider() {
-    _follow = false;
-    _settle(_dividerOffset, onSettled: () {
+    follow = false;
+    settle(_dividerOffset, onSettled: () {
       if (!mounted) return;
-      final more = !_atBottom;
-      if (more != _newBelow) setState(() => _newBelow = more);
-      _follow = !more;
+      final more = !atBottom;
+      if (more != newBelow) setState(() => newBelow = more);
+      follow = !more;
     });
   }
 
@@ -651,7 +538,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   @override
   void dispose() {
-    _log.dispose();
     _composer.dispose();
     _composerFocus.dispose();
     _rawInput.dispose();
@@ -661,7 +547,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _keysCurve.dispose();
     _keys.dispose();
     _dictation.dispose();
-    _backTimer?.cancel();
+    _beat.dispose();
     _switcher.dispose();
     _dock.dispose();
     _slide.dispose();
@@ -704,30 +590,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     } finally {
       _openingRaw = false;
     }
-  }
-
-  /// With [glide], the end is near and you just sent: get there over
-  /// [AtMotion.tEnter] rather than in one frame.
-  void _toBottom({bool glide = false}) {
-    _follow = true;
-    if (_newBelow) setState(() => _newBelow = false);
-    final position = _log.hasClients ? _log.position : null;
-    if (glide && position != null && position.maxScrollExtent - position.pixels <= _glideReach) {
-      final id = ++_glides;
-      unawaited(
-        position
-            .animateTo(position.maxScrollExtent, duration: AtMotion.tEnter, curve: AtMotion.easeOut)
-            .whenComplete(() {
-              if (id != _glides) return;
-              _gliding = false;
-              // A finger on the list stops the glide and keeps its place.
-              if (mounted && _follow) _toBottom();
-            }),
-      );
-      return;
-    }
-    _gliding = false;
-    _settle((position) => position.maxScrollExtent);
   }
 
   double get _sheetHeight =>
@@ -1264,7 +1126,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (_unsent) setState(() => _unsent = false);
     _dropCatchUp();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_gliding) _toBottom();
+      if (!gliding) toBottom();
     });
   }
 
@@ -1311,7 +1173,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _swipeFrom = null;
     if (from == null) return;
     final d = event.position - from;
-    if (d.dx.abs() < _swipe || d.dx.abs() <= d.dy.abs()) return;
+    if (d.dx.abs() < boxSwipe || d.dx.abs() <= d.dy.abs()) return;
     // Left to right on the listening row cancels, like closing the tray.
     if (_dictation.phase == DictationPhase.listening) {
       if (d.dx > 0) unawaited(_dictation.cancel());
@@ -1491,36 +1353,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     Expanded(
                       child: Listener(
                         onPointerDown: (_) => _setAttach(false),
-                        child: Stack(
-                          children: [
-                            Positioned.fill(
-                              child: _pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
-                            ),
-                            if (_newBelow)
-                              Align(
-                                alignment: Alignment.bottomCenter,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: Pressable(
-                                    onTap: _toBottom,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 12,
-                                      ),
-                                      color: AtColors.ink,
-                                      child: Text(
-                                        'new below ↓',
-                                        style: AtText.label.copyWith(
-                                          color: AtColors.paper,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
+                        child: withNewBelow(_pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane))),
                       ),
                     ),
                     ConstrainedBox(
@@ -1775,7 +1608,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final rows = (_since ? catchUpRows(turns, now: DateTime.now()) : null) ??
         [for (var i = 0; i < turns.length; i++) TurnRow(i)];
     final list = ListView.builder(
-      controller: _log,
+      controller: log,
       padding: const EdgeInsets.fromLTRB(
         AtSpace.edgeSheet,
         4,
@@ -1788,7 +1621,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           final prompt = pending[i - rows.length];
           final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
           final sentAt = _arriving[prompt.at];
-          return _YouBlock(
+          return YouBlock(
             label: switch (prompt.delivery) {
               Delivery.unconfirmed => 'you · not confirmed · tap to resend',
               Delivery.failed => switch (prompt.reason) {
@@ -1814,13 +1647,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         };
       },
     );
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: _onMetrics,
-      child: NotificationListener<UserScrollNotification>(
-        onNotification: _onUserScroll,
-        child: SelectionArea(child: list),
-      ),
-    );
+    return followed(SelectionArea(child: list));
   }
 
   Widget _turn(Turn turn, int index, int lastAgent) {
@@ -1828,9 +1655,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       case YouTurn():
         final ink = _inking.isEmpty ? null : _inking[youKey(turn)];
         final from = ink != null && _fresh(ink.at) ? ink.from : null;
-        return _YouBlock.turn(
-          turn,
-          context,
+        return YouBlock(
+          label: turn.queued ? 'you · queued' : youLabel(context, at: turn.at, answered: turn.answered),
+          text: turn.text,
+          media: turn.media,
+          outlined: turn.queued,
           inkFrom: from,
           onInked: from == null ? null : () => _inking.remove(youKey(turn)),
         );
@@ -1866,22 +1695,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   /// The agent waiting after this one (decision AG): the queue without this
   /// pane, its head as the row that heads the zen foot.
-  Widget? _nextRow() {
-    final onNext = widget.onNext;
-    if (onNext == null) return null;
-    final queue = readyQueue(widget.state, exclude: widget.paneId, skipped: widget.skipped, priority: widget.priority);
-    if (queue.isEmpty) return null;
-    final next = queue.first;
-    final workspace = widget.state.workspaceOf(next.id);
-    return _NextRow(
-      pane: next,
-      name: _agentName(next),
-      folder: workspace?.label ?? '',
-      priority: isPriority(widget.priority, workspace),
-      more: queue.length - 1,
-      onTap: () => onNext(next),
-    );
-  }
+  Widget? _nextRow() => nextRowFor(
+        widget.state,
+        exclude: widget.paneId,
+        skipped: widget.skipped,
+        priority: widget.priority,
+        onNext: widget.onNext,
+      );
 
   /// The zen message box is the foot: no raw view, and no question to answer.
   bool _composing(Pane pane, AgentKind? agent) =>
@@ -1914,7 +1734,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _NextSlot(row: _nextRow()),
+            NextSlot(row: _nextRow()),
             ?_connectionLine(),
             Flexible(
               child: Padding(
@@ -2080,7 +1900,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _NextSlot(row: next),
+          NextSlot(row: next),
           ?lead,
           if (rows != null)
             Padding(
@@ -2106,18 +1926,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   /// Decision AN: while devbox is away (and a moment after), one line above
   /// the input says so; the input itself never changes.
-  Widget? _connectionLine() {
-    final connection = widget.state.connection;
-    if (connection == Connection.live && !_back) return null;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
-      child: ConnectionLine(
-        connection: connection,
-        nextTry: widget.state.nextTry,
-        onRetry: widget.onRetry,
-      ),
-    );
-  }
+  Widget? _connectionLine() => connectionLineFor(widget.state, _beat, widget.onRetry);
 
   /// The composer keeps a prompt that never left the phone; this says why.
   Widget _withUnsentNote(Widget composer) {
@@ -2128,7 +1937,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       children: [
         const Padding(
           padding: EdgeInsets.only(bottom: 8),
-          child: Lbl('// not sent: no connection, your text is kept'),
+          child: unsentNote,
         ),
         composer,
       ],
@@ -2654,375 +2463,11 @@ class RenderSweepClip extends RenderProxyBox {
   }
 }
 
-/// The agent waiting after this one, heading the foot (decision AG): `next`,
-/// its tile, `codex 01`, `devices · finished`, `+N`, `›`.
-class _NextRow extends StatelessWidget {
-  const _NextRow({
-    required this.pane,
-    required this.name,
-    required this.folder,
-    required this.more,
-    required this.onTap,
-    this.priority = false,
-  });
-
-  final Pane pane;
-  final String name;
-  final String folder;
-
-  /// [folder] is marked priority: its mark follows the name.
-  final bool priority;
-
-  /// How many agents wait behind this one.
-  final int more;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final word = pane.shown?.word ?? '';
-    return Pressable(
-      onTap: onTap,
-      child: Semantics(
-        button: true,
-        label: 'Next: $name, $folder${priority ? ', priority' : ''}, $word${more > 0 ? ', then $more more' : ''}',
-        excludeSemantics: true,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 52),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: const BoxDecoration(
-            color: AtColors.paper,
-            border: Border(bottom: BorderSide(color: AtColors.line)),
-          ),
-          child: Row(
-            children: [
-              const SizedBox(width: 38, child: Lbl('next')),
-              AgentTile(pane: pane, size: 30, glyph: 16, corner: 7),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(name, maxLines: 1, softWrap: false, style: AtText.ui),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: priority
-                          ? Text.rich(
-                              TextSpan(children: [TextSpan(text: folder), priorityMarkSpan, TextSpan(text: ' · $word')]),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AtText.label.copyWith(color: AtColors.mu),
-                            )
-                          : Lbl('$folder · $word'),
-                    ),
-                  ],
-                ),
-              ),
-              if (more > 0) ...[const SizedBox(width: 10), Lbl('+$more')],
-              const SizedBox(width: 10),
-              Text('›', style: AtText.mono.copyWith(fontSize: 16, color: AtColors.ink)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The next row's place in the foot (decision AI): simply there when the
-/// terminal opens; when an agent turns ready while you watch it grows in with
-/// its words 60 ms behind, and when the queue empties the words go at once and
-/// the space closes on the ease-in-out. A row naming another agent just changes.
-class _NextSlot extends StatefulWidget {
-  const _NextSlot({required this.row});
-
-  /// Null closes the slot.
-  final Widget? row;
-
-  @override
-  State<_NextSlot> createState() => _NextSlotState();
-}
-
-class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixin {
-  late final _open = AnimationController(
-    vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tClose,
-  )..addStatusListener((status) {
-      if (status.isDismissed && mounted) setState(() {});
-    });
-  late final _size = CurvedAnimation(
-    parent: _open,
-    curve: AtMotion.easeOut,
-    reverseCurve: const FlippedCurve(AtMotion.easeInOut),
-  );
-
-  /// 60 ms into the 260 coming in; gone in the first 120 of the 220 going out.
-  late final _words = CurvedAnimation(
-    parent: _open,
-    curve: const Interval(0.23, 1, curve: AtMotion.easeOut),
-    reverseCurve: const Interval(0.45, 1),
-  );
-
-  /// The row the slot keeps drawing while it closes.
-  Widget? _last;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.row != null) _open.value = 1;
-  }
-
-  @override
-  void didUpdateWidget(_NextSlot old) {
-    super.didUpdateWidget(old);
-    if ((widget.row == null) == (old.row == null)) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _open.value = widget.row == null ? 0 : 1;
-    } else if (widget.row == null) {
-      _open.reverse();
-    } else {
-      _open.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _words.dispose();
-    _size.dispose();
-    _open.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final row = _last = widget.row ?? _last;
-    if (row == null || widget.row == null && _open.isDismissed) return const SizedBox.shrink();
-    return SizeTransition(
-      sizeFactor: _size,
-      alignment: Alignment.topCenter,
-      child: AnimatedBuilder(
-        animation: _words,
-        builder: (context, child) {
-          final t = _words.value;
-          final blur = _open.status == AnimationStatus.forward ? 2 * (1 - t) : 0.0;
-          return Opacity(
-            opacity: t,
-            child: Transform.translate(
-              offset: Offset(0, blur * 2),
-              child: blur > 0.05
-                  ? ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur), child: child)
-                  : child,
-            ),
-          );
-        },
-        child: row,
-      ),
-    );
-  }
-}
-
 /// The old view while the views crossfade: a still image, drawn where the
 /// fingers left it and as faded.
 typedef _Ghost = ({ui.Image image, double dx, double opacity});
 
 /// The one line above the box when the mic couldn't be used.
-class _YouBlock extends StatelessWidget {
-  const _YouBlock({
-    required this.label,
-    required this.text,
-    required this.outlined,
-    this.media = const [],
-    this.onTap,
-    this.inkFrom,
-    this.onInked,
-    this.onArrived,
-  });
-
-  /// A message that has not reached the agent yet is outlined, not filled.
-  factory _YouBlock.turn(
-    YouTurn turn,
-    BuildContext context, {
-    String? inkFrom,
-    VoidCallback? onInked,
-  }) {
-    final at = turn.at;
-    final time = at == null
-        ? ''
-        : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
-    return _YouBlock(
-      label: turn.queued
-          ? 'you · queued'
-          : 'you${turn.answered ? ' · answered' : ''}$time',
-      text: turn.text,
-      media: turn.media,
-      outlined: turn.queued,
-      inkFrom: inkFrom,
-      onInked: onInked,
-    );
-  }
-
-  final String label;
-  final String text;
-  final bool outlined;
-
-  /// Above the text, the full frame when alone.
-  final List<Media> media;
-  final VoidCallback? onTap;
-
-  /// The agent just took this message: ink sweeps over its outline from the
-  /// right edge (decision AK), which still reads this label, then [onInked].
-  final String? inkFrom;
-  final VoidCallback? onInked;
-
-  /// Just sent from here: fades in once, then [onArrived].
-  final VoidCallback? onArrived;
-
-  @override
-  Widget build(BuildContext context) {
-    final from = inkFrom;
-    final face = _face(outlined: outlined, label: label);
-    final content = from == null
-        ? face
-        : _PlayOnce(
-            onDone: onInked,
-            build: (progress) => progress.isCompleted
-                ? face
-                : ExcludeFocus(
-                    child: IgnorePointer(
-                      child: Stack(
-                        children: [
-                          _face(outlined: true, label: from),
-                          Positioned.fill(
-                            child: ExcludeSemantics(
-                              child: ClipRect(clipper: _Wipe(progress), child: face),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-          );
-    final block = Padding(
-      padding: const EdgeInsets.only(top: 20, left: 56),
-      // Your message ends where its text ends and stops at 78% / 480 (decision
-      // BD): a block that always filled the row read as a fixed black stripe.
-      child: LayoutBuilder(builder: (context, box) {
-        final cap = math.min(box.maxWidth * 0.78, AtSizes.msgYouMax);
-        return Align(
-          alignment: Alignment.centerRight,
-          child: ConstrainedBox(constraints: BoxConstraints(maxWidth: cap), child: content),
-        );
-      }),
-    );
-    final arrived = onArrived;
-    final shown = arrived == null
-        ? block
-        : _PlayOnce(onDone: arrived, build: (progress) => FadeTransition(opacity: progress, child: block));
-    final tap = onTap;
-    return tap == null ? shown : Pressable(onTap: tap, child: shown);
-  }
-
-  /// The outline is drawn over the box, not around it, so the message keeps
-  /// its size when it turns ink.
-  Widget _face({required bool outlined, required String label}) => Container(
-    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-    decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
-    foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: AtText.label.copyWith(
-            color: outlined ? AtColors.mu : AtColors.muInv,
-          ),
-        ),
-        const SizedBox(height: 6),
-        if (media.isNotEmpty) MessageMedia(media: media),
-        if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
-        if (text.isNotEmpty)
-          _withCommand(
-            text,
-            AtText.body.copyWith(
-              color: outlined ? AtColors.ink : AtColors.paper,
-            ),
-          ),
-      ],
-    ),
-  );
-}
-
-/// [onDone] also runs when it leaves the screen early, so it comes back
-/// finished instead of playing again.
-class _PlayOnce extends StatefulWidget {
-  const _PlayOnce({required this.build, this.onDone});
-
-  final Widget Function(Animation<double> progress) build;
-  final VoidCallback? onDone;
-
-  @override
-  State<_PlayOnce> createState() => _PlayOnceState();
-}
-
-class _PlayOnceState extends State<_PlayOnce> with SingleTickerProviderStateMixin {
-  late final _play = AnimationController(vsync: this, duration: AtMotion.tEnter)
-    ..addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        widget.onDone?.call();
-        if (mounted) setState(() {});
-      }
-    });
-  late final _curve = CurvedAnimation(parent: _play, curve: AtMotion.easeOut);
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_play.status != AnimationStatus.dismissed) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _play.value = 1;
-    } else {
-      unawaited(_play.forward());
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.onDone?.call();
-    _curve.dispose();
-    _play.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.build(_curve);
-}
-
-class _Wipe extends CustomClipper<Rect> {
-  _Wipe(this.progress) : super(reclip: progress);
-
-  final Animation<double> progress;
-
-  @override
-  Rect getClip(Size size) => Rect.fromLTRB(size.width * (1 - progress.value), 0, size.width, size.height);
-
-  @override
-  bool shouldReclip(_Wipe oldClipper) => oldClipper.progress != progress;
-}
-
-/// A message that starts with a slash command shows the command in mono.
-Widget _withCommand(String text, TextStyle style) {
-  final command = RegExp(r'^/\S+').firstMatch(text);
-  return InlineText(style: style, runs: [
-    if (command != null)
-      InlineRun(
-        command.group(0)!,
-        style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
-      ),
-    ...linkRuns(command == null ? text : text.substring(command.end)),
-  ]);
-}
-
 class _NoteLine extends StatelessWidget {
   const _NoteLine({required this.turn});
 

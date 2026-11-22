@@ -732,6 +732,13 @@ whether a lead may choose the model per task.
     six Codex threads, two Hermes sessions, the folder's trust block in
     `~/.codex/config.toml` (re-parsed), its `~/.claude.json` key, Claude
     project dir and history line, the scratch dir.
+- 2026-11-22: Miguel (channel #74): the channel must behave as zen does at
+  all times. Audit of `terminal.dart` against `channel.dart` found 14 gaps
+  (posted in #76). 1-13 built on branch `zen-parity`: the shared pieces
+  moved to `screens/conversation.dart` and `screens/next_row.dart`, and the
+  channel builds from them (decision 55, Open Design BI, `AGENTS.md` § Zen
+  and channel parity). Open, asked in #76: the pane switcher from the
+  channel's box, and `since you left` on a channel.
 
 ## Decision Log
 

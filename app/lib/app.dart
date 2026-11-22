@@ -451,6 +451,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
               _controller.post(id, text, thread: thread, mentions: mentions, media: media, resume: resume),
           onResume: (task) => _controller.resumeHold(id, task),
           onRetryPost: _controller.retryPost,
+          onRetry: _controller.retry,
+          skipped: _controller.skipped,
+          priority: _controller.priority,
+          // The channel stays under the terminal Next opens, so Back comes here.
+          onNext: (next) {
+            final since = isReady(next);
+            _controller.noteOpened(next);
+            _openTerminal(next, since: since, turned: true);
+          },
           voice: _controller.settings.dictation ? _voice : null,
           onVoiceSettings: _openSettingsOver,
         ),

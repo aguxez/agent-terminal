@@ -22,6 +22,10 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 
 A change made for one harness is made for every harness that has the same thing, in the same change: if Hermes's approvals gain a way to answer, so do Claude Code's and Codex's. Put the shape in `at-harness` (a type every adapter reads into, like `approval::Approval`), have each adapter only say what its own screen means, and test each adapter against its captured fixtures and corpus. A harness that truly has no such thing is named in `docs/HARNESSES.md` with why. Don't ask whether the others should follow: they should.
 
+## Zen and channel parity
+
+A channel's log and box behave as zen's in every interaction, transition and gesture (Open Design decision BI). A change to how zen scrolls, sends, draws your message or an agent's text, or what its foot holds is made in the channel in the same change, and the reverse. Build both from the shared pieces (`app/lib/screens/conversation.dart`, `next_row.dart`, `composer.dart`) rather than copying into one screen, and test both screens. What zen has and a channel truly does not (the raw view, Stop, the working line) is named in decision BI with why. Don't ask whether the channel should follow: it should.
+
 ## Code style
 
 - Strict types. Rust: no `unwrap()`/`expect()` outside tests and `main` startup; no `unsafe` outside the FFI module that owns it. Dart: sound null safety, no `dynamic` in app code (decode JSON into typed classes at the boundary), `flutter analyze` clean.

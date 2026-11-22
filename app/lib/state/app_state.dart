@@ -329,6 +329,8 @@ final class PendingPost {
     this.delivery = Delivery.sending,
     this.reason,
     this.postedId,
+    this.media = const [],
+    this.uploaded = 0,
   });
 
   final int request;
@@ -348,38 +350,32 @@ final class PendingPost {
   /// The board's id once `Posted` named it: the block stays until the log has it.
   final String? postedId;
 
-  PendingPost withDelivery(Delivery delivery) => PendingPost(
+  /// What rides with it, drawn in its block as zen draws a prompt's (decision BI).
+  final List<Attachment> media;
+
+  /// Share of the media's bytes the host has, 0 to 1.
+  final double uploaded;
+
+  PendingPost _with({Delivery? delivery, String? reason, String? postedId, double? uploaded}) => PendingPost(
         request: request,
         channel: channel,
         text: text,
         thread: thread,
         resume: resume,
-        delivery: delivery,
-        reason: reason,
-        postedId: postedId,
+        delivery: delivery ?? this.delivery,
+        reason: reason ?? this.reason,
+        postedId: postedId ?? this.postedId,
+        media: media,
+        uploaded: uploaded ?? this.uploaded,
       );
 
-  PendingPost failed(String reason) => PendingPost(
-        request: request,
-        channel: channel,
-        text: text,
-        thread: thread,
-        resume: resume,
-        delivery: Delivery.failed,
-        reason: reason,
-        postedId: postedId,
-      );
+  PendingPost withDelivery(Delivery delivery) => _with(delivery: delivery);
 
-  PendingPost posted(String id) => PendingPost(
-        request: request,
-        channel: channel,
-        text: text,
-        thread: thread,
-        resume: resume,
-        delivery: delivery,
-        reason: reason,
-        postedId: id,
-      );
+  PendingPost failed(String reason) => _with(delivery: Delivery.failed, reason: reason);
+
+  PendingPost posted(String id) => _with(postedId: id);
+
+  PendingPost withUploaded(double uploaded) => _with(uploaded: uploaded);
 }
 
 /// A hold being lifted with no words, until the board answers.

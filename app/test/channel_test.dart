@@ -1,14 +1,21 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/conversation.dart';
 import 'package:agent_terminal/screens/home.dart' show AgentTile;
 import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/slash_list.dart';
+import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/mention_list.dart';
+import 'package:agent_terminal/screens/next_row.dart';
 import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -133,6 +140,29 @@ AppState _unavailable(AppState state, {String reason = 'connection refused'}) =>
           '{"type":"channel_failed","channel":"nails","reason":"$reason"}'))),
     );
 
+/// One more entry at the log's end, as the host streams it.
+AppState _more(AppState state, String entry) {
+  final from = state.channelById('nails')?.entries.length ?? 0;
+  return reduce(
+    state,
+    ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"channel","channel":"nails","from":$from,"entries":[$entry]}'))),
+  );
+}
+
+/// The log at its end: where each log was left outlives a test (as in zen),
+/// so a test that needs the end flings there first.
+Future<void> _atEnd(WidgetTester tester) async {
+  await tester.fling(find.byType(SingleChildScrollView), const Offset(0, -20000), 8000);
+  await tester.pumpAndSettle();
+}
+
+/// How far down the log is scrolled.
+double _offset(WidgetTester tester) =>
+    tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)).controller?.offset ?? -1;
+
+String _said(String id, String text, {int at = 1795341000}) =>
+    '{"kind":"message","id":"$id","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":$at,"text":"$text"}';
+
 /// The same log with [count] agent messages after everything else, so its foot
 /// sits well below the hold a screen opens on.
 AppState _chatty(AppState state, {int count = 40}) {
@@ -183,6 +213,7 @@ Widget _screen(
   VoidCallback? onUnwatch,
   VoiceInputFake? voice,
   String? focusTask,
+  void Function(Pane)? onNext,
 }) =>
     MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
@@ -202,6 +233,8 @@ Widget _screen(
             return true;
           },
           onRetryPost: onRetryPost ?? (_) {},
+          onRetry: () {},
+          onNext: onNext,
           voice: voice,
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,
@@ -803,6 +836,199 @@ void main() {
     semantics.dispose();
   });
 
+
+  group('the channel behaves as zen does (decision BI)', () {
+    testWidgets('a log that arrives after the screen opened lands at its end', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state(log: false)));
+      await tester.pumpWidget(_screen(_chatty(_state())));
+      await tester.pumpAndSettle();
+      final newest = tester.getTopLeft(find.textContaining('queued the template run 39')).dy;
+      expect(newest, greaterThan(0));
+      expect(newest, lessThan(tester.getTopLeft(find.byType(TextField)).dy), reason: 'the newest message is in view');
+    });
+
+    testWidgets('at the end a new message is followed; scrolled up it waits under new below', (tester) async {
+      _phone(tester);
+      var state = _chatty(_state());
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      await _atEnd(tester);
+      final box = tester.getTopLeft(find.byType(TextField)).dy;
+
+      state = _more(state, _said('c40', 'first new line'));
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('first new line')).dy, lessThan(box), reason: 'zen follows at the end');
+      expect(find.text('new below ↓'), findsNothing);
+
+      await tester.fling(find.textContaining('queued the template run 38'), const Offset(0, 600), 2000);
+      await tester.pumpAndSettle();
+      state = _more(state, _said('c41', 'second new line', at: 1795341001));
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(find.text('new below ↓'), findsOneWidget, reason: 'scrolled up, the log stays put and says so');
+      expect(tester.getTopLeft(find.text('second new line')).dy, greaterThan(box));
+
+      await tester.tap(find.text('new below ↓'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('second new line')).dy, lessThan(box));
+      expect(find.text('new below ↓'), findsNothing);
+    });
+
+    testWidgets('a post goes out outlined and turns ink when the board has it', (tester) async {
+      _phone(tester);
+      var state = _state().copyWith(posts: {
+        41: const PendingPost(request: 41, channel: 'nails', text: 'Ship it.'),
+      });
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'you · sending …')).outlined, isTrue);
+
+      // The host's order: Posted names the board's id, then the log brings it.
+      state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"posted","request":41,"id":"50"}'))));
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(find.text('you · sending …'), findsOneWidget, reason: 'it stays outlined until the log has it');
+
+      state = _more(state, '{"kind":"message","id":"50","by":{"kind":"you"},"at":1795341000,"text":"Ship it."}');
+      await tester.pumpWidget(_screen(state));
+      await tester.pump();
+      final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper is InkWipe);
+      expect(wipe, findsOneWidget, reason: 'ink sweeps over the outline (decision AK)');
+      await tester.pumpAndSettle();
+      expect(wipe, findsNothing);
+      expect(find.text('you · sending …'), findsNothing);
+    });
+
+    testWidgets('a thread does not inherit the channel\'s new below, and Back finds the channel where it was',
+        (tester) async {
+      _phone(tester);
+      var state = _chatty(_state());
+      for (var i = 0; i < 30; i++) {
+        state = _more(state,
+            '{"kind":"message","id":"t$i","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":${1795341100 + i},"thread":"8","text":"thread line $i"}');
+      }
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+
+      // The thread, left scrolled up.
+      await tester.ensureVisible(find.text('Send the reminder 24 h before'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send the reminder 24 h before'));
+      await tester.pumpAndSettle();
+      await _atEnd(tester);
+      await tester.fling(find.text('thread line 28'), const Offset(0, 500), 2000);
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Back to the channel'));
+      await tester.pumpAndSettle();
+
+      // The channel, scrolled up when a message lands.
+      await _atEnd(tester);
+      await tester.fling(find.text('thread line 28'), const Offset(0, 600), 2000);
+      await tester.pumpAndSettle();
+      state = _more(state, _said('c40', 'one more line'));
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(find.text('new below ↓'), findsOneWidget);
+      await tester.ensureVisible(find.text('Send the reminder 24 h before'));
+      await tester.pumpAndSettle();
+      expect(find.text('new below ↓'), findsOneWidget);
+      final at = _offset(tester);
+
+      await tester.tap(find.text('Send the reminder 24 h before'));
+      await tester.pumpAndSettle();
+      expect(find.text('nails › #8'), findsOneWidget);
+      expect(find.text('new below ↓'), findsNothing, reason: 'the thread has nothing unseen below');
+
+      await tester.tap(find.bySemanticsLabel('Back to the channel'));
+      await tester.pumpAndSettle();
+      expect(_offset(tester), closeTo(at, 1), reason: 'the channel reopens where it was left');
+    });
+
+    testWidgets('a line coming above the box keeps the box itself, and what you were typing', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.enterText(find.byType(TextField), 'half a thought');
+      final box = tester.element(find.byType(TextField));
+
+      await tester.pumpWidget(_screen(_state(connection: Connection.reconnecting)));
+      expect(find.text('reconnecting …'), findsOneWidget);
+      expect(tester.element(find.byType(TextField)), same(box), reason: 'the same box, so the keyboard keeps its word');
+      expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, 'half a thought');
+    });
+
+    testWidgets('a post with a file shows it in its outlined block, and how much has gone', (tester) async {
+      _phone(tester);
+      final file = fileAttachment(name: 'crash.log', bytes: Uint8List.fromList(utf8.encode('boom\n')));
+      await tester.pumpWidget(_screen(_state().copyWith(posts: {
+        41: PendingPost(request: 41, channel: 'nails', text: '', media: [file], uploaded: 0.5),
+      })));
+      expect(find.text('you · sending 50%'), findsOneWidget);
+      expect(find.descendant(of: find.byType(YouBlock), matching: find.byType(MessageMedia)), findsOneWidget);
+    });
+
+    testWidgets('Back in a thread goes to the channel, as the rail does', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.tap(find.text('Send the reminder 24 h before'));
+      await tester.pumpAndSettle();
+      expect(find.text('nails › #8'), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('nails › channel'), findsOneWidget);
+    });
+
+    testWidgets('while devbox is away the connection line sits above the box', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state(connection: Connection.reconnecting)));
+      final line = find.text('reconnecting …');
+      expect(line, findsOneWidget);
+      expect(tester.getTopLeft(line).dy, lessThan(tester.getTopLeft(find.byType(TextField)).dy));
+
+      await tester.pumpWidget(_screen(_state()));
+      expect(find.text('connected'), findsOneWidget, reason: 'decision AN: connected stays a moment');
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('connected'), findsNothing);
+    });
+
+    testWidgets('an agent\'s markdown is drawn, not its marks, and its text can be selected', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_more(_state(), _said('c1', 'Merged **#134** as `63e4577`.'))));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('**'), findsNothing);
+      expect(find.textContaining('`'), findsNothing);
+      expect(find.byType(SelectionArea), findsOneWidget);
+    });
+
+    testWidgets('the next agent waiting heads the foot, as in zen', (tester) async {
+      _phone(tester);
+      Pane? next;
+      await tester.pumpWidget(_screen(_state(), onNext: (pane) => next = pane));
+      expect(find.byType(NextRow), findsOneWidget);
+      await tester.tap(find.byType(NextRow));
+      expect(next?.id, 'w17:pZ1');
+    });
+
+    testWidgets('the channel reopens where it was left', (tester) async {
+      _phone(tester);
+      final state = _chatty(_state());
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      await _atEnd(tester);
+      final end = _offset(tester);
+      await tester.fling(find.textContaining('queued the template run 38'), const Offset(0, 500), 2000);
+      await tester.pumpAndSettle();
+      final at = _offset(tester);
+      expect(at, lessThan(end - 100), reason: 'scrolled well up from the end');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(_offset(tester), closeTo(at, 1));
+    });
+  });
 }
 
 /// A phone that cannot dictate: the tray's mic is there, the note says why.

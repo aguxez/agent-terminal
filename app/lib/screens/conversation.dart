@@ -1,0 +1,445 @@
+/// What a zen conversation and a channel's log share (decision BI): how the
+/// log follows, remembers and rises for your message, `new below ↓`, your
+/// message's block and its ink, and the connection line's `connected` beat.
+/// Both screens build from these, so a change here reaches both.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:material_ui/material_ui.dart';
+
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import 'connection_line.dart';
+import 'markdown_view.dart';
+import 'media_tiles.dart';
+
+/// Where each log was left, by [ConversationScroll.scrollKey]: null means at
+/// the end. It outlives the screen, so coming back lands where you were.
+final Map<String, double?> _scrollMemory = {};
+
+/// The scroll rule of every conversation (decision J): follow at the end,
+/// stay put when scrolled up and say `new below ↓`, rise to your own message,
+/// and come back where you left it.
+mixin ConversationScroll<T extends StatefulWidget> on State<T> {
+  final log = ScrollController();
+
+  /// The log sticks to its end until the user scrolls away from it, and again
+  /// once they scroll back. Decided by what the user did, not by geometry:
+  /// the keyboard or a lazy-list estimate moves the end on its own.
+  bool follow = true;
+  bool newBelow = false;
+
+  /// Set before layout, so the longer log does not snap to its end mid-glide.
+  bool gliding = false;
+
+  /// Only the latest glide's end may settle the log: a second send replaces
+  /// the first glide, whose future still completes.
+  int _glides = 0;
+
+  /// The memory slot for this log; null keeps nothing.
+  String? get scrollKey;
+
+  /// Farther than this from the end, a send jumps there: a long glide over a
+  /// lazy list would aim at an estimate.
+  static const glideReach = 480.0;
+
+  bool get atBottom {
+    if (!log.hasClients) return true;
+    final position = log.position;
+    return position.maxScrollExtent - position.pixels <= 8;
+  }
+
+  /// Measured before new entries are laid out: afterwards the log is longer
+  /// and nobody looks at the bottom any more.
+  bool get following => follow || atBottom;
+
+  @override
+  void initState() {
+    super.initState();
+    log.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    log.dispose();
+    super.dispose();
+  }
+
+  // Saved on every move: by dispose the log has already let go of its position.
+  void _onScroll() {
+    remember();
+    if (newBelow && atBottom) setState(() => newBelow = false);
+  }
+
+  void remember() {
+    final key = scrollKey;
+    if (key == null || !log.hasClients) return;
+    _scrollMemory[key] = follow ? null : log.position.pixels;
+  }
+
+  /// The screen shows another log in this one's place (a channel's thread):
+  /// what the last one owed its reader does not carry over.
+  void switchLog() {
+    follow = true;
+    gliding = false;
+    newBelow = false;
+  }
+
+  /// Back where this log was left, or at its end.
+  void restoreScroll() {
+    final key = scrollKey;
+    final saved = key == null ? null : _scrollMemory[key];
+    follow = saved == null;
+    if (saved == null) {
+      toBottom();
+    } else {
+      settle((_) => saved);
+    }
+  }
+
+  /// The log changed under the reader. [wasFollowing] is [following] read
+  /// before the change was laid out; [glide] rises to it rather than jumping.
+  void arrived({required bool wasFollowing, required bool tailChanged, bool glide = false}) {
+    if (glide) gliding = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (wasFollowing) {
+        toBottom(glide: glide);
+      } else if (tailChanged && !newBelow) {
+        setState(() => newBelow = true);
+      }
+    });
+  }
+
+  /// Only user scrolls report a direction; [settle]'s jumps stay idle.
+  bool _onUserScroll(UserScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification.direction == ScrollDirection.idle) {
+      follow = atBottom;
+      remember();
+    } else {
+      follow = false;
+    }
+    return false;
+  }
+
+  /// The keyboard or a re-estimated log moved the end: stay on it.
+  bool _onMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth == 0 && follow && !gliding && !atBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && follow && !gliding) toBottom();
+      });
+    }
+    return false;
+  }
+
+  /// The log's scrollable, listened to for what the user and the keyboard do.
+  Widget followed(Widget scrollable) => NotificationListener<ScrollMetricsNotification>(
+        onNotification: _onMetrics,
+        child: NotificationListener<UserScrollNotification>(
+          onNotification: _onUserScroll,
+          child: scrollable,
+        ),
+      );
+
+  /// A lazy list's length is an estimate until the rows near the target are
+  /// laid out; jump again each frame until the target holds.
+  void settle(
+    double Function(ScrollPosition position) target, {
+    int round = 0,
+    VoidCallback? onSettled,
+  }) {
+    if (!mounted || !log.hasClients) return;
+    final position = log.position;
+    final want = math.min(target(position), position.maxScrollExtent);
+    if ((position.pixels - want).abs() > 0.5) position.jumpTo(want);
+    if (round >= 20) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !log.hasClients) return;
+      final next = log.position;
+      final settled = (next.pixels - math.min(target(next), next.maxScrollExtent)).abs() <= 0.5;
+      if (settled) {
+        onSettled?.call();
+      } else {
+        settle(target, round: round + 1, onSettled: onSettled);
+      }
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// With [glide], the end is near and you just sent: get there over
+  /// [AtMotion.tEnter] rather than in one frame.
+  void toBottom({bool glide = false}) {
+    follow = true;
+    if (newBelow) setState(() => newBelow = false);
+    final position = log.hasClients ? log.position : null;
+    if (glide && position != null && position.maxScrollExtent - position.pixels <= glideReach) {
+      final id = ++_glides;
+      unawaited(
+        position
+            .animateTo(position.maxScrollExtent, duration: AtMotion.tEnter, curve: AtMotion.easeOut)
+            .whenComplete(() {
+              if (id != _glides) return;
+              gliding = false;
+              // A finger on the log stops the glide and keeps its place.
+              if (mounted && follow) toBottom();
+            }),
+      );
+      return;
+    }
+    gliding = false;
+    settle((position) => position.maxScrollExtent);
+  }
+
+  /// The log with `new below ↓` over its foot while there is more below.
+  Widget withNewBelow(Widget logView) => Stack(
+        children: [
+          Positioned.fill(child: logView),
+          if (newBelow)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Pressable(
+                  onTap: toBottom,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    color: AtColors.ink,
+                    child: Text('new below ↓', style: AtText.label.copyWith(color: AtColors.paper)),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+}
+
+/// Decision AN's `connected`: once the link comes back the line stays a
+/// moment before it goes. [showing] is true while the line is drawn.
+class ConnectionBeat {
+  ConnectionBeat(this._changed);
+
+  final VoidCallback _changed;
+  bool _back = false;
+  Timer? _timer;
+
+  bool showing(Connection connection) => connection != Connection.live || _back;
+
+  void note(Connection before, Connection now) {
+    final dropped = before == Connection.reconnecting || before == Connection.offline;
+    if (now == Connection.live && dropped) {
+      _timer?.cancel();
+      _back = true;
+      _timer = Timer(ConnectionLine.backFor, () {
+        _back = false;
+        _changed();
+      });
+    } else if (now != Connection.live && _back) {
+      _timer?.cancel();
+      _back = false;
+    }
+  }
+
+  void dispose() => _timer?.cancel();
+}
+
+/// The connection line above a conversation's box, or null while it is live.
+Widget? connectionLineFor(AppState state, ConnectionBeat beat, VoidCallback onRetry) {
+  if (!beat.showing(state.connection)) return null;
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+    child: ConnectionLine(connection: state.connection, nextTry: state.nextTry, onRetry: onRetry),
+  );
+}
+
+/// The shortest sideways swipe on the box that slides its tray (the design's).
+const boxSwipe = 24.0;
+
+/// The box kept a message that never left the phone; this says why.
+const unsentNote = Lbl('// not sent: no connection, your text is kept');
+
+/// `you`, then `answered` once it answered a question, then the time.
+String youLabel(BuildContext context, {int? at, bool answered = false}) {
+  final time = at == null
+      ? ''
+      : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
+  return 'you${answered ? ' · answered' : ''}$time';
+}
+
+/// Your message: the ink block (decision N). One that has not reached the
+/// agent or the board yet is outlined, not filled.
+class YouBlock extends StatelessWidget {
+  const YouBlock({
+    required this.label,
+    required this.text,
+    required this.outlined,
+    this.media = const [],
+    this.onTap,
+    this.inkFrom,
+    this.onInked,
+    this.onArrived,
+    super.key,
+  });
+
+  final String label;
+  final String text;
+  final bool outlined;
+
+  /// Above the text, the full frame when alone.
+  final List<Media> media;
+  final VoidCallback? onTap;
+
+  /// It just arrived: ink sweeps over its outline from the right edge
+  /// (decision AK), which still reads this label, then [onInked].
+  final String? inkFrom;
+  final VoidCallback? onInked;
+
+  /// Just sent from here: fades in once, then [onArrived].
+  final VoidCallback? onArrived;
+
+  @override
+  Widget build(BuildContext context) {
+    final from = inkFrom;
+    final face = _face(outlined: outlined, label: label);
+    final content = from == null
+        ? face
+        : PlayOnce(
+            onDone: onInked,
+            build: (progress) => progress.isCompleted
+                ? face
+                : ExcludeFocus(
+                    child: IgnorePointer(
+                      child: Stack(
+                        children: [
+                          _face(outlined: true, label: from),
+                          Positioned.fill(
+                            child: ExcludeSemantics(
+                              child: ClipRect(clipper: InkWipe(progress), child: face),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+          );
+    final block = Padding(
+      padding: const EdgeInsets.only(top: 20, left: 56),
+      // Your message ends where its text ends and stops at 78% / 480 (decision
+      // BD): a block that always filled the row read as a fixed black stripe.
+      child: LayoutBuilder(builder: (context, box) {
+        final cap = math.min(box.maxWidth * 0.78, AtSizes.msgYouMax);
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(constraints: BoxConstraints(maxWidth: cap), child: content),
+        );
+      }),
+    );
+    final arrived = onArrived;
+    final shown = arrived == null
+        ? block
+        : PlayOnce(onDone: arrived, build: (progress) => FadeTransition(opacity: progress, child: block));
+    final tap = onTap;
+    return tap == null ? shown : Pressable(onTap: tap, child: shown);
+  }
+
+  /// The outline is drawn over the box, not around it, so the message keeps
+  /// its size when it turns ink.
+  Widget _face({required bool outlined, required String label}) => Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
+        foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: AtText.label.copyWith(color: outlined ? AtColors.mu : AtColors.muInv),
+            ),
+            const SizedBox(height: 6),
+            if (media.isNotEmpty) MessageMedia(media: media),
+            if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+            if (text.isNotEmpty)
+              _withCommand(
+                text,
+                AtText.body.copyWith(color: outlined ? AtColors.ink : AtColors.paper),
+              ),
+          ],
+        ),
+      );
+}
+
+/// Plays [build]'s progress once. [onDone] also runs when it leaves the
+/// screen early, so it comes back finished instead of playing again.
+class PlayOnce extends StatefulWidget {
+  const PlayOnce({required this.build, this.onDone, super.key});
+
+  final Widget Function(Animation<double> progress) build;
+  final VoidCallback? onDone;
+
+  @override
+  State<PlayOnce> createState() => _PlayOnceState();
+}
+
+class _PlayOnceState extends State<PlayOnce> with SingleTickerProviderStateMixin {
+  late final _play = AnimationController(vsync: this, duration: AtMotion.tEnter)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onDone?.call();
+        if (mounted) setState(() {});
+      }
+    });
+  late final _curve = CurvedAnimation(parent: _play, curve: AtMotion.easeOut);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_play.status != AnimationStatus.dismissed) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _play.value = 1;
+    } else {
+      unawaited(_play.forward());
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onDone?.call();
+    _curve.dispose();
+    _play.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.build(_curve);
+}
+
+/// The ink's edge, moving in from the right.
+class InkWipe extends CustomClipper<Rect> {
+  InkWipe(this.progress) : super(reclip: progress);
+
+  final Animation<double> progress;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(size.width * (1 - progress.value), 0, size.width, size.height);
+
+  @override
+  bool shouldReclip(InkWipe oldClipper) => oldClipper.progress != progress;
+}
+
+/// A message that starts with a slash command shows the command in mono.
+Widget _withCommand(String text, TextStyle style) {
+  final command = RegExp(r'^/\S+').firstMatch(text);
+  return InlineText(style: style, runs: [
+    if (command != null)
+      InlineRun(
+        command.group(0)!,
+        style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
+      ),
+    ...linkRuns(command == null ? text : text.substring(command.end)),
+  ]);
+}

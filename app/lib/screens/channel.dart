@@ -1,15 +1,20 @@
 /// A workspace's channel (decision BG): the terminal's rail, the members'
 /// tiles, the log of what its agents and its board did, and zen's box — the
-/// same attach tray and mic, and no Stop in Enter's slot.
+/// same attach tray and mic, and no Stop in Enter's slot. The log and the box
+/// behave as zen's do (decision BI), from the same pieces in
+/// `conversation.dart`.
 library;
 
 import 'dart:async';
-import 'dart:math' as math;
+import 'dart:convert';
 
+import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/layout.dart';
 import '../design/motion.dart';
+import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -21,11 +26,15 @@ import '../voice/voice_input.dart';
 import 'attach_menu.dart';
 import 'composer.dart';
 import 'connection_line.dart';
+import 'conversation.dart';
 import 'home.dart' show AgentTile;
 import 'insets.dart';
 import 'media_sheet.dart';
+import 'markdown_view.dart';
 import 'media_tiles.dart';
 import 'mention_list.dart';
+import 'menu_parts.dart' show BlurIn;
+import 'next_row.dart';
 
 /// Posts what the box holds; false when it never left the phone.
 typedef ChannelPost = bool Function(
@@ -47,7 +56,11 @@ class ChannelScreen extends StatefulWidget {
     required this.onPost,
     required this.onResume,
     required this.onRetryPost,
+    required this.onRetry,
     this.focusTask,
+    this.onNext,
+    this.skipped = const {},
+    this.priority = const {},
     this.pickMedia = _mediaSheet,
     this.pickFiles = pickPhoneFiles,
     this.voice,
@@ -81,6 +94,15 @@ class ChannelScreen extends StatefulWidget {
   /// Sends a post that never reached the board again.
   final void Function(PendingPost) onRetryPost;
 
+  /// The connection line's Retry now (decision AN).
+  final VoidCallback onRetry;
+
+  /// The next row's way to the agent waiting after this channel (decision
+  /// AG); without it the foot has no next row.
+  final void Function(Pane)? onNext;
+  final Map<String, int> skipped;
+  final Set<String> priority;
+
   /// Picks what the box carries, replacing what it holds; null keeps it.
   final Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached) pickMedia;
 
@@ -98,8 +120,7 @@ class ChannelScreen extends StatefulWidget {
 Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
 
-class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin {
-  final _log = ScrollController();
+class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, ConversationScroll<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   late final _dictation = Dictation(
@@ -136,7 +157,34 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   String? _mentionDismissed;
   Offset? _swipeFrom;
   bool _trayOpen = false;
-  bool _atEnd = true;
+
+  /// The box kept a post that never left the phone.
+  bool _unsent = false;
+
+  /// Decision AN: `connected` stays on the connection line for a moment after a drop.
+  late final _beat = ConnectionBeat(() {
+    if (mounted) setState(() {});
+  });
+
+  /// Your posts the board just took, by message id, with the label their
+  /// outline had: each sweeps to ink once (decision AK).
+  final _inking = <String, ({String from, DateTime at})>{};
+
+  /// Posts just sent from here, by request: each fades in once while the log
+  /// glides up to make room.
+  final _arriving = <int, DateTime>{};
+
+  /// Next opened the channel on this hold and the log has not shown it yet.
+  bool _seekHold = false;
+
+  static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
+
+  /// The channel and each thread remember their own place.
+  @override
+  String? get scrollKey {
+    final thread = _thread;
+    return 'channel:${widget.workspaceId}${thread == null ? '' : '#${thread.id}'}';
+  }
 
   /// The hold [ChannelScreen.focusTask] names, for bringing it into view once
   /// the log is laid out.
@@ -147,12 +195,18 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     super.initState();
     _composer.addListener(_repaint);
     _focus.onKeyEvent = _onMentionKey;
-    _log.addListener(_onScroll);
     widget.onWatch();
-    if (widget.focusTask == null) {
-      _toEnd();
+    _seekHold = widget.focusTask != null;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  /// Where the log opens: on the hold Next named, else where it was left.
+  void _open() {
+    if (!mounted) return;
+    if (_seekHold) {
+      _toHold();
     } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _toHold());
+      restoreScroll();
     }
   }
 
@@ -167,17 +221,83 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _dictation.drop();
       if (old.voice != null) unawaited(old.voice?.cancel());
     }
+    _beat.note(old.state.connection, widget.state.connection);
+    _logChanged(old.state);
+  }
+
+  /// What the log shows: the channel's entries, or one thread's.
+  List<ChannelEntry> _entries(AppState state) {
+    final id = state.channelOf(widget.workspaceId)?.id;
+    final log = id == null ? null : state.channelById(id);
+    final thread = _thread;
+    return [
+      for (final entry in log?.ordered ?? const <ChannelEntry>[])
+        if (thread == null || entry is ChannelMessage && entry.thread == thread.id) entry,
+    ];
+  }
+
+  List<PendingPost> _posts(AppState state) {
+    final id = state.channelOf(widget.workspaceId)?.id;
+    final thread = _thread;
+    return [
+      for (final post in id == null ? const <PendingPost>[] : state.pendingPosts(id))
+        if (thread == null || post.thread == thread.id) post,
+    ];
+  }
+
+  /// Zen's rule for new output (decision J): follow at the end, else
+  /// `new below ↓`; your own post rises into place and inks once the board
+  /// has it (decision AK).
+  void _logChanged(AppState before) {
+    final then = _entries(before);
+    final now = _entries(widget.state);
+    final postsThen = _posts(before);
+    final postsNow = _posts(widget.state);
+    if (then.length == now.length &&
+        postsThen.length == postsNow.length &&
+        (now.isEmpty || identical(then.last, now.last) || jsonEncode(then.last.toJson()) == jsonEncode(now.last.toJson()))) {
+      return;
+    }
+    // The first batch: open where the log was left, or on the hold Next named.
+    if (then.isEmpty && now.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+      return;
+    }
+    final logged = {for (final e in now) if (e is ChannelMessage) e.id};
+    final pending = {for (final p in postsNow) p.request};
+    _inking.removeWhere((_, ink) => !_fresh(ink.at));
+    final at = DateTime.now();
+    for (final post in postsThen) {
+      final id = post.postedId;
+      if (id != null && !pending.contains(post.request) && logged.contains(id)) {
+        _inking[id] = (from: 'you · sending …', at: at);
+      }
+    }
+    final wasFollowing = following;
+    final sent = wasFollowing && !MediaQuery.disableAnimationsOf(context)
+        ? [
+            for (final p in postsNow)
+              if (!postsThen.any((q) => q.request == p.request)) p.request,
+          ]
+        : const <int>[];
+    if (sent.isNotEmpty) {
+      _arriving.removeWhere((_, at) => !_fresh(at));
+      for (final request in sent) {
+        _arriving[request] = at;
+      }
+    }
+    arrived(wasFollowing: wasFollowing, tailChanged: true, glide: sent.isNotEmpty);
   }
 
   @override
   void dispose() {
     widget.onUnwatch();
+    _beat.dispose();
     _dictation.dispose();
     _trayCurve.dispose();
     _tray.dispose();
     _composer.dispose();
     _focus.dispose();
-    _log.dispose();
     super.dispose();
   }
 
@@ -262,29 +382,37 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _dictation.idle &&
       (_composer.text.trim().isNotEmpty || _attached.isNotEmpty);
 
-  void _onScroll() {
-    if (!_log.hasClients) return;
-    _atEnd = _log.position.pixels >= _log.position.maxScrollExtent - 24;
-  }
-
-  /// A log at its end stays there while the foot grows or a message lands.
-  void _toEnd() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_log.hasClients || !_atEnd) return;
-      _log.jumpTo(_log.position.maxScrollExtent);
-    });
-  }
-
   /// Next's way in (decision BG): the question it opened on, brought into
-  /// view where the log put it — no travel, the screen is new.
+  /// view where the log put it — no travel, the screen is new. With more
+  /// below it, `new below ↓` says so, as zen's divider does (decision AH).
   void _toHold() {
     final held = _holdKey.currentContext;
     if (!mounted) return;
+    _seekHold = false;
     if (held == null) {
-      _toEnd();
+      // The log has not come yet: wait for it. It came without the hold: open as usual.
+      if (_entries(widget.state).isEmpty) {
+        _seekHold = true;
+      } else {
+        restoreScroll();
+      }
       return;
     }
     unawaited(Scrollable.ensureVisible(held, alignment: 0.2, duration: Duration.zero));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final more = !atBottom;
+      follow = !more;
+      if (more != newBelow) setState(() => newBelow = more);
+    });
+  }
+
+  /// Out of a thread to the channel's log, where it was left.
+  void _closeThread() {
+    remember();
+    switchLog();
+    setState(() => _thread = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
   }
 
   @override
@@ -313,18 +441,30 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final members = channelMembers(workspace);
     final thread = _thread;
     final dot = thread == null ? channelState(members) : _taskState(thread.state);
-    return ColoredBox(
-      color: AtColors.bg,
-      child: SafeArea(
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _rail(workspace, dot, thread?.state),
-            if (thread == null) _memberStrip(members) else _threadHead(thread),
-            Expanded(child: _logView(workspace, members)),
-            _foot(workspace, members),
-          ],
+    // Back in a thread goes to the channel, as the rail's ← does.
+    return PopScope(
+      canPop: thread == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _thread != null) _closeThread();
+      },
+      child: ColoredBox(
+        color: AtColors.bg,
+        // One column on a medium window, and room for a docked pane (decision BD).
+        child: AtPaneSeat(
+          child: AtColumn(
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _rail(workspace, dot, thread?.state),
+                  if (thread == null) _memberStrip(members) else _threadHead(thread),
+                  Expanded(child: _logView(workspace, members)),
+                  _foot(workspace, members),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -358,9 +498,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     if (thread == null) {
                       widget.onBack();
                     } else {
-                      setState(() => _thread = null);
-                      _atEnd = true;
-                      _toEnd();
+                      _closeThread();
                     }
                   },
                   child: const Center(child: Glyph(GlyphShape.back, size: 20)),
@@ -502,33 +640,39 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
+  /// The log's messages as last built, and what they were built from: typing
+  /// repaints the screen on every key, and an unchanged log is handed back as
+  /// is, so its messages are not laid out and their markdown not parsed again.
+  ({AppState state, ChannelTask? thread, Widget column})? _built;
+
   Widget _logView(Workspace workspace, List<Pane> members) {
-    final channel = _summary;
-    final log = channel == null ? null : widget.state.channelById(channel.id);
-    final thread = _thread;
-    final entries = [
-      for (final entry in log?.ordered ?? const <ChannelEntry>[])
-        if (thread == null || entry is ChannelMessage && entry.thread == thread.id) entry,
-    ];
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: Listener(
-            onPointerDown: (_) => _closeTray(),
+    return Listener(
+      onPointerDown: (_) => _closeTray(),
+      child: withNewBelow(
+        followed(
+          SelectionArea(
             child: SingleChildScrollView(
-              controller: _log,
-              padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ..._logChildren(workspace, entries),
-                ],
-              ),
+              controller: log,
+              padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 20),
+              child: _column(workspace),
             ),
           ),
         ),
-      ],
+      ),
     );
+  }
+
+  Widget _column(Workspace workspace) {
+    final built = _built;
+    if (built != null && identical(built.state, widget.state) && identical(built.thread, _thread)) {
+      return built.column;
+    }
+    final column = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: _logChildren(workspace, _entries(widget.state)),
+    );
+    _built = (state: widget.state, thread: _thread, column: column);
+    return column;
   }
 
   /// The log, oldest first: an agent's consecutive messages under one mark;
@@ -567,11 +711,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
     for (final entry in entries) {
       switch (entry) {
-        case ChannelMessage(:final by, :final text, :final thread):
+        case ChannelMessage(:final by, :final thread):
           switch (by) {
             case YouAuthor():
               flush();
-              out.add(_you(text, entry.at, answered: _answered(entries, thread)));
+              out.add(_you(entry, answered: _answered(entries, thread)));
             case AgentAuthor() || SomeoneAuthor():
               addRun(entry);
           }
@@ -609,9 +753,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       }
     }
     flush();
-    final thread = _thread;
-    for (final post in widget.state.pendingPosts(_summary!.id)) {
-      if (thread != null && post.thread != thread.id) continue;
+    for (final post in _posts(widget.state)) {
       out.add(_pending(post));
     }
     return out;
@@ -699,7 +841,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     '#$ref ',
                     style: AtText.mono.copyWith(fontSize: AtType.textBody * 0.85, color: AtColors.mu),
                   ),
-                Flexible(child: Text(text, style: AtText.body)),
+                Flexible(child: MarkdownView(text)),
               ],
             ),
         ],
@@ -707,92 +849,43 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
-  Widget _you(String text, int at, {required bool answered}) {
-    final shown = channelText(widget.state, text);
-    return Padding(
-      padding: const EdgeInsets.only(top: 14),
-      child: LayoutBuilder(
-        builder: (context, box) => Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: math.min(box.maxWidth * 0.78, AtSizes.msgYouMax)),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                color: AtColors.ink,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'you · ${answered ? 'answered · ' : ''}${_at(at)}',
-                      style: AtText.label.copyWith(color: AtColors.muInv),
-                    ),
-                    if (shown.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(shown, style: AtText.body.copyWith(color: AtColors.paper)),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+  /// Your message: zen's block, inked once the board has it (decision AK).
+  Widget _you(ChannelMessage message, {required bool answered}) {
+    final ink = _inking.isEmpty ? null : _inking[message.id];
+    final from = ink != null && _fresh(ink.at) ? ink.from : null;
+    return YouBlock(
+      label: youLabel(context, at: message.at, answered: answered),
+      text: channelText(widget.state, message.text),
+      media: message.media,
+      outlined: false,
+      inkFrom: from,
+      onInked: from == null ? null : () => _inking.remove(message.id),
     );
   }
 
-  /// A post the board does not show yet: the same ink block, saying where it
-  /// is; a failed one says so, and the whole block sends it again (decision BH).
+  /// A post the board does not show yet: zen's outlined block, saying where
+  /// it is; a failed one says so, and the whole block sends it again
+  /// (decision BH).
   Widget _pending(PendingPost post) {
     final failed = post.delivery == Delivery.failed;
-    final label = failed
-        ? switch (post.reason) {
-            final reason? => 'you · not sent · $reason · tap to resend',
-            null => 'you · not sent · tap to resend',
-          }
-        : 'you · sending …';
-    final block = Padding(
-      padding: const EdgeInsets.only(top: 14),
-      child: LayoutBuilder(
-        builder: (context, box) => Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: math.min(box.maxWidth * 0.78, AtSizes.msgYouMax)),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                decoration: BoxDecoration(
-                  color: failed ? null : AtColors.ink,
-                  border: failed ? Border.all(color: AtColors.ink) : null,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: AtText.label.copyWith(color: failed ? AtColors.mu : AtColors.muInv),
-                    ),
-                    if (post.text.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        channelText(widget.state, post.text),
-                        style: AtText.body.copyWith(color: failed ? AtColors.ink : AtColors.paper),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final sentAt = _arriving[post.request];
+    final block = YouBlock(
+      label: failed
+          ? switch (post.reason) {
+              final reason? => 'you · not sent · $reason · tap to resend',
+              null => 'you · not sent · tap to resend',
+            }
+          : post.media.isNotEmpty && post.uploaded < 1
+              ? 'you · sending ${(post.uploaded * 100).floor()}%'
+              : 'you · sending …',
+      text: channelText(widget.state, post.text),
+      media: [for (final item in post.media) item.media],
+      outlined: true,
+      onTap: failed ? () => widget.onRetryPost(post) : null,
+      onArrived: sentAt != null && _fresh(sentAt) ? () => _arriving.remove(post.request) : null,
     );
     if (!failed) return block;
-    return Semantics(
-      button: true,
-      label: 'Not sent, send again',
-      child: Pressable(onTap: () => widget.onRetryPost(post), child: block),
-    );
+    return Semantics(button: true, label: 'Not sent, send again', child: block);
   }
 
   /// A task: its number, its title cut before the state, and the state with
@@ -803,7 +896,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final holder = taskHolder(widget.state, task);
     final line = '$word${holder.isEmpty ? '' : ' · $holder'}';
     final dot = _taskState(task.state);
-    return Semantics(
+    return SelectionContainer.disabled(
+      child: Semantics(
       button: true,
       label: '#${task.id} ${task.title}, $line',
       excludeSemantics: true,
@@ -856,6 +950,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -904,13 +999,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   }
 
   void _openThread(ChannelTask task) {
+    remember();
+    switchLog();
     setState(() {
       _thread = task;
       _reply = null;
     });
     _closeTray();
-    _atEnd = true;
-    _toEnd();
+    WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
   }
 
   /// The hold under its task's line: who needs you, the question, and — until
@@ -967,13 +1063,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: Text(
-                channelText(widget.state, hold.text),
+              child: InlineText(
                 style: AtText.question,
+                runs: linkRuns(channelText(widget.state, hold.text)),
               ),
             ),
             if (!answered)
-              Padding(
+              SelectionContainer.disabled(
+                child: Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Row(
                   children: [
@@ -993,6 +1090,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     ),
                   ],
                 ),
+              ),
               ),
           ],
         ),
@@ -1018,24 +1116,31 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // The @ list takes the foot's whole width, as the slash list does.
-          if (mention != null)
-            MentionList(
-              state: widget.state,
-              rows: mention.rows,
-              query: mention.query,
-              selected: _mentionSel.clamp(0, mention.rows.length - 1),
-              onPick: _pickMention,
-              stale: !_live,
+          // Keyed, as zen's foot is: a line coming or going above the box
+          // must not rebuild the box, or the keyboard loses what it was composing.
+          NextSlot(
+            key: const ValueKey('next'),
+            row: nextRowFor(
+              widget.state,
+              skipped: widget.skipped,
+              priority: widget.priority,
+              onNext: widget.onNext,
             ),
+          ),
+          // Decision AN: while devbox is away the connection line takes the
+          // place above the box; the board's own line waits behind it.
+          if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
+            KeyedSubtree(key: const ValueKey('line'), child: line),
           // Decision BH: the board is away. AN's line above the box, holding
           // the host's reason; the log and the draft stay as they are.
-          if (_boardFailure case final reason?)
+          if (_boardFailure case final reason? when !_beat.showing(widget.state.connection))
             Padding(
+              key: const ValueKey('board'),
               padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
               child: BoardLine(reason: reason, onRetry: widget.onWatch),
             ),
           Padding(
+            key: const ValueKey('notes'),
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1081,17 +1186,34 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 if (_fileNote case final note?)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
-                    child: FileNote(text: note),
+                    child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
                   ),
                 if (_dictation.note case final note?)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
                   ),
+                if (_unsent)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: unsentNote,
+                  ),
               ],
             ),
           ),
+          // The @ list sits right above the box, where zen draws its slash list.
+          if (mention != null)
+            MentionList(
+              key: const ValueKey('mention'),
+              state: widget.state,
+              rows: mention.rows,
+              query: mention.query,
+              selected: _mentionSel.clamp(0, mention.rows.length - 1),
+              onPick: _pickMention,
+              stale: !_live,
+            ),
           Padding(
+            key: const ValueKey('input'),
             padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
             child: Semantics(
               container: true,
@@ -1099,7 +1221,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 final held? => 'Reply in #${held.id}',
                 null => reply == null ? 'Message ${workspace.label}' : 'Reply in #${reply.id}',
               },
-              child: ComposerRow(
+              // Nothing on screen hints at the swipes; screen readers get them as actions.
+              child: Semantics(
+                customSemanticsActions: !_live || !_dictation.idle
+                    ? null
+                    : {
+                        const CustomSemanticsAction(label: 'Attach media or files'): _openAttach,
+                        if (widget.voice != null) const CustomSemanticsAction(label: 'Dictate a message'): _startVoice,
+                      },
+                child: Focus(
+                  focusNode: _dictation.focusNode,
+                  child: ComposerRow(
                 controller: _composer,
                 focus: _focus,
                 enter: SizedBox(
@@ -1119,11 +1251,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 onAttach: _openAttach,
                 onMic: _live ? _startVoice : null,
                 onSubmitted: (_) => _submit(),
+                // Taking a member keeps the keyboard up; a real send closes it, as zen's slash list does.
+                onEditingComplete: () {
+                  if (_mention == null) _focus.unfocus();
+                },
                 wrapper: (row) => Listener(
                   onPointerDown: (event) => _swipeFrom = event.position,
                   onPointerUp: _swipeEnd,
                   onPointerCancel: (_) => _swipeFrom = null,
                   child: row,
+                ),
+              ),
                 ),
               ),
             ),
@@ -1158,16 +1296,21 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       media: _attached,
       resume: resumes,
     );
-    if (!sent) return;
+    if (!sent) {
+      setState(() => _unsent = true);
+      return;
+    }
     _composer.clear();
     setState(() {
       _attached = const [];
       _fileNote = null;
       _reply = null;
+      _unsent = false;
     });
     _dictation.clearNote();
-    _atEnd = true;
-    _toEnd();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !gliding) toBottom();
+    });
   }
 
   Future<void> _startVoice() async {
@@ -1202,7 +1345,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _swipeFrom = null;
     if (from == null) return;
     final d = event.position - from;
-    if (d.dx.abs() < 40 || d.dx.abs() <= d.dy.abs()) return;
+    if (d.dx.abs() < boxSwipe || d.dx.abs() <= d.dy.abs()) return;
     if (_dictation.phase == DictationPhase.listening) {
       if (d.dx > 0) unawaited(_dictation.cancel());
       return;
