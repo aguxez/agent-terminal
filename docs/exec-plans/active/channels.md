@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); worker harness and model configuration pending Miguel's choices
+Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); worker harness and model configuration parked
 Owner: orchestrator
 Final outcome:
 
@@ -233,9 +233,10 @@ From open question 4's recommendation, taken up on 2026-11-22.
    member strip like any closed agent. A quiet "ended" line in the log would
    be new copy and goes through Open Design first.
 
-### Pending: choosing workers' harnesses and models (Miguel, 2026-11-22)
+### Parked: choosing workers' harnesses and models (Miguel, 2026-11-22)
 
-Not started; asked in #53 and proposed in #55. Today a worker is the
+Parked by Miguel on 2026-11-22 (#63): workers stay as they are until a
+need comes up; nothing here is built. Asked in #53 and proposed in #55. Today a worker is the
 harness its task's `agent=` label names, else the lead's, on that harness's
 default model, and nothing limits what a lead asks for. Miguel wants
 spawned workers to prefer harnesses and models he picks, because a lead
@@ -251,8 +252,8 @@ choosing Codex for everything gets expensive. Proposed:
   why; the lead's introduction lists what it may pick;
 - per-channel settings from the phone only after an Open Design pass.
 
-Open: his preference order, a model per harness, and whether a lead may
-choose the model per task.
+When it is taken up, open: his preference order, a model per harness, and
+whether a lead may choose the model per task.
 
 ## Open questions
 
