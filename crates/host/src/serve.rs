@@ -1341,8 +1341,8 @@ impl Host {
     }
 
     /// Say what a harness whose tools run outside its terminal cannot see: its
-    /// board profile and the folder to work in (`first_prompt`). One prompt,
-    /// once the agent is ready to take it.
+    /// board binding and the folder to work in. One prompt, once the agent is
+    /// ready to take it.
     async fn greet(&self, pane: &str, kind: &str, binding: Option<crate::board::Binding>) {
         if kind != HERMES {
             return;
@@ -1358,7 +1358,8 @@ impl Host {
         if folder.is_empty() {
             return;
         }
-        if let Err(error) = self.ring(pane, &first_prompt(&binding, &folder)).await {
+        let prompt = crate::board::introduction(&binding.profile, &binding.url, Some(&folder));
+        if let Err(error) = self.ring(pane, &prompt).await {
             eprintln!("telling {kind} in {pane} its board profile failed: {error:#}");
         }
     }
@@ -1471,17 +1472,6 @@ fn taken_in(snapshot: &RuntimeFleet) -> Vec<String> {
     let names = snapshot.agents.iter().filter_map(|agent| agent.name.clone());
     let profiles = snapshot.panes.iter().filter_map(|pane| pane.labels.get(crate::board::PROFILE_LABEL).cloned());
     names.chain(profiles).collect()
-}
-
-/// What a Hermes agent is told once it is ready, and no other harness: Hermes
-/// runs its tools in its own gateway process, so its terminal's folder and the
-/// `BOARD_PROFILE` the runtime started it with never reach it. Every other
-/// harness inherits both from the terminal it runs in.
-fn first_prompt(binding: &crate::board::Binding, folder: &str) -> String {
-    format!(
-        "You are board profile {}. Work in {folder}. The board is at {}; pass --as {} to every vb command.",
-        binding.profile, binding.url, binding.profile
-    )
 }
 
 /// The type a file goes to the board as, from its name. Anything the board
@@ -2416,14 +2406,16 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                     let result = host.channel_log(&channel.0).await;
                     match result {
                         Ok(entries) => {
-                            if last_channels.get(&channel) != Some(&entries) {
-                                last_channels.insert(channel.clone(), entries.clone());
+                            let from = last_channels.get(&channel)
+                                .map_or(Some(0), |previous| channel_update_from(previous, &entries));
+                            if let Some(from) = from {
                                 write_message(&mut write, &ServerMsg::Channel {
-                                    channel,
-                                    from: 0,
-                                    entries,
+                                    channel: channel.clone(),
+                                    from: from as u32,
+                                    entries: entries[from..].to_vec(),
                                 })
                                 .await?;
+                                last_channels.insert(channel, entries);
                             }
                         }
                         Err(reason) => {
@@ -2459,6 +2451,14 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
             }
         }
     }
+}
+
+fn channel_update_from(previous: &[ChannelEntry], current: &[ChannelEntry]) -> Option<usize> {
+    if current.len() < previous.len() {
+        return Some(0);
+    }
+    let shared = previous.iter().zip(current).take_while(|(old, new)| old == new).count();
+    (shared < current.len()).then_some(shared)
 }
 
 async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &ServerMsg) -> Result<()> {
@@ -2931,25 +2931,98 @@ mod tests {
         assert_eq!(lead.pane, "t9", "the joined t5 does not displace the older lead");
     }
 
+    fn channel_message(id: &str) -> ChannelEntry {
+        ChannelEntry::Message {
+            id: id.into(),
+            by: at_proto::Author::You,
+            at: 0,
+            text: id.into(),
+            thread: None,
+            media: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_channel_append_starts_after_the_previous_log() {
+        let first = channel_message("1");
+        let current = [first.clone(), channel_message("2")];
+        assert_eq!(channel_update_from(&[first], &current), Some(1));
+    }
+
+    #[test]
+    fn a_channel_task_change_starts_at_the_task() {
+        let task = |state| ChannelEntry::Task {
+            id: TaskId("2".into()),
+            by: at_proto::Author::You,
+            at: 0,
+            title: "Fix the reminder".into(),
+            detail: String::new(),
+            state,
+            holder: None,
+            needs: Vec::new(),
+            hold: None,
+            result: None,
+            finished_at: None,
+        };
+        let previous = [channel_message("1"), task(at_proto::TaskState::Waiting), channel_message("3")];
+        let current = [channel_message("1"), task(at_proto::TaskState::Ready), channel_message("3")];
+        assert_eq!(channel_update_from(&previous, &current), Some(1));
+    }
+
+    #[test]
+    fn an_unchanged_channel_has_no_update() {
+        let entries = [channel_message("1")];
+        assert_eq!(channel_update_from(&entries, &entries), None);
+        assert_eq!(channel_update_from(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_shorter_or_shifted_channel_replaces_the_log() {
+        let previous = [channel_message("1"), channel_message("2")];
+        let shifted = [channel_message("2"), channel_message("3")];
+        assert_eq!(channel_update_from(&previous, &previous[..1]), Some(0));
+        assert_eq!(channel_update_from(&previous, &[]), Some(0));
+        assert_eq!(channel_update_from(&previous, &shifted), Some(0));
+    }
+
     #[tokio::test]
-    async fn watching_a_channel_sends_its_whole_log_from_zero() {
+    async fn watching_a_channel_sends_the_whole_log_then_updates_from_the_first_change() {
         let (url, _) = board_pages(vec![
             Page::ok("GET", "/api/board/messages", include_str!("../tests/fixtures/board/messages.json")),
             Page::ok("GET", "/api/board/tasks", include_str!("../tests/fixtures/board/tasks.json")),
         ])
         .await;
-        let mut phone = phone(host_on(&url, false).await).await;
-        phone.say(&ClientMsg::WatchChannel { channel: ChannelId("nails".into()) }).await;
-        match phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await {
-            ServerMsg::Channel { channel, from, entries } => {
-                assert_eq!(channel, ChannelId("nails".into()));
-                assert_eq!(from, 0, "the first batch replaces everything");
-                assert_eq!(entries.len(), 9, "every message, task roots included: {entries:?}");
-                assert!(matches!(&entries[0], ChannelEntry::Message { id, .. } if id == "2"));
-                assert!(entries.iter().any(|entry| matches!(entry, ChannelEntry::Task { id, state, .. } if id.0 == "9" && *state == at_proto::TaskState::Done)));
-            }
-            other => panic!("expected a channel, got {other:?}"),
-        }
+        let host = host_on(&url, false).await;
+        let mut phone = phone(host.clone()).await;
+        let nails = ChannelId("nails".into());
+        phone.say(&ClientMsg::WatchChannel { channel: nails.clone() }).await;
+        let first = phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await;
+        let ServerMsg::Channel { channel, from, mut entries } = first else {
+            panic!("expected a channel, got {first:?}");
+        };
+        assert_eq!(channel, nails);
+        assert_eq!(from, 0, "the first batch replaces everything");
+        assert_eq!(entries.len(), 9, "every message, task roots included: {entries:?}");
+        assert!(matches!(&entries[0], ChannelEntry::Message { id, .. } if id == "2"));
+        assert!(entries.iter().any(|entry| matches!(entry, ChannelEntry::Task { id, state, .. } if id.0 == "9" && *state == at_proto::TaskState::Done)));
+
+        let mut tasks = host.directory.tasks(&nails.0);
+        let task = tasks.iter_mut().find(|task| task.message.id == "7").expect("the reminder task");
+        task.message.task.as_mut().expect("the task state").state = "ready".into();
+        host.directory.put(&nails.0, tasks);
+
+        let update = phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await;
+        let ServerMsg::Channel { channel, from, entries: suffix } = update else {
+            panic!("expected a channel update, got {update:?}");
+        };
+        assert_eq!(channel, nails);
+        assert_eq!(from, 3, "the second batch starts at the changed task");
+        let ChannelEntry::Task { state, .. } = &mut entries[3] else {
+            panic!("expected the reminder task at index 3");
+        };
+        assert_eq!(*state, at_proto::TaskState::Waiting);
+        *state = at_proto::TaskState::Ready;
+        assert_eq!(suffix, entries[3..]);
     }
 
     #[tokio::test]
@@ -3270,7 +3343,7 @@ mod tests {
         assert_eq!(pane, PaneId("w1:p2".into()));
         assert_eq!(
             prompts_to(&runtime, "w1:p2"),
-            vec!["You are board profile hermes. Work in /home/u/src/agent-terminal. The board is at http://127.0.0.1:4100/api/board; pass --as hermes to every vb command.".to_owned()],
+            vec!["You are board profile hermes. Work in /home/u/src/agent-terminal. Pass --url http://127.0.0.1:4100/api/board --as hermes to every vb command.".to_owned()],
             "its tools never see the terminal's folder or BOARD_PROFILE"
         );
     }

@@ -71,12 +71,15 @@ pub fn binding_of(labels: &BTreeMap<String, String>, url: &str) -> Option<Bindin
 /// the channel's `started` line outlives a host restart.
 pub const STARTED_LABEL: &str = "started";
 
-/// What an agent bound after its terminal started must be told, once, before
-/// its first ring: its profile and the board's URL. Its terminal was started
-/// without `BOARD_URL`/`BOARD_PROFILE` in the environment, so no harness can
-/// read them off it, and it must pass `--as` to every `vb` command.
-pub fn introduction(profile: &str, url: &str) -> String {
-    format!("You are board profile {profile}. The board is at {url}; pass --as {profile} to every vb command.")
+/// Tell agents how to use the board when their tools cannot read the terminal's
+/// environment. Hermes also needs the terminal's working folder.
+pub fn introduction(profile: &str, url: &str, folder: Option<&str>) -> String {
+    let mut prompt = format!("You are board profile {profile}.");
+    if let Some(folder) = folder {
+        prompt.push_str(&format!(" Work in {folder}."));
+    }
+    prompt.push_str(&format!(" Pass --url {url} --as {profile} to every vb command."));
+    prompt
 }
 
 /// A terminal's lead label: `Some(false)` for one a join marked as not the

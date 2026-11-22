@@ -88,7 +88,10 @@ impl Note {
     pub fn line(&self) -> String {
         match self {
             Note::Ready { id, channel, .. } => {
-                format!("board: task #{id} is ready in channel {channel}; claim it with vb tasks claim {id}")
+                format!(
+                    "board: task #{id} is ready in channel {channel}; read it with vb read {id}, \
+                     claim it with vb tasks claim {id}, then do it and complete it with vb tasks complete {id}"
+                )
             }
             Note::Mention { id, channel, .. } => {
                 format!("board: you were mentioned in #{id} in channel {channel}; read it with vb read {id}")
@@ -393,7 +396,11 @@ mod tests {
         let mut bell = Doorbell::new();
         let ring = bell.note(ready("12", Some("local:user:ada+codex-2")), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t1");
-        assert_eq!(ring.line, "board: task #12 is ready in channel agent-terminal; claim it with vb tasks claim 12");
+        assert_eq!(
+            ring.line,
+            "board: task #12 is ready in channel agent-terminal; read it with vb read 12, \
+             claim it with vb tasks claim 12, then do it and complete it with vb tasks complete 12"
+        );
     }
 
     #[test]
@@ -578,7 +585,8 @@ mod tests {
     #[test]
     fn a_joined_agent_is_introduced_once_with_its_first_ring() {
         let idle = vec![terminal("t1", "codex-2", Status::Idle, 1)];
-        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board");
+        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board", None);
+        assert_eq!(sentence, "You are board profile codex-2. Pass --url http://127.0.0.1:4100/api/board --as codex-2 to every vb command.");
         let mut bell = Doorbell::new();
         bell.introduce("codex-2", &sentence);
         let note = mention("40", "codex-2");
@@ -598,7 +606,7 @@ mod tests {
 
     #[test]
     fn a_joined_agent_that_is_working_is_introduced_when_it_goes_idle() {
-        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board");
+        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board", None);
         let mut bell = Doorbell::new();
         bell.introduce("codex-2", &sentence);
         let working = vec![terminal("t1", "codex-2", Status::Working, 1)];

@@ -397,7 +397,7 @@ impl Glue {
     /// ring, so the sentence is handed to the bell here.
     async fn terminals(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
         for profile in host.take_introductions() {
-            bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url()));
+            bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url(), None));
         }
         match host.runtime_fleet().await {
             Ok(fleet) => bound(&fleet, self.client.url(), principal),

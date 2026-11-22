@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: phase 2 merged (#124, #125) and deployed on the core host with redil-board; phase 3 built on branch `channels`, acceptance run passed (its two gaps fixed)
+Status: implementing — phases 0-3 merged (#121-#126) and deployed on the core host (`redil-core`, `redil-board`, a50b25c); follow-ups from the first device test in progress, open question 4 waiting on Miguel
 Owner: orchestrator
 Final outcome:
 
@@ -208,8 +208,9 @@ only the shape comes from the spike.
 
 ## Open questions
 
-1. One board per devbox, or one per repo or piece of work? (Recommended: one
-   per devbox, channels per repo.)
+1. One board per devbox, or one per repo or piece of work? Answered by what
+   shipped: one per devbox (`redil-board`, port 4291), a channel per
+   workspace.
 2. Does the host start workers itself (phase 2 step 5), or only a lead agent?
    Answered 2026-11-22: the host starts them, at most 3 per workspace, each in
    its own worktree — the spike's chain left every other worker idle, and
@@ -220,7 +221,24 @@ only the shape comes from the spike.
    branch, because they hold its commits, so every worker leaves both behind.
    Something has to end them: the worker itself once its task completes and
    its branch is merged, or the host when the PR carrying the branch merges.
-   Not decided; a later plan.
+   Not decided. The first device test made it concrete: both tasks
+   completed, and the lead then had to tell Miguel the files were "not on
+   main yet, only on branch board/codex-2". Two halves:
+   - **How a worker's commits reach the lead's branch.** (a) The lead
+     integrates: a completed task is the lead's cue to review the worker's
+     commit and merge or cherry-pick it into its own branch, as any
+     reviewer would; the host does nothing new. (b) The host merges on
+     completion: fast, but a conflict then has no one to resolve it and the
+     host starts writing to the lead's tree. (c) Each worker opens its own
+     PR: ties the host to a forge and gives Miguel N PRs per goal.
+     Recommended: (a), with one new ring: when a worker completes a task,
+     the lead is told which branch holds it, so the lead owns one branch
+     and one PR.
+   - **Who removes the tree and branch.** Recommended: the host, only when
+     the worker's terminal has ended, its tree is clean and
+     `git merge-base --is-ancestor board/<profile> <lead HEAD>` holds, so
+     nothing it removes holds a commit the lead lacks; a squash-merged or
+     unmerged worker stays, and its tree is listed for the person.
 
 ## Acceptance
 
@@ -514,6 +532,37 @@ only the shape comes from the spike.
   - Cleaned up: the terminals, the test host, phone and board units, the core
     and its state dir, seven Codex threads, the folder's trust block in
     `~/.codex/config.toml`, the scratch dir.
+- 2026-11-22: phase 3 merged (#126) and deployed with the host rename (#128):
+  `redil-core` (session `at-phone`) and `redil-board` run a50b25c.
+- 2026-11-22: Miguel's first device test (`channel-trial`, a Hermes lead,
+  two Codex workers) went end to end: plan, two parallel tasks, a hold
+  answered from the phone, both done. What it showed:
+  - The answer to #6's hold rang a second terminal on the same profile
+    `codex`, in another workspace, which claimed and later released it;
+    `codex-2` then asked the same question again. Fixed the same hour by
+    naming core agents from their `name` label (1c5e791, in #126).
+  - The Hermes lead had no board until it found `--url` itself: its first
+    prompt named the board's URL but only told it to pass `--as`.
+  - The worker commits stayed on `board/codex-2`; open question 4.
+- 2026-11-22: follow-ups, run as a channel: the lead (`hermes-2`) made three
+  tasks labelled `agent=codex` and the host started `codex-3`, `-4`, `-5`
+  in their own trees; each completed 3-6 minutes after it was made (#36
+  only once the lead mentioned its holder, below), and the lead
+  cherry-picked the commits onto `channels-next` after review.
+  - The introduction (a Hermes's first prompt and a joiner's) now says
+    `Pass --url <url> --as <profile> to every vb command`, from one
+    formatter, `board::introduction`.
+  - A ready ring now says to read, claim, do and complete the task. With the
+    old line (`claim it with vb tasks claim N`) in a repo whose `AGENTS.md`
+    has no board rules, `codex-3` claimed #36 and ended its turn; the
+    doorbell never rings a claimed task again, so it sat until the lead
+    mentioned it.
+  - A watched channel is sent from the first entry that changed
+    (`channel_update_from`), not from 0 on every change; the first batch
+    after `WatchChannel` and a shorter or shifted log still go from 0.
+  - Measured on the branch: clippy `--workspace --all-targets -D warnings`
+    clean; `cargo test --workspace` 688 passed, 0 failed; the `AT_TEST_VB`
+    real-board test passes.
 
 
 ## Decision Log
