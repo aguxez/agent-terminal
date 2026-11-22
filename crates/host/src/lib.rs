@@ -1,4 +1,4 @@
-//! `agent-terminal-host`: the devbox side of the phone client.
+//! `redil`: the devbox side of the phone client.
 //!
 //! `serve` reads a terminal runtime over its socket API and serves the
 //! `at-proto` gateway plus the pairing endpoint; `pair` mints a pairing code;

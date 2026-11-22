@@ -10,12 +10,12 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
  │ term   libghostty-vt.so +     │
  │        CustomPainter grid     │   one osewa Link    │   └ forward → 127.0.0.1:7461         │
  │ link   libosewa.so (C API)    ├─────────────────────┤                                      │
- │        ├ forward → gateway    │  QUIC, else TLS WS  │ agent-terminal-host serve            │
+ │        ├ forward → gateway    │  QUIC, else TLS WS  │ redil serve            │
  │        └ sessions → raw view  │  Ed25519 both ends  │   ├ gateway 127.0.0.1:7461 (JSON)    │
  │ plugins deep link, secure     │                     │   ├ pair    127.0.0.1:7462 (HTTP)    │
  │        key storage            │                     │   ├ herdr client (socket API)        │
  └───────────────────────────────┘                     │   └ adapters: hermes claude codex agy    │
-                                                       │ agent-terminal-host mirror <pane>    │
+                                                       │ redil mirror <pane>    │
                                                        │   (inside an osewa session, raw view)│
                                                        │ herdr server --session <session>     │
                                                        └──────────────────────────────────────┘
@@ -24,7 +24,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 ## Traffic
 
 1. **Gateway stream.** Fleet, questions, answers, zen turns, the working bar, prompts, stops, agent starts and terminates, new workspaces. One TCP connection from the phone's local forward port to the host's `127.0.0.1:7461`, carried by `osewa_link_forward`. Messages are `at-proto` types, one JSON object per line. Forwards end with the osewa connection; the app reconnects with `Hello` and gets a full `Fleet`.
-2. **Raw sessions.** One osewa session per opened pane, `argv = ["agent-terminal-host","mirror","<pane>"]`, tagged `pane:<pane>` so a second open reuses it. Osewa gives snapshot on attach, exactly-once input and resume. The app feeds osewa's VT bytes into its own libghostty-vt terminal and paints the grid.
+2. **Raw sessions.** One osewa session per opened pane, `argv = ["redil","mirror","<pane>"]`, tagged `pane:<pane>` so a second open reuses it. Osewa gives snapshot on attach, exactly-once input and resume. The app feeds osewa's VT bytes into its own libghostty-vt terminal and paints the grid.
 
 ## Rules that keep it safe
 
@@ -33,7 +33,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - The app's osewa is the same tag as the host's (`docs/DECISIONS.md` 1).
 - Pairing names an enrollment itself: the app's label plus a hex fingerprint of the key being enrolled (`enroll_name.rs`). `osewa enroll` replaces any line with the same name, whoever's key that line holds, so a name two devices could share is a way to lock one of them out; a name ending in its own key's fingerprint cannot be another device's.
 
-## Host: `agent-terminal-host`
+## Host: `redil`
 
 - `serve`: herdr socket client (subscribe to events, snapshot to resync), gateway server, pairing HTTP server. It always serves the session it was started for, and any other running session while a gateway connection's `Hello` names it (`sessions.rs`, DECISIONS 42). Everything harness-specific (questions, answers, prompts, the interrupt keys, the status rule, zen turns, subagents, launchers) goes through the pane's `at_harness::Adapter`, looked up in `adapters.rs`; `docs/HARNESSES.md` records what each harness draws. Adapters: Hermes (`at-hermes`), Claude Code (`at-claude`), Codex (`at-codex`), Antigravity CLI (`at-antigravity`, herdr kind `agy`).
 - `pair`: asks the running `serve` for a one-time token (2 minutes) and prints the QR code and the link as text.

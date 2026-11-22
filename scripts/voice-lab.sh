@@ -65,8 +65,8 @@ stop() {
 herdr_up() { herdr_lab status 2>/dev/null | grep -q "status: running"; }
 
 up() {
-  for binary in redil-voice agent-terminal-host; do
-    [[ -x "$bin/$binary" ]] || { echo "$bin/$binary is missing: cargo build --release -p redil-voice -p agent-terminal-host" >&2; exit 1; }
+  for binary in redil-voice redil; do
+    [[ -x "$bin/$binary" ]] || { echo "$bin/$binary is missing: cargo build --release -p redil-voice -p redil" >&2; exit 1; }
   done
   for port in $gateway_port $pair_port $audio_port; do
     if listening "$port" && ! alive host && ! alive voice; then
@@ -97,7 +97,7 @@ up() {
   # paired with the real one and only its audio comes here. An emulator test
   # pairs through VOICE_LAB_PAIR_URL (http://10.0.2.2:27462/pair); the default
   # pairing URL is the real host's and must never be minted here.
-  AT_DEVICE_NAME_PREFIX=at-dev- start host "$bin/agent-terminal-host" serve \
+  AT_DEVICE_NAME_PREFIX=at-dev- start host "$bin/redil" serve \
     --session "$session" --host-name voice-lab \
     --gateway-port $gateway_port --pair-port $pair_port \
     --mint-socket "$run/pair.sock" --device-name-prefix at-dev- \

@@ -53,14 +53,14 @@ impl Uploads {
         }
     }
 
-    /// `$XDG_STATE_HOME/agent-terminal/uploads`, else `~/.local/state/agent-terminal/uploads`.
+    /// `$XDG_STATE_HOME/redil/uploads`, else `~/.local/state/redil/uploads`.
     pub fn default_dir() -> Result<PathBuf> {
         let base = std::env::var_os("XDG_STATE_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
             .ok_or_else(|| anyhow!("neither XDG_STATE_HOME nor HOME is set"))?;
-        Ok(base.join("agent-terminal").join("uploads"))
+        Ok(base.join("redil").join("uploads"))
     }
 
     /// Writes one chunk and answers how many bytes the file now holds. A chunk

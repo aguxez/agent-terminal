@@ -1,4 +1,4 @@
-/// A fake `agent-terminal-host serve` for tests that need a real socket.
+/// A fake `redil serve` for tests that need a real socket.
 library;
 
 import 'dart:convert';
@@ -8,7 +8,7 @@ import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 
 /// A gateway on 127.0.0.1 that answers Hello from the fixture lines, exactly
-/// like `agent-terminal-host serve` answers on its loopback port.
+/// like `redil serve` answers on its loopback port.
 final class FakeGateway {
   FakeGateway._(this._server, this._welcome, this._fleet);
 

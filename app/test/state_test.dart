@@ -70,7 +70,7 @@ void main() {
           proto: 1,
           host: 'devbox',
           session: 'pi',
-          mirrorArgv: ['agent-terminal-host', 'mirror', '{pane}'],
+          mirrorArgv: ['redil', 'mirror', '{pane}'],
         )),
       );
       expect(state.host, 'devbox');

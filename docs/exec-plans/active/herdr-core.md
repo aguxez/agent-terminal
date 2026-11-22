@@ -195,7 +195,7 @@ lets old work finish. Nothing in it kills a running agent.
    (Herdr app or Moshi). Agents already in session `pi` keep running there and
    stay reachable from Moshi, which reads both.
 3. **Cutover of Redil's host.** Change the unit to `--runtime core`, deploy
-   with Ansible and restart only `agent-terminal-host`. Pairing and
+   with Ansible and restart only `redil.service`. Pairing and
    `~/.config/osewa/devices` do not depend on the runtime: no re-pairing, and
    no edit to the devices file.
 4. **Read-back check right after the cutover.**

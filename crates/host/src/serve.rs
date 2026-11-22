@@ -1587,7 +1587,7 @@ fn resolved_questions(asked: &Asked, state: &Fleet) -> Vec<(PaneId, u64)> {
 fn mirror_argv(session: &str, runtime: &dyn Runtime) -> Vec<String> {
     let exe = std::env::current_exe()
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| "agent-terminal-host".to_owned());
+        .unwrap_or_else(|_| "redil".to_owned());
     let mut argv = vec![exe, "mirror".to_owned(), "{pane}".to_owned(), "--session".to_owned(), session.to_owned()];
     argv.extend(runtime.mirror_args(session));
     argv
@@ -1809,9 +1809,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             }
             let opened = crate::board::client::Client::open(url, None).await?;
             if let Some(note) = opened.note {
-                eprintln!("agent-terminal-host: {note}");
+                eprintln!("redil: {note}");
             }
-            eprintln!("agent-terminal-host: board {} as {}", opened.client.url(), opened.client.principal());
+            eprintln!("redil: board {} as {}", opened.client.url(), opened.client.principal());
             Some(opened.client)
         }
     };
@@ -1885,7 +1885,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     crate::pairing::serve(pairing, options.pair_port, mint_socket.clone()).await?;
 
     eprintln!(
-        "agent-terminal-host: session {} | gateway 127.0.0.1:{} | pair 127.0.0.1:{} | mint {}",
+        "redil: session {} | gateway 127.0.0.1:{} | pair 127.0.0.1:{} | mint {}",
         options.session,
         options.gateway_port,
         options.pair_port,
@@ -1959,7 +1959,7 @@ async fn shutdown_signal() {
                 }
                 return;
             }
-            Err(error) => eprintln!("agent-terminal-host: cannot listen for SIGTERM: {error}"),
+            Err(error) => eprintln!("redil: cannot listen for SIGTERM: {error}"),
         }
     }
     let _ = tokio::signal::ctrl_c().await;
@@ -1983,7 +1983,7 @@ async fn wait_for_herdr(
             Ok(()) => {
                 if attempts > 1 {
                     eprintln!(
-                        "agent-terminal-host: herdr session {session} answered after {}s",
+                        "redil: herdr session {session} answered after {}s",
                         started.elapsed().as_secs()
                     );
                 }
@@ -1993,7 +1993,7 @@ async fn wait_for_herdr(
                 let now = Instant::now();
                 if reported.is_none_or(|last| now.duration_since(last) >= HERDR_REPORT) {
                     eprintln!(
-                        "agent-terminal-host: herdr session {session} is not answering yet, serving and \
+                        "redil: herdr session {session} is not answering yet, serving and \
                          waiting for it: {error:#}"
                     );
                     reported = Some(now);
@@ -2013,12 +2013,12 @@ async fn wait_for_herdr(
 /// whether the path is live.
 async fn stop_serving(mint_socket: &std::path::Path) -> Result<()> {
     match tokio::fs::remove_file(mint_socket).await {
-        Ok(()) => eprintln!("agent-terminal-host: stopped; removed {}", mint_socket.display()),
+        Ok(()) => eprintln!("redil: stopped; removed {}", mint_socket.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("agent-terminal-host: stopped; {} was already gone", mint_socket.display())
+            eprintln!("redil: stopped; {} was already gone", mint_socket.display())
         }
         Err(error) => {
-            eprintln!("agent-terminal-host: stopped; could not remove {}: {error}", mint_socket.display())
+            eprintln!("redil: stopped; could not remove {}: {error}", mint_socket.display())
         }
     }
     Ok(())

@@ -12,7 +12,7 @@ const DEFAULT_ADDR: &str = "100.89.161.105:7322";
 const DEFAULT_PAIR_URL: &str = "https://devbox.tail5b0feb.ts.net:8455/pair";
 
 #[derive(Debug, Parser)]
-#[command(name = "agent-terminal-host", about = "phone gateway and pane mirror for a herdr session")]
+#[command(name = "redil", about = "phone gateway and pane mirror for a herdr session")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -52,7 +52,7 @@ struct ServeArgs {
     /// Which terminal runtime the session lives in.
     #[arg(long, value_enum, default_value_t = RuntimeArg::Tui)]
     runtime: RuntimeArg,
-    /// Local-only token socket, instead of $XDG_RUNTIME_DIR/agent-terminal-host/pair.sock.
+    /// Local-only token socket, instead of $XDG_RUNTIME_DIR/redil/pair.sock.
     #[arg(long)]
     mint_socket: Option<PathBuf>,
     /// osewa binary used to enrol phones.

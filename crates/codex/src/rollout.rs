@@ -258,7 +258,7 @@ mod tests {
     fn pasted_images_are_named_by_their_upload_id() {
         let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
         let item = serde_json::json!({"type": "UserMessage", "content": [
-            {"type": "local_image", "path": format!("/home/u/.local/state/agent-terminal/uploads/{id}.jpg")},
+            {"type": "local_image", "path": format!("/home/u/.local/state/redil/uploads/{id}.jpg")},
             {"type": "local_image", "path": "/home/u/Pictures/shot.png"},
             {"type": "text", "text": "[Image #1] [Image #2]  what two colours are these images? one line"}
         ]});
@@ -278,7 +278,7 @@ mod tests {
     fn a_file_hint_in_a_message_is_a_file_named_by_its_upload() {
         let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
         let item = serde_json::json!({"type": "UserMessage", "content": [
-            {"type": "text", "text": format!("[File \"crash.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{id}.log]")}
+            {"type": "text", "text": format!("[File \"crash.log\" (48213 bytes) attached at: /home/u/.local/state/redil/uploads/{id}.log]")}
         ]});
         let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash.log".into(), bytes: 48_213 }) };
         assert_eq!(

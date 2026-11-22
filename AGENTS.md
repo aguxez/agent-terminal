@@ -9,7 +9,7 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 | `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
 | `crates/harness` (`at-harness`) | orchestrator | The adapter contract: `Adapter`, `PaneView`, `KeyAction`, and the shared shapes every adapter reads into (`approval::Approval`, `list::CursorList`). Every harness action the host performs is a method here; `docs/HARNESSES.md` records what each harness draws for it. |
 | `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter (`Hermes: Adapter`), classic CLI and TUI. New screen shapes come with a captured fixture. |
-| `crates/host` | host work | `agent-terminal-host`: `serve`, `pair`, `mirror`. |
+| `crates/host` | host work | `redil`: `serve`, `pair`, `mirror`. |
 | `app/` | flutter app work | The Flutter app (Android first). |
 | `packages/at_native/` | native work | `dart:ffi` bindings to `libosewa.so` and `libghostty-vt.so`, the terminal painter, and the scripts that build `libghostty-vt.so` for Android. |
 | `scripts/build-osewa.sh` | orchestrator | Builds `target/osewa/{android/<abi>,linux-x86_64}/libosewa.so` and `target/osewa/osewa.h` from `vendor/osewa` at v0.1.2. |
@@ -36,7 +36,7 @@ A change made for one harness is made for every harness that has the same thing,
 - Never bind `0.0.0.0` or the tailnet IP. The host binds `127.0.0.1` only. Publishing uses `devbox-expose` (slot 8455 is reserved for pairing).
 - Don't restart `osewa.service`, `herdr.service` or `open-design.service`.
 - Every host on devbox shares `~/.config/osewa/devices`, and `osewa enroll` replaces the line that holds the same name, whoever's key it has (`docs/DECISIONS.md` 12). Any host you start for a test runs with `--device-name-prefix at-dev-` (or `AT_DEVICE_NAME_PREFIX=at-dev-`), so its enrollments read `at-dev-<label> · <key fingerprint>`. When done, remove only your own `at-dev-*` lines. Never delete or rewrite another device's line, and never restore the whole file from a copy: either can lock Miguel's phone out (`auth: device not enrolled`).
-- Never pair anything against the real host (`127.0.0.1:7461`/`7462`, mint socket `/run/user/1000/agent-terminal-host/pair.sock`).
+- Never pair anything against the real host (`127.0.0.1:7461`/`7462`, mint socket `/run/user/1000/redil/pair.sock`).
 - No secrets in the repo, logs or commits.
 
 ## Git

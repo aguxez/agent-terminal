@@ -207,7 +207,7 @@ void main() {
       'proto': 1,
       'host': 'devbox',
       'session': 'pi',
-      'mirror_argv': ['agent-terminal-host', 'mirror', '{pane}'],
+      'mirror_argv': ['redil', 'mirror', '{pane}'],
     }) as Welcome;
     expect(welcome.launchers, isEmpty);
 

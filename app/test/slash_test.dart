@@ -30,7 +30,7 @@ const _commands = [
 List<String> _names(List<SlashRow> rows) => [for (final r in rows) '${r.group.label}:${r.command.name}'];
 
 const _welcome =
-    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["agent-terminal-host","mirror","{pane}"]}';
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 const _fleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
    {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":0,"state_change_seq":4},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}]}]}''';

@@ -404,7 +404,7 @@ mod tests {
         let id = "ca96adb50da6a5f6cbfe03c9c5eb8ad8f1a6c88f526b8a4b9d9d7d3b9ef90157";
         let record = serde_json::json!({
             "type": "user", "timestamp": "2026-11-12T17:42:30.000Z",
-            "message": {"role": "user", "content": format!("send the log\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{id}.log]")}
+            "message": {"role": "user", "content": format!("send the log\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/redil/uploads/{id}.log]")}
         });
         let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash-2026-11-17.log".into(), bytes: 48_213 }) };
         assert_eq!(

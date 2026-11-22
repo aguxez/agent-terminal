@@ -1,4 +1,4 @@
-//! The gateway contract between the phone app and `agent-terminal-host`.
+//! The gateway contract between the phone app and `redil`.
 //!
 //! Transport: one TCP connection that the app opens to its local end of an
 //! osewa port forward, which reaches `127.0.0.1:GATEWAY_PORT` on the host.

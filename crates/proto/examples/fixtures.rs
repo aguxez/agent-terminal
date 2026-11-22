@@ -31,7 +31,7 @@ fn main() -> serde_json::Result<()> {
     };
     let q = |kind| Question { pane: PaneId("w1:p1".into()), episode: 40, text: "Run this command?".into(), kind };
     let server = vec![
-        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/agent-terminal-host".into(), "mirror".into(), "{pane}".into()], phone_sizing: false, launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }] },
+        ServerMsg::Welcome { proto: PROTO_VERSION, host: "devbox".into(), session: "pi".into(), mirror_argv: vec!["/home/u/.local/bin/redil".into(), "mirror".into(), "{pane}".into()], phone_sizing: false, launchers: vec![Launcher { kind: "hermes".into(), args: vec!["--tui".into()] }] },
         ServerMsg::Fleet(fleet),
         ServerMsg::Changed { revision: Revision(4), workspace: WorkspaceId("w1".into()), pane: pane("w1:p1", agent(AgentStatus::Done)) },
         ServerMsg::Gone { revision: Revision(5), pane: PaneId("w1:p3".into()) },

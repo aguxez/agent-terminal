@@ -278,7 +278,7 @@ mod tests {
     ///
     /// ```sh
     /// AT_TEST_VB=/path/to/node_modules/.bin/vb \
-    ///   cargo test -p agent-terminal-host -- --ignored board
+    ///   cargo test -p redil -- --ignored board
     /// ```
     #[tokio::test]
     #[ignore = "starts a real vb serve: name its binary in AT_TEST_VB"]

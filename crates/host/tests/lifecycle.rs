@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_agent-terminal-host");
+const BINARY: &str = env!("CARGO_BIN_EXE_redil");
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("at-host-lifecycle-{}-{name}", std::process::id()));

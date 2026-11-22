@@ -1,11 +1,11 @@
 [package]
-name = "agent-terminal-host"
+name = "redil"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "agent-terminal-host"
+name = "redil"
 path = "src/main.rs"
 
 [lib]

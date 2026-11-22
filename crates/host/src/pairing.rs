@@ -510,7 +510,7 @@ pub fn mint_socket_path() -> Result<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("XDG_RUNTIME_DIR is not set; pass --mint-socket"))?;
-    Ok(runtime.join("agent-terminal-host").join("pair.sock"))
+    Ok(runtime.join("redil").join("pair.sock"))
 }
 
 /// Removes the mint socket this host bound, for a shutdown handler.
@@ -577,7 +577,7 @@ async fn bind_mint(path: &Path) -> Result<UnixListener> {
                 Ok(stream) => {
                     let owner = describe_mint_owner(stream).await;
                     bail!(
-                        "another agent-terminal-host is already serving {} ({owner}); stop it or pass --mint-socket",
+                        "another redil serve is already serving {} ({owner}); stop it or pass --mint-socket",
                         path.display()
                     );
                 }
@@ -722,7 +722,7 @@ async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
 pub async fn mint_from(socket: &Path) -> Result<MintReply> {
     let stream = UnixStream::connect(socket)
         .await
-        .with_context(|| format!("no running agent-terminal-host serve at {}", socket.display()))?;
+        .with_context(|| format!("no running redil serve at {}", socket.display()))?;
     let (read, mut write) = stream.into_split();
     write.write_all(b"{\"op\":\"token\"}\n").await?;
     write.flush().await?;

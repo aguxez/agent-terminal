@@ -1,11 +1,11 @@
 [Unit]
-Description=agent-terminal host: gateway and pairing for herdr session pi
+Description=Redil host: gateway and pairing for herdr session pi
 After=osewa.service
 Wants=osewa.service
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/agent-terminal-host serve --session pi
+ExecStart=%h/.local/bin/redil serve --session pi
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=2

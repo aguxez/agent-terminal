@@ -145,10 +145,10 @@ mod tests {
 
     #[test]
     fn a_stored_file_row_is_its_caption_and_the_file_with_its_name_and_size() {
-        let row = format!("what is in this log?\n\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{ID}.log]");
+        let row = format!("what is in this log?\n\n[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/redil/uploads/{ID}.log]");
         let file = Media { id: ID.to_owned(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash-2026-11-17.log".into(), bytes: 48_213 }) };
         assert_eq!(split(&row), ("what is in this log?".to_owned(), vec![file.clone()]));
-        let alone = format!("[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/agent-terminal/uploads/{ID}.log]");
+        let alone = format!("[File \"crash-2026-11-17.log\" (48213 bytes) attached at: /home/u/.local/state/redil/uploads/{ID}.log]");
         assert_eq!(split(&alone), (String::new(), vec![file]));
     }
 

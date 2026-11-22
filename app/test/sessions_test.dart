@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'support/fake_gateway.dart';
 
 String _welcome(String session) => '{"type":"welcome","proto":1,"host":"devbox","session":"$session",'
-    '"mirror_argv":["/home/u/.local/bin/agent-terminal-host","mirror","{pane}","--session","$session"],"launchers":[]}';
+    '"mirror_argv":["/home/u/.local/bin/redil","mirror","{pane}","--session","$session"],"launchers":[]}';
 
 /// One workspace per session, its pane numbered like every other session's first.
 String _fleet(String label) => '{"type":"fleet","revision":1,"workspaces":[{"id":"w1","label":"$label",'

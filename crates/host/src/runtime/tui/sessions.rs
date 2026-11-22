@@ -85,7 +85,7 @@ impl Sessions {
         let primary = || Lease { sessions: self.clone(), other: None, host: self.primary.clone() };
         let Some(name) = asked.filter(|name| *name != self.primary.session()) else { return primary() };
         if !self.named || !herdr::is_session_name(name) {
-            eprintln!("agent-terminal-host: a client asked for session {name:?}, which this host can't serve");
+            eprintln!("redil: a client asked for session {name:?}, which this host can't serve");
             return primary();
         }
         if let Some(host) = self.hold(name) {
@@ -94,12 +94,12 @@ impl Sessions {
         let host = match TuiRuntime::for_session(name) {
             Ok(runtime) => Arc::new(self.primary.sibling(Arc::new(runtime), name.to_owned())),
             Err(error) => {
-                eprintln!("agent-terminal-host: session {name}: {error:#}");
+                eprintln!("redil: session {name}: {error:#}");
                 return primary();
             }
         };
         if let Err(error) = host.refresh().await {
-            eprintln!("agent-terminal-host: session {name} is not answering, serving {} instead: {error:#}", self.primary.session());
+            eprintln!("redil: session {name} is not answering, serving {} instead: {error:#}", self.primary.session());
             return primary();
         }
         let mut others = self.lock();
@@ -108,7 +108,7 @@ impl Sessions {
             served.clients += 1;
             return Lease { sessions: self.clone(), other: Some(name.to_owned()), host: served.host.clone() };
         }
-        eprintln!("agent-terminal-host: serving session {name} while a phone has it open");
+        eprintln!("redil: serving session {name} while a phone has it open");
         others.insert(name.to_owned(), Served { host: host.clone(), clients: 1, pumps: serve::spawn_pumps(&host) });
         Lease { sessions: self.clone(), other: Some(name.to_owned()), host }
     }
@@ -126,7 +126,7 @@ impl Sessions {
         served.clients = served.clients.saturating_sub(1);
         if served.clients == 0 {
             others.remove(name);
-            eprintln!("agent-terminal-host: no phone has session {name} open; stopped reading it");
+            eprintln!("redil: no phone has session {name} open; stopped reading it");
         }
     }
 

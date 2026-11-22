@@ -289,12 +289,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     horizontal: 12,
                     vertical: 10,
                   ),
-                  child: Text('agent-terminal-host pair', style: AtText.mono),
+                  child: Text('redil pair', style: AtText.mono),
                 ),
               ),
               Pressable(
                 onTap: () => Clipboard.setData(
-                  const ClipboardData(text: 'agent-terminal-host pair'),
+                  const ClipboardData(text: 'redil pair'),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
