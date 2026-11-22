@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-15
 
-Status: active (no migration until Miguel says so)
+Status: active (new work starts in core from the phone; session `pi` and the 7461 host stay until the desktop question is answered)
 Owner: unassigned
 Final outcome:
 
@@ -264,8 +264,12 @@ the ghostty submodule; the install script restarts a core, so neither was used.
 
 1. Where do workspaces live after the switch: core's `doc`, using the Herdr
    app's own document (shared with Moshi and the desktop app), or Redil's own?
-2. Does Miguel move his desktop to the Herdr app, or stay on Moshi Desktop
-   over a bare core?
+2. What does Miguel use on the desktop to reach core? Moshi Desktop does not
+   show core sessions, and he means to leave Moshi anyway, so the question is
+   now which alternative: the Herdr desktop app over `ssh devbox hc connect`
+   (not tried yet), a bare `hc attach` in an SSH terminal (no workspaces), or
+   something of our own. This gates the cutover of the 7461 host and the end
+   of session `pi`.
 
 ## Progress
 
@@ -354,3 +358,9 @@ the ghostty submodule; the install script restarts a core, so neither was used.
 - 2026-11-20: the raw view on core is expected to behave like the TUI's —
   zoom resizes the program, a swipe reaches an agent — so a difference is a
   bug in the core path, not a property of the runtime.
+- 2026-11-22: Miguel starts new work in core from the phone (the core phone
+  host on 27491, where channels and the board live) and keeps session `pi`
+  and the 7461 host running until he is confident in the switch or has a
+  desktop alternative (open question 2): Moshi Desktop can't reach core, and
+  giving up the desktop now would limit him too much. Nothing in `pi` is
+  stopped or moved.
