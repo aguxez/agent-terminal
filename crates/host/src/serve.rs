@@ -22,16 +22,16 @@ use crate::asked::Asked;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
-use crate::herdr::Client as Herdr;
-use crate::hc;
-use crate::runtime::{code_of, AgentInfo, Core, Runtime, Snapshot, AGENT_NAME_TAKEN, AGENT_PANE_BUSY};
+use crate::runtime::core::{hc, CoreRuntime};
+use crate::runtime::tui::TuiRuntime;
+use crate::runtime::{code_of, Refusal, Runtime, RuntimeAgent, RuntimeFleet, Status};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::sent_media::SentMedia;
 use crate::failures::{Failures, Read};
 use crate::follow::Follow;
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
-use crate::sessions::Sessions;
+use crate::runtime::tui::sessions::Sessions;
 use crate::waiting::{self, Waiting};
 
 /// how long a burst of herdr events is folded into one snapshot refresh
@@ -127,7 +127,7 @@ impl Screen {
 }
 
 struct State {
-    snapshot: Snapshot,
+    snapshot: RuntimeFleet,
     fleet: Fleet,
     asked: Asked,
 }
@@ -135,7 +135,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            snapshot: Snapshot::default(),
+            snapshot: RuntimeFleet::default(),
             fleet: Fleet { revision: Revision(0), workspaces: Vec::new() },
             asked: Asked::default(),
         }
@@ -146,7 +146,7 @@ impl Default for State {
 type SlashLists = Arc<RwLock<Vec<(Harness, Vec<SlashCommand>)>>>;
 
 pub struct Host {
-    runtime: Runtime,
+    runtime: Arc<dyn Runtime>,
     session: String,
     host_name: String,
     mirror_argv: Vec<String>,
@@ -176,7 +176,7 @@ pub struct Host {
 
 impl Host {
     fn new(
-        runtime: Runtime,
+        runtime: Arc<dyn Runtime>,
         session: String,
         host_name: String,
         uploads: Uploads,
@@ -184,7 +184,7 @@ impl Host {
     ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
-            mirror_argv: mirror_argv(&session, &runtime),
+            mirror_argv: mirror_argv(&session, &*runtime),
             runtime,
             session,
             host_name,
@@ -207,7 +207,7 @@ impl Host {
     }
 
     /// Another session on the same host machine, sharing the uploads folder and the slash lists.
-    pub(crate) fn sibling(&self, runtime: Runtime, session: String) -> Self {
+    pub(crate) fn sibling(&self, runtime: Arc<dyn Runtime>, session: String) -> Self {
         Self::new(runtime, session, self.host_name.clone(), self.uploads.clone(), self.commands.clone())
     }
 
@@ -240,18 +240,11 @@ impl Host {
         let (agent_name, session) = {
             let state = self.state.read().await;
             let agent = state.snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
-            (
-                agent.and_then(|agent| agent.name.clone()),
-                agent.and_then(|agent| agent.agent_session.as_ref()).map(|session| session.value.clone()),
-            )
+            (agent.and_then(|agent| agent.name.clone()), agent.and_then(|agent| agent.session.clone()))
         };
         let cwd = pane.foreground_cwd.or(pane.cwd).unwrap_or_default();
-        let title = pane
-            .terminal_title_stripped
-            .or(pane.terminal_title)
-            .or(pane.label)
-            .unwrap_or_default();
-        Ok(Screen { herdr_session: self.runtime.scope(&self.session), pane_id: pane.pane_id, cwd, agent_name, session, title, text })
+        let title = pane.title.or(pane.raw_title).or(pane.label).unwrap_or_default();
+        Ok(Screen { herdr_session: self.runtime.scope(&self.session), pane_id: pane.id, cwd, agent_name, session, title, text })
     }
 
     pub(crate) async fn fleet(&self) -> Fleet {
@@ -790,7 +783,7 @@ impl Host {
             host: self.host_name.clone(),
             session: self.session.clone(),
             mirror_argv: self.mirror_argv.clone(),
-            phone_sizing: phone_sizing(&self.session, &self.runtime),
+            phone_sizing: self.runtime.phone_sizing(&self.session),
             launchers: adapters::launchers(),
         }
     }
@@ -870,10 +863,10 @@ impl Host {
             let name = launch::free_name(kind, taken.iter().map(String::as_str));
             match self.runtime.start_agent(&name, kind, pane, args).await {
                 Ok(()) => return Ok(name),
-                Err(error) if code_of(&error) == Some(AGENT_PANE_BUSY) && Instant::now() < deadline => {
+                Err(error) if code_of(&error) == Some(&Refusal::AgentPaneBusy) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
                 }
-                Err(error) if code_of(&error) == Some(AGENT_NAME_TAKEN) && collisions < NAME_ATTEMPTS => {
+                Err(error) if code_of(&error) == Some(&Refusal::AgentNameTaken) && collisions < NAME_ATTEMPTS => {
                     collisions += 1;
                     taken.push(name);
                     taken.extend(self.taken_names().await);
@@ -918,8 +911,8 @@ struct WorktreeMade {
 }
 
 /// The started agent can take input, or waits on a question the phone can answer.
-fn launched(agent: &AgentInfo, pane: &str, kind: &str) -> bool {
-    agent.pane_id == pane && agent.agent.as_deref() == Some(kind) && (agent.interactive_ready || agent.agent_status == "blocked")
+fn launched(agent: &RuntimeAgent, pane: &str, kind: &str) -> bool {
+    agent.pane_id == pane && agent.kind.as_deref() == Some(kind) && (agent.interactive_ready || agent.status == Status::Blocked)
 }
 
 fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
@@ -1001,26 +994,13 @@ fn resolved_questions(asked: &Asked, state: &Fleet) -> Vec<(PaneId, u64)> {
         .collect()
 }
 
-/// Whether the phone may size the pane itself. On core the mirror is the
-/// terminal's only viewer, so what the phone asks for is the size the program
-/// gets; on the TUI herdr owns the pane's size and only the session the host
-/// was started for may change it (`PhoneSizing` resizes through herdr).
-fn phone_sizing(session: &str, runtime: &Runtime) -> bool {
-    match runtime {
-        Runtime::Core(_) => true,
-        Runtime::Tui(herdr) => crate::herdr::socket_path(session).is_ok_and(|path| path == herdr.socket()),
-    }
-}
-
 /// osewa runs sessions with a minimal PATH, so the mirror argv is absolute.
-fn mirror_argv(session: &str, runtime: &Runtime) -> Vec<String> {
+fn mirror_argv(session: &str, runtime: &dyn Runtime) -> Vec<String> {
     let exe = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "agent-terminal-host".to_owned());
     let mut argv = vec![exe, "mirror".to_owned(), "{pane}".to_owned(), "--session".to_owned(), session.to_owned()];
-    if let Runtime::Core(_) = runtime {
-        argv.extend(["--runtime".to_owned(), "core".to_owned(), "--socket".to_owned(), runtime.scope(session)]);
-    }
+    argv.extend(runtime.mirror_args(session));
     argv
 }
 
@@ -1073,7 +1053,7 @@ async fn pump_events(host: Arc<Host>) {
     loop {
         let subscribed: HashSet<String> = {
             let state = host.state.read().await;
-            state.snapshot.panes.iter().map(|pane| pane.pane_id.clone()).collect()
+            state.snapshot.panes.iter().map(|pane| pane.id.clone()).collect()
         };
         let stream = match host.runtime.subscribe(&subscribed.iter().cloned().collect::<Vec<_>>()).await {
             Ok(stream) => stream,
@@ -1111,7 +1091,7 @@ async fn pump_events(host: Arc<Host>) {
                     }
                     let current: HashSet<String> = {
                         let state = host.state.read().await;
-                        state.snapshot.panes.iter().map(|pane| pane.pane_id.clone()).collect()
+                        state.snapshot.panes.iter().map(|pane| pane.id.clone()).collect()
                     };
                     if current != subscribed {
                         break;
@@ -1222,11 +1202,11 @@ async fn read_commands(sessions: &Sessions) -> Catalog {
 
 /// Run the gateway and pairing servers against one herdr session.
 pub async fn run(options: ServeOptions) -> Result<()> {
-    let runtime = match (&options.socket, options.core) {
-        (Some(socket), false) => Runtime::Tui(Herdr::new(socket.clone())),
-        (None, false) => Runtime::Tui(Herdr::for_session(&options.session)?),
-        (Some(socket), true) => Runtime::Core(Core::new(hc::Client::new(socket.clone()))),
-        (None, true) => Runtime::Core(Core::new(hc::Client::new(hc::socket_path(&options.session)?))),
+    let runtime: Arc<dyn Runtime> = match (&options.socket, options.core) {
+        (Some(socket), false) => Arc::new(TuiRuntime::at(socket.clone())),
+        (None, false) => Arc::new(TuiRuntime::for_session(&options.session)?),
+        (Some(socket), true) => Arc::new(CoreRuntime::new(hc::Client::new(socket.clone()))),
+        (None, true) => Arc::new(CoreRuntime::new(hc::Client::new(hc::socket_path(&options.session)?))),
     };
     // osewa writes its key on the first enrollment or on its own start, so a
     // host that starts before either runs has none yet: the pairing code then
@@ -1266,7 +1246,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
-    let named = matches!(runtime, Runtime::Tui(_)) && options.socket.is_none();
+    let named = runtime.named_sessions();
     let host = Arc::new(Host::new(runtime, options.session.clone(), options.host_name.clone(), uploads, Arc::default()));
     let sessions = Arc::new(Sessions::new(host.clone(), named));
 
@@ -1801,14 +1781,18 @@ async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &Se
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_herdr::{FakeHerdr, Reply};
-    use crate::herdr::AGENT_NOT_FOUND;
+    use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
+    use crate::runtime::tui::fake_herdr::{FakeHerdr, Reply};
     use std::sync::atomic::AtomicBool;
     use serde_json::{json, Value};
 
     fn host_with(fake: &FakeHerdr) -> Host {
+        host_with_runtime(Arc::new(TuiRuntime::at(fake.client().socket().to_owned())))
+    }
+
+    fn host_with_runtime(runtime: Arc<dyn Runtime>) -> Host {
         Host::new(
-            Runtime::Tui(fake.client()),
+            runtime,
             "at-hh".into(),
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
@@ -1844,7 +1828,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_is_never_typed_into_a_shell() {
         let fake = FakeHerdr::start(Arc::new(|method, _| match method {
-            "agent.get" => Reply::Refused { code: AGENT_NOT_FOUND, message: "agent target w1:p1 not found" },
+            "agent.get" => Reply::Refused { code: "agent_not_found", message: "agent target w1:p1 not found" },
             "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
             _ => Reply::Result(json!({})),
         }));
@@ -1876,7 +1860,7 @@ mod tests {
     async fn a_message_is_refused_when_herdr_no_longer_has_the_agent_the_fleet_shows() {
         let fake = FakeHerdr::start(Arc::new(|method, _| match method {
             "session.snapshot" => Reply::Result(snapshot_with(Some(hermes_agent("idle", 4)))),
-            "agent.get" => Reply::Refused { code: AGENT_NOT_FOUND, message: "agent target w1:p1 not found" },
+            "agent.get" => Reply::Refused { code: "agent_not_found", message: "agent target w1:p1 not found" },
             "pane.get" => Reply::Refused { code: "pane_not_found", message: "pane w1:p1 not found" },
             _ => Reply::Result(json!({})),
         }));
@@ -2065,7 +2049,7 @@ mod tests {
                         names.push(name.clone());
                     }
                     if name == "hermes" {
-                        Reply::Refused { code: AGENT_NAME_TAKEN, message: "agent name hermes is taken" }
+                        Reply::Refused { code: "agent_name_taken", message: "agent name hermes is taken" }
                     } else {
                         started.store(true, Ordering::SeqCst);
                         Reply::Result(json!({ "type": "agent_started" }))
@@ -2163,20 +2147,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_worktree_whose_agent_does_not_start_keeps_its_shell() {
-        let made = Arc::new(AtomicBool::new(false));
-        let fake = FakeHerdr::start({
-            let made = Arc::clone(&made);
-            Arc::new(move |method, _| match method {
-                "session.snapshot" => Reply::Result(project_snapshot(made.load(Ordering::SeqCst), None)),
-                "worktree.create" => {
-                    made.store(true, Ordering::SeqCst);
-                    worktree_made()
-                }
-                "agent.start" => Reply::Refused { code: "agent_unavailable", message: "hermes is not installed" },
-                _ => Reply::Result(json!({})),
-            })
-        });
-        let host = host_with(&fake);
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "nails", Some(("/home/u/nails", false)))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/nails"))],
+            Vec::new(),
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet).with_worktree("w4", "w4:p1").refusing_start("hermes is not installed"));
+        let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the project is in the fleet");
         let result = host
             .create_worktree(&WorkspaceId("w1".into()), "feat/sms", Some("main"), Some("hermes"))
@@ -2185,26 +2162,31 @@ mod tests {
         assert_eq!(result.workspace, WorkspaceId("w4".into()));
         assert_eq!(result.pane, None);
         assert!(result.start_failed.as_deref().is_some_and(|reason| reason.contains("hermes did not start")), "{result:?}");
-        let requests = fake.requests();
+        let calls = runtime.calls();
         assert!(
-            requests.iter().any(|(method, params)| method == "worktree.create" && params["base"] == json!("main")),
-            "{requests:?}"
+            calls.iter().any(|call| matches!(call, Call::CreateWorktree { base, .. } if base.as_deref() == Some("main"))),
+            "{calls:?}"
         );
         assert!(
-            requests.iter().all(|(method, _)| !matches!(method.as_str(), "tab.close" | "pane.close" | "workspace.close" | "worktree.remove")),
-            "nothing of the worktree is taken down: {requests:?}"
+            calls.iter().all(|call| !matches!(call, Call::CloseTab(_) | Call::ClosePane(_) | Call::CloseWorkspace(_))),
+            "nothing of the worktree is taken down: {calls:?}"
         );
         assert!(host.fleet().await.workspaces.iter().any(|w| w.id == WorkspaceId("w4".into())), "the new row is in the fleet");
     }
 
     #[tokio::test]
     async fn only_a_main_git_checkout_is_branched() {
-        let fake = FakeHerdr::start(Arc::new(|method, _| match method {
-            "session.snapshot" => Reply::Result(project_snapshot(false, None)),
-            "worktree.create" => worktree_made(),
-            _ => Reply::Result(json!({})),
-        }));
-        let host = host_with(&fake);
+        let fleet = fleet_with(
+            vec![
+                fake_workspace("w1", "nails", Some(("/home/u/nails", false))),
+                fake_workspace("w2", "app", Some(("/home/u/nails/.worktrees/app", true))),
+                fake_workspace("w3", "notes", None),
+            ],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/nails"))],
+            Vec::new(),
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the project is in the fleet");
         for (workspace, branch, start, expected) in [
             ("w2", "x", None, "app is not a project's main git checkout"),
@@ -2216,10 +2198,14 @@ mod tests {
             let error = host
                 .create_worktree(&WorkspaceId(workspace.into()), branch, None, start)
                 .await
-                .expect_err("refused before herdr is asked");
+                .expect_err("refused before the runtime is asked");
             assert_eq!(error, expected);
         }
-        assert!(fake.requests().iter().all(|(method, _)| method != "worktree.create"), "{:?}", fake.requests());
+        assert!(
+            !runtime.calls().iter().any(|call| matches!(call, Call::CreateWorktree { .. })),
+            "{:?}",
+            runtime.calls()
+        );
     }
 
     #[tokio::test]
@@ -2366,39 +2352,45 @@ mod tests {
 
     #[test]
     fn a_start_is_done_once_the_agent_takes_input_or_asks_first() {
-        let agent = |status: &str, ready: bool| -> AgentInfo {
-            serde_json::from_value(serde_json::json!({
-                "pane_id": "w1:p4", "agent": "codex", "agent_status": status, "interactive_ready": ready
-            }))
-            .expect("agent")
+        let agent = |status: Status, ready: bool| -> RuntimeAgent {
+            RuntimeAgent {
+                pane_id: "w1:p4".into(),
+                kind: Some("codex".into()),
+                name: None,
+                status,
+                completion_seq: Some(0),
+                episode: crate::runtime::Episode(0),
+                interactive_ready: ready,
+                session: None,
+            }
         };
-        assert!(launched(&agent("idle", true), "w1:p4", "codex"));
-        assert!(launched(&agent("blocked", false), "w1:p4", "codex"), "a trust or update prompt");
-        assert!(!launched(&agent("working", false), "w1:p4", "codex"), "still starting");
-        assert!(!launched(&agent("idle", true), "w1:p5", "codex"));
-        assert!(!launched(&agent("idle", true), "w1:p4", "claude"));
+        assert!(launched(&agent(Status::Idle, true), "w1:p4", "codex"));
+        assert!(launched(&agent(Status::Blocked, false), "w1:p4", "codex"), "a trust or update prompt");
+        assert!(!launched(&agent(Status::Working, false), "w1:p4", "codex"), "still starting");
+        assert!(!launched(&agent(Status::Idle, true), "w1:p5", "codex"));
+        assert!(!launched(&agent(Status::Idle, true), "w1:p4", "claude"));
     }
 
     #[test]
     fn mirror_argv_is_absolute_and_names_the_pane_slot() {
-        let argv = mirror_argv("at-test", &Runtime::Tui(Herdr::new("/nowhere".into())));
+        let argv = mirror_argv("at-test", &TuiRuntime::at("/nowhere".into()));
         assert!(argv[0].starts_with('/'), "{}", argv[0]);
         assert_eq!(argv[1], "mirror");
         assert_eq!(argv[2], "{pane}");
         assert_eq!(argv[3], "--session");
         assert_eq!(argv[4], "at-test");
         assert_eq!(argv.len(), 5, "a TUI host's mirror needs no runtime flag");
-        let core = Runtime::Core(Core::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into())));
+        let core = CoreRuntime::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into()));
         let argv = mirror_argv("s", &core);
         assert_eq!(argv[5..], ["--runtime", "core", "--socket", "/run/user/1/herdr-core/s.sock"]);
     }
 
     #[test]
     fn a_core_host_lets_the_phone_size_itself() {
-        let core = Runtime::Core(Core::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into())));
-        assert!(phone_sizing("at-core", &core), "the mirror is the core terminal's only viewer");
-        let tui = Runtime::Tui(Herdr::new("/run/user/1/herdr/pi.sock".into()));
-        assert!(!phone_sizing("at-core", &tui), "herdr owns the size of a session the host was not started for");
+        let core = CoreRuntime::new(hc::Client::new("/run/user/1/herdr-core/s.sock".into()));
+        assert!(core.phone_sizing("at-core"), "the mirror is the core terminal's only viewer");
+        let tui = TuiRuntime::at("/run/user/1/herdr/pi.sock".into());
+        assert!(!tui.phone_sizing("at-core"), "herdr owns the size of a session the host was not started for");
     }
 
     #[test]

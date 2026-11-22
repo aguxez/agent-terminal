@@ -14,8 +14,8 @@ use at_proto::{AgentStatus, Fleet, PaneKind, Revision, SessionSummary};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::fleet::{self, Seen};
-use crate::herdr::{self, Client as Herdr};
-use crate::runtime::Runtime;
+use crate::runtime::tui::herdr::{self, Client as Herdr};
+use crate::runtime::tui::{fleet_of, TuiRuntime};
 use crate::serve::{self, Host};
 
 /// How long a listed session may take to answer its snapshot. herdr answers
@@ -91,8 +91,8 @@ impl Sessions {
         if let Some(host) = self.hold(name) {
             return Lease { sessions: self.clone(), other: Some(name.to_owned()), host };
         }
-        let host = match Herdr::for_session(name) {
-            Ok(client) => Arc::new(self.primary.sibling(Runtime::Tui(client), name.to_owned())),
+        let host = match TuiRuntime::for_session(name) {
+            Ok(runtime) => Arc::new(self.primary.sibling(Arc::new(runtime), name.to_owned())),
             Err(error) => {
                 eprintln!("agent-terminal-host: session {name}: {error:#}");
                 return primary();
@@ -156,7 +156,7 @@ impl Sessions {
                     reads.spawn(async move {
                         let client = Herdr::for_session(&name).ok()?;
                         let snapshot = tokio::time::timeout(LIST_PATIENCE, client.snapshot()).await.ok()?.ok()?;
-                        Some(summary(&name, &fleet::build(&snapshot, &Seen::default(), Revision(0))))
+                        Some(summary(&name, &fleet::build(&fleet_of(&snapshot), &Seen::default(), Revision(0))))
                     });
                 }
             }

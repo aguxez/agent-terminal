@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
-use crate::herdr::Client;
+use crate::runtime::tui::herdr::Client;
 
 /// What the fake answers one request with.
 pub enum Reply {

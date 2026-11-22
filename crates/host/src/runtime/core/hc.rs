@@ -24,7 +24,10 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
-use crate::herdr::{AgentInfo, AgentSession, LayoutPane, LayoutSnapshot, PaneInfo, Rect, Snapshot, TabInfo, WorkspaceInfo};
+use crate::runtime::{
+    Episode, Refusal, Refused, RuntimeAgent, RuntimeFleet, RuntimeLayout, RuntimeLayoutPane, RuntimePane, RuntimeTab,
+    RuntimeWorkspace, Status as RuntimeStatus,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -112,22 +115,6 @@ struct List {
 struct Read {
     text: String,
 }
-
-/// A refusal the core sent, kept as data: `kind` is its stable error kind.
-#[derive(Debug, Clone)]
-pub struct Refused {
-    method: String,
-    pub kind: String,
-    message: String,
-}
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "hc {} failed: {} ({})", self.method, self.message, self.kind)
-    }
-}
-
-impl std::error::Error for Refused {}
 
 pub fn socket_path(session: &str) -> Result<PathBuf> {
     if let Some(socket) = std::env::var_os("HC_SOCKET").filter(|value| !value.is_empty()) {
@@ -326,11 +313,12 @@ fn label_map(labels: &[(&str, &str)]) -> Value {
 
 fn result_of(method: &str, value: Value) -> Result<Value> {
     if let Some(error) = value.get("error") {
-        return Err(anyhow::Error::new(Refused {
-            method: method.to_owned(),
-            kind: error.pointer("/data/kind").and_then(Value::as_str).unwrap_or("error").to_owned(),
-            message: error.get("message").and_then(Value::as_str).unwrap_or("").to_owned(),
-        }));
+        let kind = error.pointer("/data/kind").and_then(Value::as_str).unwrap_or("error");
+        let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+        return Err(anyhow::Error::new(Refused::new(
+            Refusal::of_code(kind),
+            format!("hc {method} failed: {message} ({kind})"),
+        )));
     }
     Ok(value.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -438,14 +426,14 @@ pub fn agent_of(terminal: &Terminal) -> Option<String> {
     None
 }
 
-/// The host's status word for a 7501 state. `error` needs the person like a
+/// The host's status for a 7501 state. `error` needs the person like a
 /// finished turn does; it is not a question, so it is not `blocked`.
-pub fn word_of(state: &str) -> &'static str {
+pub fn status_of(state: &str) -> RuntimeStatus {
     match state {
-        "working" => "working",
-        "blocked" => "blocked",
-        "done" | "error" => "done",
-        _ => "idle",
+        "working" => RuntimeStatus::Working,
+        "blocked" => RuntimeStatus::Blocked,
+        "done" | "error" => RuntimeStatus::Done,
+        _ => RuntimeStatus::Idle,
     }
 }
 
@@ -463,14 +451,14 @@ pub fn workspace_of(terminal: &Terminal) -> String {
 /// What the host decided about an agent that reports no status itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Derived {
-    pub word: &'static str,
+    pub word: RuntimeStatus,
     pub since_ms: u64,
     pub turn: u64,
 }
 
 /// Core's terminals in the shape the host's fleet mapping reads. Each terminal
 /// is a tab of its own; `derived` fills in agents that report no status.
-pub fn snapshot_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> Snapshot {
+pub fn fleet_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> RuntimeFleet {
     let live: Vec<&Terminal> = terminals.iter().filter(|terminal| terminal.state != "finished").collect();
     let mut order: Vec<String> = Vec::new();
     for terminal in &live {
@@ -479,69 +467,41 @@ pub fn snapshot_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) 
             order.push(workspace);
         }
     }
-    let mut snapshot = Snapshot { version: "herdr-core".into(), ..Snapshot::default() };
-    for (index, workspace) in order.iter().enumerate() {
-        let members: Vec<&&Terminal> = live.iter().filter(|terminal| &workspace_of(terminal) == workspace).collect();
+    let mut fleet = RuntimeFleet::default();
+    for workspace in &order {
         let label = Path::new(workspace).file_name().and_then(|name| name.to_str()).unwrap_or(workspace).to_owned();
-        snapshot.workspaces.push(WorkspaceInfo {
-            workspace_id: workspace.clone(),
-            number: u32::try_from(index + 1).unwrap_or(u32::MAX),
-            label,
-            focused: false,
-            pane_count: u32::try_from(members.len()).unwrap_or(u32::MAX),
-            tab_count: u32::try_from(members.len()).unwrap_or(u32::MAX),
-            active_tab_id: members.first().map(|terminal| terminal.address.clone()),
-            agent_status: String::new(),
-            worktree: None,
-        });
+        fleet.workspaces.push(RuntimeWorkspace { id: workspace.clone(), label, worktree: None });
     }
     for terminal in &live {
         let workspace = workspace_of(terminal);
         let agent = agent_of(terminal);
-        let (word, since_ms, turn) = match (&terminal.status, derived.get(&terminal.address)) {
-            (Some(status), _) => (word_of(&status.state), terminal.status_ms.unwrap_or(terminal.created_ms), terminal.turn),
+        let (status, since_ms, turn) = match (&terminal.status, derived.get(&terminal.address)) {
+            (Some(status), _) => (status_of(&status.state), terminal.status_ms.unwrap_or(terminal.created_ms), terminal.turn),
             (None, Some(derived)) => (derived.word, derived.since_ms, derived.turn),
-            (None, None) => ("idle", terminal.created_ms, terminal.turn),
+            (None, None) => (RuntimeStatus::Idle, terminal.created_ms, terminal.turn),
         };
         let cwd = terminal.foreground.as_ref().map(|foreground| foreground.cwd.clone()).filter(|cwd| !cwd.is_empty());
         let title = Some(terminal.title.clone()).filter(|title| !title.is_empty());
-        snapshot.tabs.push(TabInfo {
-            tab_id: terminal.address.clone(),
-            workspace_id: workspace.clone(),
-            number: 0,
-            label: terminal.name.clone().unwrap_or_default(),
-            focused: false,
-            pane_count: 1,
-            agent_status: String::new(),
-        });
-        snapshot.panes.push(PaneInfo {
-            pane_id: terminal.address.clone(),
-            terminal_id: terminal.address.clone(),
+        fleet.tabs.push(RuntimeTab { id: terminal.address.clone(), workspace_id: workspace.clone() });
+        fleet.panes.push(RuntimePane {
+            id: terminal.address.clone(),
             workspace_id: workspace.clone(),
             tab_id: terminal.address.clone(),
-            focused: false,
-            agent_status: if agent.is_some() { word.to_owned() } else { String::new() },
-            revision: 0,
-            agent: agent.clone(),
-            display_agent: agent.clone(),
             cwd: Some(terminal.cwd.clone()),
-            foreground_cwd: cwd.clone(),
+            foreground_cwd: cwd,
             label: terminal.name.clone(),
-            terminal_title: title.clone(),
-            terminal_title_stripped: title.clone(),
             title: title.clone(),
+            raw_title: title,
+            display_agent: agent.clone(),
             scroll: None,
         });
         let viewed = (terminal.cols, terminal.rows) != HEADLESS;
-        snapshot.layouts.push(LayoutSnapshot {
-            workspace_id: workspace.clone(),
-            tab_id: terminal.address.clone(),
-            zoomed: false,
+        fleet.layouts.push(RuntimeLayout {
             panes: if viewed {
-                vec![LayoutPane {
+                vec![RuntimeLayoutPane {
                     pane_id: terminal.address.clone(),
-                    focused: false,
-                    rect: Rect { x: 0, y: 0, width: u64::from(terminal.cols), height: u64::from(terminal.rows) },
+                    cols: u64::from(terminal.cols),
+                    rows: u64::from(terminal.rows),
                 }]
             } else {
                 Vec::new()
@@ -549,24 +509,19 @@ pub fn snapshot_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) 
         });
         if let Some(agent) = agent {
             let shell = terminal.foreground.as_ref().is_none_or(|foreground| is_shell(&foreground.name));
-            snapshot.agents.push(AgentInfo {
+            fleet.agents.push(RuntimeAgent {
                 pane_id: terminal.address.clone(),
-                agent: Some(agent),
+                kind: Some(agent),
                 name: terminal.name.clone(),
-                agent_status: word.to_owned(),
+                status,
                 completion_seq: Some(turn),
-                state_change_seq: since_ms,
-                cwd: cwd.or_else(|| Some(terminal.cwd.clone())),
-                workspace_id: workspace,
-                tab_id: terminal.address.clone(),
-                terminal_title: title.clone(),
-                terminal_title_stripped: title,
+                episode: Episode(since_ms),
                 interactive_ready: terminal.reported || !shell,
-                agent_session: terminal.status.as_ref().and_then(|status| status.id.clone()).map(|value| AgentSession { value }),
+                session: terminal.status.as_ref().and_then(|status| status.id.clone()),
             });
         }
     }
-    snapshot
+    fleet
 }
 
 fn is_shell(name: &str) -> bool {
@@ -590,22 +545,22 @@ mod tests {
             terminal(json!({ "address": "t3", "cwd": "/tmp", "state": "live", "labels": { "workspace": "/src/redil" } })),
             terminal(json!({ "address": "t4", "cwd": "/src/old", "state": "finished" })),
         ];
-        let snapshot = snapshot_of(&terminals, &BTreeMap::new());
-        let workspaces: Vec<&str> = snapshot.workspaces.iter().map(|workspace| workspace.label.as_str()).collect();
+        let fleet = fleet_of(&terminals, &BTreeMap::new());
+        let workspaces: Vec<&str> = fleet.workspaces.iter().map(|workspace| workspace.label.as_str()).collect();
         assert_eq!(workspaces, vec!["redil"], "a finished terminal leaves no workspace, a label beats the folder");
-        assert_eq!(snapshot.panes.len(), 3);
-        assert_eq!(snapshot.layouts[0].panes[0].rect.width, 80);
-        let claude = &snapshot.agents[0];
-        assert_eq!((claude.pane_id.as_str(), claude.agent_status.as_str()), ("t2", "blocked"));
-        assert_eq!((claude.state_change_seq, claude.completion_seq), (9000, Some(3)), "episode is status_ms");
+        assert_eq!(fleet.panes.len(), 3);
+        assert_eq!(fleet.layouts[0].panes[0].cols, 80);
+        let claude = &fleet.agents[0];
+        assert_eq!((claude.pane_id.as_str(), claude.status), ("t2", RuntimeStatus::Blocked));
+        assert_eq!((claude.episode, claude.completion_seq), (Episode(9000), Some(3)), "episode is status_ms");
     }
 
     #[test]
     fn a_terminal_nobody_views_reports_no_size() {
         let headless = terminal(json!({ "address": "t1", "cwd": "/w", "cols": 200, "rows": 120 }));
         let viewed = terminal(json!({ "address": "t2", "cwd": "/w", "cols": 130, "rows": 42 }));
-        let snapshot = snapshot_of(&[headless, viewed], &BTreeMap::new());
-        let sized: Vec<&str> = snapshot.layouts.iter().flat_map(|layout| &layout.panes).map(|pane| pane.pane_id.as_str()).collect();
+        let fleet = fleet_of(&[headless, viewed], &BTreeMap::new());
+        let sized: Vec<&str> = fleet.layouts.iter().flat_map(|layout| &layout.panes).map(|pane| pane.pane_id.as_str()).collect();
         assert_eq!(sized, vec!["t2"]);
     }
 
@@ -633,21 +588,21 @@ mod tests {
             let mut shape = shape;
             shape["address"] = json!(format!("agy-{index}"));
             shape["cwd"] = json!("/src/redil");
-            let snapshot = snapshot_of(&[terminal(shape)], &BTreeMap::new());
-            assert_eq!(snapshot.agents.len(), 1, "Antigravity must not become a shell");
-            assert_eq!(snapshot.agents[0].agent.as_deref(), Some("agy"));
+            let fleet = fleet_of(&[terminal(shape)], &BTreeMap::new());
+            assert_eq!(fleet.agents.len(), 1, "Antigravity must not become a shell");
+            assert_eq!(fleet.agents[0].kind.as_deref(), Some("agy"));
         }
     }
 
     #[test]
     fn an_agent_without_7501_takes_what_the_host_derived() {
         let hermes = terminal(json!({ "address": "t1", "cwd": "/w", "argv": ["hermes"], "created_ms": 5 }));
-        let derived = BTreeMap::from([("t1".to_owned(), Derived { word: "blocked", since_ms: 77, turn: 2 })]);
-        let snapshot = snapshot_of(std::slice::from_ref(&hermes), &derived);
-        assert_eq!(snapshot.agents[0].agent_status, "blocked");
-        assert_eq!(snapshot.agents[0].state_change_seq, 77);
-        let bare = snapshot_of(&[hermes], &BTreeMap::new());
-        assert_eq!((bare.agents[0].agent_status.as_str(), bare.agents[0].state_change_seq), ("idle", 5));
+        let derived = BTreeMap::from([("t1".to_owned(), Derived { word: RuntimeStatus::Blocked, since_ms: 77, turn: 2 })]);
+        let fleet = fleet_of(std::slice::from_ref(&hermes), &derived);
+        assert_eq!(fleet.agents[0].status, RuntimeStatus::Blocked);
+        assert_eq!(fleet.agents[0].episode, Episode(77));
+        let bare = fleet_of(&[hermes], &BTreeMap::new());
+        assert_eq!((bare.agents[0].status, bare.agents[0].episode), (RuntimeStatus::Idle, Episode(5)));
     }
 
     #[test]
@@ -657,8 +612,8 @@ mod tests {
 
     #[test]
     fn error_reads_as_a_finished_turn_not_a_question() {
-        assert_eq!(word_of("error"), "done");
-        assert_eq!(word_of("blocked"), "blocked");
-        assert_eq!(word_of("something-new"), "idle");
+        assert_eq!(status_of("error"), RuntimeStatus::Done);
+        assert_eq!(status_of("blocked"), RuntimeStatus::Blocked);
+        assert_eq!(status_of("something-new"), RuntimeStatus::Idle);
     }
 }

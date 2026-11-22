@@ -10,48 +10,47 @@ use at_proto::{
 };
 
 use crate::adapters;
-use crate::runtime::{AgentInfo, PaneInfo, Snapshot, WorkspaceInfo};
+use crate::runtime::{RuntimeAgent, RuntimeFleet, RuntimePane, RuntimeWorkspace, Status};
 use at_harness::text::strip_status_glyph;
 
-/// herdr's per-pane agent state for `pane_id`, when herdr recognised an agent there.
-pub fn agent_of<'a>(snapshot: &'a Snapshot, pane_id: &str) -> Option<&'a AgentInfo> {
-    snapshot
+/// The runtime's agent for `pane_id`, when the runtime recognised an agent there.
+pub fn agent_of<'a>(fleet: &'a RuntimeFleet, pane_id: &str) -> Option<&'a RuntimeAgent> {
+    fleet
         .agents
         .iter()
-        .find(|agent| agent.pane_id == pane_id && agent.agent.is_some())
+        .find(|agent| agent.pane_id == pane_id && agent.kind.is_some())
 }
 
-/// herdr reports `unknown` for an agent it cannot classify; the gateway has no
-/// such state, and an agent that is present but unclassifiable is not working.
-pub fn status_of(raw: &str) -> AgentStatus {
-    match raw {
-        "working" => AgentStatus::Working,
-        "blocked" => AgentStatus::Blocked,
-        "done" => AgentStatus::Done,
-        _ => AgentStatus::Idle,
+/// The gateway's status for the harness's pane kind.
+fn agent_status(status: Status) -> AgentStatus {
+    match status {
+        Status::Working => AgentStatus::Working,
+        Status::Blocked => AgentStatus::Blocked,
+        Status::Done => AgentStatus::Done,
+        Status::Idle => AgentStatus::Idle,
     }
 }
 
 /// 1-based tab position inside its workspace: herdr's `number` is a session-wide
 /// id, so the position comes from the snapshot's tab order.
-fn tab_positions(snapshot: &Snapshot) -> HashMap<(String, String), u16> {
+fn tab_positions(fleet: &RuntimeFleet) -> HashMap<(String, String), u16> {
     let mut positions = HashMap::new();
     let mut seen: BTreeMap<&str, u16> = BTreeMap::new();
-    for tab in &snapshot.tabs {
+    for tab in &fleet.tabs {
         let slot = seen.entry(tab.workspace_id.as_str()).or_insert(0);
         *slot += 1;
-        positions.insert((tab.workspace_id.clone(), tab.tab_id.clone()), *slot);
+        positions.insert((tab.workspace_id.clone(), tab.id.clone()), *slot);
     }
     positions
 }
 
 /// Pane grid size from the pane's layout rectangle.
-fn pane_sizes(snapshot: &Snapshot) -> HashMap<&str, GridSize> {
+fn pane_sizes(fleet: &RuntimeFleet) -> HashMap<&str, GridSize> {
     let mut sizes = HashMap::new();
-    for layout in &snapshot.layouts {
+    for layout in &fleet.layouts {
         for pane in &layout.panes {
             if let (Ok(cols), Ok(rows)) =
-                (u16::try_from(pane.rect.width), u16::try_from(pane.rect.height))
+                (u16::try_from(pane.cols), u16::try_from(pane.rows))
             {
                 if cols > 0 && rows > 0 {
                     sizes.insert(pane.pane_id.as_str(), GridSize { cols, rows });
@@ -62,10 +61,10 @@ fn pane_sizes(snapshot: &Snapshot) -> HashMap<&str, GridSize> {
     sizes
 }
 
-fn title_of(pane: &PaneInfo) -> String {
+fn title_of(pane: &RuntimePane) -> String {
     let candidates = [
-        pane.terminal_title_stripped.as_deref(),
-        pane.terminal_title.as_deref(),
+        pane.title.as_deref(),
+        pane.raw_title.as_deref(),
         pane.label.as_deref(),
         pane.display_agent.as_deref(),
     ];
@@ -96,31 +95,31 @@ impl Seen {
     }
 }
 
-/// herdr's agent as the gateway's pane kind. herdr is the only source of an
-/// episode: `state_change_seq` is what an answer has to name.
-pub fn kind_of(agent: &AgentInfo) -> PaneKind {
+/// The runtime's agent as the gateway's pane kind. The runtime is the only
+/// source of an episode: it is what an answer has to name.
+pub fn kind_of(agent: &RuntimeAgent) -> PaneKind {
     PaneKind::Agent {
-        harness: adapters::harness_of(agent.agent.as_deref().unwrap_or("")),
-        status: status_of(&agent.agent_status),
+        harness: adapters::harness_of(agent.kind.as_deref().unwrap_or("")),
+        status: agent_status(agent.status),
         completion_seq: agent.completion_seq.unwrap_or(0),
-        state_change_seq: agent.state_change_seq,
+        state_change_seq: agent.episode.0,
     }
 }
 
-/// Build the gateway fleet for one snapshot.
-pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
-    let positions = tab_positions(snapshot);
-    let sizes = pane_sizes(snapshot);
-    let mut workspaces = Vec::with_capacity(snapshot.workspaces.len());
+/// Build the gateway fleet for one read of the runtime.
+pub fn build(runtime: &RuntimeFleet, seen: &Seen, revision: Revision) -> Fleet {
+    let positions = tab_positions(runtime);
+    let sizes = pane_sizes(runtime);
+    let mut workspaces = Vec::with_capacity(runtime.workspaces.len());
 
-    for workspace in &snapshot.workspaces {
-        let mut panes: Vec<Pane> = snapshot
+    for workspace in &runtime.workspaces {
+        let mut panes: Vec<Pane> = runtime
             .panes
             .iter()
-            .filter(|pane| pane.workspace_id == workspace.workspace_id)
+            .filter(|pane| pane.workspace_id == workspace.id)
             .map(|pane| {
-                let id = PaneId(pane.pane_id.clone());
-                let kind = agent_of(snapshot, &pane.pane_id).map_or(PaneKind::Shell, kind_of);
+                let id = PaneId(pane.id.clone());
+                let kind = agent_of(runtime, &pane.id).map_or(PaneKind::Shell, kind_of);
                 let seen_flag = match &kind {
                     PaneKind::Agent { completion_seq, .. } => seen.is_seen(&id, *completion_seq),
                     PaneKind::Shell => true,
@@ -133,7 +132,7 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
                         .unwrap_or(1),
                     kind,
                     title: title_of(pane),
-                    size: sizes.get(pane.pane_id.as_str()).copied(),
+                    size: sizes.get(pane.id.as_str()).copied(),
                     seen: seen_flag,
                     subagents: 0,
                 }
@@ -142,14 +141,11 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
         panes.sort_by(|left, right| left.tab.cmp(&right.tab).then_with(|| left.id.cmp(&right.id)));
 
         workspaces.push(Workspace {
-            id: WorkspaceId(workspace.workspace_id.clone()),
+            id: WorkspaceId(workspace.id.clone()),
             label: workspace.label.clone(),
             repo: workspace.worktree.as_ref().map(|worktree| worktree.repo_key.clone()),
-            linked_worktree: workspace
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| worktree.is_linked_worktree),
-            path: workspace_path(snapshot, workspace),
+            linked_worktree: workspace.worktree.as_ref().is_some_and(|worktree| worktree.linked),
+            path: workspace_path(runtime, workspace),
             panes,
         });
     }
@@ -158,17 +154,17 @@ pub fn build(snapshot: &Snapshot, seen: &Seen, revision: Revision) -> Fleet {
 }
 
 /// Where a new tab starts: the checkout for a repo, else the folder of the workspace's first pane.
-fn workspace_path(snapshot: &Snapshot, workspace: &WorkspaceInfo) -> Option<String> {
+fn workspace_path(runtime: &RuntimeFleet, workspace: &RuntimeWorkspace) -> Option<String> {
     let checkout = workspace
         .worktree
         .as_ref()
         .map(|worktree| worktree.checkout_path.clone())
         .filter(|path| !path.is_empty());
     checkout.or_else(|| {
-        snapshot
+        runtime
             .panes
             .iter()
-            .filter(|pane| pane.workspace_id == workspace.workspace_id)
+            .filter(|pane| pane.workspace_id == workspace.id)
             .find_map(|pane| pane.cwd.clone().filter(|cwd| !cwd.is_empty()))
     })
 }
@@ -235,18 +231,13 @@ pub fn changed_workspaces(old: &Fleet, new: &Fleet) -> Vec<WorkspaceId> {
 mod tests {
     use super::*;
     use at_proto::Harness;
-    use serde_json::Value;
 
-    fn pi_snapshot() -> Snapshot {
-        let raw = include_str!("../tests/fixtures/pi-snapshot.json");
-        let value: Value = serde_json::from_str(raw).expect("fixture is JSON");
-        serde_json::from_value(value["result"]["snapshot"].clone()).expect("fixture decodes")
+    fn pi_snapshot() -> RuntimeFleet {
+        crate::runtime::tui::captured(include_str!("../tests/fixtures/pi-snapshot.json"))
     }
 
-    fn at_snapshot() -> Snapshot {
-        let raw = include_str!("../tests/fixtures/at-test-snapshot.json");
-        let value: Value = serde_json::from_str(raw).expect("fixture is JSON");
-        serde_json::from_value(value["result"]["snapshot"].clone()).expect("fixture decodes")
+    fn at_snapshot() -> RuntimeFleet {
+        crate::runtime::tui::captured(include_str!("../tests/fixtures/at-test-snapshot.json"))
     }
 
     #[test]

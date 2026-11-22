@@ -1,8 +1,8 @@
 # Channels: agents that work together, on herdr-core and a local Board
 
-Last verified: 2026-11-21
+Last verified: 2026-11-22
 
-Status: ready for phase 2 (phase 0 spike ran 2026-11-21; the phone's design was accepted as Open Design decision BG the same day)
+Status: phase 1 in review (phase 0 spike ran 2026-11-21; the phone's design was accepted as Open Design decision BG the same day)
 Owner: orchestrator
 Final outcome:
 
@@ -280,6 +280,18 @@ only the shape comes from the spike.
   Telegram). He chose holding the workspace as the way in, the gutter author
   mark and inline tasks with a state column; written into Open Design as
   decision BG.
+- 2026-11-22: phase 1 on branch `runtime-trait`. `trait Runtime` (boxed
+  futures, held as `Arc<dyn Runtime>`) with host-owned `RuntimeFleet`,
+  `RuntimePane`, `RuntimeAgent`, `Status`, `Episode`; `TuiRuntime` under
+  `runtime/tui/` (herdr client, its mapping, named sessions, the TUI mirror
+  half, `FakeHerdr`), `CoreRuntime` under `runtime/core/` (hc, derived
+  status, the core mirror half) and a test-only `FakeRuntime`. Outside
+  `runtime/tui/`, `grep -rn "herdr::" crates/host/src` finds only the serve
+  tests' `FakeHerdr` import: those tests check herdr's wire (methods, enters,
+  refusal codes), so they stay TUI tests. Two worktree tests moved to
+  `FakeRuntime`. The host test names match main's (177); `cargo test
+  --workspace --no-fail-fast` and clippy `-D warnings` pass (the pairing
+  `Text file busy` flake failed once and passed on rerun).
 
 ## Decision Log
 
@@ -295,3 +307,5 @@ only the shape comes from the spike.
   considered only for something core lacks.
 - 2026-11-21: each workspace is a channel, entered from the workspace menu
   (decision BG); Home is unchanged.
+- 2026-11-22: the host reads only its own runtime types; each runtime maps
+  its wire shapes into them, and refusal codes are one host-owned type.

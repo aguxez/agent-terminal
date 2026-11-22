@@ -1,0 +1,300 @@
+//! A runtime a test writes: the fleet it answers with, the calls it saw, and no
+//! socket behind either.
+//!
+//! A serve test whose point is what the host does with a fleet uses this and
+//! asserts on calls; a test whose point is a herdr wire exchange keeps driving
+//! the fake TUI socket.
+
+use std::sync::Mutex;
+
+use anyhow::{bail, Result};
+
+use crate::runtime::{
+    BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimeLayout, RuntimePane, RuntimeTab, RuntimeWorkspace,
+    RuntimeWorktree,
+};
+
+/// One call the host made, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Call {
+    Snapshot,
+    Pane(String),
+    Agent(String),
+    Screen(String),
+    TypeRaw { pane: String, text: String },
+    TypeInput { pane: String, text: String },
+    Press { pane: String, keys: Vec<String> },
+    Prompt { pane: String, text: String },
+    CreateTab { workspace: String, cwd: Option<String>, label: String },
+    StartAgent { name: String, kind: String, pane: String, args: Vec<String> },
+    CreateWorkspace { cwd: String, label: Option<String> },
+    CreateWorktree { workspace: String, branch: String, base: Option<String> },
+    CloseWorkspace(String),
+    CloseTab(String),
+    ClosePane(String),
+    Subscribe(Vec<String>),
+}
+
+pub(crate) struct FakeRuntime {
+    fleet: Mutex<RuntimeFleet>,
+    /// The workspace and first pane a worktree makes, when one may be made.
+    worktree: Mutex<Option<(String, String)>>,
+    /// Why `start_agent` refuses, when it should.
+    start_refusal: Mutex<Option<String>>,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl FakeRuntime {
+    pub(crate) fn new(fleet: RuntimeFleet) -> Self {
+        Self {
+            fleet: Mutex::new(fleet),
+            worktree: Mutex::new(None),
+            start_refusal: Mutex::new(None),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Let `create_worktree` make `workspace` with `pane` as its first one.
+    pub(crate) fn with_worktree(self, workspace: &str, pane: &str) -> Self {
+        if let Ok(mut worktree) = self.worktree.lock() {
+            *worktree = Some((workspace.to_owned(), pane.to_owned()));
+        }
+        self
+    }
+
+    pub(crate) fn refusing_start(self, reason: &str) -> Self {
+        if let Ok(mut refusal) = self.start_refusal.lock() {
+            *refusal = Some(reason.to_owned());
+        }
+        self
+    }
+
+    pub(crate) fn calls(&self) -> Vec<Call> {
+        self.calls.lock().map(|calls| calls.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn record(&self, call: Call) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(call);
+        }
+    }
+}
+
+impl Runtime for FakeRuntime {
+    fn scope(&self, session: &str) -> String {
+        session.to_owned()
+    }
+
+    fn derives(&self) -> bool {
+        false
+    }
+
+    fn named_sessions(&self) -> bool {
+        false
+    }
+
+    fn phone_sizing(&self, _session: &str) -> bool {
+        true
+    }
+
+    fn mirror_args(&self, _session: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn snapshot<'a>(&'a self) -> BoxFuture<'a, Result<RuntimeFleet>> {
+        Box::pin(async move {
+            self.record(Call::Snapshot);
+            self.fleet.lock().map(|fleet| fleet.clone()).map_err(|_| anyhow::anyhow!("the fake fleet was poisoned"))
+        })
+    }
+
+    fn pane<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<RuntimePane>> {
+        Box::pin(async move {
+            self.record(Call::Pane(pane.to_owned()));
+            let fleet = self.fleet.lock().map_err(|_| anyhow::anyhow!("the fake fleet was poisoned"))?;
+            match fleet.panes.iter().find(|candidate| candidate.id == pane) {
+                Some(found) => Ok(found.clone()),
+                None => bail!("no terminal {pane}"),
+            }
+        })
+    }
+
+    fn agent<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<Option<RuntimeAgent>>> {
+        Box::pin(async move {
+            self.record(Call::Agent(pane.to_owned()));
+            let fleet = self.fleet.lock().map_err(|_| anyhow::anyhow!("the fake fleet was poisoned"))?;
+            Ok(fleet.agents.iter().find(|agent| agent.pane_id == pane).cloned())
+        })
+    }
+
+    fn screen<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.record(Call::Screen(pane.to_owned()));
+            Ok(String::new())
+        })
+    }
+
+    fn type_raw<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::TypeRaw { pane: pane.to_owned(), text: text.to_owned() });
+            Ok(())
+        })
+    }
+
+    fn type_input<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::TypeInput { pane: pane.to_owned(), text: text.to_owned() });
+            Ok(())
+        })
+    }
+
+    fn press<'a>(&'a self, pane: &'a str, keys: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::Press { pane: pane.to_owned(), keys: keys.to_vec() });
+            Ok(())
+        })
+    }
+
+    fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::Prompt { pane: pane.to_owned(), text: text.to_owned() });
+            Ok(())
+        })
+    }
+
+    fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, label: &'a str) -> BoxFuture<'a, Result<(String, String)>> {
+        Box::pin(async move {
+            self.record(Call::CreateTab {
+                workspace: workspace.to_owned(),
+                cwd: cwd.map(str::to_owned),
+                label: label.to_owned(),
+            });
+            bail!("a fake runtime opens no tabs")
+        })
+    }
+
+    fn start_agent<'a>(&'a self, name: &'a str, kind: &'a str, pane: &'a str, args: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::StartAgent {
+                name: name.to_owned(),
+                kind: kind.to_owned(),
+                pane: pane.to_owned(),
+                args: args.to_vec(),
+            });
+            match self.start_refusal.lock().ok().and_then(|refusal| refusal.clone()) {
+                Some(reason) => bail!("{reason}"),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn create_workspace<'a>(&'a self, cwd: &'a str, label: Option<&'a str>) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.record(Call::CreateWorkspace { cwd: cwd.to_owned(), label: label.map(str::to_owned) });
+            Ok(cwd.to_owned())
+        })
+    }
+
+    /// A made worktree shows up in the next fleet, as a runtime's does.
+    fn create_worktree<'a>(&'a self, workspace: &'a str, branch: &'a str, base: Option<&'a str>) -> BoxFuture<'a, Result<(String, String)>> {
+        Box::pin(async move {
+            self.record(Call::CreateWorktree {
+                workspace: workspace.to_owned(),
+                branch: branch.to_owned(),
+                base: base.map(str::to_owned),
+            });
+            let made = self.worktree.lock().ok().and_then(|worktree| worktree.clone());
+            let Some((made, pane)) = made else {
+                bail!("a fake runtime has no worktrees")
+            };
+            if let Ok(mut fleet) = self.fleet.lock() {
+                fleet.workspaces.push(RuntimeWorkspace {
+                    id: made.clone(),
+                    label: branch.to_owned(),
+                    worktree: Some(RuntimeWorktree {
+                        repo_key: "repo".to_owned(),
+                        checkout_path: format!("/worktrees/{made}"),
+                        linked: true,
+                    }),
+                });
+                fleet.tabs.push(RuntimeTab { id: format!("{made}:t1"), workspace_id: made.clone() });
+                fleet.panes.push(RuntimePane {
+                    id: pane.clone(),
+                    workspace_id: made.clone(),
+                    tab_id: format!("{made}:t1"),
+                    cwd: Some(format!("/worktrees/{made}")),
+                    foreground_cwd: None,
+                    label: None,
+                    title: None,
+                    raw_title: None,
+                    display_agent: None,
+                    scroll: None,
+                });
+                fleet.layouts.push(RuntimeLayout::default());
+            }
+            Ok((made, pane))
+        })
+    }
+
+    fn close_workspace<'a>(&'a self, workspace: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::CloseWorkspace(workspace.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn close_tab<'a>(&'a self, tab: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::CloseTab(tab.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn close_pane<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.record(Call::ClosePane(pane.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn subscribe<'a>(&'a self, panes: &'a [String]) -> BoxFuture<'a, Result<Box<dyn Events + Send>>> {
+        Box::pin(async move {
+            self.record(Call::Subscribe(panes.to_vec()));
+            bail!("a fake runtime has no events")
+        })
+    }
+}
+
+/// One workspace with one pane, the shape a fleet-only test needs.
+pub(crate) fn fleet_with(workspaces: Vec<RuntimeWorkspace>, panes: Vec<RuntimePane>, agents: Vec<RuntimeAgent>) -> RuntimeFleet {
+    RuntimeFleet { workspaces, panes, agents, tabs: Vec::new(), layouts: Vec::new() }
+}
+
+/// A pane of `workspace`, on a tab of its own, in `cwd`.
+pub(crate) fn pane(id: &str, workspace: &str, cwd: Option<&str>) -> RuntimePane {
+    RuntimePane {
+        id: id.to_owned(),
+        workspace_id: workspace.to_owned(),
+        tab_id: format!("{workspace}:t-{id}"),
+        cwd: cwd.map(str::to_owned),
+        foreground_cwd: None,
+        label: None,
+        title: None,
+        raw_title: None,
+        display_agent: None,
+        scroll: None,
+    }
+}
+
+/// A workspace, with the checkout the fleet shows when it is a repo's.
+pub(crate) fn workspace(id: &str, label: &str, checkout: Option<(&str, bool)>) -> RuntimeWorkspace {
+    RuntimeWorkspace {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        worktree: checkout.map(|(path, linked)| RuntimeWorktree {
+            repo_key: "repo".to_owned(),
+            checkout_path: path.to_owned(),
+            linked,
+        }),
+    }
+}

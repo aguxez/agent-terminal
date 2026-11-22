@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
+use crate::runtime::{code_of, Refusal, Refused};
+
 /// herdr 0.9.5 answers a `recent` read with at most this many lines.
 pub const RECENT_LINES: u32 = 1000;
 
@@ -38,25 +40,12 @@ pub const AGENT_NAME_TAKEN: &str = "agent_name_taken";
 pub const AGENT_PANE_BUSY: &str = "agent_pane_busy";
 pub const AGENT_NOT_FOUND: &str = "agent_not_found";
 
-/// A refusal herdr itself sent, kept as data so callers can act on its code.
-#[derive(Debug, Clone)]
-pub struct Refused {
-    method: String,
-    pub code: String,
-    message: String,
-}
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "herdr {} failed: {} {}", self.method, self.code, self.message)
-    }
-}
-
-impl std::error::Error for Refused {}
-
-/// The code of herdr's own refusal, when the error is one.
-pub fn code_of(error: &anyhow::Error) -> Option<&str> {
-    error.downcast_ref::<Refused>().map(|refused| refused.code.as_str())
+/// herdr's refusal as the host's error, in this runtime's own words.
+fn refused(method: &str, code: &str, message: &str) -> anyhow::Error {
+    anyhow::Error::new(Refused::new(
+        Refusal::of_code(code),
+        format!("herdr {method} failed: {code} {message}"),
+    ))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -365,11 +354,7 @@ impl Client {
         if let Some(error) = value.get("error") {
             let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-            return Err(anyhow::Error::new(Refused {
-                method: method.to_owned(),
-                code: code.to_owned(),
-                message: message.to_owned(),
-            }));
+            return Err(refused(method, code, message));
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -399,7 +384,7 @@ impl Client {
     pub async fn agent(&self, pane_id: &str) -> Result<Option<AgentInfo>> {
         let result = match self.request("agent.get", json!({ "target": pane_id })).await {
             Ok(result) => result,
-            Err(error) if code_of(&error) == Some(AGENT_NOT_FOUND) => return Ok(None),
+            Err(error) if code_of(&error) == Some(&Refusal::AgentNotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
         let agent = result.get("agent").ok_or_else(|| anyhow!("agent.get answer has no agent"))?;
@@ -567,11 +552,7 @@ impl Client {
         if let Some(error) = value.get("error") {
             let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-            return Err(anyhow::Error::new(Refused {
-                method: "events.subscribe".to_owned(),
-                code: code.to_owned(),
-                message: message.to_owned(),
-            }));
+            return Err(refused("events.subscribe", code, message));
         }
         Ok(EventStream { reader })
     }
@@ -631,7 +612,7 @@ impl EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_herdr::{FakeHerdr, Reply};
+    use crate::runtime::tui::fake_herdr::{FakeHerdr, Reply};
 
     #[tokio::test]
     async fn a_request_that_is_never_answered_times_out() {
@@ -677,7 +658,7 @@ mod tests {
             message: "agent name hermes is taken",
         }));
         let error = fake.client().start_agent("hermes", "hermes", "w1:p2", &[]).await.expect_err("refused");
-        assert_eq!(code_of(&error), Some(AGENT_NAME_TAKEN));
+        assert_eq!(code_of(&error), Some(&Refusal::AgentNameTaken));
         assert!(format!("{error}").contains("agent_name_taken"), "{error}");
     }
 
