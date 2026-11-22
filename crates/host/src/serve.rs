@@ -82,6 +82,10 @@ const MAX_CLIENTS: usize = 64;
 /// start is left for the phone to retry rather than renamed forever.
 const NAME_ATTEMPTS: usize = 8;
 
+/// The harness whose tools run in its own gateway process, so it never sees the
+/// folder or the environment the runtime started its terminal with.
+const HERMES: &str = "hermes";
+
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
     pub session: String,
@@ -99,6 +103,10 @@ pub struct ServeOptions {
     pub server_key: Option<String>,
     /// Marks this host's enrollments as test devices, e.g. `at-dev-`.
     pub device_prefix: Option<String>,
+    /// The local Board this host binds agents to, if any.
+    pub board_url: Option<String>,
+    /// The Board CLI used to renew claims (`vb` when not given).
+    pub board_cli: Option<PathBuf>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -172,6 +180,8 @@ pub struct Host {
     subagents: Mutex<HashMap<PaneId, u32>>,
     /// git's answer for the folders herdr names no checkout for
     checkouts: Checkouts,
+    /// The board the agents this host starts are bound to, when one is set.
+    board: Option<crate::board::client::Client>,
 }
 
 impl Host {
@@ -181,6 +191,7 @@ impl Host {
         host_name: String,
         uploads: Uploads,
         commands: SlashLists,
+        board: Option<crate::board::client::Client>,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
@@ -203,16 +214,38 @@ impl Host {
             uploads,
             subagents: Mutex::new(HashMap::new()),
             checkouts: Checkouts::default(),
+            board,
         }
     }
 
     /// Another session on the same host machine, sharing the uploads folder and the slash lists.
     pub(crate) fn sibling(&self, runtime: Arc<dyn Runtime>, session: String) -> Self {
-        Self::new(runtime, session, self.host_name.clone(), self.uploads.clone(), self.commands.clone())
+        Self::new(
+            runtime,
+            session,
+            self.host_name.clone(),
+            self.uploads.clone(),
+            self.commands.clone(),
+            self.board.clone(),
+        )
     }
 
     pub(crate) fn session(&self) -> &str {
         &self.session
+    }
+
+    /// The terminals as the runtime reports them, labels included, for the
+    /// board's glue. A terminal somebody started by hand is in here too.
+    pub(crate) async fn runtime_fleet(&self) -> Result<RuntimeFleet> {
+        self.runtime.snapshot().await
+    }
+
+    /// Type one line into an agent's composer the way the phone's composer does:
+    /// through its harness's adapter, refused while it asks a question, with
+    /// Enter pressed again when the harness drops it (Hermes does, right after
+    /// it starts).
+    pub(crate) async fn ring(&self, pane: &str, line: &str) -> Result<()> {
+        self.send(&PaneId(pane.to_owned()), line, &[], &[]).await
     }
 
     fn next_revision(&self) -> Revision {
@@ -748,15 +781,22 @@ impl Host {
             return Ok(WorktreeMade { workspace: made, pane: None, start_failed: None });
         };
         let kind = launcher.kind.as_str();
+        let channel = self.channel_of(&made).await;
         let launched = {
             let _serial = self.starting.lock().await;
             let taken = self.taken_names().await;
-            self.start_when_shell_ready(kind, &pane, &launcher.args, taken)
+            self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref())
                 .await
                 .map_err(|error| format!("{kind} did not start: {error:#}"))
         };
         let ready = match launched {
-            Ok(_) => self.wait_ready(&pane, kind).await,
+            Ok(name) => {
+                let ready = self.wait_ready(&pane, kind).await;
+                if ready.is_ok() {
+                    self.greet(&pane, kind, self.binding_for(&name, channel.as_deref())).await;
+                }
+                ready
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = self.refresh().await {
@@ -791,6 +831,7 @@ impl Host {
     /// Start a launcher's agent in a new tab at the workspace's folder; returns its pane.
     async fn start(&self, workspace: &WorkspaceId, kind: &str) -> Result<PaneId, String> {
         let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let channel = self.channel_of(workspace).await;
         let path = {
             let state = self.state.read().await;
             state
@@ -805,7 +846,7 @@ impl Host {
         // hold the serial until herdr took a name, which is also when the name
         // stops being free. Readiness is waited for outside it, so two starts
         // in different workspaces still come up together.
-        let pane = {
+        let (pane, name) = {
             let _serial = self.starting.lock().await;
             let taken = self.taken_names().await;
             let (tab, pane) = self
@@ -813,14 +854,17 @@ impl Host {
                 .create_tab(&workspace.0, path.as_deref(), kind)
                 .await
                 .map_err(|error| format!("could not open a tab: {error:#}"))?;
-            if let Err(error) = self.start_when_shell_ready(kind, &pane, &launcher.args, taken).await {
-                // an empty tab left behind would read as a stray shell on Home
-                if let Err(close) = self.runtime.close_tab(&tab).await {
-                    eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+            let name = match self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref()).await {
+                Ok(name) => name,
+                Err(error) => {
+                    // an empty tab left behind would read as a stray shell on Home
+                    if let Err(close) = self.runtime.close_tab(&tab).await {
+                        eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+                    }
+                    return Err(format!("{kind} did not start: {error:#}"));
                 }
-                return Err(format!("{kind} did not start: {error:#}"));
-            }
-            pane
+            };
+            (pane, name)
         };
         if let Err(error) = self.wait_ready(&pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
@@ -834,7 +878,39 @@ impl Host {
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a start failed: {error:#}");
         }
+        self.greet(&pane, kind, self.binding_for(&name, channel.as_deref())).await;
         Ok(PaneId(pane))
+    }
+
+    /// The binding the runtime was told to start `profile` with, so the same
+    /// thing can be said to a harness that cannot read it off its terminal.
+    fn binding_for(&self, profile: &str, channel: Option<&str>) -> Option<crate::board::Binding> {
+        let board = self.board.as_ref()?;
+        let channel = channel?;
+        Some(crate::board::Binding { url: board.url().to_owned(), profile: profile.to_owned(), channel: channel.to_owned() })
+    }
+
+    /// Say what a harness whose tools run outside its terminal cannot see: its
+    /// board profile and the folder to work in (`first_prompt`). One prompt,
+    /// once the agent is ready to take it.
+    async fn greet(&self, pane: &str, kind: &str, binding: Option<crate::board::Binding>) {
+        if kind != HERMES {
+            return;
+        }
+        let Some(binding) = binding else { return };
+        let folder = match self.runtime.pane(pane).await {
+            Ok(terminal) => terminal.foreground_cwd.or(terminal.cwd).unwrap_or_default(),
+            Err(error) => {
+                eprintln!("reading {pane} for its folder failed: {error:#}");
+                return;
+            }
+        };
+        if folder.is_empty() {
+            return;
+        }
+        if let Err(error) = self.ring(pane, &first_prompt(&binding, &folder)).await {
+            eprintln!("telling {kind} in {pane} its board profile failed: {error:#}");
+        }
     }
 
     /// Every agent name in the session, as herdr has them now.
@@ -844,6 +920,14 @@ impl Host {
             .await
             .map(|snapshot| snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// The channel the agents in `workspace` serve, when a board is set.
+    async fn channel_of(&self, workspace: &WorkspaceId) -> Option<String> {
+        self.board.as_ref()?;
+        let state = self.state.read().await;
+        let found = state.fleet.workspaces.iter().find(|candidate| &candidate.id == workspace)?;
+        Some(crate::board::channel::of(found.repo.as_deref(), &found.label, found.path.as_deref()))
     }
 
     /// A new tab's shell needs a moment to reach its prompt, so herdr answers
@@ -856,12 +940,20 @@ impl Host {
         pane: &str,
         args: &[String],
         mut taken: Vec<String>,
+        channel: Option<&str>,
     ) -> Result<String> {
         let deadline = Instant::now() + SHELL_READY_TIMEOUT;
         let mut collisions = 0;
         loop {
             let name = launch::free_name(kind, taken.iter().map(String::as_str));
-            match self.runtime.start_agent(&name, kind, pane, args).await {
+            // The profile is the name herdr gives this agent, so `codex`, then
+            // `codex-2`: two workers in a channel must not write as one.
+            let binding = self.board.as_ref().zip(channel).map(|(board, channel)| crate::board::Binding {
+                url: board.url().to_owned(),
+                profile: name.clone(),
+                channel: channel.to_owned(),
+            });
+            match self.runtime.start_agent(&name, kind, pane, args, binding.as_ref()).await {
                 Ok(()) => return Ok(name),
                 Err(error) if code_of(&error) == Some(&Refusal::AgentPaneBusy) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
@@ -913,6 +1005,17 @@ struct WorktreeMade {
 /// The started agent can take input, or waits on a question the phone can answer.
 fn launched(agent: &RuntimeAgent, pane: &str, kind: &str) -> bool {
     agent.pane_id == pane && agent.kind.as_deref() == Some(kind) && (agent.interactive_ready || agent.status == Status::Blocked)
+}
+
+/// What a Hermes agent is told once it is ready, and no other harness: Hermes
+/// runs its tools in its own gateway process, so its terminal's folder and the
+/// `BOARD_PROFILE` the runtime started it with never reach it. Every other
+/// harness inherits both from the terminal it runs in.
+fn first_prompt(binding: &crate::board::Binding, folder: &str) -> String {
+    format!(
+        "You are board profile {}. Work in {folder}. The board is at {}; pass --as {} to every vb command.",
+        binding.profile, binding.url, binding.profile
+    )
 }
 
 fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
@@ -1208,6 +1311,24 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         (Some(socket), true) => Arc::new(CoreRuntime::new(hc::Client::new(socket.clone()))),
         (None, true) => Arc::new(CoreRuntime::new(hc::Client::new(hc::socket_path(&options.session)?))),
     };
+    // Channels are terminals the host starts and rings on core; the TUI has
+    // neither the labels nor the guarded send they need. A board whose URL is
+    // wrong, down or tokenless is a startup error at `Client::open`, not a host
+    // that looks healthy and never rings.
+    let board = match options.board_url.as_deref() {
+        None => None,
+        Some(url) => {
+            if !options.core {
+                bail!("--board-url needs --runtime core: board channels run on herdr-core");
+            }
+            let opened = crate::board::client::Client::open(url, None).await?;
+            if let Some(note) = opened.note {
+                eprintln!("agent-terminal-host: {note}");
+            }
+            eprintln!("agent-terminal-host: board {} as {}", opened.client.url(), opened.client.principal());
+            Some(opened.client)
+        }
+    };
     // osewa writes its key on the first enrollment or on its own start, so a
     // host that starts before either runs has none yet: the pairing code then
     // carries an empty key and the phone takes the one the enroll answer names.
@@ -1247,7 +1368,20 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
     let named = runtime.named_sessions();
-    let host = Arc::new(Host::new(runtime, options.session.clone(), options.host_name.clone(), uploads, Arc::default()));
+    let glue = board.clone().map(|client| {
+        Arc::new(crate::board::glue::Glue::new(
+            client.clone(),
+            options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
+        ))
+    });
+    let host = Arc::new(Host::new(
+        runtime,
+        options.session.clone(),
+        options.host_name.clone(),
+        uploads,
+        Arc::default(),
+        board,
+    ));
     let sessions = Arc::new(Sessions::new(host.clone(), named));
 
     // Bind before reading herdr. herdr is its own unit and may still be coming up,
@@ -1287,6 +1421,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     // the host's own session is read for as long as it runs
     drop(spawn_pumps(&host));
     tokio::spawn(pump_commands(sessions.clone()));
+    if let Some(glue) = glue {
+        tokio::spawn(glue.run(host.clone(), stopping.clone()));
+    }
 
     let clients = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut backoff = crate::accept::AcceptBackoff::new("gateway");
@@ -1797,6 +1934,7 @@ mod tests {
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
+            None,
         )
     }
 
@@ -1823,6 +1961,176 @@ mod tests {
 
     fn pane() -> PaneId {
         PaneId("w1:p1".into())
+    }
+
+    #[tokio::test]
+    async fn a_started_agent_is_bound_to_a_profile_and_its_workspaces_channel() {
+        use crate::runtime::{RuntimeWorktree, RuntimeWorkspace};
+
+        let fleet = fleet_with(
+            vec![RuntimeWorkspace {
+                id: "w1".into(),
+                label: "agent-terminal".into(),
+                worktree: Some(RuntimeWorktree {
+                    repo_key: "/home/u/src/agent-terminal/.git".into(),
+                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    linked: false,
+                }),
+            }],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            Vec::new(),
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = Host::new(
+            runtime.clone(),
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            Some(crate::board::client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
+        );
+        host.refresh().await.expect("the workspace is in the fleet");
+        assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("agent-terminal"));
+
+        let name = host
+            .start_when_shell_ready("codex", "w1:p1", &["--tui".to_owned()], Vec::new(), Some("agent-terminal"))
+            .await
+            .expect("codex starts");
+        assert_eq!(name, "codex");
+        let calls = runtime.calls();
+        let binding = calls.iter().find_map(|call| match call {
+            Call::StartAgent { binding, .. } => binding.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            binding,
+            Some(crate::board::Binding {
+                url: "http://127.0.0.1:4100/api/board".into(),
+                profile: "codex".into(),
+                channel: "agent-terminal".into(),
+            }),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_with_no_board_starts_an_agent_unbound() {
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            Vec::new(),
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime.clone());
+        host.refresh().await.expect("the workspace is in the fleet");
+        assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await, None);
+        host.start_when_shell_ready("codex", "w1:p1", &[], Vec::new(), None).await.expect("codex starts");
+        let calls = runtime.calls();
+        assert!(
+            calls.iter().any(|call| matches!(call, Call::StartAgent { binding: None, .. })),
+            "no board, no binding: {calls:?}"
+        );
+    }
+
+    /// A host ready to start an agent into `w1` (the agent-terminal checkout),
+    /// with a board when `board`, and a runtime that opens the tab `w1:t2` and
+    /// puts the pane `w1:p2` in it.
+    async fn host_that_starts_into_w1(board: bool) -> (Host, Arc<FakeRuntime>) {
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            Vec::new(),
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet).with_tab("w1:t2", "w1:p2"));
+        let host = Host::new(
+            runtime.clone(),
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            board.then(|| crate::board::client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
+        );
+        host.refresh().await.expect("the workspace is in the fleet");
+        (host, runtime)
+    }
+
+    /// The lines typed into `pane` and entered, however the harness takes them.
+    fn prompts_to(runtime: &FakeRuntime, pane: &str) -> Vec<String> {
+        let calls = runtime.calls();
+        calls
+            .iter()
+            .enumerate()
+            .filter_map(|(at, call)| match call {
+                Call::Prompt { pane: to, text } if to == pane => Some(text.clone()),
+                Call::TypeRaw { pane: to, text } if to == pane => calls[at + 1..]
+                    .iter()
+                    .any(|later| matches!(later, Call::Press { pane: to, keys } if to == pane && keys.iter().any(|key| key == "enter")))
+                    .then(|| text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_bound_hermes_is_told_its_folder_and_profile_in_one_prompt() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let pane = host.start(&WorkspaceId("w1".into()), "hermes").await.expect("hermes starts");
+        assert_eq!(pane, PaneId("w1:p2".into()));
+        assert_eq!(
+            prompts_to(&runtime, "w1:p2"),
+            vec!["You are board profile hermes. Work in /home/u/src/agent-terminal. The board is at http://127.0.0.1:4100/api/board; pass --as hermes to every vb command.".to_owned()],
+            "its tools never see the terminal's folder or BOARD_PROFILE"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unbound_hermes_and_a_bound_codex_are_told_nothing() {
+        for (board, kind) in [(false, "hermes"), (true, "codex")] {
+            let (host, runtime) = host_that_starts_into_w1(board).await;
+            host.start(&WorkspaceId("w1".into()), kind).await.expect("it starts");
+            assert_eq!(prompts_to(&runtime, "w1:p2"), Vec::<String>::new(), "board {board}, {kind}: {:?}", runtime.calls());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ring_is_typed_into_the_agent_and_entered() {
+        use crate::runtime::{RuntimeWorktree, RuntimeWorkspace};
+
+        let mut pane = fake_pane("t1", "w1", Some("/home/u/src/agent-terminal"));
+        pane.labels.insert(crate::board::PROFILE_LABEL.into(), "codex".into());
+        pane.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
+        let fleet = fleet_with(
+            vec![RuntimeWorkspace {
+                id: "w1".into(),
+                label: "agent-terminal".into(),
+                worktree: Some(RuntimeWorktree {
+                    repo_key: "/home/u/src/agent-terminal/.git".into(),
+                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    linked: false,
+                }),
+            }],
+            vec![pane],
+            vec![crate::runtime::RuntimeAgent {
+                pane_id: "t1".into(),
+                kind: Some("codex".into()),
+                name: Some("codex".into()),
+                status: Status::Idle,
+                completion_seq: None,
+                episode: crate::runtime::Episode(9),
+                interactive_ready: true,
+                session: None,
+            }],
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime.clone());
+        let line = crate::board::doorbell::Note::Ready {
+            id: "12".into(),
+            channel: "agent-terminal".into(),
+            assigned: None,
+        }
+        .line();
+        host.ring("t1", &line).await.expect("the agent takes the line");
+        assert_eq!(prompts_to(&runtime, "t1"), vec![line], "a ring is one entered line: {:?}", runtime.calls());
     }
 
     #[tokio::test]

@@ -5,10 +5,12 @@
 //! asserts on calls; a test whose point is a herdr wire exchange keeps driving
 //! the fake TUI socket.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use anyhow::{bail, Result};
 
+use crate::board::Binding;
 use crate::runtime::{
     BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimeLayout, RuntimePane, RuntimeTab, RuntimeWorkspace,
     RuntimeWorktree,
@@ -26,7 +28,7 @@ pub(crate) enum Call {
     Press { pane: String, keys: Vec<String> },
     Prompt { pane: String, text: String },
     CreateTab { workspace: String, cwd: Option<String>, label: String },
-    StartAgent { name: String, kind: String, pane: String, args: Vec<String> },
+    StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding> },
     CreateWorkspace { cwd: String, label: Option<String> },
     CreateWorktree { workspace: String, branch: String, base: Option<String> },
     CloseWorkspace(String),
@@ -39,6 +41,8 @@ pub(crate) struct FakeRuntime {
     fleet: Mutex<RuntimeFleet>,
     /// The workspace and first pane a worktree makes, when one may be made.
     worktree: Mutex<Option<(String, String)>>,
+    /// The tab and pane `create_tab` opens, when it may open one.
+    tab: Mutex<Option<(String, String)>>,
     /// Why `start_agent` refuses, when it should.
     start_refusal: Mutex<Option<String>>,
     calls: Mutex<Vec<Call>>,
@@ -49,9 +53,18 @@ impl FakeRuntime {
         Self {
             fleet: Mutex::new(fleet),
             worktree: Mutex::new(None),
+            tab: Mutex::new(None),
             start_refusal: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Let `create_tab` open `tab` with `pane` as its first one.
+    pub(crate) fn with_tab(self, tab: &str, pane: &str) -> Self {
+        if let Ok(mut opened) = self.tab.lock() {
+            *opened = Some((tab.to_owned(), pane.to_owned()));
+        }
+        self
     }
 
     /// Let `create_worktree` make `workspace` with `pane` as its first one.
@@ -169,22 +182,53 @@ impl Runtime for FakeRuntime {
                 cwd: cwd.map(str::to_owned),
                 label: label.to_owned(),
             });
-            bail!("a fake runtime opens no tabs")
+            let opened = self.tab.lock().ok().and_then(|tab| tab.clone());
+            let Some((tab, opened_pane)) = opened else {
+                bail!("a fake runtime opens no tabs")
+            };
+            if let Ok(mut fleet) = self.fleet.lock() {
+                fleet.panes.push(pane(&opened_pane, workspace, cwd));
+            }
+            Ok((tab, opened_pane))
         })
     }
 
-    fn start_agent<'a>(&'a self, name: &'a str, kind: &'a str, pane: &'a str, args: &'a [String]) -> BoxFuture<'a, Result<()>> {
+    fn start_agent<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        pane: &'a str,
+        args: &'a [String],
+        binding: Option<&'a Binding>,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             self.record(Call::StartAgent {
                 name: name.to_owned(),
                 kind: kind.to_owned(),
                 pane: pane.to_owned(),
                 args: args.to_vec(),
+                binding: binding.cloned(),
             });
-            match self.start_refusal.lock().ok().and_then(|refusal| refusal.clone()) {
-                Some(reason) => bail!("{reason}"),
-                None => Ok(()),
+            if let Some(reason) = self.start_refusal.lock().ok().and_then(|refusal| refusal.clone()) {
+                bail!("{reason}")
             }
+            // herdr detects the agent in the tab's pane a moment later, ready
+            // for input: a start's readiness wait is over then.
+            if let Ok(mut fleet) = self.fleet.lock() {
+                if fleet.panes.iter().any(|candidate| candidate.id == pane) && !fleet.agents.iter().any(|agent| agent.pane_id == pane) {
+                    fleet.agents.push(RuntimeAgent {
+                        pane_id: pane.to_owned(),
+                        kind: Some(kind.to_owned()),
+                        name: Some(name.to_owned()),
+                        status: crate::runtime::Status::Idle,
+                        completion_seq: None,
+                        episode: crate::runtime::Episode(1),
+                        interactive_ready: true,
+                        session: None,
+                    });
+                }
+            }
+            Ok(())
         })
     }
 
@@ -229,6 +273,7 @@ impl Runtime for FakeRuntime {
                     raw_title: None,
                     display_agent: None,
                     scroll: None,
+                    labels: BTreeMap::new(),
                 });
                 fleet.layouts.push(RuntimeLayout::default());
             }
@@ -283,6 +328,7 @@ pub(crate) fn pane(id: &str, workspace: &str, cwd: Option<&str>) -> RuntimePane 
         raw_title: None,
         display_agent: None,
         scroll: None,
+        labels: BTreeMap::new(),
     }
 }
 

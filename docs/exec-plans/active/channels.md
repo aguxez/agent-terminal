@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: phase 1 in review (phase 0 spike ran 2026-11-21; the phone's design was accepted as Open Design decision BG the same day)
+Status: phase 2 steps 1-4 and 7 accepted (2026-11-22); steps 5-6 next (decided 2026-11-22: the host starts workers, at most 3 per workspace, each in its own worktree)
 Owner: orchestrator
 Final outcome:
 
@@ -183,8 +183,6 @@ types, not herdr's.
    Codex's sandbox cannot commit in it.
 7. A Hermes worker gets its folder and board profile in its first prompt,
    since its tools do not see the terminal's environment.
-8. One "needs you" list for the phone: board holds and core `blocked`
-   terminals, the input Next already reads.
 
 ### Phase 3: the phone
 
@@ -200,7 +198,10 @@ Design accepted as Open Design decision BG (`specs/flow.md` step 18,
   counts in Next, notifies, and Next opens the channel;
 - `@` lists the members; a task line opens its thread;
 - workers a lead starts take AE's light in the member strip (plus a 1px ink
-  edge), the Home row and the drawer.
+  edge), the Home row and the drawer;
+- one "needs you" list (moved here from phase 2, step 8, on 2026-11-22): board
+  holds and core `blocked` terminals in the input Next already reads. It waits
+  for phase 3 because it has to reach the phone, which is a proto change.
 
 Proto and app work follow this design; the copy in its frames is invented,
 only the shape comes from the spike.
@@ -210,7 +211,9 @@ only the shape comes from the spike.
 1. One board per devbox, or one per repo or piece of work? (Recommended: one
    per devbox, channels per repo.)
 2. Does the host start workers itself (phase 2 step 5), or only a lead agent?
-   The spike decides.
+   Answered 2026-11-22: the host starts them, at most 3 per workspace, each in
+   its own worktree — the spike's chain left every other worker idle, and
+   Codex's sandbox cannot commit in one shared tree.
 3. What does the phone show? Answered: decision BG (phase 3).
 
 ## Acceptance
@@ -290,8 +293,97 @@ only the shape comes from the spike.
   tests' `FakeHerdr` import: those tests check herdr's wire (methods, enters,
   refusal codes), so they stay TUI tests. Two worktree tests moved to
   `FakeRuntime`. The host test names match main's (177); `cargo test
-  --workspace --no-fail-fast` and clippy `-D warnings` pass (the pairing
+  `--workspace --no-fail-fast` and clippy `-D warnings` pass (the pairing
   `Text file busy` flake failed once and passed on rerun).
+- 2026-11-22: phase 2, steps 1-4 and 7 on branch `board-glue`, off main's
+  `8cb2032`.
+  - **Step 1**, `board::client`: the one HTTP client for a board, loopback
+    only, written against `@vercel/board` 0.54.0 and reading the token from
+    `BOARD_TOKEN` or the file `vb serve` writes (matched by URL, never
+    printed). `serve --board-url` with anything but `--runtime core` is a
+    startup error, and `--board-cli` names the CLI (default `vb`).
+  - **Step 2**, binding: a terminal the host starts for a board carries
+    `board=<profile>` and `channel=<path>` labels and `BOARD_URL` /
+    `BOARD_PROFILE` in its environment, the profile being the name the
+    runtime gave the agent (`codex`, then `codex-2`). The glue reads the
+    binding back from those labels, so a terminal somebody else started with
+    them is bound too.
+  - **Step 3**, `board::doorbell`: a task that becomes ready for a bound
+    profile, or a mention of it, is typed as one line into its terminal, only
+    when that terminal is neither working nor blocked, once per thread per
+    idle stretch; an unassigned ready task rings the profile idle longest in
+    its channel. A ring the runtime refuses waits for the profile's next
+    idle.
+  - **Step 4**, `board::leases`: every 60 s the glue lists the claimed tasks
+    and, for each claim held by a profile whose terminal is working, runs
+    `vb tasks renew <id> --as <profile>` with `BOARD_URL` set, when a third
+    of the lease is left — the length learned from the jump a renewal leaves
+    behind, five minutes until one has been seen. Idle and blocked terminals
+    keep nothing alive; a failed renewal is one stderr line.
+  - **Step 7**: a bound Hermes gets one prompt once herdr says it is ready
+    (`You are board profile … Work in … The board is at …; pass --as … to
+    every vb command.`), because its tools never see its terminal's
+    environment or folder. Other harnesses are typed nothing.
+  - Measured: `cargo test -p agent-terminal-host` gives 215 lib tests passed
+    and 1 ignored, plus the lifecycle test; `cargo clippy --all-targets -D
+    warnings` is clean. The board tests made old test races fire in 3 of 5
+    runs (0 of 6 on main): fake scripts held open by another thread's fork
+    (`Text file busy`), a dropped listener still answering through one, and a
+    test swapping `PATH` under `git`. Those three are fixed: 0 failed runs in
+    15, and `cargo test --workspace --no-fail-fast` passes 595. The ignored test
+    starts a real `vb serve --port <free> --dir <tmp>/.board --no-open
+    --no-inspect` under its own `XDG_CONFIG_HOME`, creates a task as
+    `codex-1`, claims it as `codex-2` for a minute, renews it through the
+    host's path, and checked `until` moved a whole lease later: `AT_TEST_VB=<vb>
+    cargo test -p agent-terminal-host -- --ignored board` → `test
+    board::leases::tests::a_real_board_moves_its_until_after_a_renewal ... ok`
+    in 1.48 s. The unit tests check the exact argv the CLI gets
+    (`tasks renew 12 --as codex-2`) and its `BOARD_URL` against a script that
+    records both.
+  - Not built here: steps 5, 6 and 8 (workers on demand, a worktree per
+    worker, the phone's "needs you" list).
+- 2026-11-22: phase 2 acceptance, run on a scratch core (`at-accept`), a
+  scratch board (`vb serve` 0.54.0 on :4231 with its own config dir) and a
+  test host from `board-glue` (`--runtime core --board-url`, `at-dev-`
+  prefix, loopback ports), in a scratch `wordcount` repo whose `AGENTS.md`
+  told workers not to wait on the board. Workers were started through the
+  host's gateway (`start`), so the binding came from the real start path:
+  `hc get` showed `board=codex`/`claude`, `channel=wordcount`.
+  - **It found two bugs, both fixed on the branch.** A task made with no
+    `needs` is ready at once and the board writes only `task.created` for
+    it (`task.ready` is for a task whose needs completed), so the most
+    common task never rang; the glue now reads every event that can leave a
+    task ready. And the host's own lines went out through raw
+    `runtime.prompt`, so Hermes, which drops an Enter right after it starts,
+    kept its first prompt unsent in the composer; rings and the first prompt
+    now go through `Host::send`, the composer's path (adapter, the
+    question guard, Enter pressed again).
+  - **An idle worker gets its task within one ring.** Task #2 (unassigned,
+    both workers idle) rang Claude once from the start-up catch-up; it
+    claimed, wrote `--lines` with tests, committed and completed in 22 s.
+    Task #7 (made while the host ran) rang Codex within seconds; task #17
+    (`--for claude`) rang Claude 6 s after it was made. No line was typed
+    by hand.
+  - **A long turn keeps its claim.** #17 was claimed with a 90 s lease at
+    10:18:00 (until 10:19:30) by a worker told not to renew; the host
+    renewed it at 10:18:05 (until 10:33:05, the CLI's 15 minutes) and the
+    worker completed at 10:21:15, 105 s after the lease it took would have
+    ended. On #7 Codex also renewed by itself, which a worker may do.
+  - **Hermes:** the first prompt reached it and it answered as profile
+    `hermes` in the repo; a task `--for hermes` rang it. Its `vb` then found
+    no token, because Hermes's tools run in its own gateway process, which
+    did not carry the scratch config dir the test board's token was in; with
+    `vb serve`'s default `~/.config/board`, the one place every process on
+    the box reads, that does not arise. Not run to completion here.
+  - Seen, not acted on: a ring names `vb tasks claim <id>`, so a task that
+    asks for a lease is claimed twice (Codex released and re-claimed with
+    `--lease 90s`); Claude Code ran `sleep 60` in the background, so its
+    terminal was idle during the work and only the first renewal came from
+    a working turn.
+  - Cleaned up: the terminals, the test host, the core and its state dir,
+    the board, both Codex threads, both Hermes sessions, the folder's trust
+    block in `~/.codex/config.toml`, its `~/.claude.json` entry, Claude
+    project dir and history lines.
 
 ## Decision Log
 
@@ -309,3 +401,16 @@ only the shape comes from the spike.
   (decision BG); Home is unchanged.
 - 2026-11-22: the host reads only its own runtime types; each runtime maps
   its wire shapes into them, and refusal codes are one host-owned type.
+- 2026-11-22: a claim is renewed through the documented `vb tasks renew <id>
+  --as <profile>` CLI, not by the host reading or writing the CLI's claim
+  files: a claim's token goes only to the claimer, so HTTP cannot renew it,
+  and the claim files' format is undocumented. The CLI gets `BOARD_URL` in its
+  environment, which is where the board is named everywhere else.
+- 2026-11-22: the board glue runs only on the core runtime. `--board-url` with
+  the TUI runtime is a startup error rather than a silent no-op: the TUI has
+  neither terminal labels to bind a profile with nor the guarded send a ring
+  needs.
+- 2026-11-22: the host starts workers itself — a ready task nobody serves gets
+  one, at most 3 per workspace, each in its own worktree. The spike's chain
+  left every other worker idle, and Codex's sandbox cannot commit in a tree
+  several agents share.

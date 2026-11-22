@@ -1024,8 +1024,7 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
                 format!("#!/bin/sh\n{}", answer.replace("@devices@", &devices.display().to_string()))
             }
         };
-        std::fs::write(&path, script).expect("stub script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("make it runnable");
+        crate::testing::write_script(&path, &script);
         path
     }
 
@@ -1358,6 +1357,13 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
             drop(listener);
         }
         assert!(path.exists(), "a closed listener leaves its socket file");
+        // A fork on another test thread holds the listener until its child execs.
+        for _ in 0..200 {
+            if UnixStream::connect(&path).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let _listener = bind_mint(&path).await.expect("a stale socket is ours to replace");
         let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "only this user mints tokens");

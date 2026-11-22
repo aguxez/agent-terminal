@@ -6,10 +6,13 @@
 //! mapping or the gateway. `tui` owns what the Herdr TUI server needs, `core`
 //! what herdr-core needs, and this module the shape they share.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::Result;
+
+use crate::board::Binding;
 
 pub mod core;
 #[cfg(test)]
@@ -152,6 +155,9 @@ pub struct RuntimePane {
     pub raw_title: Option<String>,
     pub display_agent: Option<String>,
     pub scroll: Option<Scroll>,
+    /// The free-form labels the runtime carries for this pane; a board binding
+    /// is one of them (`board=<profile>`, `channel=<path>`).
+    pub labels: BTreeMap<String, String>,
 }
 
 /// The pane's scroll position, as the mirror applies it to a client's scrollback.
@@ -237,8 +243,16 @@ pub trait Runtime: Send + Sync {
     /// A new tab with a shell in `cwd`; returns the tab and its pane.
     fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, label: &'a str) -> BoxFuture<'a, Result<(String, String)>>;
 
-    /// Start `kind` in the shell of `pane` under `name`.
-    fn start_agent<'a>(&'a self, name: &'a str, kind: &'a str, pane: &'a str, args: &'a [String]) -> BoxFuture<'a, Result<()>>;
+    /// Start `kind` in the shell of `pane` under `name`, bound to `binding`
+    /// when the runtime can carry one (a label, and the command's environment).
+    fn start_agent<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        pane: &'a str,
+        args: &'a [String],
+        binding: Option<&'a Binding>,
+    ) -> BoxFuture<'a, Result<()>>;
 
     fn create_workspace<'a>(&'a self, cwd: &'a str, label: Option<&'a str>) -> BoxFuture<'a, Result<String>>;
 

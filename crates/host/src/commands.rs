@@ -60,8 +60,11 @@ pub fn inputs() -> Vec<Input> {
 /// Where a program on `PATH` really lives: a version bump rewrites the symlink's
 /// target, not the name the readers spawn.
 fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let found = std::env::split_paths(&path).map(|dir| dir.join(program)).find(|candidate| candidate.is_file())?;
+    on_path_in(program, &std::env::var_os("PATH")?)
+}
+
+fn on_path_in(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let found = std::env::split_paths(path).map(|dir| dir.join(program)).find(|candidate| candidate.is_file())?;
     found.canonicalize().ok()
 }
 
@@ -176,13 +179,7 @@ mod tests {
         let link = dir.join("claude");
         std::os::unix::fs::symlink(&version, &link).expect("symlink");
         let path = std::env::join_paths([dir.as_path()]).expect("path");
-        let saved = std::env::var_os("PATH");
-        std::env::set_var("PATH", &path);
-        let resolved = on_path("claude").expect("resolved");
-        match saved {
-            Some(saved) => std::env::set_var("PATH", saved),
-            None => std::env::remove_var("PATH"),
-        }
+        let resolved = on_path_in("claude", &path).expect("resolved");
         assert_eq!(resolved, version.canonicalize().expect("canonical"), "the target, not the link");
     }
 }

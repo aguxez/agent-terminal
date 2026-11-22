@@ -65,6 +65,12 @@ struct ServeArgs {
     /// (e.g. `at-dev-`). Env: AT_DEVICE_NAME_PREFIX.
     #[arg(long = "device-name-prefix", env = "AT_DEVICE_NAME_PREFIX", value_name = "PREFIX")]
     device_prefix: Option<String>,
+    /// Local Board this host binds agents to, e.g. http://127.0.0.1:4100/api/board.
+    #[arg(long = "board-url", env = "BOARD_URL", value_name = "URL")]
+    board_url: Option<String>,
+    /// Board CLI used to renew a working agent's claim. Env: AT_BOARD_CLI.
+    #[arg(long = "board-cli", env = "AT_BOARD_CLI", value_name = "PATH", default_value = "vb")]
+    board_cli: PathBuf,
 }
 
 /// `tui`: the Herdr TUI server (`--session` names it). `core`: herdr-core
@@ -128,6 +134,8 @@ fn main() -> Result<()> {
                 osewa_bin: args.osewa_bin,
                 server_key: args.server_key,
                 device_prefix: args.device_prefix,
+                board_url: args.board_url,
+                board_cli: Some(args.board_cli),
             }))
         }
         Command::Pair(args) => {

@@ -120,6 +120,8 @@ Fixtures are in `crates/antigravity/tests/fixtures`. Live gateway checks exercis
 
 A harness can open on a question before it takes input (a folder trust or update prompt). The host's Start waits until herdr says the agent is ready for input **or** blocked, answers `started`, and the question reaches the phone as an ordinary `Asked`.
 
+A start on herdr-core with a board binds the agent to a board profile: the terminal gets `board=<profile>` and `channel=<path>` labels and `BOARD_URL`/`BOARD_PROFILE` in its environment. Every harness's tools inherit that environment from its terminal — Hermes's do not, because it runs tools in its own gateway process (the phase 0 spike found it started in `~` with no profile). So a **bound Hermes alone** is sent one prompt the moment herdr says it is ready: `You are board profile <profile>. Work in <folder>. The board is at <BOARD_URL>; pass --as <profile> to every vb command.` Claude Code, Codex and Antigravity are typed nothing at start; they read the environment and folder their terminal gives them.
+
 ## Adding a harness
 
 1. A crate `crates/<name>` implementing `at_harness::Adapter`, pure, with captured screens as fixtures for every row of the table above.

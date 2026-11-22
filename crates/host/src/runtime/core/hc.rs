@@ -24,8 +24,9 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
+use crate::board::Binding;
 use crate::runtime::{
-    Episode, Refusal, Refused, RuntimeAgent, RuntimeFleet, RuntimeLayout, RuntimeLayoutPane, RuntimePane, RuntimeTab,
+    shell_word, Episode, Refusal, Refused, RuntimeAgent, RuntimeFleet, RuntimeLayout, RuntimeLayoutPane, RuntimePane, RuntimeTab,
     RuntimeWorkspace, Status as RuntimeStatus,
 };
 
@@ -494,6 +495,7 @@ pub fn fleet_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> 
             raw_title: title,
             display_agent: agent.clone(),
             scroll: None,
+            labels: terminal.labels.clone(),
         });
         let viewed = (terminal.cols, terminal.rows) != HEADLESS;
         fleet.layouts.push(RuntimeLayout {
@@ -526,6 +528,21 @@ pub fn fleet_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> 
 
 fn is_shell(name: &str) -> bool {
     matches!(name, "bash" | "zsh" | "fish" | "sh" | "dash")
+}
+
+/// The line the host types into a fresh shell to start an agent. A bound agent
+/// gets its board in the environment: core's `terminal.send` has no env of its
+/// own, and every other harness (and its `vb`) reads this one.
+pub fn agent_line(kind: &str, args: &[String], binding: Option<&Binding>) -> String {
+    let mut words = Vec::new();
+    if let Some(binding) = binding {
+        words.push("env".to_owned());
+        words.push(format!("BOARD_URL={}", shell_word(&binding.url)));
+        words.push(format!("BOARD_PROFILE={}", shell_word(&binding.profile)));
+    }
+    words.push(kind.to_owned());
+    words.extend(args.iter().map(|arg| shell_word(arg)));
+    words.join(" ")
 }
 
 #[cfg(test)]
@@ -608,6 +625,25 @@ mod tests {
     #[test]
     fn labels_go_to_the_api_as_an_object() {
         assert_eq!(label_map(&[("workspace", "/w"), ("agent", "hermes")]), json!({ "workspace": "/w", "agent": "hermes" }));
+    }
+
+    #[test]
+    fn a_bound_agent_starts_with_its_board_in_the_environment() {
+        let binding = Binding {
+            url: "http://127.0.0.1:4100/api/board".into(),
+            profile: "codex-2".into(),
+            channel: "agent-terminal".into(),
+        };
+        assert_eq!(
+            agent_line("codex", &["--tui".to_owned()], Some(&binding)),
+            "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE=codex-2 codex --tui"
+        );
+        assert_eq!(agent_line("hermes", &["--tui".to_owned()], None), "hermes --tui", "an unbound agent starts as it always did");
+        let awkward = Binding { profile: "it's".into(), ..binding };
+        assert_eq!(
+            agent_line("codex", &[], Some(&awkward)),
+            "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE='it'\\''s' codex"
+        );
     }
 
     #[test]

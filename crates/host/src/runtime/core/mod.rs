@@ -12,8 +12,9 @@ use anyhow::{bail, Result};
 use at_harness::PaneView;
 
 use crate::adapters;
+use crate::board::Binding;
 use crate::runtime::core::hc::Derived;
-use crate::runtime::{shell_word, BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimePane, Status};
+use crate::runtime::{BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimePane, Status};
 
 /// herdr-core plus what the host decided about agents that report no status.
 #[derive(Debug, Clone)]
@@ -192,11 +193,22 @@ impl Runtime for CoreRuntime {
 
     /// In core the launcher line is typed into that shell, so the person's
     /// shell functions apply.
-    fn start_agent<'a>(&'a self, name: &'a str, kind: &'a str, pane: &'a str, args: &'a [String]) -> BoxFuture<'a, Result<()>> {
+    fn start_agent<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        pane: &'a str,
+        args: &'a [String],
+        binding: Option<&'a Binding>,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.client.label(pane, &[(hc::AGENT_LABEL, kind), ("name", name)]).await?;
-            let line: Vec<String> = std::iter::once(kind.to_owned()).chain(args.iter().map(|arg| shell_word(arg))).collect();
-            self.client.send(pane, &line.join(" ")).await
+            let mut labels = vec![(hc::AGENT_LABEL, kind), ("name", name)];
+            if let Some(binding) = binding {
+                labels.push((crate::board::PROFILE_LABEL, binding.profile.as_str()));
+                labels.push((crate::board::CHANNEL_LABEL, binding.channel.as_str()));
+            }
+            self.client.label(pane, &labels).await?;
+            self.client.send(pane, &hc::agent_line(kind, args, binding)).await
         })
     }
 

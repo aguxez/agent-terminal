@@ -1,0 +1,555 @@
+//! The glue's I/O: tail the board, and type a line into the terminal each note
+//! is for.
+//!
+//! The rules live in `doorbell` and `leases`; this module is what feeds them
+//! (the fleet's bound terminals and the board's events) and what does what they
+//! say (one prompt through the runtime's guarded send, which refuses a blocked
+//! program; one `vb tasks renew` per claim at the end of its lease).
+//! A long-poll holds the feed for 25 seconds, so a five-second tick reads the
+//! fleet too: nothing on the board says an agent's turn ended, and a ring that
+//! waited for an idle terminal is only typed when one is seen.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use tokio::sync::{mpsc, watch};
+
+use crate::board::client::{Client, Event, Message};
+use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
+use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
+use crate::runtime::{RuntimeFleet, Status};
+use crate::serve::Host;
+
+/// Nothing on the board says a turn ended, so the fleet is read on this tick as
+/// well as when an event arrives.
+const IDLE_TICK: Duration = Duration::from_secs(5);
+/// A lease is minutes long, so a claim's `until` is read once a minute: nothing
+/// else moves it, and a renewal is followed by the read after it.
+const LEASE_TICK: Duration = Duration::from_secs(60);
+/// A board that stopped answering is retried, not fatal: the host keeps serving
+/// the phone while it is down.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// One board, and the CLI that renews a claim.
+pub struct Glue {
+    client: Client,
+    cli: PathBuf,
+}
+
+impl Glue {
+    pub fn new(client: Client, cli: PathBuf) -> Self {
+        Self { client, cli }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The CLI a claim is renewed with (`vb` unless the host was told another).
+    pub fn cli(&self) -> &std::path::Path {
+        &self.cli
+    }
+
+    /// Read what is already ready, then tail the feed for as long as the host
+    /// serves.
+    pub async fn run(self: Arc<Self>, host: Arc<Host>, mut stopping: watch::Receiver<bool>) {
+        let principal = self.client.principal().to_owned();
+        let mut bell = Doorbell::new();
+        let mut leases = Leases::new();
+        let head = match self.client.head().await {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                eprintln!("board: reading where the feed is failed: {error:#}");
+                None
+            }
+        };
+        self.catch_up(&host, &principal, &mut bell).await;
+        let (events, mut feed) = mpsc::channel(64);
+        let tail = tokio::spawn(tail(self.client.clone(), head, events));
+        let mut tick = tokio::time::interval(IDLE_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut lease_tick = tokio::time::interval(LEASE_TICK);
+        lease_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = stopping.changed() => break,
+                _ = tick.tick() => {}
+                _ = lease_tick.tick() => {
+                    let terminals = self.terminals(&host, &principal).await;
+                    self.renew(&terminals, &mut leases).await;
+                }
+                Some(event) = feed.recv() => {
+                    let terminals = self.terminals(&host, &principal).await;
+                    for note in self.notes_of(&event).await {
+                        if let Some(ring) = bell.note(note, &terminals) {
+                            self.deliver(&host, &mut bell, ring).await;
+                        }
+                    }
+                }
+            }
+            self.settle(&host, &principal, &mut bell).await;
+        }
+        tail.abort();
+    }
+
+    /// What became ready while the host was down, for the channels its bound
+    /// terminals serve.
+    async fn catch_up(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
+        let terminals = self.terminals(host, principal).await;
+        let channels: BTreeSet<String> = terminals.iter().map(|terminal| terminal.channel.clone()).collect();
+        for channel in channels {
+            let tasks = match self.client.tasks("ready", Some(&channel)).await {
+                Ok(tasks) => tasks,
+                Err(error) => {
+                    eprintln!("board: reading the ready tasks in {channel} failed: {error:#}");
+                    continue;
+                }
+            };
+            for task in tasks {
+                let note = Note::Ready {
+                    id: task.id,
+                    channel: channel.clone(),
+                    assigned: task.task.and_then(|task| task.assigned),
+                };
+                if let Some(ring) = bell.note(note, &terminals) {
+                    self.deliver(host, bell, ring).await;
+                }
+            }
+        }
+    }
+
+    /// Type whatever waited for a terminal that is idle now.
+    async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
+        let terminals = self.terminals(host, principal).await;
+        for ring in bell.observe(&terminals) {
+            self.deliver(host, bell, ring).await;
+        }
+    }
+
+    /// Type one ring, unless the thread it names has moved on: the task was
+    /// claimed meanwhile, or the mention was answered.
+    async fn deliver(&self, host: &Host, bell: &mut Doorbell, ring: Ring) {
+        if !self.still_wanted(&ring).await {
+            bell.forget(&ring.profile, ring.note.thread());
+            return;
+        }
+        if let Err(error) = host.ring(&ring.pane, &ring.line).await {
+            // The agent started a turn or asked something between the read and
+            // the send: hold the note for when it is idle again.
+            eprintln!("board: ringing {} failed: {error:#}", ring.pane);
+            bell.hold(ring.note, &ring.profile);
+        }
+    }
+
+    async fn still_wanted(&self, ring: &Ring) -> bool {
+        match &ring.note {
+            Note::Ready { id, channel, .. } => match self.client.tasks("ready", Some(channel)).await {
+                Ok(tasks) => tasks.iter().any(|task| &task.id == id),
+                // A board that did not answer is not a reason to drop a ring.
+                Err(error) => {
+                    eprintln!("board: checking whether task #{id} is still ready failed: {error:#}");
+                    true
+                }
+            },
+            // The board keeps no read state, so a mention counts as answered
+            // once the mentioned profile has replied in that thread.
+            Note::Mention { root, actor, .. } => match self.client.thread(root).await {
+                Ok(detail) => !detail.replies.iter().any(|reply| reply.actor() == Some(actor)),
+                Err(error) => {
+                    eprintln!("board: reading thread #{root} failed: {error:#}");
+                    true
+                }
+            },
+        }
+    }
+
+    /// Renew the claims of the profiles whose terminals are working, so a turn
+    /// longer than a lease does not lose its task.
+    ///
+    /// Through the documented CLI and not over HTTP: a claim's token goes only
+    /// to the profile that took it, so the host cannot renew with its own.
+    pub(crate) async fn renew(&self, terminals: &[Terminal], leases: &mut Leases) {
+        let working: BTreeMap<String, String> = terminals
+            .iter()
+            .filter(|terminal| terminal.status == Status::Working)
+            .map(|terminal| (terminal.actor.clone(), terminal.profile.clone()))
+            .collect();
+        if working.is_empty() {
+            return;
+        }
+        let claimed = match self.client.tasks("claimed", None).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("board: reading the claimed tasks failed: {error:#}");
+                return;
+            }
+        };
+        let claims: Vec<Claimed> = claimed.iter().filter_map(claimed_of).collect();
+        for renew in leases.due(&claims, &working, unix_now()) {
+            if let Err(error) = renew_claim(&self.cli, self.client.url(), &renew).await {
+                eprintln!("board: renewing task #{} as {} failed: {error:#}", renew.task, renew.profile);
+            }
+        }
+    }
+
+    /// The notes one event carries.
+    async fn notes_of(&self, event: &Event) -> Vec<Note> {
+        match event.kind.as_str() {
+            kind if leaves_a_task_ready(kind) => {
+                let Some(id) = event.payload.id.clone() else { return Vec::new() };
+                let detail = match self.client.thread(&id).await {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        eprintln!("board: reading task #{id} failed: {error:#}");
+                        return Vec::new();
+                    }
+                };
+                let task = detail.message.task.as_ref().filter(|task| task.state == "ready");
+                match task {
+                    Some(task) => vec![Note::Ready {
+                        id,
+                        channel: detail.message.channel.clone(),
+                        assigned: task.assigned.clone(),
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            "message.posted" => {
+                let Some(id) = event.payload.id.clone() else { return Vec::new() };
+                let Some(channel) = event.payload.channel.clone() else { return Vec::new() };
+                let text = event.payload.text.clone().unwrap_or_default();
+                let root = event.payload.re.clone().unwrap_or_else(|| id.clone());
+                crate::board::doorbell::mentions(&text)
+                    .into_iter()
+                    .map(|actor| Note::Mention { id: id.clone(), root: root.clone(), channel: channel.clone(), actor })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The terminals the fleet says are bound, with the status the runtime gives
+    /// their agent. A labelled terminal with no agent in it is not one the host
+    /// can wake.
+    async fn terminals(&self, host: &Host, principal: &str) -> Vec<Terminal> {
+        match host.runtime_fleet().await {
+            Ok(fleet) => bound(&fleet, self.client.url(), principal),
+            Err(error) => {
+                eprintln!("board: reading the fleet failed: {error:#}");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Whether an event of this type can leave its task ready. A task made with
+/// nothing to wait for is ready from `task.created` on, and the board writes no
+/// `task.ready` for it: that event is only for a task whose `needs` completed.
+/// The task is read back before anything rings, so naming a type that leaves
+/// it in some other state costs one read.
+fn leaves_a_task_ready(kind: &str) -> bool {
+    matches!(
+        kind,
+        "task.created"
+            | "task.ready"
+            | "task.assigned"
+            | "task.needs_changed"
+            | "task.released"
+            | "task.expired"
+            | "task.reopened"
+            | "task.unblocked"
+    )
+}
+
+/// A claim the board shows, as the lease planner reads it. A task without a
+/// claim, or with an `until` this code cannot read, is not one to renew.
+fn claimed_of(message: &Message) -> Option<Claimed> {
+    let task = message.task.as_ref()?;
+    let claim = task.claim.as_ref()?;
+    Some(Claimed {
+        task: message.id.clone(),
+        epoch: task.epoch,
+        actor: claim.actor.clone(),
+        until: at_seconds(&claim.until)?,
+    })
+}
+
+/// One renewal, through the documented CLI: `tasks renew <id> --as <profile>`
+/// pointed at the host's board. Its own claim files are what it renews from.
+async fn renew_claim(cli: &Path, url: &str, renew: &Renew) -> Result<()> {
+    let output = tokio::process::Command::new(cli)
+        .arg("tasks")
+        .arg("renew")
+        .arg(&renew.task)
+        .arg("--as")
+        .arg(&renew.profile)
+        .env("BOARD_URL", url)
+        .output()
+        .await
+        .with_context(|| format!("running {}", cli.display()))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let first = said.lines().map(str::trim).find(|line| !line.is_empty());
+        match first {
+            Some(line) => bail!("{line}"),
+            None => bail!("it exited {}", output.status),
+        }
+    }
+    Ok(())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs() as i64).unwrap_or_default()
+}
+
+/// The fleet's bound terminals: a binding is read back from the labels, so a
+/// terminal started some other way with the same labels is bound too.
+fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
+    fleet
+        .panes
+        .iter()
+        .filter_map(|pane| {
+            let binding = crate::board::binding_of(&pane.labels, url)?;
+            let agent = fleet.agents.iter().find(|agent| agent.pane_id == pane.id)?;
+            Some(Terminal {
+                pane: pane.id.clone(),
+                actor: format!("{principal}+{}", binding.profile),
+                profile: binding.profile,
+                channel: binding.channel,
+                status: agent.status,
+                since: agent.episode.0,
+            })
+        })
+        .collect()
+}
+
+/// The feed, one long-poll after another, handed over one event at a time.
+async fn tail(client: Client, mut after: Option<String>, events: mpsc::Sender<Event>) {
+    loop {
+        match client.events(after.as_deref()).await {
+            Ok(page) => {
+                if page.cursor.is_some() {
+                    after = page.cursor;
+                }
+                for event in page.events {
+                    if events.send(event).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("board: tailing the feed failed: {error:#}");
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace};
+    use crate::runtime::{Episode, RuntimeAgent, Status};
+
+    #[test]
+    fn a_fleet_binding_comes_from_the_labels_not_from_what_the_host_remembers() {
+        let mut labelled = fake_pane("t2", "w1", Some("/home/u/src/agent-terminal"));
+        labelled.labels.insert(crate::board::PROFILE_LABEL.into(), "codex-2".into());
+        labelled.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
+        let plain = fake_pane("t1", "w1", Some("/home/u/src/agent-terminal"));
+        let agent = |pane: &str, status: Status, since: u64| RuntimeAgent {
+            pane_id: pane.into(),
+            kind: Some("codex".into()),
+            name: None,
+            status,
+            completion_seq: None,
+            episode: Episode(since),
+            interactive_ready: true,
+            session: None,
+        };
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", None)],
+            vec![plain, labelled],
+            vec![agent("t1", Status::Idle, 1), agent("t2", Status::Working, 7)],
+        );
+        let bound = bound(&fleet, "http://127.0.0.1:4100/api/board", "local:user:ada");
+        assert_eq!(
+            bound,
+            vec![Terminal {
+                pane: "t2".into(),
+                profile: "codex-2".into(),
+                actor: "local:user:ada+codex-2".into(),
+                channel: "agent-terminal".into(),
+                status: Status::Working,
+                since: 7,
+            }],
+            "the unlabelled terminal is not bound, and a labelled one is"
+        );
+    }
+
+    #[test]
+    fn a_labelled_terminal_with_no_agent_in_it_is_not_a_place_to_type() {
+        let mut shell = fake_pane("t2", "w1", None);
+        shell.labels.insert(crate::board::PROFILE_LABEL.into(), "codex".into());
+        shell.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
+        let fleet = fleet_with(vec![fake_workspace("w1", "agent-terminal", None)], vec![shell], Vec::new());
+        assert!(bound(&fleet, "http://127.0.0.1:4100/api/board", "local:user:ada").is_empty());
+    }
+
+    /// A board that answers every request with `body`, one request per
+    /// connection, on the port it took.
+    async fn fake_board(body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("the port it took").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buffer = vec![0_u8; 8192];
+                    let _ = socket.read(&mut buffer).await;
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}/api/board")
+    }
+
+    /// A `vb` that records its arguments and `BOARD_URL` in `record`, then exits
+    /// with `exit`. No board is behind it: the test reads what it was told.
+    fn recording_vb(dir: &Path, record: &Path, exit: u8) -> PathBuf {
+        let script = dir.join("vb");
+        crate::testing::write_script(
+            &script,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {record}\nprintf 'BOARD_URL=%s\\n' \"$BOARD_URL\" >> {record}\nexit {exit}\n",
+                record = record.display()
+            ),
+        );
+        script
+    }
+
+    /// One claimed task, held by `codex-2` until `until`.
+    fn claimed(until: &str) -> String {
+        format!(
+            r#"{{"tasks":[{{"message":{{"id":"12","channel":"agent-terminal","text":"fix it","task":{{"state":"claimed","epoch":2,"claim":{{"actor":"local:user:ada+codex-2","until":"{until}"}}}}}},"replies":0}}],"cursor":"9"}}"#
+        )
+    }
+
+    /// The ISO time the board writes an `until` as, for a unix second, so a test
+    /// can hand the planner a lease whose end it knows.
+    fn iso(seconds: i64) -> String {
+        let days = seconds.div_euclid(86_400);
+        let rest = seconds.rem_euclid(86_400);
+        let shifted = days + 719_468;
+        let era = shifted.div_euclid(146_097);
+        let day_of_era = shifted.rem_euclid(146_097);
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let year = year_of_era + era * 400;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_shift = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_shift + 2) / 5 + 1;
+        let month = if month_shift < 10 { month_shift + 3 } else { month_shift - 9 };
+        let year = if month <= 2 { year + 1 } else { year };
+        format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, rest % 3600 / 60, rest % 60)
+    }
+
+    /// One pass of the renewal over a board holding one claim, as a terminal of
+    /// `status` serves it: the board's URL and what the CLI recorded, if it ran.
+    async fn renewed_once(until: i64, status: Status, name: &str, exit: u8) -> (String, Option<String>) {
+        let dir = std::env::temp_dir().join(format!("at-board-renew-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        let record = dir.join("renewed");
+        let body = claimed(&iso(until));
+        let url = fake_board(Box::leak(body.into_boxed_str())).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit));
+        let terminal = Terminal {
+            pane: "t1".into(),
+            profile: "codex-2".into(),
+            actor: "local:user:ada+codex-2".into(),
+            channel: "agent-terminal".into(),
+            status,
+            since: 1,
+        };
+        glue.renew(&[terminal], &mut Leases::new()).await;
+        let said = std::fs::read_to_string(&record).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        (url, said)
+    }
+
+    fn event(kind: &str, id: &str) -> Event {
+        serde_json::from_str(&format!(r#"{{"cursor":"3","type":"{kind}","payload":{{"id":"{id}"}}}}"#)).expect("an event")
+    }
+
+    #[tokio::test]
+    async fn a_task_made_with_nothing_to_wait_for_rings_from_its_creation() {
+        let url = fake_board(
+            r#"{"message":{"id":"2","channel":"wordcount","text":"add --lines","task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"3"}"#,
+        )
+        .await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        let notes = glue.notes_of(&event("task.created", "2")).await;
+        assert_eq!(notes, vec![Note::Ready { id: "2".into(), channel: "wordcount".into(), assigned: None }]);
+    }
+
+    #[tokio::test]
+    async fn a_task_that_waits_on_others_rings_nobody_when_it_is_made() {
+        let url = fake_board(
+            r#"{"message":{"id":"4","channel":"wordcount","text":"review","task":{"state":"waiting","for":null,"epoch":0}},"replies":[],"cursor":"5"}"#,
+        )
+        .await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        assert_eq!(glue.notes_of(&event("task.created", "4")).await, Vec::new());
+    }
+
+    #[test]
+    fn every_way_back_to_ready_is_read_and_nothing_else() {
+        for kind in [
+            "task.created",
+            "task.ready",
+            "task.assigned",
+            "task.needs_changed",
+            "task.released",
+            "task.expired",
+            "task.reopened",
+            "task.unblocked",
+        ] {
+            assert!(leaves_a_task_ready(kind), "{kind}");
+        }
+        for kind in ["task.claimed", "task.completed", "task.failed", "task.blocked", "task.canceled", "message.posted"] {
+            assert!(!leaves_a_task_ready(kind), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renewal_runs_the_documented_cli_with_the_board_url() {
+        let (url, said) = renewed_once(unix_now() + 60, Status::Working, "due", 0).await;
+        assert_eq!(
+            said.expect("the CLI ran"),
+            format!("tasks\nrenew\n12\n--as\ncodex-2\nBOARD_URL={url}\n"),
+            "the documented renewal, pointed at the host's own board"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_idle_agent_and_a_claim_with_time_left_are_left_alone() {
+        assert_eq!(renewed_once(unix_now() + 60, Status::Idle, "idle", 0).await.1, None);
+        assert_eq!(renewed_once(unix_now() + 60, Status::Blocked, "blocked", 0).await.1, None);
+        assert_eq!(renewed_once(unix_now() + 900, Status::Working, "plenty", 0).await.1, None, "a lease with time left");
+    }
+
+    #[tokio::test]
+    async fn a_renewal_the_cli_refuses_is_a_note_and_not_a_crash() {
+        let (_, said) = renewed_once(unix_now() + 60, Status::Working, "refused", 1).await;
+        assert!(said.is_some(), "the pass ran and came back");
+    }
+}

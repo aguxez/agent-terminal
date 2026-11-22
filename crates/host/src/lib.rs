@@ -8,6 +8,7 @@ mod accept;
 pub mod adapters;
 pub mod asked;
 pub mod attachments;
+pub mod board;
 pub mod checkout;
 pub mod commands;
 pub mod enroll_name;
@@ -21,6 +22,8 @@ pub mod runtime;
 pub mod sent_media;
 pub mod serve;
 pub mod stops;
+#[cfg(test)]
+mod testing;
 pub mod uploads;
 pub mod waiting;
 

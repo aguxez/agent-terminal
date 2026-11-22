@@ -1,0 +1,79 @@
+//! The board the host's agents coordinate on: one client for its HTTP API, and
+//! the pure rules the host runs over what it reads.
+//!
+//! `client` is the only module here that speaks Board HTTP. Everything else is
+//! data in and data out: the doorbell decides who to ring, the leases decide
+//! which claim to renew, and `channel` turns a workspace into a channel path.
+//! The board is experimental, so the version this was written against is named
+//! here and checked at start if it changes.
+//!
+//! Only a board on loopback is supported: `vb serve` binds `127.0.0.1` and
+//! mints its token for that URL, which no other machine can use.
+
+pub mod channel;
+pub mod client;
+pub mod doorbell;
+pub mod glue;
+pub mod leases;
+
+use std::collections::BTreeMap;
+
+/// The Board version this module was written against (`@vercel/board` 0.54.0).
+pub const WRITTEN_FOR: &str = "0.54.0";
+
+/// The terminal label that carries the board profile an agent writes as.
+pub const PROFILE_LABEL: &str = "board";
+
+/// The terminal label that carries the channel the agent serves.
+pub const CHANNEL_LABEL: &str = "channel";
+
+/// What the host binds a terminal to: the board, the profile it writes as
+/// there, and the channel its workspace is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub url: String,
+    pub profile: String,
+    pub channel: String,
+}
+
+/// The binding a terminal carries, read back from its labels.
+///
+/// The doorbell reads this from the fleet rather than from what the host
+/// remembers starting, so a terminal somebody started with the same labels is
+/// bound too.
+pub fn binding_of(labels: &BTreeMap<String, String>, url: &str) -> Option<Binding> {
+    let profile = labels.get(PROFILE_LABEL).filter(|value| !value.is_empty())?;
+    let channel = labels.get(CHANNEL_LABEL).filter(|value| !value.is_empty())?;
+    Some(Binding { url: url.to_owned(), profile: profile.clone(), channel: channel.clone() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_carries_its_profile_and_channel_as_labels() {
+        let labels: BTreeMap<String, String> =
+            [(PROFILE_LABEL.to_owned(), "codex-2".to_owned()), (CHANNEL_LABEL.to_owned(), "agent-terminal".to_owned())]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            binding_of(&labels, "http://127.0.0.1:4100/api/board"),
+            Some(Binding {
+                url: "http://127.0.0.1:4100/api/board".into(),
+                profile: "codex-2".into(),
+                channel: "agent-terminal".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_terminal_without_both_labels_is_not_bound() {
+        let half: BTreeMap<String, String> = [(PROFILE_LABEL.to_owned(), "codex-2".to_owned())].into_iter().collect();
+        assert_eq!(binding_of(&half, "http://127.0.0.1:4100/api/board"), None);
+        let empty: BTreeMap<String, String> =
+            [(PROFILE_LABEL.to_owned(), String::new()), (CHANNEL_LABEL.to_owned(), "x".to_owned())].into_iter().collect();
+        assert_eq!(binding_of(&empty, "http://127.0.0.1:4100/api/board"), None);
+        assert_eq!(binding_of(&BTreeMap::new(), "http://127.0.0.1:4100/api/board"), None);
+    }
+}

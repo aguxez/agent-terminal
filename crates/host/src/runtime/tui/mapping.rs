@@ -81,6 +81,9 @@ pub(crate) fn pane_of(pane: &herdr::PaneInfo) -> RuntimePane {
             max_offset_from_bottom: scroll.max_offset_from_bottom,
             viewport_rows: scroll.viewport_rows,
         }),
+        // herdr's pane label is one display string, not key/value labels, so a
+        // TUI pane carries no board binding.
+        labels: std::collections::BTreeMap::new(),
     }
 }
 

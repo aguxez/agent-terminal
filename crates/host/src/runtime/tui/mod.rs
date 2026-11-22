@@ -11,6 +11,7 @@ pub(crate) mod fake_herdr;
 
 use anyhow::Result;
 
+use crate::board::Binding;
 use crate::runtime::{BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimePane};
 
 #[cfg(test)]
@@ -100,7 +101,16 @@ impl Runtime for TuiRuntime {
         Box::pin(async move { herdr::Client::create_tab(&self.client, workspace, cwd, label).await })
     }
 
-    fn start_agent<'a>(&'a self, name: &'a str, kind: &'a str, pane: &'a str, args: &'a [String]) -> BoxFuture<'a, Result<()>> {
+    /// herdr has no environment for an agent it starts, and a board is refused
+    /// on the TUI runtime, so a binding here is never one the host made.
+    fn start_agent<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        pane: &'a str,
+        args: &'a [String],
+        _binding: Option<&'a Binding>,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { herdr::Client::start_agent(&self.client, name, kind, pane, args).await })
     }
 
