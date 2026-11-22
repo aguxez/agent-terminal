@@ -34,6 +34,14 @@
 {"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}
 {"type":"commands","harness":{"name":"hermes"},"commands":[{"name":"compress","description":"Compress conversation context","kind":"command"},{"name":"how","description":"Explain how code works","kind":"skill"}]}
 {"type":"sessions","sessions":[{"name":"pi","workspaces":6,"agents":7,"blocked":1},{"name":"at-voice-lab","workspaces":2,"agents":0,"blocked":0}]}
+{"type":"fleet","revision":6,"workspaces":[{"id":"/home/u/src/nails","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/u/src/nails","panes":[{"id":"t2","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"member":{"lead":true}},{"id":"t4","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"idle","completion_seq":1,"state_change_seq":3},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"member":{"worker_of":"t2","hold":"6"}},{"id":"t5","tab":1,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"working","completion_seq":0,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false,"member":{"worker_of":"t2"}}],"channel":{"id":"nails","on_hold":1,"in_play":4}}]}
+{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"message","id":"2","by":{"kind":"you"},"at":1795340000,"text":"@[t2] add a reminder email 24 h before each booking."},{"kind":"message","id":"3","by":{"kind":"agent","pane":"t2","profile":"hermes"},"at":1795340040,"text":"Planned four tasks."},{"kind":"task","id":"6","by":{"kind":"agent","pane":"t2","profile":"hermes"},"at":1795340050,"title":"Add reminder_at to bookings","state":"blocked","holder":{"kind":"agent","pane":"t4","profile":"codex"},"hold":{"by":{"kind":"agent","pane":"t4","profile":"codex"},"text":"Can you commit migrations/0042_reminder_at.sql and tell me the sha?"}},{"kind":"task","id":"8","by":{"kind":"agent","pane":"t2","profile":"hermes"},"at":1795340051,"title":"Send the reminder 24 h before","detail":"Queues the mail from the existing job runner.","state":"working","holder":{"kind":"agent","pane":"t5","profile":"claude"}},{"kind":"task","id":"10","by":{"kind":"agent","pane":"t2","profile":"hermes"},"at":1795340052,"title":"Tests for the reminder job","state":"waiting","needs":["8"]},{"kind":"host","at":1795340060,"did":{"kind":"started","lead":"t2","workers":["t4","t5"]}},{"kind":"message","id":"14","by":{"kind":"agent","pane":"t5","profile":"claude"},"at":1795340300,"text":"Job scheduled; writing the template now.","thread":"8"},{"kind":"task","id":"12","by":{"kind":"agent","pane":"t2","profile":"hermes"},"at":1795340053,"title":"Review","state":"done","holder":{"kind":"agent","pane":"t2","profile":"hermes"},"needs":["8","10"],"hold":{"by":{"kind":"agent","pane":"t2","profile":"hermes"},"text":"ok?","answered":true},"result":"reviewed · a1c9e3","finished_at":1795341000},{"kind":"message","id":"16","by":{"kind":"someone","handle":"ada"},"at":1795341100,"text":"nice","media":[{"id":"abababababababababababababababababababababababababababababababab","kind":"photo"}]}]}
+{"type":"channel","channel":"nails","from":2,"entries":[]}
+{"type":"channel_failed","channel":"nails","reason":"the board is not answering"}
+{"type":"posted","request":20,"id":"18"}
+{"type":"post_failed","request":21,"reason":"the board is not answering"}
+{"type":"resumed","request":22}
+{"type":"resume_failed","request":23,"reason":"task #6 is not on hold"}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"hello","proto":1,"client":"phone","session":"at-voice-lab"}
 {"type":"list_sessions"}
@@ -55,6 +63,11 @@
 {"type":"create_workspace","request":5,"cwd":"~/workspace/agent-lab","label":"lab"}
 {"type":"create_worktree","request":10,"workspace":"w1","branch":"feat/sms","base":"main","start":"hermes"}
 {"type":"create_worktree","request":12,"workspace":"w1","branch":"fix"}
+{"type":"watch_channel","channel":"nails"}
+{"type":"unwatch_channel","channel":"nails"}
+{"type":"post","request":20,"channel":"nails","text":"@[t2] plan it","mentions":["t2"]}
+{"type":"post","request":21,"channel":"nails","text":"Committed as a1c9e3.","thread":"6","media":["abababababababababababababababababababababababababababababababab.jpg"],"resume":true}
+{"type":"resume","request":22,"channel":"nails","task":"6"}
 {"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}

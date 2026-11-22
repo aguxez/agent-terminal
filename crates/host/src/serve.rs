@@ -1,6 +1,6 @@
 //! `serve`: herdr client, gateway server and pairing server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
 use at_proto::{
-    encode_line, AgentStatus, Answer, Busy, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind, Question,
-    Processes, Revision, SentFile, ServerMsg, SlashCommand, Subagents, Turn, WorkspaceId, PROTO_VERSION,
+    encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind,
+    Processes, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -38,6 +38,9 @@ use crate::waiting::{self, Waiting};
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(80);
 /// zen turns are re-read at most this often per client
 const TURNS_INTERVAL: Duration = Duration::from_millis(300);
+/// A channel's log is read as one page of the board's messages: 500 is its own
+/// largest, and a phone opening a channel wants the story it has.
+const CHANNEL_PAGE: u32 = 500;
 /// pause before resubscribing when herdr's event stream drops
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
@@ -182,10 +185,31 @@ pub struct Host {
     checkouts: Checkouts,
     /// The board the agents this host starts are bound to, when one is set.
     board: Option<crate::board::client::Client>,
+    /// What the board says about each channel, shared with the glue and every
+    /// sibling session: the fleet is built from this cache, never from a call.
+    directory: crate::board::channels::Shared,
+    /// Every worker this run started, for the channel log's quiet lines.
+    started: Mutex<Vec<crate::board::channels::Start>>,
+    /// Profiles a mention bound to the board, whose terminal never knew it:
+    /// each is owed one introduction before its first ring.
+    introductions: Mutex<BTreeSet<String>>,
+}
+
+
+/// One post to a channel as the person, as `ClientMsg::Post` carries it.
+pub(crate) struct Posting<'a> {
+    pub channel: &'a ChannelId,
+    pub text: &'a str,
+    /// The root it replies in; with `resume`, the task on hold.
+    pub thread: Option<&'a str>,
+    pub mentions: &'a [PaneId],
+    pub media: &'a [String],
+    pub files: &'a [SentFile],
+    pub resume: bool,
 }
 
 impl Host {
-    fn new(
+    pub(crate) fn new(
         runtime: Arc<dyn Runtime>,
         session: String,
         host_name: String,
@@ -215,6 +239,9 @@ impl Host {
             subagents: Mutex::new(HashMap::new()),
             checkouts: Checkouts::default(),
             board,
+            directory: crate::board::channels::Shared::new(),
+            started: Mutex::new(Vec::new()),
+            introductions: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -228,6 +255,19 @@ impl Host {
             self.commands.clone(),
             self.board.clone(),
         )
+        .sharing(self.directory.clone())
+    }
+
+    /// A host that reads the same board cache as another: every session serves
+    /// one board, so its channels' counts are one set.
+    fn sharing(mut self, directory: crate::board::channels::Shared) -> Self {
+        self.directory = directory;
+        self
+    }
+
+    /// The board's channel cache, for the glue to fill.
+    pub(crate) fn directory(&self) -> crate::board::channels::Shared {
+        self.directory.clone()
     }
 
     pub(crate) fn session(&self) -> &str {
@@ -284,6 +324,369 @@ impl Host {
         self.state.read().await.fleet.clone()
     }
 
+    /// Send what a fleet changed to every client: one `Changed` per pane that
+    /// moved, and every pane of a workspace whose own row changed, since the
+    /// app repaints that row from the panes it holds.
+    fn publish_fleet(&self, deltas: &[fleet::Delta], renamed: &[WorkspaceId], rechanneled: bool, built: &Fleet) {
+        if rechanneled {
+            // A whole fleet carries everything the deltas would, and the
+            // workspace fields a delta cannot.
+            self.publish(ServerMsg::Fleet(built.clone()));
+            return;
+        }
+        let revision = built.revision;
+        for delta in deltas {
+            match delta {
+                fleet::Delta::Changed { workspace, pane } => {
+                    self.publish(ServerMsg::Changed { revision, workspace: workspace.clone(), pane: pane.clone() });
+                }
+                fleet::Delta::Gone { pane } => self.publish(ServerMsg::Gone { revision, pane: pane.clone() }),
+            }
+        }
+        for workspace_id in renamed {
+            let panes = built
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == *workspace_id)
+                .map(|workspace| workspace.panes.clone())
+                .unwrap_or_default();
+            if panes.is_empty() {
+                self.publish(ServerMsg::Fleet(built.clone()));
+                continue;
+            }
+            for pane in panes {
+                self.publish(ServerMsg::Changed { revision, workspace: workspace_id.clone(), pane });
+            }
+        }
+    }
+
+    /// What the board's cache says now, applied to the fleet already sent: a
+    /// count or a hold moved, and the gateway says so the way it says any other
+    /// fleet change. No runtime read: the terminals did not move.
+    pub(crate) async fn publish_board(&self) {
+        let Some(board) = self.board.as_ref() else { return };
+        let view = {
+            let state = self.state.read().await;
+            let bound = crate::board::channels::bound(&state.snapshot, board.url());
+            self.directory.view(board.principal(), &bound)
+        };
+        let revision = self.next_revision();
+        let (deltas, renamed, rechanneled, built) = {
+            let mut state = self.state.write().await;
+            if state.fleet.workspaces.is_empty() {
+                return;
+            }
+            let previous = state.fleet.clone();
+            let mut built = previous.clone();
+            fleet::apply_board(&mut built, &view);
+            built.revision = revision;
+            let deltas = fleet::diff(&previous, &built, revision);
+            let renamed = fleet::changed_workspaces(&previous, &built);
+            let rechanneled = fleet::channels_changed(&previous, &built);
+            state.fleet = built.clone();
+            (deltas, renamed, rechanneled, built)
+        };
+        self.publish_fleet(&deltas, &renamed, rechanneled, &built);
+    }
+
+    /// The board's event feed's generation, for a connection watching a
+    /// channel: every change to the board bumps it.
+    pub(crate) fn board_feed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.board.as_ref().map(|_| self.directory.subscribe())
+    }
+
+    /// A channel's log as the phone reads it, read from the board now.
+    ///
+    /// The task list comes from the glue's cache when it is fresh; a blocked
+    /// task's holder is read from its thread's events the first time, since no
+    /// view of a task says who put it on hold.
+    pub(crate) async fn channel_log(&self, channel: &str) -> Result<Vec<ChannelEntry>, String> {
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        let messages = board
+            .messages(channel, CHANNEL_PAGE)
+            .await
+            .map_err(|error| format!("the board did not answer: {error}"))?;
+        let tasks = self.channel_tasks(board, channel).await?;
+        let faces = self.faces(board);
+        let mut asked = BTreeMap::new();
+        for thread in &tasks {
+            if let Some((actor, text)) = self.asked(board, thread).await {
+                asked.insert(thread.message.id.clone(), crate::board::log::Held { by: faces.author(&actor), text });
+            }
+        }
+        let mut files = BTreeMap::new();
+        for file in messages.iter().flat_map(|message| &message.attachments) {
+            if let Some(media) = self.file_media(board, file).await {
+                files.insert(file.id.clone(), media);
+            }
+        }
+        let carried = match self.runtime_fleet().await {
+            Ok(fleet) => crate::board::channels::starts_of(&fleet),
+            Err(error) => {
+                eprintln!("board: reading the fleet for {channel}'s started lines failed: {error:#}");
+                Vec::new()
+            }
+        };
+        let starts = crate::board::channels::all_starts(self.lock_started(), carried);
+        let host = crate::board::channels::host_entries(&starts, channel);
+        Ok(crate::board::log::entries(&messages, &tasks, &asked, &files, &faces, &host))
+    }
+
+    /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
+    /// from its name when the host uploaded it under its upload name, else read
+    /// back from the board once.
+    async fn file_media(
+        &self,
+        board: &crate::board::client::Client,
+        file: &crate::board::client::Attachment,
+    ) -> Option<at_proto::Media> {
+        if let Some(media) = self.directory.file(&file.id) {
+            return Some(media);
+        }
+        let sha = match crate::board::log::named_sha(file) {
+            Some(sha) => sha,
+            None => match board.download(&file.id).await {
+                Ok(bytes) => {
+                    use sha2::Digest as _;
+                    sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+                }
+                Err(error) => {
+                    eprintln!("board: reading attachment {} failed: {error:#}", file.id);
+                    return None;
+                }
+            },
+        };
+        let media = crate::board::log::media_of(file, sha);
+        self.directory.remember_file(&file.id, media.clone());
+        Some(media)
+    }
+
+    /// The newest question `thread`'s task was held on, from the board's
+    /// history: read once per change to the task, and never for a task that
+    /// was never claimed, since only a claim's holder can ask.
+    async fn asked(
+        &self,
+        board: &crate::board::client::Client,
+        thread: &crate::board::client::TaskThread,
+    ) -> Option<(String, String)> {
+        let id = &thread.message.id;
+        let task = thread.message.task.as_ref()?;
+        let held = task.blocked.as_ref().map(|note| note.reason.clone());
+        // The glue sees the hold's own event first; the history can lag it.
+        if let (Some(text), Some(actor)) = (&held, self.directory.blocked_by(id)) {
+            return Some((actor, text.clone()));
+        }
+        if task.epoch == 0 && held.is_none() {
+            return None;
+        }
+        let seen = crate::board::channels::Seen::of(thread)?;
+        let ask = match self.directory.ask(id, &seen) {
+            Some(ask) => ask,
+            None => match board.thread_events(id).await {
+                Ok(events) => {
+                    let ask = crate::board::log::last_ask(&events, id);
+                    self.directory.remember_ask(id, seen, ask.clone());
+                    ask
+                }
+                Err(error) => {
+                    eprintln!("board: reading task #{id}'s history failed: {error:#}");
+                    None
+                }
+            },
+        };
+        match (ask, held) {
+            // What the board says is asked now wins over an older history read.
+            (Some((actor, _)), Some(text)) => Some((actor, text)),
+            (ask, _) => ask,
+        }
+    }
+
+    /// The tasks of one channel: the glue's read when it is fresh, else one
+    /// read of the board now (and the cache keeps it).
+    async fn channel_tasks(
+        &self,
+        board: &crate::board::client::Client,
+        channel: &str,
+    ) -> Result<Vec<crate::board::client::TaskThread>, String> {
+        if !self.directory.stale(channel) {
+            return Ok(self.directory.tasks(channel));
+        }
+        let tasks = board
+            .task_threads("all", Some(channel))
+            .await
+            .map_err(|error| format!("the board did not answer: {error}"))?;
+        self.directory.put(channel, tasks.clone());
+        Ok(tasks)
+    }
+
+    /// The names the phone draws the board's actors with: the person's handle,
+    /// and each bound profile's pane.
+    fn faces(&self, board: &crate::board::client::Client) -> crate::board::log::Faces {
+        let state = self.state.try_read();
+        let panes = match state {
+            Ok(state) => crate::board::channels::bound(&state.snapshot, board.url())
+                .into_iter()
+                .map(|term| (term.profile, term.pane))
+                .collect(),
+            Err(_) => BTreeMap::new(),
+        };
+        crate::board::log::Faces { principal: board.principal().to_owned(), handle: board.handle().to_owned(), panes }
+    }
+
+    /// Post to a channel as the person, or answer a hold and resume it.
+    pub(crate) async fn post(&self, posting: Posting<'_>) -> Result<String, String> {
+        let Posting { channel, text, thread, mentions, media, files, resume } = posting;
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        let mut actors = BTreeMap::new();
+        for pane in mentions {
+            let profile = self.mention_profile(pane, channel).await?;
+            actors.insert(pane.0.clone(), format!("{}+{}", board.principal(), profile));
+        }
+        let attached = attachments::attached(&self.uploads, media, files)?;
+        let mut text = crate::board::log::mentions_to_board(text, &actors);
+        let attachments = if attached.is_empty() {
+            Vec::new()
+        } else {
+            match self.upload_attachments(board, &attached).await {
+                Ok(ids) => ids,
+                Err(error) if crate::board::client::refused(&error, "no_files") || crate::board::client::refused(&error, "too_large") => {
+                    eprintln!("board: it keeps no file this big, so each upload rides in the text as its path");
+                    text = with_hints(&text, &attached);
+                    Vec::new()
+                }
+                Err(error) => return Err(format!("uploading to the board failed: {error}")),
+            }
+        };
+        let id = board
+            .post_message(&channel.0, &text, thread, &attachments)
+            .await
+            .map_err(|error| format!("posting to {} failed: {error}", channel.0))?;
+        if resume {
+            let task = thread.ok_or_else(|| format!("{id} is posted, but a resume needs the task's thread"))?;
+            if let Err(error) = board.unblock(task).await {
+                return Err(format!("{id} is posted, but lifting the hold on #{task} failed: {error}"));
+            }
+        }
+        Ok(id)
+    }
+
+    /// Lift a task's hold with no words.
+    pub(crate) async fn resume(&self, task: &TaskId) -> Result<(), String> {
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        board.unblock(&task.0).await.map_err(|error| format!("lifting the hold on #{} failed: {error}", task.0))
+    }
+
+    async fn upload_attachments(
+        &self,
+        board: &crate::board::client::Client,
+        attached: &[at_harness::Attached],
+    ) -> Result<Vec<String>, anyhow::Error> {
+        let mut ids = Vec::with_capacity(attached.len());
+        for item in attached {
+            let path = PathBuf::from(&item.path);
+            let bytes = tokio::fs::read(&path)
+                .await
+                .with_context(|| format!("reading {} for the board", path.display()))?;
+            let name = item
+                .file
+                .as_ref()
+                .map(|file| file.name.clone())
+                .or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "attachment".to_owned());
+            let attachment = board.upload(&name, content_type_of(&name), bytes).await?;
+            ids.push(attachment.id);
+        }
+        Ok(ids)
+    }
+
+    /// The profile a pane writes as, when it is bound to this board.
+    async fn member_profile(&self, pane: &PaneId) -> Option<String> {
+        let board = self.board.as_ref()?;
+        let state = self.state.read().await;
+        let found = state.snapshot.panes.iter().find(|candidate| candidate.id == pane.0)?;
+        crate::board::binding_of(&found.labels, board.url()).map(|binding| binding.profile)
+    }
+
+    /// The profile a mention is written as: a member's, or one a pane that is
+    /// an agent in this channel's workspace takes on by being mentioned.
+    async fn mention_profile(&self, pane: &PaneId, channel: &ChannelId) -> Result<String, String> {
+        match self.member_profile(pane).await {
+            Some(profile) => Ok(profile),
+            None => self.join(pane, channel).await,
+        }
+    }
+
+    /// An agent joins a channel the first time the person mentions it there:
+    /// its terminal was started before the board was attached, or outside this
+    /// host, so it carries no binding. It takes a profile no other terminal on
+    /// this host writes as, keeps the channel's lead as its lead, and is owed
+    /// an introduction the doorbell types before its first ring.
+    async fn join(&self, pane: &PaneId, channel: &ChannelId) -> Result<String, String> {
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        let snapshot = self
+            .runtime
+            .snapshot()
+            .await
+            .map_err(|error| format!("could not read {}: {error:#}", pane.0))?;
+        let found = snapshot
+            .panes
+            .iter()
+            .find(|candidate| candidate.id == pane.0)
+            .ok_or_else(|| format!("{} is not an agent bound to this board", pane.0))?;
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane.0)
+            .ok_or_else(|| format!("{} is a shell, not an agent; shells open raw", pane.0))?;
+        let here = self.channel_of(&WorkspaceId(found.workspace_id.clone())).await;
+        if here.as_deref() != Some(channel.0.as_str()) {
+            return Err(format!("{} is not an agent bound to this board", pane.0));
+        }
+        // The name a started agent gets: the harness, then the lowest free
+        // number, so two terminals never write as one profile (`only` refuses
+        // to ring either of two that share one).
+        let kind = agent.kind.clone().unwrap_or_else(|| "agent".to_owned());
+        let profile = launch::free_name(&kind, taken_in(&snapshot).iter().map(String::as_str));
+        let existing_lead = crate::board::channels::lead_of(&channel.0, &crate::board::channels::bound(&snapshot, board.url()))
+            .map(|lead| lead.pane.0.clone());
+        let lead = if existing_lead.is_none_or(|lead| lead == pane.0) { "1" } else { "0" };
+        let labels = [
+            (crate::board::PROFILE_LABEL, profile.as_str()),
+            (crate::board::CHANNEL_LABEL, channel.0.as_str()),
+            (crate::board::LEAD_LABEL, lead),
+            (hc::NAME_LABEL, profile.as_str()),
+        ];
+        self.runtime
+            .label(&pane.0, &labels)
+            .await
+            .map_err(|error| format!("binding {} to the board failed: {error:#}", pane.0))?;
+        if let Ok(mut owed) = self.introductions.lock() {
+            owed.insert(profile.clone());
+        }
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after {} joined failed: {error:#}", pane.0);
+        }
+        Ok(profile)
+    }
+
+    /// The profiles a join owes an introduction: taken once, so the doorbell
+    /// says it with the profile's first ring.
+    pub(crate) fn take_introductions(&self) -> Vec<String> {
+        match self.introductions.lock() {
+            Ok(mut owed) => std::mem::take(&mut *owed).into_iter().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The workspace a pane is in, for a worker that joins its lead's.
+    async fn workspace_of(&self, pane: &str) -> Option<String> {
+        self.state.read().await.snapshot.panes.iter().find(|candidate| candidate.id == pane).map(|found| found.workspace_id.clone())
+    }
+
+    fn lock_started(&self) -> Vec<crate::board::channels::Start> {
+        self.started.lock().map(|started| started.clone()).unwrap_or_default()
+    }
+
     /// The pane as the fleet currently shows it, with its workspace.
     async fn pane(&self, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
         let state = self.state.read().await;
@@ -306,12 +709,17 @@ impl Host {
             waiting::apply(&mut built, waiting.overrides());
         }
         apply_subagents(&mut built, &self.lock_subagents());
+        if let Some(board) = self.board.as_ref() {
+            let bound = crate::board::channels::bound(&snapshot, board.url());
+            fleet::apply_board(&mut built, &self.directory.view(board.principal(), &bound));
+        }
 
-        let (deltas, renamed, resolved, blocked, asked_by_fallback) = {
+        let (deltas, renamed, rechanneled, resolved, blocked, asked_by_fallback) = {
             let mut state = self.state.write().await;
             let previous = state.fleet.clone();
             let deltas = fleet::diff(&previous, &built, revision);
             let renamed = fleet::changed_workspaces(&previous, &built);
+            let rechanneled = fleet::channels_changed(&previous, &built);
             let resolved = resolved_questions(&state.asked, &built);
             let blocked = blocked_panes(&built);
             for (pane, _) in &resolved {
@@ -327,32 +735,10 @@ impl Host {
             }
             state.snapshot = snapshot;
             state.fleet = built.clone();
-            (deltas, renamed, resolved, blocked, asked_by_fallback)
+            (deltas, renamed, rechanneled, resolved, blocked, asked_by_fallback)
         };
 
-        for delta in deltas {
-            match delta {
-                fleet::Delta::Changed { workspace, pane } => {
-                    self.publish(ServerMsg::Changed { revision, workspace, pane });
-                }
-                fleet::Delta::Gone { pane } => self.publish(ServerMsg::Gone { revision, pane }),
-            }
-        }
-        for workspace_id in renamed {
-            let panes = built
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.id == workspace_id)
-                .map(|workspace| workspace.panes.clone())
-                .unwrap_or_default();
-            for pane in panes {
-                self.publish(ServerMsg::Changed {
-                    revision,
-                    workspace: workspace_id.clone(),
-                    pane,
-                });
-            }
-        }
+        self.publish_fleet(&deltas, &renamed, rechanneled, &built);
         for (pane, episode) in resolved {
             self.publish(ServerMsg::Resolved { pane, episode });
         }
@@ -862,10 +1248,11 @@ impl Host {
 
     /// Start a board worker under its lead, in the tree the host made for it.
     ///
-    /// Its labels are the tree (a workspace of its own in the fleet) and the
-    /// lead's channel — never a channel derived from its folder — and its
-    /// profile is fixed by its branch. Once it is idle the doorbell rings it
-    /// for the task like any other terminal.
+    /// It joins the lead's workspace — the design draws a lead's workers in its
+    /// own row and drawer — while its tab starts in its own tree, and its
+    /// labels carry that tree as its folder and the lead's channel. Its profile
+    /// is fixed by its branch. Once it is idle the doorbell rings it for the
+    /// task like any other terminal.
     pub(crate) async fn start_worker(
         &self,
         lead: &str,
@@ -873,8 +1260,12 @@ impl Host {
         channel: &str,
         tree: &crate::board::worktree::Made,
     ) -> Result<PaneId, String> {
+        let workspace = self
+            .workspace_of(lead)
+            .await
+            .ok_or_else(|| format!("{lead} is not in this session"))?;
         let launched = self
-            .open_agent(kind, &tree.path, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
+            .open_agent(kind, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // A boot the host stopped watching is not a boot that failed: the
@@ -888,6 +1279,19 @@ impl Host {
             eprintln!("refresh after a worker start failed: {error:#}");
         }
         self.greet(&launched.pane, kind, self.binding_for(&launched.name, Some(channel))).await;
+        let at = crate::board::glue::unix_now();
+        if let Err(error) = self.runtime.label(&launched.pane, &[(crate::board::STARTED_LABEL, &at.to_string())]).await {
+            eprintln!("board: marking when {} started failed: {error:#}", launched.pane);
+        }
+        if let Ok(mut started) = self.started.lock() {
+            started.push(crate::board::channels::Start {
+                at,
+                channel: channel.to_owned(),
+                lead: PaneId(lead.to_owned()),
+                worker: PaneId(launched.pane.clone()),
+            });
+        }
+        self.directory.bump();
         Ok(PaneId(launched.pane))
     }
 
@@ -959,13 +1363,11 @@ impl Host {
         }
     }
 
-    /// Every agent name in the session, as herdr has them now.
+    /// Every agent name in the session, as herdr has them now, and every board
+    /// profile a terminal already writes as: a join is labelled rather than
+    /// started, so the runtime cannot refuse a profile it already carries.
     pub(crate) async fn taken_names(&self) -> Vec<String> {
-        self.runtime
-            .snapshot()
-            .await
-            .map(|snapshot| snapshot.agents.iter().filter_map(|agent| agent.name.clone()).collect())
-            .unwrap_or_default()
+        self.runtime.snapshot().await.map(|snapshot| taken_in(&snapshot)).unwrap_or_default()
     }
 
     /// The channel the agents in `workspace` serve, when a board is set.
@@ -1064,6 +1466,13 @@ fn launched(agent: &RuntimeAgent, pane: &str, kind: &str) -> bool {
     agent.pane_id == pane && agent.kind.as_deref() == Some(kind) && (agent.interactive_ready || agent.status == Status::Blocked)
 }
 
+/// The names and board profiles one snapshot shows a terminal already carries.
+fn taken_in(snapshot: &RuntimeFleet) -> Vec<String> {
+    let names = snapshot.agents.iter().filter_map(|agent| agent.name.clone());
+    let profiles = snapshot.panes.iter().filter_map(|pane| pane.labels.get(crate::board::PROFILE_LABEL).cloned());
+    names.chain(profiles).collect()
+}
+
 /// What a Hermes agent is told once it is ready, and no other harness: Hermes
 /// runs its tools in its own gateway process, so its terminal's folder and the
 /// `BOARD_PROFILE` the runtime started it with never reach it. Every other
@@ -1073,6 +1482,26 @@ fn first_prompt(binding: &crate::board::Binding, folder: &str) -> String {
         "You are board profile {}. Work in {folder}. The board is at {}; pass --as {} to every vb command.",
         binding.profile, binding.url, binding.profile
     )
+}
+
+/// The type a file goes to the board as, from its name. Anything the board
+/// would not show inline is the board's own octet-stream.
+fn content_type_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "3gp" => "video/3gpp",
+        "mkv" => "video/x-matroska",
+        "txt" | "log" => "text/plain",
+        _ => "application/octet-stream",
+    }
 }
 
 fn find_pane(state: &Fleet, pane_id: &PaneId) -> Option<(Pane, WorkspaceId)> {
@@ -1425,20 +1854,21 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
     let named = runtime.named_sessions();
-    let glue = board.clone().map(|client| {
-        Arc::new(crate::board::glue::Glue::new(
-            client.clone(),
-            options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
-        ))
-    });
     let host = Arc::new(Host::new(
         runtime,
         options.session.clone(),
         options.host_name.clone(),
         uploads,
         Arc::default(),
-        board,
+        board.clone(),
     ));
+    let glue = board.map(|client| {
+        Arc::new(crate::board::glue::Glue::new(
+            client,
+            options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
+            host.directory(),
+        ))
+    });
     let sessions = Arc::new(Sessions::new(host.clone(), named));
 
     // Bind before reading herdr. herdr is its own unit and may still be coming up,
@@ -1765,6 +2195,17 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
     let mut last_background: HashMap<PaneId, Background> = HashMap::new();
+    let mut watched_channels: Vec<ChannelId> = Vec::new();
+    let mut last_channels: HashMap<ChannelId, Vec<ChannelEntry>> = HashMap::new();
+    // A host with no board still needs a receiver for the select; keeping its
+    // sender alive here makes `changed` wait forever instead of returning.
+    let (_feed_keep, mut board_feed) = match host.board_feed() {
+        Some(feed) => (None, feed),
+        None => {
+            let (sender, receiver) = tokio::sync::watch::channel(0_u64);
+            (Some(sender), receiver)
+        }
+    };
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -1805,6 +2246,40 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                 };
                 match message {
                     ClientMsg::Hello { .. } => {}
+                    ClientMsg::WatchChannel { channel } => {
+                        if !watched_channels.contains(&channel) {
+                            watched_channels.push(channel.clone());
+                        }
+                        let result = host.channel_log(&channel.0).await;
+                        match result {
+                            Ok(entries) => {
+                                last_channels.insert(channel.clone(), entries.clone());
+                                write_message(&mut write, &ServerMsg::Channel {
+                                    channel,
+                                    from: 0,
+                                    entries,
+                                })
+                                .await?;
+                            }
+                            Err(reason) => {
+                                write_message(&mut write, &ServerMsg::ChannelFailed { channel, reason }).await?;
+                            }
+                        }
+                    }
+                    ClientMsg::UnwatchChannel { channel } => {
+                        watched_channels.retain(|watched| watched != &channel);
+                        last_channels.remove(&channel);
+                    }
+                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume } => {
+                        match host.post(Posting { channel: &channel, text: &text, thread: thread.as_deref(), mentions: &mentions, media: &media, files: &files, resume }).await {
+                            Ok(id) => write_message(&mut write, &ServerMsg::Posted { request, id }).await?,
+                            Err(reason) => write_message(&mut write, &ServerMsg::PostFailed { request, reason }).await?,
+                        }
+                    }
+                    ClientMsg::Resume { request, channel: _, task } => match host.resume(&task).await {
+                        Ok(()) => write_message(&mut write, &ServerMsg::Resumed { request }).await?,
+                        Err(reason) => write_message(&mut write, &ServerMsg::ResumeFailed { request, reason }).await?,
+                    },
                     ClientMsg::ListSessions => {
                         write_message(&mut write, &ServerMsg::Sessions { sessions: sessions.list().await }).await?;
                     }
@@ -1936,6 +2411,27 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                     Err(reason) => write_message(&mut write, &ServerMsg::CreateWorktreeFailed { request, reason }).await?,
                 }
             }
+            _ = board_feed.changed(), if !watched_channels.is_empty() => {
+                for channel in watched_channels.clone() {
+                    let result = host.channel_log(&channel.0).await;
+                    match result {
+                        Ok(entries) => {
+                            if last_channels.get(&channel) != Some(&entries) {
+                                last_channels.insert(channel.clone(), entries.clone());
+                                write_message(&mut write, &ServerMsg::Channel {
+                                    channel,
+                                    from: 0,
+                                    entries,
+                                })
+                                .await?;
+                            }
+                        }
+                        Err(reason) => {
+                            write_message(&mut write, &ServerMsg::ChannelFailed { channel, reason }).await?;
+                        }
+                    }
+                }
+            }
             _ = ticker.tick(), if !watched.is_empty() => {
                 for pane in watched.clone() {
                     let Some((turns, busy, background)) = host.read_zen(&pane).await else { continue };
@@ -1977,6 +2473,7 @@ mod tests {
     use super::*;
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
     use crate::runtime::tui::fake_herdr::{FakeHerdr, Reply};
+    use crate::runtime::{Episode, RuntimeAgent, RuntimePane, RuntimeWorkspace, RuntimeWorktree};
     use std::sync::atomic::AtomicBool;
     use serde_json::{json, Value};
 
@@ -2018,6 +2515,598 @@ mod tests {
 
     fn pane() -> PaneId {
         PaneId("w1:p1".into())
+    }
+
+    /// One page a stub board answers: a method and path it serves, as itself.
+    #[derive(Clone)]
+    struct Page {
+        method: &'static str,
+        path: &'static str,
+        status: u16,
+        body: &'static str,
+    }
+
+    impl Page {
+        fn ok(method: &'static str, path: &'static str, body: &'static str) -> Self {
+            Self { method, path, status: 200, body }
+        }
+    }
+
+    /// One request the stub board saw, with the body a post carried.
+    #[derive(Debug, Clone)]
+    struct Saw {
+        method: String,
+        path: String,
+        body: String,
+    }
+
+    /// A board that answers `replies` by method and path, one request per
+    /// connection, and records every request it saw.
+    async fn board_pages(replies: Vec<Page>) -> (String, Arc<Mutex<Vec<Saw>>>) {
+        use tokio::io::AsyncReadExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("the port it took").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let replies = replies.clone();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    let (head, body) = loop {
+                        let read = match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => read,
+                        };
+                        buffer.extend_from_slice(&chunk[..read]);
+                        let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok())?
+                            })
+                            .unwrap_or(0);
+                        if buffer.len() >= head_end + 4 + length {
+                            let body = String::from_utf8_lossy(&buffer[head_end + 4..head_end + 4 + length]).into_owned();
+                            break (head, body);
+                        }
+                    };
+                    let mut first = head.lines().next().unwrap_or_default().split_whitespace();
+                    let method = first.next().unwrap_or_default().to_owned();
+                    let path = first.next().unwrap_or_default().split('?').next().unwrap_or_default().to_owned();
+                    if let Ok(mut seen) = log.lock() {
+                        seen.push(Saw { method: method.clone(), path: path.clone(), body });
+                    }
+                    let found = replies.iter().find(|reply| reply.method == method && reply.path == path);
+                    let (status, body) = match found {
+                        Some(reply) => (reply.status, reply.body),
+                        None => (404, r#"{"error":{"code":"not_found","message":"nope"}}"#),
+                    };
+                    let reason = match status {
+                        200 => "200 OK",
+                        404 => "404 Not Found",
+                        _ => "500 Internal Server Error",
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/api/board"), seen)
+    }
+
+    /// A phone on the gateway's other end: it says client messages and reads
+    /// server ones, skipping broadcasts it is not waiting for.
+    struct Phone {
+        write: tokio::net::tcp::OwnedWriteHalf,
+        lines: Lines<tokio::net::tcp::OwnedReadHalf>,
+    }
+
+    impl Phone {
+        async fn say(&mut self, message: &ClientMsg) {
+            let line = encode_line(message).expect("encode");
+            self.write.write_all(line.as_bytes()).await.expect("write");
+            self.write.flush().await.expect("flush");
+        }
+
+        async fn next(&mut self) -> ServerMsg {
+            let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next(MAX_LINE))
+                .await
+                .expect("a server message")
+                .expect("read")
+                .expect("a line");
+            at_proto::decode_line(&line).expect("decode")
+        }
+
+        async fn until(&mut self, wanted: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+            for _ in 0..50 {
+                let message = self.next().await;
+                if wanted(&message) {
+                    return message;
+                }
+            }
+            panic!("the server never sent what the test waited for");
+        }
+    }
+
+    /// A phone connected to a host, past Hello and the opening Fleet.
+    async fn phone(host: Arc<Host>) -> Phone {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("a gateway port");
+        let address = listener.local_addr().expect("the gateway's port");
+        let sessions = Arc::new(Sessions::new(host, false));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a phone");
+            let _ = handle_client(stream, sessions).await;
+        });
+        let stream = TcpStream::connect(address).await.expect("dial the gateway");
+        let (read, write) = stream.into_split();
+        let mut phone = Phone { write, lines: Lines::new(read) };
+        phone
+            .say(&ClientMsg::Hello { proto: PROTO_VERSION, client: "test".into(), session: None })
+            .await;
+        phone.until(|message| matches!(message, ServerMsg::Fleet(_))).await;
+        phone
+    }
+
+    /// A host with the board at `url`, and a fleet with one bound codex when
+    /// `bound`, so a mention has a pane to name.
+    async fn host_on(url: &str, bound: bool) -> Arc<Host> {
+        let mut pane = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
+        let mut fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
+            Vec::new(),
+            Vec::new(),
+        );
+        if bound {
+            pane.labels = crate::board::channels::labels("codex-2", "agent-terminal");
+            fleet.panes.push(pane);
+            fleet.agents.push(RuntimeAgent {
+                pane_id: "w1:p1".into(),
+                kind: Some("codex".into()),
+                name: Some("codex-2".into()),
+                status: Status::Idle,
+                completion_seq: None,
+                episode: Episode(1),
+                interactive_ready: true,
+                session: None,
+            });
+        }
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime,
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            Some(crate::board::client::Client::for_test(url, "local:user:ada")),
+        ));
+        host.refresh().await.expect("the fleet");
+        host
+    }
+
+    fn runtime_agent(pane: &str, kind: &str, name: Option<&str>) -> RuntimeAgent {
+        RuntimeAgent {
+            pane_id: pane.into(),
+            kind: Some(kind.into()),
+            name: name.map(str::to_owned),
+            status: Status::Idle,
+            completion_seq: None,
+            episode: Episode(1),
+            interactive_ready: true,
+            session: None,
+        }
+    }
+
+    /// A host serving the board at `url` over `fleet`, past its first read.
+    async fn host_over(url: &str, fleet: RuntimeFleet) -> (Arc<Host>, Arc<FakeRuntime>) {
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime.clone(),
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            Some(crate::board::client::Client::for_test(url, "local:user:ada")),
+        ));
+        host.refresh().await.expect("the fleet");
+        (host, runtime)
+    }
+
+    /// `w1`'s fleet, whose channel is `agent-terminal`.
+    fn channel_fleet(panes: Vec<RuntimePane>, agents: Vec<RuntimeAgent>) -> RuntimeFleet {
+        fleet_with(
+            vec![RuntimeWorkspace {
+                id: "w1".into(),
+                label: "agent-terminal".into(),
+                worktree: Some(RuntimeWorktree {
+                    repo_key: "/home/u/src/agent-terminal/.git".into(),
+                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    linked: false,
+                }),
+            }],
+            panes,
+            agents,
+        )
+    }
+
+    async fn mention(host: &Host, channel: &str, pane: &str, text: &str) -> std::result::Result<String, String> {
+        host.post(Posting {
+            channel: &ChannelId(channel.into()),
+            text,
+            thread: None,
+            mentions: &[PaneId(pane.into())],
+            media: &[],
+            files: &[],
+            resume: false,
+        })
+        .await
+    }
+
+    /// The labels the runtime was last given for `pane`.
+    fn labels_of(runtime: &FakeRuntime, pane: &str) -> BTreeMap<String, String> {
+        runtime
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::Label { pane: to, labels } if to == pane => Some(labels),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn posted_text(seen: &Mutex<Vec<Saw>>) -> String {
+        let seen = seen.lock().expect("the request log");
+        let body: Value = serde_json::from_str(&seen[0].body).expect("a JSON body");
+        body["text"].as_str().unwrap_or_default().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_an_agent_with_no_binding_joins_it_to_the_channel() {
+        let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"80"}}"#)]).await;
+        let fleet = channel_fleet(
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![runtime_agent("w1:p1", "codex", None)],
+        );
+        let (host, runtime) = host_over(&url, fleet).await;
+
+        let id = mention(&host, "agent-terminal", "w1:p1", "@[w1:p1] take a look").await.expect("the post");
+
+        assert_eq!(id, "80");
+        assert_eq!(posted_text(&seen), "@[local:user:ada+codex] take a look", "the mention is the board's own token");
+        let labels = labels_of(&runtime, "w1:p1");
+        assert_eq!(labels.get(crate::board::PROFILE_LABEL).map(String::as_str), Some("codex"));
+        assert_eq!(labels.get(crate::board::CHANNEL_LABEL).map(String::as_str), Some("agent-terminal"));
+        assert_eq!(labels.get(crate::board::LEAD_LABEL).map(String::as_str), Some("1"), "the channel had no lead, so it is one");
+        assert_eq!(labels.get(hc::NAME_LABEL).map(String::as_str), Some("codex"), "the name the app draws does not change");
+        assert_eq!(host.take_introductions(), vec!["codex".to_owned()], "its terminal never knew the board");
+        let state = host.state.read().await;
+        let pane = state.fleet.workspaces[0]
+            .panes
+            .iter()
+            .find(|pane| pane.id == PaneId("w1:p1".into()))
+            .expect("the pane");
+        assert!(pane.member.as_ref().is_some_and(|member| member.lead), "{pane:?}");
+    }
+
+    #[tokio::test]
+    async fn a_joiner_takes_a_profile_no_other_terminal_writes_as_and_does_not_take_the_lead() {
+        let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"81"}}"#)]).await;
+        let mut lead = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
+        lead.labels = crate::board::channels::labels("codex", "agent-terminal");
+        let fleet = channel_fleet(
+            vec![lead, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![runtime_agent("w1:p1", "codex", None), runtime_agent("w1:p5", "codex", None)],
+        );
+        let (host, runtime) = host_over(&url, fleet).await;
+
+        mention(&host, "agent-terminal", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
+
+        assert_eq!(posted_text(&seen), "@[local:user:ada+codex-2] take a look", "the second codex is `codex-2`");
+        let labels = labels_of(&runtime, "w1:p5");
+        assert_eq!(labels.get(crate::board::PROFILE_LABEL).map(String::as_str), Some("codex-2"));
+        assert_eq!(labels.get(crate::board::LEAD_LABEL).map(String::as_str), Some("0"), "the channel already had a lead");
+        let state = host.state.read().await;
+        let panes = &state.fleet.workspaces[0].panes;
+        let member = |pane: &str| panes.iter().find(|found| found.id == PaneId(pane.into())).and_then(|found| found.member.clone());
+        assert!(member("w1:p1").is_some_and(|member| member.lead), "the older agent keeps the lead");
+        assert!(member("w1:p5").is_some_and(|member| !member.lead), "the joiner does not displace it");
+    }
+
+    #[tokio::test]
+    async fn a_joiner_leads_a_channel_that_had_no_lead() {
+        let (url, _) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"82"}}"#)]).await;
+        let mut worker = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
+        worker.labels = crate::board::channels::labels("codex", "agent-terminal");
+        worker.parent = Some("w1:p0".into());
+        let fleet = channel_fleet(
+            vec![worker, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![runtime_agent("w1:p1", "codex", None), runtime_agent("w1:p5", "claude", None)],
+        );
+        let (host, runtime) = host_over(&url, fleet).await;
+
+        mention(&host, "agent-terminal", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
+
+        assert_eq!(labels_of(&runtime, "w1:p5").get(crate::board::LEAD_LABEL).map(String::as_str), Some("1"));
+        let state = host.state.read().await;
+        let joiner = state.fleet.workspaces[0]
+            .panes
+            .iter()
+            .find(|pane| pane.id == PaneId("w1:p5".into()))
+            .expect("the pane");
+        assert!(joiner.member.as_ref().is_some_and(|member| member.lead), "{joiner:?}");
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_a_shell_is_refused_and_binds_nothing() {
+        let (url, seen) = board_pages(Vec::new()).await;
+        let fleet = channel_fleet(vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))], Vec::new());
+        let (host, runtime) = host_over(&url, fleet).await;
+
+        let error = mention(&host, "agent-terminal", "w1:p1", "@[w1:p1] hello").await.expect_err("a shell cannot join");
+
+        assert!(error.contains("shell, not an agent"), "{error}");
+        assert!(labels_of(&runtime, "w1:p1").is_empty(), "nothing was labelled");
+        assert!(seen.lock().expect("the request log").is_empty(), "nothing reached the board");
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_an_agent_in_another_workspace_is_refused() {
+        let (url, seen) = board_pages(Vec::new()).await;
+        let fleet = fleet_with(
+            vec![
+                RuntimeWorkspace {
+                    id: "w1".into(),
+                    label: "agent-terminal".into(),
+                    worktree: Some(RuntimeWorktree {
+                        repo_key: "/home/u/src/agent-terminal/.git".into(),
+                        checkout_path: "/home/u/src/agent-terminal".into(),
+                        linked: false,
+                    }),
+                },
+                RuntimeWorkspace {
+                    id: "w2".into(),
+                    label: "other".into(),
+                    worktree: Some(RuntimeWorktree {
+                        repo_key: "/home/u/src/other/.git".into(),
+                        checkout_path: "/home/u/src/other".into(),
+                        linked: false,
+                    }),
+                },
+            ],
+            vec![fake_pane("w2:p1", "w2", Some("/home/u/src/other"))],
+            vec![runtime_agent("w2:p1", "codex", None)],
+        );
+        let (host, _) = host_over(&url, fleet).await;
+
+        let error = mention(&host, "agent-terminal", "w2:p1", "@[w2:p1] hello").await.expect_err("another workspace is not this channel");
+
+        assert!(error.contains("w2:p1") && error.contains("not an agent bound"), "{error}");
+        assert!(seen.lock().expect("the request log").is_empty(), "nothing reached the board");
+    }
+
+    #[tokio::test]
+    async fn a_channel_lead_left_alone_after_a_join_still_has_it() {
+        use crate::board::doorbell::Terminal;
+        let workers = vec![
+            Terminal {
+                pane: "t9".into(),
+                profile: "hermes".into(),
+                actor: "local:user:ada+hermes".into(),
+                channel: "agent-terminal".into(),
+                kind: Some("hermes".into()),
+                parent: None,
+                lead: None,
+                cwd: None,
+                status: Status::Idle,
+                ready: true,
+                since: 1,
+            },
+            Terminal {
+                pane: "t5".into(),
+                profile: "codex".into(),
+                actor: "local:user:ada+codex".into(),
+                channel: "agent-terminal".into(),
+                kind: Some("codex".into()),
+                parent: None,
+                lead: Some(false),
+                cwd: None,
+                status: Status::Idle,
+                ready: true,
+                since: 2,
+            },
+        ];
+        let lead = crate::board::workers::lead_of("agent-terminal", &workers).expect("a lead");
+        assert_eq!(lead.pane, "t9", "the joined t5 does not displace the older lead");
+    }
+
+    #[tokio::test]
+    async fn watching_a_channel_sends_its_whole_log_from_zero() {
+        let (url, _) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages", include_str!("../tests/fixtures/board/messages.json")),
+            Page::ok("GET", "/api/board/tasks", include_str!("../tests/fixtures/board/tasks.json")),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone.say(&ClientMsg::WatchChannel { channel: ChannelId("nails".into()) }).await;
+        match phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await {
+            ServerMsg::Channel { channel, from, entries } => {
+                assert_eq!(channel, ChannelId("nails".into()));
+                assert_eq!(from, 0, "the first batch replaces everything");
+                assert_eq!(entries.len(), 9, "every message, task roots included: {entries:?}");
+                assert!(matches!(&entries[0], ChannelEntry::Message { id, .. } if id == "2"));
+                assert!(entries.iter().any(|entry| matches!(entry, ChannelEntry::Task { id, state, .. } if id.0 == "9" && *state == at_proto::TaskState::Done)));
+            }
+            other => panic!("expected a channel, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_with_no_board_says_why_a_channel_cannot_be_watched() {
+        let host = Arc::new(host_with_runtime(Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new())))));
+        let mut phone = phone(host).await;
+        phone.say(&ClientMsg::WatchChannel { channel: ChannelId("nails".into()) }).await;
+        match phone.until(|message| matches!(message, ServerMsg::ChannelFailed { .. })).await {
+            ServerMsg::ChannelFailed { channel, reason } => {
+                assert_eq!(channel, ChannelId("nails".into()));
+                assert!(reason.contains("no board"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_reaches_the_board_and_answers_its_id() {
+        let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"77"}}"#)]).await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Post {
+                request: 7,
+                channel: ChannelId("nails".into()),
+                text: "the hold is lifted".into(),
+                thread: None,
+                mentions: Vec::new(),
+                media: Vec::new(),
+                files: Vec::new(),
+                resume: false,
+            })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
+            ServerMsg::Posted { request, id } => {
+                assert_eq!((request, id.as_str()), (7, "77"));
+            }
+            other => panic!("expected a post, got {other:?}"),
+        }
+        let posted: Vec<Saw> = seen.lock().expect("the request log").clone();
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert_eq!(posted[0].path, "/api/board/messages");
+        assert!(posted[0].body.contains("\"text\":\"the hold is lifted\""), "{}", posted[0].body);
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_a_bound_pane_is_written_the_boards_way() {
+        let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"78"}}"#)]).await;
+        let mut phone = phone(host_on(&url, true).await).await;
+        phone
+            .say(&ClientMsg::Post {
+                request: 8,
+                channel: ChannelId("agent-terminal".into()),
+                text: "@[w1:p1] take a look".into(),
+                thread: None,
+                mentions: vec![PaneId("w1:p1".into())],
+                media: Vec::new(),
+                files: Vec::new(),
+                resume: false,
+            })
+            .await;
+        phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
+        let posted = seen.lock().expect("the request log").clone();
+        let body: Value = serde_json::from_str(&posted[0].body).expect("a JSON body");
+        assert_eq!(body["text"], "@[local:user:ada+codex-2] take a look", "{}", posted[0].body);
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_a_pane_the_fleet_does_not_hold_fails_the_post() {
+        let (url, seen) = board_pages(Vec::new()).await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Post {
+                request: 9,
+                channel: ChannelId("nails".into()),
+                text: "@[w9:p9] hello".into(),
+                thread: None,
+                mentions: vec![PaneId("w9:p9".into())],
+                media: Vec::new(),
+                files: Vec::new(),
+                resume: false,
+            })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
+            ServerMsg::PostFailed { request, reason } => {
+                assert_eq!(request, 9);
+                assert!(reason.contains("w9:p9") && reason.contains("not an agent bound"), "{reason}");
+            }
+            other => panic!("expected a failed post, got {other:?}"),
+        }
+        assert!(seen.lock().expect("the request log").is_empty(), "nothing reached the board");
+    }
+
+    #[tokio::test]
+    async fn a_post_that_resumes_posts_the_words_then_lifts_the_hold() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"79"}}"#),
+            Page::ok("POST", "/api/board/tasks/5/unblock", "{}"),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Post {
+                request: 10,
+                channel: ChannelId("nails".into()),
+                text: "go ahead".into(),
+                thread: Some("5".into()),
+                mentions: Vec::new(),
+                media: Vec::new(),
+                files: Vec::new(),
+                resume: true,
+            })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
+            ServerMsg::Posted { request, id } => assert_eq!((request, id.as_str()), (10, "79")),
+            other => panic!("expected a post, got {other:?}"),
+        }
+        let seen: Vec<String> = seen.lock().expect("the request log").iter().map(|request| format!("{} {}", request.method, request.path)).collect();
+        assert_eq!(
+            seen,
+            vec!["POST /api/board/messages".to_owned(), "POST /api/board/tasks/5/unblock".to_owned()],
+            "the words land before the hold is lifted"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resume_lifts_the_hold_on_its_own() {
+        let (url, _) = board_pages(vec![Page::ok("POST", "/api/board/tasks/5/unblock", "{}")]).await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Resume { request: 11, channel: ChannelId("nails".into()), task: TaskId("5".into()) })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::Resumed { .. })).await {
+            ServerMsg::Resumed { request } => assert_eq!(request, 11),
+            other => panic!("expected a resume, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_the_board_refuses_says_why() {
+        let (url, _) = board_pages(vec![Page {
+            method: "POST",
+            path: "/api/board/tasks/5/unblock",
+            status: 404,
+            body: r#"{"error":{"code":"not_found","message":"no task 5"}}"#,
+        }])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Resume { request: 12, channel: ChannelId("nails".into()), task: TaskId("5".into()) })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::ResumeFailed { .. })).await {
+            ServerMsg::ResumeFailed { request, reason } => {
+                assert_eq!(request, 12);
+                assert!(reason.contains("no task 5"), "{reason}");
+            }
+            other => panic!("expected a failed resume, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -2102,17 +3191,24 @@ mod tests {
             .await
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
+        let fleet = runtime.snapshot().await.expect("the fleet");
+        let carried = crate::board::channels::starts_of(&fleet);
+        assert_eq!(
+            carried.iter().map(|start| (&start.channel[..], &start.lead.0[..], &start.worker.0[..])).collect::<Vec<_>>(),
+            vec![("agent-terminal", "w1:p1", "w1:p2")],
+            "the terminal itself says when the host started it, so a restarted host still draws the line"
+        );
 
         let calls = runtime.calls();
         assert!(
             calls.iter().any(|call| matches!(
                 call,
                 Call::CreateTab { workspace, cwd, parent, .. }
-                    if workspace == "/home/u/src/agent-terminal-codex-2"
+                    if workspace == "w1"
                         && cwd.as_deref() == Some("/home/u/src/agent-terminal-codex-2")
                         && parent.as_deref() == Some("w1:p1")
             )),
-            "the tree is the tab's workspace and its folder, under the lead: {calls:?}"
+            "the worker joins its lead's workspace, in its own tree, under the lead: {calls:?}"
         );
         assert!(
             calls.iter().any(|call| matches!(
@@ -2855,12 +3951,14 @@ mod tests {
         let blocked = Fleet {
             revision: Revision(1),
             workspaces: vec![at_proto::Workspace {
+                channel: None,
                 id: WorkspaceId("w1".into()),
                 label: "at".into(),
                 repo: None,
                 linked_worktree: false,
                 path: None,
                 panes: vec![Pane {
+                    member: None,
                     id: PaneId("w1:p1".into()),
                     tab: 1,
                     kind: PaneKind::Agent {

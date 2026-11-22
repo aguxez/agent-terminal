@@ -12,10 +12,12 @@
 //! mints its token for that URL, which no other machine can use.
 
 pub mod channel;
+pub mod channels;
 pub mod client;
 pub mod doorbell;
 pub mod glue;
 pub mod leases;
+pub mod log;
 pub mod workers;
 pub mod worktree;
 
@@ -29,6 +31,12 @@ pub const PROFILE_LABEL: &str = "board";
 
 /// The terminal label that carries the channel the agent serves.
 pub const CHANNEL_LABEL: &str = "channel";
+
+/// The terminal label that says whether a bound terminal is its channel's
+/// lead: `1` for the lead a join made, `0` for an agent that joined after one
+/// existed. A bound terminal without it is a lead candidate (the host's own
+/// starts, which predate the label), so an older channel keeps its lead.
+pub const LEAD_LABEL: &str = "lead";
 
 /// The board task label that names the harness a worker for that task runs
 /// (`agent=codex`); a task without it is for a worker of the lead's kind.
@@ -57,6 +65,25 @@ pub fn binding_of(labels: &BTreeMap<String, String>, url: &str) -> Option<Bindin
     let profile = labels.get(PROFILE_LABEL).filter(|value| !value.is_empty())?;
     let channel = labels.get(CHANNEL_LABEL).filter(|value| !value.is_empty())?;
     Some(Binding { url: url.to_owned(), profile: profile.clone(), channel: channel.clone() })
+}
+
+/// When the host started a worker, in unix seconds: kept on its terminal so
+/// the channel's `started` line outlives a host restart.
+pub const STARTED_LABEL: &str = "started";
+
+/// What an agent bound after its terminal started must be told, once, before
+/// its first ring: its profile and the board's URL. Its terminal was started
+/// without `BOARD_URL`/`BOARD_PROFILE` in the environment, so no harness can
+/// read them off it, and it must pass `--as` to every `vb` command.
+pub fn introduction(profile: &str, url: &str) -> String {
+    format!("You are board profile {profile}. The board is at {url}; pass --as {profile} to every vb command.")
+}
+
+/// A terminal's lead label: `Some(false)` for one a join marked as not the
+/// lead, `Some(true)` for one a join made the lead, `None` for an unlabelled
+/// terminal, which is a lead candidate.
+pub fn lead_of_labels(labels: &BTreeMap<String, String>) -> Option<bool> {
+    labels.get(LEAD_LABEL).map(|value| value.trim() != "0")
 }
 
 #[cfg(test)]

@@ -34,6 +34,19 @@ const _quiet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[
    {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":1,"state_change_seq":4},"title":"Fix the build","size":null,"seen":true}]}]}''';
 
+/// nails has a board: codex works on but put #6 on hold for you, so it waits on
+/// you whatever its own screen says.
+const _heldFleet = r'''{"type":"fleet","revision":3,"workspaces":[
+ {"id":"w1","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[
+   {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"working","completion_seq":2,"state_change_seq":30},"title":"Add reminder_at to bookings","size":null,"seen":false,"member":{"worker_of":"w1:p9","hold":"6"}},
+   {"id":"w1:p2","tab":2,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"working","completion_seq":3,"state_change_seq":12},"title":"Send the reminder","size":null,"seen":false,"member":{"worker_of":"w1:p9"}}],
+ "channel":{"id":"nails","on_hold":1,"in_play":4}}]}''';
+
+/// The same hold in a workspace whose host runs no board (no `channel`).
+const _heldNoBoard = r'''{"type":"fleet","revision":3,"workspaces":[
+ {"id":"w1","label":"nails","repo":"nails","linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[
+   {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"working","completion_seq":2,"state_change_seq":30},"title":"Add reminder_at to bookings","size":null,"seen":false,"member":{"hold":"6"}}]}]}''';
+
 AppState _state({List<String> extra = const [], String fleet = _fleet}) {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(fleet))));
@@ -101,6 +114,35 @@ void main() {
 
     test('a skip stops counting once the agent changes state', () {
       expect(_ids(readyQueue(_state(), skipped: {'w1:p1': 29})), ['w2:p1', 'w1:p1', 'w1:p2']);
+    });
+
+    test('a hold counts as needs you, whatever the agent\'s own screen says', () {
+      final state = _state(fleet: _heldFleet);
+      final codex = state.paneById('w1:p1')!;
+      expect(codex.status, AgentStatus.working);
+      expect(codex.shown, AgentStatus.blocked, reason: 'the task waits on the person');
+      expect(_ids(readyQueue(state)), ['w1:p1']);
+    });
+  });
+
+  group('where Next lands', () {
+    test('a hold opens its workspace\'s channel, not the terminal', () {
+      final state = _state(fleet: _heldFleet);
+      final target = nextTarget(state, state.paneById('w1:p1')!);
+      expect(target, isA<NextChannel>());
+      expect((target as NextChannel).workspace.id, 'w1');
+    });
+
+    test('an agent waiting on its own question opens its terminal', () {
+      final state = _state();
+      expect(nextTarget(state, state.paneById('w1:p1')!), isA<NextTerminal>());
+      expect(nextTarget(state, state.paneById('w2:p1')!), isA<NextTerminal>());
+    });
+
+    test('a hold with no board to answer it in opens the terminal', () {
+      final state = _state(fleet: _heldNoBoard);
+      expect(state.paneById('w1:p1')!.shown, AgentStatus.blocked);
+      expect(nextTarget(state, state.paneById('w1:p1')!), isA<NextTerminal>());
     });
   });
 

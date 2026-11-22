@@ -462,4 +462,17 @@ void main() {
           '../docs/screens/home-new-workspace-failed.png',
         ));
   });
+
+  testWidgets('a worker the lead just started lights its workspace row once, and nothing moves', (tester) async {
+    final state = _state().copyWith(joined: {'w3:p1': DateTime.now()});
+    await tester.pumpWidget(_frame(_home(state)));
+    Finder lit(String workspace) => find.byWidgetPredicate(
+          (w) => w is RowLight && w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('join-$workspace-'),
+        );
+    expect(lit('w3'), findsOneWidget);
+    expect(tester.widget<RowLight>(lit('w3')).reveal, isFalse, reason: 'the row is on screen and keeps its place');
+    expect(lit('w1'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 2100));
+  });
+
 }

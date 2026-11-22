@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
 import '../design/layout.dart';
+import '../design/motion.dart';
 import '../design/pane.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -595,6 +596,9 @@ class _WorkspaceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final spoken = light;
+    // A worker the lead started joining this workspace lights its row once
+    // (decision BG, on AE's light); it is already on screen, so it keeps its place.
+    final join = joiningRow(state, workspace);
     if (fresh) {
       // a worktree's row sits behind its project's hairline; its light still reaches the screen's edge
       return RowLight(
@@ -607,6 +611,15 @@ class _WorkspaceRow extends StatelessWidget {
       return RowLight(
         key: ValueKey('voice-${spoken.stamp}-${workspace.id}'),
         reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
+        builder: _row,
+      );
+    }
+    final at = join;
+    if (at != null) {
+      return RowLight(
+        key: ValueKey('join-${workspace.id}-${at.millisecondsSinceEpoch}'),
+        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
+        reveal: false,
         builder: _row,
       );
     }
@@ -988,6 +1001,7 @@ class AgentTile extends StatelessWidget {
     this.size = AtSizes.tileSize,
     this.glyph = AtSizes.glyphSize,
     this.corner = 12,
+    this.light = 0,
     super.key,
   });
 
@@ -1000,6 +1014,10 @@ class AgentTile extends StatelessWidget {
 
   /// The blocked corner: 12 on Home and in the drawer, 7 on the next row.
   final double corner;
+
+  /// A worker that just joined takes decision AE's light (decision BG), 0 to 1
+  /// and back: the member strip's cell, ink edge and paper tile, all on it.
+  final double light;
 
   /// Without a live connection nothing may claim to be working, finished or waiting.
   final bool stale;
@@ -1020,11 +1038,32 @@ class AgentTile extends StatelessWidget {
       width: size,
       height: size,
       child: Stack(
+        clipBehavior: Clip.none,
         children: [
+          // Decision AE's light on a worker that just joined (decision BG): a
+          // cell of the selected-row surface around the tile, an ink edge with
+          // it, and the tile on paper inside — laid into the strip's own gaps,
+          // so nothing moves or grows.
+          if (light > 0)
+            Positioned(
+              left: -5,
+              top: -5,
+              right: -5,
+              bottom: -5,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  // A blocked tile keeps its own yellow; only the ink edge lights.
+                  color: blocked ? null : AtColors.tile.withValues(alpha: light),
+                  border: Border.all(color: AtColors.ink.withValues(alpha: light)),
+                ),
+              ),
+            ),
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: blocked ? AtColors.need : AtColors.tile,
+                color: blocked
+                    ? AtColors.need
+                    : Color.lerp(AtColors.tile, AtColors.paper, light),
                 border: blocked
                     ? Border.all(color: AtColors.needInk)
                     : (ring > 1 ? Border.all(color: AtColors.ink, width: ring) : null),
@@ -1202,8 +1241,13 @@ class _Unreachable extends StatelessWidget {
 /// selected-row surface fills the whole row, edge to edge, while the name goes
 /// to ink, then both settle back. Colour only, so nothing on Home moves, and
 /// reduced motion keeps it. The row is scrolled into view first.
-class RowLight extends StatefulWidget {
-  const RowLight({required this.builder, this.reachLeft = 0, super.key});
+class RowLight extends StatelessWidget {
+  const RowLight({
+    required this.builder,
+    this.reachLeft = 0,
+    this.reveal = true,
+    super.key,
+  });
 
   /// Builds the row for a light from 0 (as any row) to 1 (lit).
   final Widget Function(double light) builder;
@@ -1211,60 +1255,27 @@ class RowLight extends StatefulWidget {
   /// How far the light reaches left of the row, to the screen's edge.
   final double reachLeft;
 
+  /// Scrolls the row into view as it lights; a row already on screen — a
+  /// worker joining, where nothing moves (decision BG) — keeps its place.
+  final bool reveal;
+
   /// The whole light, from the row appearing to it settling.
-  static const duration = Duration(milliseconds: 1960);
-
-  /// Waits for the sheet to go, rises, holds, then settles (ms: 160, 288, 432, 1080).
-  static final curve = TweenSequence<double>([
-    TweenSequenceItem(tween: ConstantTween(0), weight: 160),
-    TweenSequenceItem(tween: Tween<double>(begin: 0, end: 1).chain(CurveTween(curve: Curves.ease)), weight: 288),
-    TweenSequenceItem(tween: ConstantTween(1), weight: 432),
-    TweenSequenceItem(tween: Tween<double>(begin: 1, end: 0).chain(CurveTween(curve: Curves.ease)), weight: 1080),
-  ]);
+  static const duration = aeLight;
 
   @override
-  State<RowLight> createState() => _RowLightState();
-}
-
-class _RowLightState extends State<RowLight> with SingleTickerProviderStateMixin {
-  late final _light = AnimationController(vsync: this, duration: RowLight.duration)..forward();
-  late final _value = RowLight.curve.animate(_light);
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final reduce = MediaQuery.disableAnimationsOf(context);
-      Scrollable.ensureVisible(
-        context,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: reduce ? Duration.zero : AtMotion.tEnter,
-        curve: AtMotion.easeOut,
-      );
-    });
-  }
-
-  @override
-  void dispose() {
-    _light.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _value,
-        builder: (context, _) => Stack(
+  Widget build(BuildContext context) => LightOnce(
+        reveal: reveal,
+        builder: (light) => Stack(
           clipBehavior: Clip.none,
           children: [
             Positioned(
-              left: -widget.reachLeft,
+              left: -reachLeft,
               top: 0,
               right: 0,
               bottom: 0,
-              child: ColoredBox(color: AtColors.tile.withValues(alpha: _value.value)),
+              child: ColoredBox(color: AtColors.tile.withValues(alpha: light)),
             ),
-            widget.builder(_value.value),
+            builder(light),
           ],
         ),
       );

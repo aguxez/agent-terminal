@@ -2,7 +2,14 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Pane _pane(String id, {AgentStatus status = AgentStatus.working, int seq = 1, int completion = 1, bool seen = false}) =>
+Pane _pane(
+  String id, {
+  AgentStatus status = AgentStatus.working,
+  int seq = 1,
+  int completion = 1,
+  bool seen = false,
+  Member? member,
+}) =>
     Pane(
       id: id,
       tab: 1,
@@ -15,6 +22,7 @@ Pane _pane(String id, {AgentStatus status = AgentStatus.working, int seq = 1, in
       title: 'Fix the build',
       size: const GridSize(cols: 120, rows: 40),
       seen: seen,
+      member: member,
     );
 
 Workspace _ws(String id, List<Pane> panes, {String? repo, bool linked = false, String? path}) =>
@@ -139,6 +147,77 @@ void main() {
       expect(state.panes, isEmpty);
       expect(state.questions, isEmpty);
       expect(state.turns, isEmpty);
+    });
+  });
+
+  group('a worker a lead starts', () {
+    const lead = Member(lead: true);
+    const worker = Member(workerOf: 'w1:p1');
+
+    test('taking its place in a later change takes decision AE\'s light', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead)])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(revision: 4, workspace: 'w1', pane: _pane('w1:p9', member: worker))),
+      );
+      expect(state.joined.keys, ['w1:p9']);
+    });
+
+    test('a fleet that gains one after the app knows the fleet lights it', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead)])])));
+      state = reduce(
+        state,
+        ServerEvent(_fleet(4, [
+          _ws('w1', [_pane('w1:p1', member: lead), _pane('w1:p9', member: worker)]),
+        ])),
+      );
+      expect(state.joined.keys, ['w1:p9']);
+    });
+
+    test('a worker in the snapshot does not light: it was already there', () {
+      final state = reduce(
+        const AppState(),
+        ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead), _pane('w1:p9', member: worker)])])),
+      );
+      expect(state.joined, isEmpty);
+    });
+
+    test('a reconnect answers with the fleet again, and nothing lights', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead)])])));
+      state = reduce(
+        state,
+        const ServerEvent(Welcome(proto: 1, host: 'devbox', session: 'pi', mirrorArgv: [])),
+      );
+      state = reduce(
+        state,
+        ServerEvent(_fleet(1, [
+          _ws('w1', [_pane('w1:p1', member: lead), _pane('w1:p9', member: worker)]),
+        ])),
+      );
+      expect(state.joined, isEmpty, reason: 'a snapshot on a new connection is not a worker joining');
+    });
+
+    test('an agent the fleet already held, and one bound without a lead, do not light', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead)])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(revision: 4, workspace: 'w1', pane: _pane('w1:p2', member: const Member()))),
+      );
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(revision: 5, workspace: 'w1', pane: _pane('w1:p3'))),
+      );
+      expect(state.joined, isEmpty);
+    });
+
+    test('gone forgets the join it carries', () {
+      var state = reduce(const AppState(), ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', member: lead)])])));
+      state = reduce(
+        state,
+        ServerEvent(ChangedMsg(revision: 4, workspace: 'w1', pane: _pane('w1:p9', member: worker))),
+      );
+      state = reduce(state, const ServerEvent(GoneMsg(revision: 5, pane: 'w1:p9')));
+      expect(state.joined, isEmpty);
     });
   });
 

@@ -102,6 +102,7 @@ mod tests {
             linked_worktree: false,
             path,
             panes: Vec::new(),
+            channel: None,
         }
     }
 

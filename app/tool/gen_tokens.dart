@@ -11,7 +11,7 @@ const _groups = <String, String>{
   'mu': 'colors', 'mu-inv': 'colors', 'dim': 'colors',
   'acc': 'colors', 'acc-hover': 'colors', 'acc-ink': 'colors', 'acc-text': 'colors',
   'need': 'colors', 'need-ink': 'colors',
-  'st-working': 'colors', 'st-done': 'colors', 'st-idle': 'colors',
+  'st-working': 'colors', 'st-done': 'colors', 'st-idle': 'colors', 'st-failed': 'colors',
   'scrim': 'colors',
   'text-micro': 'type', 'text-label': 'type', 'text-mono-sm': 'type', 'text-mono': 'type',
   'text-sm': 'type', 'text-ui': 'type', 'text-body': 'type', 'text-lg': 'type',

@@ -36,6 +36,7 @@ class MenuRow extends StatelessWidget {
     required this.action,
     required this.semanticsLabel,
     this.leading,
+    this.trailing,
     this.onTap,
     this.toggled,
     super.key,
@@ -48,6 +49,10 @@ class MenuRow extends StatelessWidget {
   final String action;
   final String semanticsLabel;
   final Widget? leading;
+
+  /// In [action]'s place: a row whose right side is a mark and a word, not a
+  /// verb (the Channel row's count).
+  final Widget? trailing;
 
   /// Null disables the row: name, mark and action all mute to `--mu`.
   final VoidCallback? onTap;
@@ -101,9 +106,10 @@ class MenuRow extends StatelessWidget {
               ),
               const SizedBox(width: AtSpace.space3),
               ExcludeSemantics(
-                child: toggled == null || onTap == null
-                    ? Lbl(action, color: ink)
-                    : AtSwitch(label: name, value: toggled, onChanged: (_) => onTap()),
+                child: trailing ??
+                    (toggled == null || onTap == null
+                        ? Lbl(action, color: ink)
+                        : AtSwitch(label: name, value: toggled, onChanged: (_) => onTap())),
               ),
             ],
           ),
@@ -111,6 +117,41 @@ class MenuRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The Channel row's right side (decision BG): the status line's yellow square
+/// and ink words while a task is on hold, else the count of tasks in play in
+/// `--mu`. Never yellow text.
+class ChannelStatus extends StatelessWidget {
+  const ChannelStatus({required this.onHold, required this.inPlay, super.key});
+
+  /// The word the row says, as the design writes it.
+  static String word(int onHold, int inPlay) => onHold > 0
+      ? (onHold == 1 ? '1 needs you' : '$onHold need you')
+      : (inPlay == 1 ? '1 task' : '$inPlay tasks');
+
+  final int onHold;
+
+  /// Tasks not finished: waiting, ready, working or on hold.
+  final int inPlay;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (onHold > 0) ...[
+            const StatusDot(blocked: true),
+            const SizedBox(width: 6),
+          ],
+          Text(
+            word(onHold, inPlay),
+            style: AtText.label.copyWith(
+              color: onHold > 0 ? AtColors.ink : AtColors.mu,
+              letterSpacing: 0.02 * AtType.textLabel,
+            ),
+          ),
+        ],
+      );
 }
 
 /// A note under the list: ink mono, never orange or yellow.

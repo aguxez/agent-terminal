@@ -1040,11 +1040,12 @@ mod tests {
             size: None,
             seen: true,
             subagents: 0,
+            member: None,
         }
     }
 
     fn shell(id: &str) -> Pane {
-        Pane { id: PaneId(id.into()), tab: 2, kind: PaneKind::Shell, title: String::new(), size: None, seen: true, subagents: 0 }
+        Pane { id: PaneId(id.into()), tab: 2, kind: PaneKind::Shell, title: String::new(), size: None, seen: true, subagents: 0, member: None }
     }
 
     fn transcript() -> Vec<Transcript> {
@@ -1081,6 +1082,7 @@ mod tests {
                     linked_worktree: false,
                     path: Some("/tmp/lab".into()),
                     panes: vec![hermes("w1:p1", "notes"), shell("w1:p2")],
+                    channel: None,
                 }],
             });
             for msg in std::iter::once(fleet).chain(extra) {
@@ -1443,6 +1445,7 @@ mod tests {
                 linked_worktree: false,
                 path: None,
                 panes,
+                channel: None,
             }],
         }));
         if let Some(question) = asked {

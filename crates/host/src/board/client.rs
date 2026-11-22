@@ -11,11 +11,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::board::WRITTEN_FOR;
 
@@ -32,7 +34,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Client {
     http: reqwest::Client,
     url: String,
-    token: String,
+    /// The bearer the next request sends. A board restarted under the same URL
+    /// mints a new token, so this is re-read once from the file it came from
+    /// when the board answers 401.
+    token: Arc<RwLock<String>>,
+    /// The file `vb serve` wrote this board's token to, when it came from one.
+    token_file: Option<PathBuf>,
     me: Me,
 }
 
@@ -64,7 +71,13 @@ impl Client {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("building the board's HTTP client")?;
-        let mut bare = Self { http, url: url.trim_end_matches('/').to_owned(), token: String::new(), me: Me::default() };
+        let mut bare = Self {
+            http,
+            url: url.trim_end_matches('/').to_owned(),
+            token: Arc::new(RwLock::new(String::new())),
+            token_file: None,
+            me: Me::default(),
+        };
         let discovery: Discovery = bare.discover().await?;
         let note = (discovery.version != WRITTEN_FOR).then(|| {
             format!(
@@ -72,16 +85,25 @@ impl Client {
                 bare.url, discovery.version
             )
         });
-        let token = match token {
-            Some(token) => token,
-            None => token_from_env().or_else(|| token_written_for(&bare.url, &config_home())).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no token for the board at {}: run `vb serve` for it, or set BOARD_TOKEN",
-                    bare.url
-                )
-            })?,
+        let (token, token_file) = match token {
+            Some(token) => (token, None),
+            None => match token_from_env() {
+                Some(token) => (token, None),
+                None => {
+                    let (path, token) = written_token_for(&bare.url, &config_home()).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no token for the board at {}: run `vb serve` for it, or set BOARD_TOKEN",
+                            bare.url
+                        )
+                    })?;
+                    (token, Some(path))
+                }
+            },
         };
-        bare.token = token;
+        if let Ok(mut current) = bare.token.write() {
+            *current = token;
+        }
+        bare.token_file = token_file;
         bare.me = bare.identity().await?;
         Ok(Opened { client: bare, note })
     }
@@ -97,8 +119,21 @@ impl Client {
         Self {
             http: reqwest::Client::new(),
             url: url.trim_end_matches('/').to_owned(),
-            token: String::new(),
-            me: Me { actor: principal.to_owned(), principal: principal.to_owned() },
+            token: Arc::new(RwLock::new(String::new())),
+            token_file: None,
+            me: Me { actor: principal.to_owned(), principal: principal.to_owned(), handle: String::new() },
+        }
+    }
+
+    /// A client whose token is re-read from `file` when the board answers 401.
+    #[cfg(test)]
+    pub(crate) fn with_token_file(url: &str, principal: &str, token: &str, file: PathBuf) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            url: url.trim_end_matches('/').to_owned(),
+            token: Arc::new(RwLock::new(token.to_owned())),
+            token_file: Some(file),
+            me: Me { actor: principal.to_owned(), principal: principal.to_owned(), handle: String::new() },
         }
     }
 
@@ -109,6 +144,36 @@ impl Client {
 
     pub fn actor(&self) -> &str {
         &self.me.actor
+    }
+
+    /// The handle the board knows this principal by, when `/me` said.
+    pub fn handle(&self) -> &str {
+        &self.me.handle
+    }
+
+    /// The token a board answer of 401 makes due again: the file it came from
+    /// is read afresh, since a restarted board writes a new one there.
+    fn reload_token(&self) -> Option<()> {
+        let now = match &self.token_file {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).ok()?;
+                let written: Written = serde_json::from_str(&text).ok()?;
+                if written.url.trim_end_matches('/') != self.url {
+                    return None;
+                }
+                written.token
+            }
+            None => token_from_env()?,
+        };
+        if now.is_empty() {
+            return None;
+        }
+        let mut token = self.token.write().ok()?;
+        if *token == now {
+            return None;
+        }
+        *token = now;
+        Some(())
     }
 
     /// Discovery, which the board answers without a token.
@@ -123,7 +188,7 @@ impl Client {
         let status = response.status();
         let body = response.text().await.context("reading the board's discovery")?;
         if !status.is_success() {
-            return Err(board_error(status.as_u16(), &body));
+            return Err(board_error(status.as_u16(), &body).into());
         }
         serde_json::from_str(&body).with_context(|| format!("decoding the board's discovery at {}", self.url))
     }
@@ -135,17 +200,32 @@ impl Client {
     /// The tasks in one state, oldest first; `channel` narrows it to one
     /// channel, `None` to every channel the token reads.
     pub async fn tasks(&self, state: &str, channel: Option<&str>) -> Result<Vec<Message>> {
+        Ok(self.task_threads(state, channel).await?.into_iter().map(|thread| thread.message).collect())
+    }
+
+    /// The tasks in one state as their channel lists them: the root, how many
+    /// replies it has, and the latest one, which is where a finished task's
+    /// time is read from.
+    pub async fn task_threads(&self, state: &str, channel: Option<&str>) -> Result<Vec<TaskThread>> {
         let mut query = vec![("state", state.to_owned())];
         if let Some(channel) = channel {
             query.push(("channel", channel.to_owned()));
         }
         let page: TaskPage = self.get("/tasks", &query).await?;
-        Ok(page.tasks.into_iter().map(|thread| thread.message).collect())
+        Ok(page.tasks)
     }
 
     /// One thread: its root and every reply.
     pub async fn thread(&self, id: &str) -> Result<Detail> {
         self.get(&format!("/messages/{id}"), &[]).await
+    }
+
+    /// A channel's messages across its threads, oldest first, one page of them.
+    pub async fn messages(&self, channel: &str, limit: u32) -> Result<Vec<Message>> {
+        let page: MessagePage = self
+            .get("/messages", &[("channel", channel.to_owned()), ("limit", limit.to_string())])
+            .await?;
+        Ok(page.messages)
     }
 
     /// Board events after `after`, holding the request up to [`EVENT_WAIT`] for
@@ -159,25 +239,158 @@ impl Client {
         self.get("/events", &query).await
     }
 
+    /// Every event of the thread rooted at `root`, oldest first. Read forward
+    /// from the start: the feed's `last` read leaves out a hold or failure
+    /// since cleared, which is the history a lifted hold is drawn from.
+    pub async fn thread_events(&self, root: &str) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        let mut after = "0".to_owned();
+        for _ in 0..THREAD_PAGES {
+            let page: Page = self
+                .get("/events", &[("re", root.to_owned()), ("after", after.clone()), ("wait", "0".to_owned())])
+                .await?;
+            let Some(cursor) = page.cursor.filter(|cursor| !page.events.is_empty() && cursor != &after) else {
+                events.extend(page.events);
+                break;
+            };
+            events.extend(page.events);
+            after = cursor;
+        }
+        Ok(events)
+    }
+
     /// Where the feed is now, without waiting for anything.
     pub async fn head(&self) -> Result<Option<String>> {
         let page: Page = self.get("/events", &[("wait", "0".to_owned())]).await?;
         Ok(page.cursor)
     }
 
+    /// Post as the person: a new thread in `channel`, or a reply in `thread`
+    /// (the thread's root). Answers the new message's id.
+    pub async fn post_message(
+        &self,
+        channel: &str,
+        text: &str,
+        thread: Option<&str>,
+        attachments: &[String],
+    ) -> Result<String> {
+        let mut body = post_body(channel, text, thread);
+        if !attachments.is_empty() {
+            body["attachments"] = json!(attachments);
+        }
+        let answer: Wrote = self.post("/messages", &body).await?;
+        Ok(answer.message.id)
+    }
+
+    /// Upload one file and answer the attachment a post names it by.
+    pub async fn upload(&self, name: &str, content_type: &str, bytes: Vec<u8>) -> Result<Attachment> {
+        let answer: Uploaded = self.post_bytes("/attachments", name, content_type, &bytes).await?;
+        Ok(answer.attachment)
+    }
+
+    /// One stored file's bytes.
+    pub async fn download(&self, attachment: &str) -> Result<Vec<u8>> {
+        self.call_raw(&format!("/attachments/{attachment}"), &[], None).await
+    }
+
+    /// Lift a task's hold, returning it to ready (or to waiting while a task it
+    /// needs has not completed). Its owner does this, or `manage`.
+    pub async fn unblock(&self, task: &str) -> Result<()> {
+        let _: Unblocked = self.post(&format!("/tasks/{task}/unblock"), &json!({})).await?;
+        Ok(())
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
-        let mut request = self.http.get(format!("{}{path}", self.url)).bearer_auth(&self.token);
-        if !query.is_empty() {
-            request = request.query(query);
-        }
-        let response = request.send().await.with_context(|| format!("asking the board at {}{path}", self.url))?;
-        let status = response.status();
-        let body = response.text().await.with_context(|| format!("reading the board's answer from {path}"))?;
-        if !status.is_success() {
-            return Err(board_error(status.as_u16(), &body));
-        }
+        let body = self.call(path, query, None).await?;
         serde_json::from_str(&body).with_context(|| format!("decoding the board's answer from {path}"))
     }
+
+    async fn post<T: DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<T> {
+        let bytes = serde_json::to_vec(body).context("encoding a board write")?;
+        let answer = self.call(path, &[], Some(Write::Json(bytes))).await?;
+        serde_json::from_str(&answer).with_context(|| format!("decoding the board's answer from {path}"))
+    }
+
+    async fn post_bytes<T: DeserializeOwned>(&self, path: &str, name: &str, content_type: &str, bytes: &[u8]) -> Result<T> {
+        let answer = self
+            .call(path, &[], Some(Write::File { content_type, name, bytes: bytes.to_vec() }))
+            .await?;
+        serde_json::from_str(&answer).with_context(|| format!("decoding the board's answer from {path}"))
+    }
+
+    /// One request, with the token that is current for it. A 401 re-reads the
+    /// token file once: a board restarted under the same URL wrote a new one.
+    async fn call(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        write: Option<Write<'_>>,
+    ) -> Result<String> {
+        let bytes = self.call_raw(path, query, write).await?;
+        String::from_utf8(bytes).with_context(|| format!("reading the board's answer from {path} as text"))
+    }
+
+    async fn call_raw(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        write: Option<Write<'_>>,
+    ) -> Result<Vec<u8>> {
+        for attempt in 0..2 {
+            let token = self.token.read().map(|token| token.clone()).unwrap_or_default();
+            let mut request = match write.is_some() {
+                true => self.http.post(format!("{}{path}", self.url)),
+                false => self.http.get(format!("{}{path}", self.url)),
+            }
+            .bearer_auth(token);
+            if !query.is_empty() {
+                request = request.query(query);
+            }
+            match &write {
+                Some(Write::Json(bytes)) => request = request.header("content-type", "application/json").body(bytes.clone()),
+                Some(Write::File { content_type, name, bytes }) => {
+                    request = request
+                        .header("content-type", *content_type)
+                        .header("x-board-filename", uri_encoded(name))
+                        .body(bytes.clone());
+                }
+                None => {}
+            }
+            let response = request
+                .send()
+                .await
+                .with_context(|| format!("asking the board at {}{path}", self.url))?;
+            let status = response.status();
+            let body = response.bytes().await.with_context(|| format!("reading the board's answer from {path}"))?;
+            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 && self.reload_token().is_some() {
+                continue;
+            }
+            if !status.is_success() {
+                return Err(board_error(status.as_u16(), &String::from_utf8_lossy(&body)).into());
+            }
+            return Ok(body.to_vec());
+        }
+        Err(anyhow::anyhow!("the board at {} refused the token in it twice", self.url))
+    }
+}
+
+/// What a write sends: a JSON body, or one file's bytes under its name.
+enum Write<'a> {
+    Json(Vec<u8>),
+    File { content_type: &'a str, name: &'a str, bytes: Vec<u8> },
+}
+
+/// A file name as a header value: everything but the unreserved characters
+/// (`x-board-filename` is URI-encoded).
+fn uri_encoded(name: &str) -> String {
+    let mut encoded = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 /// Only a board on the loopback address is reachable with the token `vb serve`
@@ -202,6 +415,12 @@ fn config_home() -> PathBuf {
 /// `board/local`, mode 0600, naming its `url` and `token`. The token is never
 /// returned for a URL that is not the one asked for.
 pub fn token_written_for(url: &str, config_home: &Path) -> Option<String> {
+    written_token_for(url, config_home).map(|(_, token)| token)
+}
+
+/// The file and token `vb serve` keeps for a board, so a request the board
+/// refuses with 401 can read the file its board rewrote.
+fn written_token_for(url: &str, config_home: &Path) -> Option<(PathBuf, String)> {
     let entries = std::fs::read_dir(config_home.join("board").join("local")).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -211,7 +430,7 @@ pub fn token_written_for(url: &str, config_home: &Path) -> Option<String> {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let Ok(written) = serde_json::from_str::<Written>(&text) else { continue };
         if written.url.trim_end_matches('/') == url.trim_end_matches('/') && !written.token.is_empty() {
-            return Some(written.token);
+            return Some((path, written.token));
         }
     }
     None
@@ -223,11 +442,39 @@ struct Written {
     token: String,
 }
 
+/// A board answer that is not a success, keeping its code so a caller can tell
+/// one refusal from another (`no_files` on a board that keeps no files).
+#[derive(Debug)]
+pub struct CallError {
+    pub status: u16,
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the board answered {}: {} ({})", self.status, self.message, self.code)
+    }
+}
+
+impl std::error::Error for CallError {}
+
+impl CallError {
+    pub fn is(&self, code: &str) -> bool {
+        self.code == code
+    }
+}
+
+/// Whether `error` is the board refusing with `code`.
+pub fn refused(error: &anyhow::Error, code: &str) -> bool {
+    error.downcast_ref::<CallError>().is_some_and(|refusal| refusal.is(code))
+}
+
 /// The board's own error document, which says what failed and why.
-fn board_error(status: u16, body: &str) -> anyhow::Error {
+fn board_error(status: u16, body: &str) -> CallError {
     match serde_json::from_str::<Failure>(body) {
-        Ok(failure) => anyhow::anyhow!("the board answered {}: {} ({})", status, failure.error.message, failure.error.code),
-        Err(_) => anyhow::anyhow!("the board answered {status}"),
+        Ok(failure) => CallError { status, code: failure.error.code, message: failure.error.message },
+        Err(_) => CallError { status, code: "unknown".to_owned(), message: "and no error document".to_owned() },
     }
 }
 
@@ -256,6 +503,8 @@ struct Me {
     actor: String,
     #[serde(default)]
     principal: String,
+    #[serde(default)]
+    handle: String,
 }
 
 /// A message: a thread's root or one of its replies.
@@ -275,6 +524,10 @@ pub struct Message {
     pub re: Option<String>,
     #[serde(default)]
     pub by: Option<By>,
+    /// How the board shows its author: its kind, and the handle a mention of it
+    /// types.
+    #[serde(default)]
+    pub author: Option<AuthorRecord>,
     #[serde(default)]
     pub created_at: Option<String>,
     /// The labels on the message; a task's `agent=<kind>` is one of them.
@@ -282,6 +535,8 @@ pub struct Message {
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub task: Option<Task>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
@@ -294,6 +549,30 @@ impl Message {
     pub fn actor(&self) -> Option<&str> {
         self.by.as_ref().map(By::actor)
     }
+}
+
+/// How the board shows an author in a view: its kind and the handle it is
+/// mentioned by.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthorRecord {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// A file the board stored for a message.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 /// A thread's task state.
@@ -310,6 +589,28 @@ pub struct Task {
     pub epoch: u64,
     #[serde(default)]
     pub claim: Option<Claim>,
+    /// The tasks it waits on.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// What a hold is for, and what the holder asked.
+    #[serde(default)]
+    pub blocked: Option<Blocked>,
+    /// What a completed task came to.
+    #[serde(default)]
+    pub result: Option<String>,
+    /// Why a failed or canceled one ended.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// A task held for a person.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Blocked {
+    /// The board's own category, which it may leave out.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Who holds a task, and until when. The claim's token is never in a view.
@@ -349,14 +650,46 @@ pub struct Record {
 
 #[derive(Deserialize)]
 struct TaskPage {
-    tasks: Vec<Thread>,
+    tasks: Vec<TaskThread>,
 }
 
-/// A thread as the task list shows it: its root and how many replies it has.
-#[derive(Deserialize)]
-struct Thread {
-    message: Message,
+/// A task as its channel's list shows it: its root, its reply count, and the
+/// latest reply.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaskThread {
+    pub message: Message,
+    #[serde(default)]
+    pub replies: u32,
+    #[serde(default)]
+    pub last: Option<Message>,
 }
+
+#[derive(Deserialize)]
+struct MessagePage {
+    #[serde(default)]
+    messages: Vec<Message>,
+}
+
+/// A post's answer.
+#[derive(Deserialize)]
+struct Wrote {
+    message: WroteMessage,
+}
+
+#[derive(Deserialize)]
+struct WroteMessage {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct Uploaded {
+    attachment: Attachment,
+}
+
+/// A board's answer to an unblock: the task is in it, but the host reads only
+/// that the call succeeded.
+#[derive(Deserialize)]
+struct Unblocked {}
 
 /// One thread with its replies.
 #[derive(Debug, Deserialize)]
@@ -406,11 +739,38 @@ pub struct Payload {
     pub thread: Option<String>,
     #[serde(rename = "for", default)]
     pub assigned: Option<String>,
+    /// Who did it, on the events that say (`task.blocked` and the rest).
+    #[serde(default)]
+    pub by: Option<Record>,
+    /// Why a task was blocked, failed or canceled.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// What a hold is for.
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// How many pages of one thread's events a history read follows.
+const THREAD_PAGES: usize = 20;
+
+/// A post names its channel and a reply its `re`, never both: the board
+/// refuses a body with both (`invalid_request`).
+fn post_body(channel: &str, text: &str, thread: Option<&str>) -> serde_json::Value {
+    match thread {
+        Some(thread) => json!({ "re": thread, "text": text }),
+        None => json!({ "channel": channel, "text": text }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_names_its_thread_and_never_its_channel() {
+        assert_eq!(post_body("greet", "hi", None), json!({ "channel": "greet", "text": "hi" }));
+        assert_eq!(post_body("greet", "Use: hola", Some("11")), json!({ "re": "11", "text": "Use: hola" }));
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -528,6 +888,116 @@ mod tests {
         assert_eq!(event.kind, "task.ready");
         assert_eq!(event.payload.id.as_deref(), Some("12"));
         assert_eq!(event.message.as_ref().map(|message| message.id.as_str()), Some("12"));
+    }
+
+    /// A board that answers discovery and `/me` always, and a thread only to
+    /// the token `wanted`. Every request's path and bearer are recorded.
+    async fn authorizing_board(wanted: &'static str) -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        use std::sync::Mutex;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("the port it took").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0_u8; 8192];
+                    let Ok(read) = socket.read(&mut buffer).await else { return };
+                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_owned();
+                    let token = request
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("authorization")
+                                .then(|| value.trim().strip_prefix("Bearer ").unwrap_or(value.trim()).to_owned())
+                        })
+                        .unwrap_or_default();
+                    if let Ok(mut seen) = log.lock() {
+                        seen.push((path.clone(), token.clone()));
+                    }
+                    let (status, body) = match path.as_str() {
+                        "/api/board" => ("200 OK", discovery(WRITTEN_FOR)),
+                        "/api/board/me" => ("200 OK", ME),
+                        "/api/board/messages/5" if token == wanted => {
+                            ("200 OK", r#"{"message":{"id":"5","channel":"nails","text":"a task"},"replies":[]}"#)
+                        }
+                        "/api/board/messages/5" => {
+                            ("401 Unauthorized", r#"{"error":{"code":"unauthorized","message":"bad token"}}"#)
+                        }
+                        _ => ("404 Not Found", r#"{"error":{"code":"not_found","message":"nope"}}"#),
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/api/board"), seen)
+    }
+
+    fn wrote_token(dir: &std::path::Path, url: &str, token: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("a token folder");
+        let path = dir.join("board.json");
+        std::fs::write(&path, format!(r#"{{"url":"{url}","token":"{token}"}}"#)).expect("a board token");
+        path
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_read_once_more_from_the_file_and_the_retry_uses_it() {
+        let (url, seen) = authorizing_board("new").await;
+        let dir = std::env::temp_dir().join(format!("at-board-reload-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = wrote_token(&dir, &url, "new");
+        let client = Client::with_token_file(&url, "local:user:ada", "old", file);
+        let detail = client.thread("5").await.expect("the retry with the file's token works");
+        assert_eq!(detail.message.id, "5");
+        let tokens: Vec<String> = seen
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|(path, _)| path == "/api/board/messages/5")
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens, vec!["old".to_owned(), "new".to_owned()], "one retry, with the token the file holds now");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_token_the_file_still_does_not_satisfy_is_tried_once_and_then_refused() {
+        let (url, seen) = authorizing_board("new").await;
+        let dir = std::env::temp_dir().join(format!("at-board-reload-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = wrote_token(&dir, &url, "stale");
+        let client = Client::with_token_file(&url, "local:user:ada", "old", file);
+        let error = client.thread("5").await.expect_err("two refusals").to_string();
+        assert!(error.contains("401") && error.contains("unauthorized"), "{error}");
+        let tokens: Vec<String> = seen
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|(path, _)| path == "/api/board/messages/5")
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens, vec!["old".to_owned(), "stale".to_owned()], "a 401 is reloaded once, then the call gives up");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hold_whose_kind_the_board_left_out_still_decodes() {
+        let page: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"5","channel":"work","text":"a task","task":{"state":"blocked","blocked":{"kind":null,"reason":"commit it?"}}},"replies":0,"last":null}"#,
+        )
+        .expect("the board writes a null kind on a hold");
+        let task = page.message.task.expect("a task");
+        let blocked = task.blocked.expect("a hold");
+        assert_eq!(blocked.kind, None);
+        assert_eq!(blocked.reason, "commit it?");
     }
 
     #[tokio::test]

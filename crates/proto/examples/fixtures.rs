@@ -5,7 +5,7 @@
 use at_proto::*;
 
 fn pane(id: &str, kind: PaneKind) -> Pane {
-    Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false, subagents: 0 }
+    Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false, subagents: 0, member: None }
 }
 
 fn main() -> serde_json::Result<()> {
@@ -18,6 +18,7 @@ fn main() -> serde_json::Result<()> {
             repo: Some("datfit".into()),
             linked_worktree: false,
             path: Some("/home/u/src/datfit".into()),
+            channel: None,
             panes: vec![
                 Pane { subagents: 2, ..pane("w1:p1", agent(AgentStatus::Blocked)) },
                 pane("w1:p2", PaneKind::Agent { harness: Harness::Claude, status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 }),
@@ -90,6 +91,54 @@ fn main() -> serde_json::Result<()> {
             SessionSummary { name: "pi".into(), workspaces: 6, agents: 7, blocked: 1 },
             SessionSummary { name: "at-voice-lab".into(), workspaces: 2, agents: 0, blocked: 0 },
         ] },
+        ServerMsg::Fleet(Fleet {
+            revision: Revision(6),
+            workspaces: vec![Workspace {
+                id: WorkspaceId("/home/u/src/nails".into()),
+                label: "nails".into(),
+                repo: Some("nails".into()),
+                linked_worktree: false,
+                path: Some("/home/u/src/nails".into()),
+                channel: Some(ChannelSummary { id: ChannelId("nails".into()), on_hold: 1, in_play: 4 }),
+                panes: vec![
+                    Pane { member: Some(Member { lead: true, worker_of: None, hold: None }), ..pane("t2", agent(AgentStatus::Working)) },
+                    Pane {
+                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())) }),
+                        ..pane("t4", PaneKind::Agent { harness: Harness::Codex, status: AgentStatus::Idle, completion_seq: 1, state_change_seq: 3 })
+                    },
+                    Pane {
+                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: None }),
+                        ..pane("t5", PaneKind::Agent { harness: Harness::Claude, status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 })
+                    },
+                ],
+            }],
+        }),
+        ServerMsg::Channel {
+            channel: ChannelId("nails".into()),
+            from: 0,
+            entries: {
+                let lead = || Author::Agent { pane: Some(PaneId("t2".into())), profile: "hermes".into() };
+                let codex = || Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex".into() };
+                let claude = || Author::Agent { pane: Some(PaneId("t5".into())), profile: "claude".into() };
+                vec![
+                    ChannelEntry::Message { id: "2".into(), by: Author::You, at: 1_795_340_000, text: "@[t2] add a reminder email 24 h before each booking.".into(), thread: None, media: Vec::new() },
+                    ChannelEntry::Message { id: "3".into(), by: lead(), at: 1_795_340_040, text: "Planned four tasks.".into(), thread: None, media: Vec::new() },
+                    ChannelEntry::Task { id: TaskId("6".into()), by: lead(), at: 1_795_340_050, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Blocked, holder: Some(codex()), needs: Vec::new(), hold: Some(Hold { by: codex(), text: "Can you commit migrations/0042_reminder_at.sql and tell me the sha?".into(), answered: false }), result: None, finished_at: None },
+                    ChannelEntry::Task { id: TaskId("8".into()), by: lead(), at: 1_795_340_051, title: "Send the reminder 24 h before".into(), detail: "Queues the mail from the existing job runner.".into(), state: TaskState::Working, holder: Some(claude()), needs: Vec::new(), hold: None, result: None, finished_at: None },
+                    ChannelEntry::Task { id: TaskId("10".into()), by: lead(), at: 1_795_340_052, title: "Tests for the reminder job".into(), detail: String::new(), state: TaskState::Waiting, holder: None, needs: vec![TaskId("8".into())], hold: None, result: None, finished_at: None },
+                    ChannelEntry::Host { at: 1_795_340_060, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into()), PaneId("t5".into())] } },
+                    ChannelEntry::Message { id: "14".into(), by: claude(), at: 1_795_340_300, text: "Job scheduled; writing the template now.".into(), thread: Some("8".into()), media: Vec::new() },
+                    ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000) },
+                    ChannelEntry::Message { id: "16".into(), by: Author::Someone { handle: "ada".into() }, at: 1_795_341_100, text: "nice".into(), thread: None, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }] },
+                ]
+            },
+        },
+        ServerMsg::Channel { channel: ChannelId("nails".into()), from: 2, entries: Vec::new() },
+        ServerMsg::ChannelFailed { channel: ChannelId("nails".into()), reason: "the board is not answering".into() },
+        ServerMsg::Posted { request: 20, id: "18".into() },
+        ServerMsg::PostFailed { request: 21, reason: "the board is not answering".into() },
+        ServerMsg::Resumed { request: 22 },
+        ServerMsg::ResumeFailed { request: 23, reason: "task #6 is not on hold".into() },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());
@@ -121,6 +170,20 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::CreateWorkspace { request: 5, cwd: "~/workspace/agent-lab".into(), label: Some("lab".into()) },
         ClientMsg::CreateWorktree { request: 10, workspace: WorkspaceId("w1".into()), branch: "feat/sms".into(), base: Some("main".into()), start: Some("hermes".into()) },
         ClientMsg::CreateWorktree { request: 12, workspace: WorkspaceId("w1".into()), branch: "fix".into(), base: None, start: None },
+        ClientMsg::WatchChannel { channel: ChannelId("nails".into()) },
+        ClientMsg::UnwatchChannel { channel: ChannelId("nails".into()) },
+        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false },
+        ClientMsg::Post {
+            request: 21,
+            channel: ChannelId("nails".into()),
+            text: "Committed as a1c9e3.".into(),
+            thread: Some("6".into()),
+            mentions: Vec::new(),
+            media: vec![format!("{}.jpg", "ab".repeat(32))],
+            files: Vec::new(),
+            resume: true,
+        },
+        ClientMsg::Resume { request: 22, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

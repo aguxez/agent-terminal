@@ -22,6 +22,7 @@ class WorkspaceMenu extends StatefulWidget {
     required this.onStart,
     this.startedPane,
     required this.onClose,
+    this.onChannel,
     this.onCreateWorktree,
     this.worktreeStart = '',
     this.onWorktreeStart,
@@ -34,6 +35,9 @@ class WorkspaceMenu extends StatefulWidget {
   final AppState state;
   final VoidCallback onClose;
   final Workspace workspace;
+
+  /// Opens the workspace's channel; nothing when the host runs no board there.
+  final VoidCallback? onChannel;
 
   /// Asks the host to start one of its launchers; does nothing when it cannot.
   final void Function(Launcher) onStart;
@@ -192,6 +196,15 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         if (path != null) Lbl(shortFolder(path)),
         MenuRows(
           children: [
+            if (widget.workspace.channel case final channel? when widget.onChannel != null)
+              MenuRow(
+                name: 'Channel',
+                detail: 'its agents coordinate here',
+                action: '',
+                trailing: ChannelStatus(onHold: channel.onHold, inPlay: channel.inPlay),
+                semanticsLabel: 'Channel, ${ChannelStatus.word(channel.onHold, channel.inPlay)}',
+                onTap: widget.onChannel,
+              ),
             MenuRow(
               name: 'New agent',
               detail: '$count registered',

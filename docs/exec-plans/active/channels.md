@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: phase 2 steps 5-6 in review (steps 1-4 and 7 merged in #124); phase 3 next
+Status: phase 2 merged (#124, #125) and deployed on the core host with redil-board; phase 3 built on branch `channels`, acceptance run passed (its two gaps fixed)
 Owner: orchestrator
 Final outcome:
 
@@ -215,6 +215,12 @@ only the shape comes from the spike.
    its own worktree — the spike's chain left every other worker idle, and
    Codex's sandbox cannot commit in one shared tree.
 3. What does the phone show? Answered: decision BG (phase 3).
+4. Who cleans up after a worker? (Raised by Miguel, 2026-11-22; not for
+   now.) The host never removes a worker's worktree or `board/<profile>`
+   branch, because they hold its commits, so every worker leaves both behind.
+   Something has to end them: the worker itself once its task completes and
+   its branch is merged, or the host when the PR carrying the branch merges.
+   Not decided; a later plan.
 
 ## Acceptance
 
@@ -224,6 +230,11 @@ only the shape comes from the spike.
 - Phase 1: no herdr type in host code outside the TUI runtime.
 - Phase 2: with no nudge by hand, an idle worker with a ready task for it
   gets the task within one doorbell, and a long turn keeps its claim.
+- Phase 3: from a phone stand-in on the gateway alone, a lead plans
+  parallel tasks, the host starts its workers in the lead's workspace, a
+  worker's hold reaches the person and its answer goes back to that worker,
+  the answered hold survives a host restart, a message naming nobody reaches
+  the lead, and an agent that was never bound joins on its first mention.
 
 ## Progress
 
@@ -442,6 +453,69 @@ only the shape comes from the spike.
     threads, the folder's trust block in `~/.codex/config.toml`, its
     `~/.claude.json` entry, four Claude project dirs and their history lines.
 
+- 2026-11-22: phase 3, host side, on branch `channels-host` (off the contract
+  on `channels`: `Workspace.channel`, `Pane.member`, `WatchChannel`/`Post`/
+  `Resume`, `ServerMsg::Channel` and its answers; every field optional, so an
+  older app decodes a newer host).
+  - `board::channels` keeps each channel's tasks (read on start, per tick when
+    stale, and on every board event for that channel, never per fleet build)
+    and gives the fleet its summaries (`on_hold`, `in_play`) and each bound
+    pane its `Member` (lead with no `parent`, `worker_of` its parent, `hold`
+    the blocked task it holds). A change reaches clients as the usual
+    `Changed`/`Fleet`.
+  - `board::log` maps the board into `ChannelEntry` (pure, tested on JSON
+    captured from a real `vb serve` 0.54.0): authors (the principal with no
+    profile is the person), task lines (first line the title, the rest its
+    detail, claimed reads `working`, completed `done`), holds (the blocker
+    comes from the thread's `task.blocked` event; the real board sends
+    `"blocked":{"kind":null}`), and mentions both ways between the board's
+    `@[<principal>+<profile>]` and the gateway's `@[<pane id>]`.
+  - The gateway streams a watched channel from 0 whenever the board's feed
+    changes it, posts as the person (mentions converted, uploads as board
+    files, or as path hints when the board keeps none), answers a hold by
+    posting in its thread and unblocking it, and resumes with no words. A
+    lifted hold rings its holder again when it is idle (`Doorbell::readmit`).
+    The client re-reads the board's token once on a 401, so a restarted
+    board does not need a restarted host.
+  - Workers now open in the lead's workspace (the tree stays their folder),
+    because decision BG draws them on the lead's Home row and drawer.
+  - Measured: `cargo test -p agent-terminal-host --lib` 280 passed, 1 ignored;
+    the ignored real-board test (post as the person, block as a profile, read
+    the hold through the host's log, resume through the host) passes.
+  - Known gaps: `finished_at`
+    is taken from the thread's last reply; the log is the channel's newest 500 messages
+    and is resent from 0 on each change.
+- 2026-11-22: phase 3 acceptance run on a scratch core (`at-e2e4`), a scratch
+  board (:4251) and a test host from `channels` at `2aae8cd`, driven by a
+  phone stand-in on the gateway; a Codex lead started through the gateway and
+  one Codex started outside the host in the same workspace.
+  - **Passed.** One post asked the lead for two parallel tasks; it made #4 and
+    #6, the host started `codex-2` and `codex-3` in the lead's workspace, #4
+    completed with its commit, and #6's worker held it. The stand-in's fleet
+    showed `on_hold` 1 and the hold on that worker's `member`. A reply in #6
+    with `resume` went back to that worker, which wrote the answer and
+    completed. After a host restart the reopened log still drew #6's question
+    as answered. A post naming nobody rang the lead (`a message for you, the
+    lead`), which answered in the thread. An `@` of the outside Codex bound it
+    as `codex-4` with `lead=0` (the lead stayed the lead), its first ring
+    carried the introduction, and it replied `pong` as itself.
+  - **Two gaps.** A photo sent with a reply reaches the board as a file
+    (`vb read` lists it), but the log the phone gets shows the message with
+    no media: board attachments are still not mapped to `Media`. And the
+    host's `started` lines are gone after a restart, since the host keeps
+    them in memory.
+  - Both gaps fixed the same day: each attachment is given the SHA-256 id the
+    phone keys its own copy by (from its upload name, else read back from the
+    board once and cached), and a worker's terminal carries a `started` label
+    with its start time, which a restarted host reads back for the line.
+  - Seen, not a bug: Codex asks before each `vb` call that reaches the
+    network (its sandbox), so a joined Codex needs two approvals for one
+    reply.
+  - Cleaned up: the terminals, the test host, phone and board units, the core
+    and its state dir, seven Codex threads, the folder's trust block in
+    `~/.codex/config.toml`, the scratch dir.
+
+
 ## Decision Log
 
 - 2026-11-20: channels are a new axis, not a redefinition of `Workspace`.
@@ -480,3 +554,25 @@ only the shape comes from the spike.
   the agent; a task starts at most one worker per host run.
 - 2026-11-22: worker trees sit next to the repo (`<repo>-<profile>`), like the
   repo's own worktree convention; they are never removed by the host.
+- 2026-11-22: a worker opens in its lead's workspace, with its own worktree as
+  its folder (decision BG draws workers on the lead's Home row and drawer);
+  this replaces step 5's "a worker is its own workspace".
+- 2026-11-22: a message the person posts in a channel that `@`s nobody is for
+  the channel's lead (Miguel, on the first device test): the lead owns the
+  channel and hands work on through tasks, so talking into the channel is
+  talking to it. An agent's message rings nobody, and a reply in a task's
+  thread stays with that task (a hold's answer goes to who asked).
+- 2026-11-22: a lifted hold is drawn from the board's history (the task's
+  newest `task.blocked`), not from what one connection saw, so it stays
+  answered after a reconnect or a host restart. The history is read forward
+  from the start: the feed's `last` read leaves out a hold since cleared.
+- 2026-11-22: an agent started on core is named by the `name` label the host
+  gives it, which keeps board profiles unique across workspaces; a profile two
+  terminals share rings neither of them.
+- 2026-11-22: an agent joins a channel the first time the person `@`s it
+  there (Miguel): the `@` list offers the workspace's other agents after the
+  members, and a mention of one binds it (a profile no terminal on the host
+  writes as, the channel's labels) and owes it one introduction (its profile,
+  the board's URL, `--as`) typed with its first ring, since its terminal never
+  had `BOARD_URL` or `BOARD_PROFILE`. A joiner never displaces the channel's
+  lead; the first joiner of a channel with none is its lead.

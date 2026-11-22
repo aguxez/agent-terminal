@@ -175,4 +175,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('// reconnecting to devbox'), findsOneWidget);
   });
+
+  testWidgets('a worker the lead just started lights its drawer row once', (tester) async {
+    final state = _state().copyWith(joined: {'w1:p2': DateTime.now()});
+    await tester.pumpWidget(_frame(_drawer(state, [])));
+    Finder lit(String pane) => find.byWidgetPredicate(
+          (w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('join-$pane-'),
+        );
+    expect(lit('w1:p2'), findsOneWidget);
+    expect(lit('w1:p1'), findsNothing, reason: 'an agent that was there from the start takes no light');
+    await tester.pump(const Duration(milliseconds: 2100));
+  });
+
 }

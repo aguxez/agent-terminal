@@ -1,0 +1,1382 @@
+/// A workspace's channel (decision BG): the terminal's rail, the members'
+/// tiles, the log of what its agents and its board did, and zen's box — the
+/// same attach tray and mic, and no Stop in Enter's slot.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../design/motion.dart';
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import '../state/attach_files.dart';
+import '../state/derive.dart';
+import '../state/media.dart';
+import '../voice/voice_input.dart';
+import 'attach_menu.dart';
+import 'composer.dart';
+import 'connection_line.dart';
+import 'home.dart' show AgentTile;
+import 'insets.dart';
+import 'media_sheet.dart';
+import 'media_tiles.dart';
+import 'mention_list.dart';
+
+/// Posts what the box holds; false when it never left the phone.
+typedef ChannelPost = bool Function(
+  String text, {
+  String? thread,
+  List<String> mentions,
+  List<Attachment> media,
+  bool resume,
+});
+
+class ChannelScreen extends StatefulWidget {
+  const ChannelScreen({
+    required this.state,
+    required this.workspaceId,
+    required this.onBack,
+    required this.onOpenAgent,
+    required this.onWatch,
+    required this.onUnwatch,
+    required this.onPost,
+    required this.onResume,
+    required this.onRetryPost,
+    this.focusTask,
+    this.pickMedia = _mediaSheet,
+    this.pickFiles = pickPhoneFiles,
+    this.voice,
+    this.onVoiceSettings,
+    super.key,
+  });
+
+  final AppState state;
+
+  /// The workspace whose board this is; its channel id comes from the fleet.
+  final String workspaceId;
+
+  /// The hold Next opened on (decision BG): the log brings that task's
+  /// question into view rather than landing at its end.
+  final String? focusTask;
+  final VoidCallback onBack;
+
+  /// A member's tile: opens that agent's terminal.
+  final void Function(Pane) onOpenAgent;
+
+  /// The host streams the log only while the screen is in front.
+  final VoidCallback onWatch;
+  final VoidCallback onUnwatch;
+
+  /// Sends what the box holds; false keeps the draft.
+  final ChannelPost onPost;
+
+  /// Lifts a task's hold with no words; false when the link cannot carry it.
+  final bool Function(String task) onResume;
+
+  /// Sends a post that never reached the board again.
+  final void Function(PendingPost) onRetryPost;
+
+  /// Picks what the box carries, replacing what it holds; null keeps it.
+  final Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached) pickMedia;
+
+  /// The phone's document picker (decision AY); null when the user cancels.
+  final Future<List<PickedFile>?> Function() pickFiles;
+
+  /// Dictation (decision AF); without it the tray has no mic.
+  final VoiceInput? voice;
+  final VoidCallback? onVoiceSettings;
+
+  @override
+  State<ChannelScreen> createState() => _ChannelScreenState();
+}
+
+Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
+    openMediaSheet(context, attached: attached);
+
+class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin {
+  final _log = ScrollController();
+  final _composer = TextEditingController();
+  final _focus = FocusNode();
+  late final _dictation = Dictation(
+    vsync: this,
+    voice: () => widget.voice,
+    controller: _composer,
+    boxFocus: _focus,
+    reduceMotion: () => MediaQuery.disableAnimationsOf(context),
+    canListen: () => _live,
+  )..addListener(_repaint);
+  late final _tray = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tExit,
+  );
+  late final _trayCurve = CurvedAnimation(
+    parent: _tray,
+    curve: AtMotion.easeOut,
+    reverseCurve: AtMotion.reverseEaseOut,
+  );
+  List<Attachment> _attached = const [];
+  String? _fileNote;
+
+  /// The task the box answers: a hold's question, until it is sent or dropped.
+  ChannelTask? _reply;
+
+  /// The thread the screen shows in place of the channel's log: the task whose
+  /// line was tapped, and the box addressed to it.
+  ChannelTask? _thread;
+
+  /// The `@` list's mark, and the box's text when Escape closed it.
+  int _mentionSel = 0;
+  String _mentionText = '';
+  String? _mentionDismissed;
+  Offset? _swipeFrom;
+  bool _trayOpen = false;
+  bool _atEnd = true;
+
+  /// The hold [ChannelScreen.focusTask] names, for bringing it into view once
+  /// the log is laid out.
+  final _holdKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _composer.addListener(_repaint);
+    _focus.onKeyEvent = _onMentionKey;
+    _log.addListener(_onScroll);
+    widget.onWatch();
+    if (widget.focusTask == null) {
+      _toEnd();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _toHold());
+    }
+  }
+
+  @override
+  void didUpdateWidget(ChannelScreen old) {
+    super.didUpdateWidget(old);
+    if (old.workspaceId != widget.workspaceId) {
+      old.onUnwatch();
+      widget.onWatch();
+    }
+    if (_dictation.voicing && widget.voice == null) {
+      _dictation.drop();
+      if (old.voice != null) unawaited(old.voice?.cancel());
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onUnwatch();
+    _dictation.dispose();
+    _trayCurve.dispose();
+    _tray.dispose();
+    _composer.dispose();
+    _focus.dispose();
+    _log.dispose();
+    super.dispose();
+  }
+
+  void _repaint() {
+    if (!mounted) return;
+    final text = _composer.text;
+    if (text != _mentionText) {
+      _mentionText = text;
+      _mentionSel = 0;
+      if (text != _mentionDismissed) _mentionDismissed = null;
+    }
+    setState(() {});
+  }
+
+  /// The members the `@` list offers for what the box holds, or null when it
+  /// is closed.
+  ({List<Pane> rows, String query})? get _mention {
+    final workspace = _workspace;
+    if (workspace == null) return null;
+    final text = _composer.text;
+    final query = mentionQuery(text);
+    if (query == null || text == _mentionDismissed) return null;
+    final rows = mentionRows(widget.state, channelMentionRows(workspace), query).take(mentionRowsMax).toList();
+    return rows.isEmpty ? null : (rows: rows, query: query);
+  }
+
+  /// Picking a member leaves `@<name> ` where the partial was, and the list goes.
+  void _pickMention(Pane pane) {
+    final text = _composer.text;
+    final start = mentionStart(text);
+    if (start < 0) return;
+    final next = '${text.substring(0, start)}@${agentName(widget.state, pane)} ';
+    _composer.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _mentionDismissed = null;
+    _mentionText = next;
+    _mentionSel = 0;
+    setState(() {});
+    _focus.requestFocus();
+  }
+
+  /// ↑ ↓ walk the list, Tab takes the marked member, Escape closes it.
+  KeyEventResult _onMentionKey(FocusNode node, KeyEvent event) {
+    final list = _mention;
+    if (list == null || event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+      final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      setState(() => _mentionSel = (_mentionSel + step) % list.rows.length);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.tab) {
+      _pickMention(list.rows[_mentionSel.clamp(0, list.rows.length - 1)]);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      setState(() => _mentionDismissed = _composer.text);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  ChannelSummary? get _summary => widget.state.channelOf(widget.workspaceId);
+
+  /// Why the host could not serve the log, until the next batch (decision BH):
+  /// the board is away, and the foot says so.
+  String? get _boardFailure {
+    final id = _summary?.id;
+    return id == null ? null : widget.state.channelById(id)?.failure;
+  }
+
+  bool get _live => widget.state.connection == Connection.live;
+
+  Workspace? get _workspace => widget.state.workspaceById(widget.workspaceId);
+
+  bool get _canSend =>
+      _live &&
+      _boardFailure == null &&
+      _dictation.idle &&
+      (_composer.text.trim().isNotEmpty || _attached.isNotEmpty);
+
+  void _onScroll() {
+    if (!_log.hasClients) return;
+    _atEnd = _log.position.pixels >= _log.position.maxScrollExtent - 24;
+  }
+
+  /// A log at its end stays there while the foot grows or a message lands.
+  void _toEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_log.hasClients || !_atEnd) return;
+      _log.jumpTo(_log.position.maxScrollExtent);
+    });
+  }
+
+  /// Next's way in (decision BG): the question it opened on, brought into
+  /// view where the log put it — no travel, the screen is new.
+  void _toHold() {
+    final held = _holdKey.currentContext;
+    if (!mounted) return;
+    if (held == null) {
+      _toEnd();
+      return;
+    }
+    unawaited(Scrollable.ensureVisible(held, alignment: 0.2, duration: Duration.zero));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final workspace = _workspace;
+    if (workspace == null) {
+      return ColoredBox(
+        color: AtColors.bg,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AtSpace.edgeSheet),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Lbl('// channel'),
+                const SizedBox(height: AtSpace.space3),
+                Text('This workspace is gone.', style: AtText.display),
+                const SizedBox(height: AtSpace.space4),
+                AtButton(label: 'Back', look: ButtonLook.ghost, onPressed: widget.onBack),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final members = channelMembers(workspace);
+    final thread = _thread;
+    final dot = thread == null ? channelState(members) : _taskState(thread.state);
+    return ColoredBox(
+      color: AtColors.bg,
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _rail(workspace, dot, thread?.state),
+            if (thread == null) _memberStrip(members) else _threadHead(thread),
+            Expanded(child: _logView(workspace, members)),
+            _foot(workspace, members),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _rail(Workspace workspace, AgentStatus dot, TaskState? task) {
+    final thread = _thread;
+    final path = thread == null ? '${workspace.label} › channel' : '${workspace.label} › #${thread.id}';
+    final word = _boardFailure != null
+        ? 'board unavailable'
+        : task == TaskState.failed
+            ? 'failed'
+            : _stateWord(dot);
+    final said = thread == null
+        ? '${workspace.label}, channel, $word'
+        : '${workspace.label}, task ${thread.id}, ${thread.title}, $word, '
+            '${taskHolder(widget.state, thread)}';
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 44,
+              height: 44,
+              child: Semantics(
+                button: true,
+                label: thread == null ? 'Back to Home' : 'Back to the channel',
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: () {
+                    if (thread == null) {
+                      widget.onBack();
+                    } else {
+                      setState(() => _thread = null);
+                      _atEnd = true;
+                      _toEnd();
+                    }
+                  },
+                  child: const Center(child: Glyph(GlyphShape.back, size: 20)),
+                ),
+              ),
+            ),
+            Expanded(
+              child: ExcludeSemantics(
+                child: Semantics(
+                  label: said,
+                  excludeSemantics: true,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '// ${widget.state.host} [ ${widget.state.session} ]',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AtText.label.copyWith(color: AtColors.accText),
+                        ),
+                        const SizedBox(height: 3),
+                        Row(
+                          children: [
+                            if (_boardFailure != null)
+                              const StatusDot(hollow: true)
+                            else
+                              _dot(dot, task: task),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                path,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AtText.mono.copyWith(fontSize: 12.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+  }
+
+  /// The task as the thread's root: its title in zen's title type (the frame's .head h1), the one sentence of
+  /// detail, and its state with its holder under them.
+  Widget _threadHead(ChannelTask task) {
+    final holder = taskHolder(widget.state, task);
+    final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
+    final dot = _taskState(task.state);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 14),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: AtColors.line)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(task.title, style: AtText.title),
+          if (task.detail.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(task.detail, style: AtText.bodySoft),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                _dot(dot, task: task.state),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    line,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.monoSmall.copyWith(color: AtColors.mu),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Home's tiles at 40, needs you first, the lead marked by a 2px ink bar
+  /// under its tile, never a word. A worker the lead just started takes AE's
+  /// light (decision BG) on a cell around its tile, with a 1px ink edge.
+  Widget _memberStrip(List<Pane> members) => Container(
+        padding: const EdgeInsets.fromLTRB(AtSpace.space5, 4, AtSpace.space5, 12),
+        decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: AtColors.line)),
+        ),
+        child: Semantics(
+          container: true,
+          label: 'Members',
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [for (final pane in members) _member(pane)],
+          ),
+        ),
+      );
+
+  Widget _member(Pane pane) {
+    Widget cell(double light) => Semantics(
+          button: true,
+          label: '${agentName(widget.state, pane)}${pane.member?.lead == true ? ', lead' : ''}, '
+              '${_stateWord(pane.shown ?? AgentStatus.idle)}',
+          excludeSemantics: true,
+          child: Pressable(
+            onTap: () => widget.onOpenAgent(pane),
+            child: _Mark(
+              pane: pane,
+              size: 40,
+              glyph: 20,
+              corner: 12,
+              lead: pane.member?.lead == true,
+              barGap: 6,
+              stale: !_live,
+              light: light,
+            ),
+          ),
+        );
+    final at = joining(widget.state, pane.id);
+    if (at == null) return cell(0);
+    return LightOnce(
+      key: ValueKey('join-${pane.id}-${at.millisecondsSinceEpoch}'),
+      builder: cell,
+    );
+  }
+
+  Widget _logView(Workspace workspace, List<Pane> members) {
+    final channel = _summary;
+    final log = channel == null ? null : widget.state.channelById(channel.id);
+    final thread = _thread;
+    final entries = [
+      for (final entry in log?.ordered ?? const <ChannelEntry>[])
+        if (thread == null || entry is ChannelMessage && entry.thread == thread.id) entry,
+    ];
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Listener(
+            onPointerDown: (_) => _closeTray(),
+            child: SingleChildScrollView(
+              controller: _log,
+              padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ..._logChildren(workspace, entries),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The log, oldest first: an agent's consecutive messages under one mark;
+  /// your messages as the ink block; a task's line — and its hold — in place;
+  /// what the host did in quiet mono.
+  List<Widget> _logChildren(Workspace workspace, List<ChannelEntry> entries) {
+    final out = <Widget>[];
+    var runPane = '';
+    var run = <ChannelMessage>[];
+    // A hold is the record of one ask: the first line that carries it draws it.
+    final holds = <String>{};
+
+    void flush() {
+      if (run.isEmpty) return;
+      out.add(_run(runPane, run));
+      run = <ChannelMessage>[];
+      runPane = '';
+    }
+
+    // A run is one author's consecutive messages: a member by its pane, an
+    // author the fleet does not hold by its own board name (decision BH).
+    void addRun(ChannelMessage message) {
+      final key = switch (message.by) {
+        AgentAuthor(:final pane, :final profile) => pane ?? 'agent:$profile',
+        SomeoneAuthor(:final handle) => 'someone:$handle',
+        YouAuthor() => '',
+      };
+      if (run.isNotEmpty && runPane == key) {
+        run.add(message);
+      } else {
+        flush();
+        runPane = key;
+        run = [message];
+      }
+    }
+
+    for (final entry in entries) {
+      switch (entry) {
+        case ChannelMessage(:final by, :final text, :final thread):
+          switch (by) {
+            case YouAuthor():
+              flush();
+              out.add(_you(text, entry.at, answered: _answered(entries, thread)));
+            case AgentAuthor() || SomeoneAuthor():
+              addRun(entry);
+          }
+        case ChannelTask(:final hold):
+          flush();
+          final drawHold = hold != null && holds.add(entry.id);
+          // Unanswered, the question sits under its line; answered, it stands
+          // in the line's place as the record of the ask, and the task's own
+          // line comes back done, with what it left, when it finished.
+          if (hold != null && !hold.answered) {
+            out.add(_task(entry));
+            if (drawHold) out.add(_holdBlock(entry));
+          } else {
+            if (drawHold) out.add(_holdBlock(entry));
+            if (hold == null || entry.state == TaskState.done || entry.state == TaskState.failed) {
+              out.add(_task(entry));
+              // A failed task puts the board's reason where a done one leaves
+              // its result (decision BH); a canceled one draws neither.
+              if (entry.state == TaskState.done) out.add(_result(entry, 'result'));
+              if (entry.state == TaskState.failed) out.add(_result(entry, 'reason'));
+            }
+          }
+        case ChannelHost(:final did):
+          flush();
+          if (did case HostStarted(:final lead, :final workers)) {
+            final names = [for (final id in workers) _paneName(id)].join(' · ');
+            out.add(Padding(
+              padding: const EdgeInsets.only(top: 11),
+              child: Text(
+                '${_paneName(lead)} started $names',
+                style: AtText.monoSmall.copyWith(color: AtColors.mu),
+              ),
+            ));
+          }
+      }
+    }
+    flush();
+    final thread = _thread;
+    for (final post in widget.state.pendingPosts(_summary!.id)) {
+      if (thread != null && post.thread != thread.id) continue;
+      out.add(_pending(post));
+    }
+    return out;
+  }
+
+  /// A reply in a thread whose task's hold is lifted says `answered`, as the
+  /// board and the design draw it.
+  bool _answered(List<ChannelEntry> entries, String? thread) {
+    if (thread == null) return false;
+    for (final entry in entries) {
+      if (entry is ChannelTask && entry.id == thread) return entry.hold?.answered ?? false;
+    }
+    return false;
+  }
+
+  String _paneName(String pane) {
+    final held = widget.state.paneById(pane);
+    return held == null ? pane : agentName(widget.state, held);
+  }
+
+  Widget _run(String pane, List<ChannelMessage> messages) {
+    final by = messages.first.by;
+    final held = widget.state.paneById(pane);
+    final name = authorName(widget.state, by);
+    final time = _at(messages.first.at);
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (held != null)
+            _Mark(
+              pane: held,
+              size: 32,
+              glyph: 18,
+              corner: 8,
+              lead: held.member?.lead == true,
+              barGap: 5,
+              stale: !_live,
+            )
+          else
+            _AwayMark(name: name, size: 32, glyph: 18),
+          const SizedBox(width: AtSpace.space3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$name · $time',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AtText.label.copyWith(color: AtColors.mu, letterSpacing: 0.02 * AtType.textLabel),
+                ),
+                const SizedBox(height: 3),
+                for (final (i, message) in messages.indexed)
+                  Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : 8),
+                    child: _body(message),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _body(ChannelMessage message) {
+    final text = channelText(widget.state, message.text);
+    final ref = message.thread;
+    return Semantics(
+      label: '${ref == null ? '' : '#$ref '}${text.isEmpty ? 'attached media' : text}',
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (message.media.isNotEmpty) MessageMedia(media: message.media),
+          if (message.media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+          if (text.isNotEmpty)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (ref != null)
+                  Text(
+                    '#$ref ',
+                    style: AtText.mono.copyWith(fontSize: AtType.textBody * 0.85, color: AtColors.mu),
+                  ),
+                Flexible(child: Text(text, style: AtText.body)),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _you(String text, int at, {required bool answered}) {
+    final shown = channelText(widget.state, text);
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: LayoutBuilder(
+        builder: (context, box) => Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: math.min(box.maxWidth * 0.78, AtSizes.msgYouMax)),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                color: AtColors.ink,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'you · ${answered ? 'answered · ' : ''}${_at(at)}',
+                      style: AtText.label.copyWith(color: AtColors.muInv),
+                    ),
+                    if (shown.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(shown, style: AtText.body.copyWith(color: AtColors.paper)),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A post the board does not show yet: the same ink block, saying where it
+  /// is; a failed one says so, and the whole block sends it again (decision BH).
+  Widget _pending(PendingPost post) {
+    final failed = post.delivery == Delivery.failed;
+    final label = failed
+        ? switch (post.reason) {
+            final reason? => 'you · not sent · $reason · tap to resend',
+            null => 'you · not sent · tap to resend',
+          }
+        : 'you · sending …';
+    final block = Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: LayoutBuilder(
+        builder: (context, box) => Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: math.min(box.maxWidth * 0.78, AtSizes.msgYouMax)),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                decoration: BoxDecoration(
+                  color: failed ? null : AtColors.ink,
+                  border: failed ? Border.all(color: AtColors.ink) : null,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: AtText.label.copyWith(color: failed ? AtColors.mu : AtColors.muInv),
+                    ),
+                    if (post.text.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        channelText(widget.state, post.text),
+                        style: AtText.body.copyWith(color: failed ? AtColors.ink : AtColors.paper),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!failed) return block;
+    return Semantics(
+      button: true,
+      label: 'Not sent, send again',
+      child: Pressable(onTap: () => widget.onRetryPost(post), child: block),
+    );
+  }
+
+  /// A task: its number, its title cut before the state, and the state with
+  /// its holder in one right column every row ends on. Tapped, it opens its
+  /// thread.
+  Widget _task(ChannelTask task) {
+    final word = taskWord(task.state);
+    final holder = taskHolder(widget.state, task);
+    final line = '$word${holder.isEmpty ? '' : ' · $holder'}';
+    final dot = _taskState(task.state);
+    return Semantics(
+      button: true,
+      label: '#${task.id} ${task.title}, $line',
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: () => _openThread(task),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: AtColors.line)),
+          ),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 3 * AtType.textMono * 0.6,
+                  child: Text('#${task.id}', style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    task.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 132,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _dot(dot, task: task.state),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          line,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: AtText.label.copyWith(color: AtColors.mu),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The dot a task's state wears, as the member strip wears an agent's, and
+  /// red for a failed task (decision BH: a failure is not a task at rest).
+  static AgentStatus _taskState(TaskState state) => switch (state) {
+        TaskState.blocked => AgentStatus.blocked,
+        TaskState.working => AgentStatus.working,
+        TaskState.done => AgentStatus.done,
+        TaskState.waiting || TaskState.ready || TaskState.failed || TaskState.canceled => AgentStatus.idle,
+      };
+
+  static Widget _dot(AgentStatus look, {TaskState? task}) => StatusDot(
+        blocked: look == AgentStatus.blocked,
+        color: task == TaskState.failed
+            ? AtColors.stFailed
+            : switch (look) {
+                AgentStatus.working => AtColors.stWorking,
+                AgentStatus.done => AtColors.stDone,
+                _ => AtColors.stIdle,
+              },
+      );
+
+  /// What a finished task left, under its line: the design's `.result`, the
+  /// verb in the tool line's column and the value beside it. A failed task
+  /// puts the board's reason there instead, under `reason` (decision BH).
+  Widget _result(ChannelTask task, String label) {
+    final result = task.result;
+    if (result == null || result.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 9),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 6 * AtType.textMono * 0.6,
+            child: Text(label, style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(result, style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openThread(ChannelTask task) {
+    setState(() {
+      _thread = task;
+      _reply = null;
+    });
+    _closeTray();
+    _atEnd = true;
+    _toEnd();
+  }
+
+  /// The hold under its task's line: who needs you, the question, and — until
+  /// it is answered — Resume and Reply. Answered, it stays as the record.
+  /// Keyed when Next opened the channel on it ([ChannelScreen.focusTask]).
+  Widget _holdBlock(ChannelTask task) {
+    final hold = _hold(task);
+    return task.id == widget.focusTask ? KeyedSubtree(key: _holdKey, child: hold) : hold;
+  }
+
+  Widget _hold(ChannelTask task) {
+    final hold = task.hold!;
+    final name = authorName(widget.state, hold.by);
+    final pane = hold.by is AgentAuthor ? (hold.by as AgentAuthor).pane : null;
+    final held = pane == null ? null : widget.state.paneById(pane);
+    final answered = hold.answered;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 10, 0, 12),
+      child: Semantics(
+        container: true,
+        label: '$name needs you on #${task.id}',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: AtColors.need,
+                    border: Border.all(color: AtColors.needInk),
+                  ),
+                  child: Center(
+                    child: AgentLogo(
+                      held?.agent?.harness.name ?? (hold.by as AgentAuthor).profile,
+                      size: 18,
+                      color: AtColors.needInk,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    '$name needs you',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.mono.copyWith(color: AtColors.ink),
+                  ),
+                ),
+                Text(' · #${task.id}', style: AtText.label.copyWith(color: AtColors.mu)),
+                const Spacer(),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                channelText(widget.state, hold.text),
+                style: AtText.question,
+              ),
+            ),
+            if (!answered)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
+                  children: [
+                    AtButton(
+                      label: 'Resume',
+                      look: ButtonLook.ghost,
+                      small: true,
+                      expand: false,
+                      onPressed: _live ? () => widget.onResume(task.id) : null,
+                    ),
+                    const SizedBox(width: 8),
+                    AtButton(
+                      label: 'Reply',
+                      small: true,
+                      expand: false,
+                      onPressed: () => _startReply(task),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _startReply(ChannelTask task) {
+    setState(() => _reply = task);
+    _focus.requestFocus();
+  }
+
+  Widget _foot(Workspace workspace, List<Pane> members) {
+    final reply = _reply;
+    final thread = _thread;
+    final mention = _mention;
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AtColors.line)),
+      ),
+      padding: EdgeInsets.only(bottom: bottomGap(context)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // The @ list takes the foot's whole width, as the slash list does.
+          if (mention != null)
+            MentionList(
+              state: widget.state,
+              rows: mention.rows,
+              query: mention.query,
+              selected: _mentionSel.clamp(0, mention.rows.length - 1),
+              onPick: _pickMention,
+              stale: !_live,
+            ),
+          // Decision BH: the board is away. AN's line above the box, holding
+          // the host's reason; the log and the draft stay as they are.
+          if (_boardFailure case final reason?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+              child: BoardLine(reason: reason, onRetry: widget.onWatch),
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (reply != null)
+                  SizedBox(
+                    height: AtSizes.hit,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'reply · #${reply.id} ${taskHolder(widget.state, reply)}'.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.label.copyWith(color: AtColors.mu),
+                          ),
+                        ),
+                        Semantics(
+                          button: true,
+                          label: 'Close the reply context',
+                          excludeSemantics: true,
+                          child: SizedBox(
+                            width: AtSizes.hit,
+                            height: AtSizes.hit,
+                            child: Pressable(
+                              onTap: () => setState(() => _reply = null),
+                              child: const Center(
+                                child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_attached.isNotEmpty)
+                  AttachedStrip(
+                    media: _attached,
+                    onRemove: _unattach,
+                    onAdd: _openAttach,
+                  ),
+                if (_fileNote case final note?)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: FileNote(text: note),
+                  ),
+                if (_dictation.note case final note?)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
+            child: Semantics(
+              container: true,
+              label: switch (thread) {
+                final held? => 'Reply in #${held.id}',
+                null => reply == null ? 'Message ${workspace.label}' : 'Reply in #${reply.id}',
+              },
+              child: ComposerRow(
+                controller: _composer,
+                focus: _focus,
+                enter: SizedBox(
+                  width: 48,
+                  height: AtSizes.hit,
+                  child: AtButton(
+                    label: '↵',
+                    small: true,
+                    onPressed: _canSend ? _send : null,
+                  ),
+                ),
+                dictation: _dictation,
+                tray: _trayCurve,
+                trayOpen: _trayOpen,
+                attach: true,
+                mic: widget.voice != null,
+                onAttach: _openAttach,
+                onMic: _live ? _startVoice : null,
+                onSubmitted: (_) => _submit(),
+                wrapper: (row) => Listener(
+                  onPointerDown: (event) => _swipeFrom = event.position,
+                  onPointerUp: _swipeEnd,
+                  onPointerCancel: (_) => _swipeFrom = null,
+                  child: row,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Enter takes the member the list marks while it is open; otherwise it sends.
+  void _submit() {
+    final list = _mention;
+    if (list == null) {
+      _send();
+      return;
+    }
+    _pickMention(list.rows[_mentionSel.clamp(0, list.rows.length - 1)]);
+  }
+
+  void _send() {
+    if (!_canSend) return;
+    final text = _composer.text.trim();
+    final reply = _reply;
+    final thread = _thread;
+    final members = channelMentionRows(_workspace ?? widget.state.workspaceById(widget.workspaceId)!);
+    final posted = postedText(widget.state, text, members);
+    final resumes = reply != null && !(reply.hold?.answered ?? false);
+    final sent = widget.onPost(
+      posted.text,
+      thread: reply?.id ?? thread?.id,
+      mentions: posted.mentions,
+      media: _attached,
+      resume: resumes,
+    );
+    if (!sent) return;
+    _composer.clear();
+    setState(() {
+      _attached = const [];
+      _fileNote = null;
+      _reply = null;
+    });
+    _dictation.clearNote();
+    _atEnd = true;
+    _toEnd();
+  }
+
+  Future<void> _startVoice() async {
+    if (!_dictation.idle) return;
+    await _dictation.start();
+    if (_dictation.voicing || _dictation.note != null) _closeTray();
+  }
+
+  void _closeTray() {
+    if (!_trayOpen) return;
+    setState(() => _trayOpen = false);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tray.value = 0;
+    } else {
+      _tray.reverse();
+    }
+  }
+
+  void _openTray() {
+    if (_trayOpen) return;
+    setState(() => _trayOpen = true);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tray.value = 1;
+    } else {
+      _tray.forward();
+    }
+  }
+
+  /// A left swipe on the box slides the tray out, a right one folds it back.
+  void _swipeEnd(PointerUpEvent event) {
+    final from = _swipeFrom;
+    _swipeFrom = null;
+    if (from == null) return;
+    final d = event.position - from;
+    if (d.dx.abs() < 40 || d.dx.abs() <= d.dy.abs()) return;
+    if (_dictation.phase == DictationPhase.listening) {
+      if (d.dx > 0) unawaited(_dictation.cancel());
+      return;
+    }
+    if (!_dictation.idle) return;
+    if (d.dx < 0) {
+      _openTray();
+    } else {
+      _closeTray();
+    }
+  }
+
+  /// The + in the tray: Media or Files, then the sheet that picks.
+  Future<void> _openAttach() async {
+    final choice = await showAttachMenu(context);
+    if (!mounted || choice == null) return;
+    // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
+    if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
+    if (!mounted) return;
+    if (choice == AttachChoice.media) {
+      await _openMedia();
+    } else {
+      await _openFiles();
+    }
+  }
+
+  Future<void> _openMedia() async {
+    _focus.unfocus();
+    final picked = await widget.pickMedia(context, _attached);
+    if (!mounted) return;
+    _closeTray();
+    if (picked != null && picked.isNotEmpty) {
+      setState(() {
+        _attached = [...picked, ..._attached.where((a) => a.file != null)];
+        _fileNote = null;
+      });
+    }
+    _focus.requestFocus();
+  }
+
+  Future<void> _openFiles() async {
+    _focus.unfocus();
+    final FilePick pick;
+    try {
+      final picked = await widget.pickFiles();
+      if (picked == null || picked.isEmpty) {
+        if (mounted) _focus.requestFocus();
+        return;
+      }
+      pick = await attachFiles(picked);
+    } on Object catch (error) {
+      debugPrint('file pick failed: $error');
+      if (!mounted) return;
+      setState(() => _fileNote = '// that file could not be read · try again');
+      _focus.requestFocus();
+      return;
+    }
+    if (!mounted) return;
+    _closeTray();
+    final held = {for (final a in _attached) a.id};
+    setState(() {
+      _attached = [..._attached, ...pick.attached.where((a) => held.add(a.id))];
+      _fileNote = switch (pick.tooBig) {
+        final big? =>
+          '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to '
+              '${fileMax ~/ 1000000}\u00a0MB',
+        null => null,
+      };
+    });
+    _focus.requestFocus();
+  }
+
+  void _unattach(Attachment item) {
+    setState(() {
+      _attached = [for (final a in _attached) if (a.id != item.id) a];
+      _fileNote = null;
+    });
+  }
+
+  String _at(int seconds) => TimeOfDay.fromDateTime(
+        DateTime.fromMillisecondsSinceEpoch(seconds * 1000),
+      ).format(context);
+
+  static String _stateWord(AgentStatus status) => switch (status) {
+        AgentStatus.blocked => 'needs you',
+        AgentStatus.working => 'working',
+        AgentStatus.done => 'finished',
+        AgentStatus.idle => 'resting',
+      };
+}
+
+/// An author the fleet does not hold (decision BH): the resting tile with the
+/// harness logo when the board's name starts with one it knows, else an empty
+/// hairline square. No live state is drawn on it.
+class _AwayMark extends StatelessWidget {
+  const _AwayMark({required this.name, required this.size, required this.glyph});
+
+  static const _harnessNames = ['codex', 'claude', 'hermes'];
+
+  /// The board's own name for the author (`codex-2`, `ada`).
+  final String name;
+  final double size;
+  final double glyph;
+
+  @override
+  Widget build(BuildContext context) {
+    final lower = name.toLowerCase();
+    String? kind;
+    for (final harness in _harnessNames) {
+      if (lower.startsWith(harness)) {
+        kind = harness;
+        break;
+      }
+    }
+    return SizedBox(
+      width: size,
+      height: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: AtColors.tile,
+          border: kind == null ? Border.all(color: AtColors.line) : null,
+        ),
+        child: kind == null
+            ? null
+            : Center(child: AgentLogo(kind, size: glyph, color: AtColors.mu)),
+      ),
+    );
+  }
+}
+
+/// An agent's mark: its own tile at 32 or 40, and — for the lead — a 2px ink
+/// bar under it, never a word.
+class _Mark extends StatelessWidget {
+  const _Mark({
+    required this.pane,
+    required this.size,
+    required this.glyph,
+    required this.corner,
+    required this.lead,
+    required this.barGap,
+    required this.stale,
+    this.light = 0,
+  });
+
+  final Pane pane;
+  final double size;
+  final double glyph;
+  final double corner;
+  final bool lead;
+
+  /// How far under the tile the lead's bar sits.
+  final double barGap;
+  final bool stale;
+
+  /// Decision AE's light while a worker the lead started joins (BG).
+  final double light;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            AgentTile(pane: pane, size: size, glyph: glyph, corner: corner, stale: stale, light: light),
+            if (lead)
+              Positioned(
+                key: ValueKey('lead ${pane.id}'),
+                left: 0,
+                right: 0,
+                bottom: -barGap,
+                child: const SizedBox(height: 2, child: ColoredBox(color: AtColors.ink)),
+              ),
+          ],
+        ),
+      );
+}

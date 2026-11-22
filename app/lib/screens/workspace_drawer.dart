@@ -77,6 +77,7 @@ class WorkspaceDrawer extends StatelessWidget {
                       pane: pane,
                       number: numbers[pane.id] ?? '01',
                       stale: _stale,
+                      join: joining(state, pane.id),
                       onTap: () => onOpenTerminal(pane),
                       onHold: onAgentMenu == null ? null : () => onAgentMenu!(pane),
                     ),
@@ -195,11 +196,23 @@ class _Row extends StatelessWidget {
 }
 
 class _AgentRow extends StatelessWidget {
-  const _AgentRow({required this.pane, required this.number, required this.stale, required this.onTap, this.onHold});
+  const _AgentRow({
+    required this.pane,
+    required this.number,
+    required this.stale,
+    required this.join,
+    required this.onTap,
+    this.onHold,
+  });
 
   final Pane pane;
   final String number;
   final bool stale;
+
+  /// When this agent joined as a lead's worker and still takes decision AE's
+  /// light (decision BG); null once it has settled.
+  final DateTime? join;
+
   final VoidCallback onTap;
   final VoidCallback? onHold;
 
@@ -211,7 +224,7 @@ class _AgentRow extends StatelessWidget {
     final word = stale ? 'last seen ${status.word}' : status.word;
     final subagents = !stale && pane.subagents > 0 ? subagentCount(pane.subagents) : null;
     final blocked = !stale && status == AgentStatus.blocked;
-    return _Row(
+    final row = _Row(
       label: [name, 'tab ${pane.tab}', pane.displayTitle, word, ?subagents].join(', '),
       tile: AgentTile(pane: pane, stale: stale, size: 40, glyph: 20),
       name: name,
@@ -240,6 +253,13 @@ class _AgentRow extends StatelessWidget {
         ),
         if (subagents != null) Lbl(subagents, color: AtColors.stWorking),
       ],
+    );
+    final at = join;
+    if (at == null) return row;
+    return RowLight(
+      key: ValueKey('join-${pane.id}-${at.millisecondsSinceEpoch}'),
+      reveal: false,
+      builder: (_) => row,
     );
   }
 }

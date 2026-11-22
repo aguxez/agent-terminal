@@ -140,6 +140,7 @@ mod tests {
             size: None,
             seen: false,
             subagents: 0,
+            member: None,
         }
     }
 
@@ -153,6 +154,7 @@ mod tests {
                 linked_worktree: false,
                 path: None,
                 panes,
+                channel: None,
             }],
         }
     }
@@ -231,8 +233,9 @@ mod tests {
             size: None,
             seen: true,
             subagents: 0,
+            member: None,
         };
-        let shell = Pane { id: PaneId("w1:p8".into()), tab: 3, kind: PaneKind::Shell, title: "shell".into(), size: None, seen: true, subagents: 0 };
+        let shell = Pane { id: PaneId("w1:p8".into()), tab: 3, kind: PaneKind::Shell, title: "shell".into(), size: None, seen: true, subagents: 0, member: None };
         let fleet = fleet(vec![agent("w1:p1", AgentStatus::Working, 11), other, shell]);
         let mut waiting = Waiting::default();
         let due: Vec<PaneId> = waiting.due(&fleet, Instant::now()).into_iter().map(|(pane, _)| pane).collect();

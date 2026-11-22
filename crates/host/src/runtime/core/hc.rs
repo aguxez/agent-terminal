@@ -35,6 +35,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Labels the host puts on terminals it starts; core never interprets them.
 pub const WORKSPACE_LABEL: &str = "workspace";
 pub const AGENT_LABEL: &str = "agent";
+/// The name the host gave an agent it started; core's own `name` stays unset.
+pub const NAME_LABEL: &str = "name";
 
 pub const FRAME_DATA: u8 = 0;
 pub const FRAME_CREDIT: u8 = 1;
@@ -527,7 +529,7 @@ pub fn fleet_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> 
             fleet.agents.push(RuntimeAgent {
                 pane_id: terminal.address.clone(),
                 kind: Some(agent),
-                name: terminal.name.clone(),
+                name: terminal.name.clone().or_else(|| terminal.labels.get(NAME_LABEL).cloned()),
                 status,
                 completion_seq: Some(turn),
                 episode: Episode(since_ms),
@@ -592,6 +594,18 @@ mod tests {
         let fleet = fleet_of(&[headless, viewed], &BTreeMap::new());
         let sized: Vec<&str> = fleet.layouts.iter().flat_map(|layout| &layout.panes).map(|pane| pane.pane_id.as_str()).collect();
         assert_eq!(sized, vec!["t2"]);
+    }
+
+    #[test]
+    fn an_agent_is_named_by_the_label_the_host_gave_it() {
+        let terminals = vec![
+            terminal(json!({ "address": "t7", "cwd": "/src/a", "state": "live", "labels": { "agent": "codex", "name": "codex", "workspace": "/src/a" } })),
+            terminal(json!({ "address": "t8", "cwd": "/src/b", "state": "live", "name": "own", "labels": { "agent": "codex", "name": "codex-2" } })),
+            terminal(json!({ "address": "t9", "cwd": "/src/b", "state": "live", "labels": { "agent": "hermes" } })),
+        ];
+        let fleet = fleet_of(&terminals, &BTreeMap::new());
+        let names: Vec<Option<&str>> = fleet.agents.iter().map(|agent| agent.name.as_deref()).collect();
+        assert_eq!(names, vec![Some("codex"), Some("own"), None], "core leaves its own name unset, so the label names the agent");
     }
 
     #[test]

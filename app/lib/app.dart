@@ -21,6 +21,7 @@ import 'proto/messages.dart';
 import 'screen_awake.dart';
 import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
+import 'screens/channel.dart';
 import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
@@ -372,13 +373,14 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.clearStartNotes();
     _controller.clearWorkspaceClosure();
     _controller.clearWorktree();
+    var channel = false;
     final pane = await atSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,
       isScrollControlled: true,
       sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
-      builder: (_) => ListenableBuilder(
+      builder: (sheet) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) {
           final current = _controller.state.workspaceById(workspace.id);
@@ -387,6 +389,12 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             state: _controller.state,
             workspace: shown,
             onClose: () => _controller.closeWorkspace(shown),
+            onChannel: shown.channel == null
+                ? null
+                : () {
+                    channel = true;
+                    Navigator.of(sheet).pop();
+                  },
             onStart: (launcher) => _controller.startAgent(shown.id, launcher),
             startedPane: _controller.state.startedPane,
             onCreateWorktree: (branch, base, start) =>
@@ -399,6 +407,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         },
       ),
     );
+    if (channel && mounted) {
+      _openChannel(_controller.state.workspaceById(workspace.id) ?? workspace);
+      return;
+    }
     if (_controller.state.workspaceClosure is! CloseWorkspaceSent) _controller.clearWorkspaceClosure();
     final worktree = _controller.state.worktree;
     if (worktree is! WorktreeSent) _controller.clearWorktree();
@@ -409,6 +421,41 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       // only a shell, or its agent did not start: the new row lights up on Home
       await _light(worktree.made);
     }
+  }
+
+  /// The workspace's channel (decision BG): its agents' log, the holds waiting
+  /// on you, and zen's box. The host streams it only while it is open.
+  ///
+  /// [focusTask] is the hold Next opened on: the log brings that task's
+  /// question into view instead of landing at the end.
+  void _openChannel(Workspace workspace, {String? focusTask}) {
+    final channel = _controller.state.channelOf(workspace.id);
+    if (channel == null) return;
+    final id = channel.id;
+    _push(
+      ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => ChannelScreen(
+          state: _controller.state,
+          workspaceId: workspace.id,
+          focusTask: focusTask,
+          onBack: () => _navigator.currentState?.maybePop(),
+          onOpenAgent: (pane) {
+            final current = _controller.state.paneById(pane.id) ?? pane;
+            _controller.noteOpened(current);
+            _openTerminal(current, since: isReady(current));
+          },
+          onWatch: () => _controller.watchChannel(id),
+          onUnwatch: () => _controller.unwatchChannel(id),
+          onPost: (text, {thread, mentions = const [], media = const [], resume = false}) =>
+              _controller.post(id, text, thread: thread, mentions: mentions, media: media, resume: resume),
+          onResume: (task) => _controller.resumeHold(id, task),
+          onRetryPost: _controller.retryPost,
+          voice: _controller.settings.dictation ? _voice : null,
+          onVoiceSettings: _openSettingsOver,
+        ),
+      ),
+    );
   }
 
   /// The workspace a menu just made, until its row's light has settled.
@@ -588,12 +635,18 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   /// Next on Home (decision AG): the first agent waiting's terminal at once,
-  /// never its sheet.
+  /// never its sheet — unless what waits on you is a task on hold, which lives
+  /// in its channel (decision BG).
   void _openNext(Pane pane) {
     final current = _controller.state.paneById(pane.id) ?? pane;
     final since = isReady(current);
     _controller.noteOpened(current);
-    _openTerminal(current, since: since);
+    switch (nextTarget(_controller.state, current)) {
+      case NextChannel(:final workspace):
+        _openChannel(workspace, focusTask: current.member?.hold);
+      case NextTerminal():
+        _openTerminal(current, since: since);
+    }
   }
 
   void _openTerminal(Pane pane, {required bool since, bool replace = false, String? startedIn, bool turned = false}) {

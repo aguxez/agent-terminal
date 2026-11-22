@@ -29,6 +29,8 @@ void main() {
       'worktree_created', 'create_worktree_failed', 'create_worktree',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
       'create_workspace', 'close_workspace', 'list_sessions', 'sessions',
+      'channel', 'channel_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
+      'watch_channel', 'unwatch_channel', 'post', 'resume',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -113,6 +115,73 @@ void main() {
     expect(panes[5].agent!.harness, isA<AntigravityHarness>());
   });
 
+  test('the channel fixture decodes into typed entries', () {
+    final json = lines.firstWhere((l) => l['type'] == 'channel');
+    final msg = ServerMsg.fromJson(json) as ChannelMsg;
+    expect(msg.channel, 'nails');
+    expect(msg.from, 0);
+    expect(msg.entries, hasLength(9));
+    final goal = msg.entries.first as ChannelMessage;
+    expect(goal.by, isA<YouAuthor>());
+    expect(goal.text, '@[t2] add a reminder email 24 h before each booking.');
+    expect(goal.thread, isNull);
+
+    final hold = msg.entries.whereType<ChannelTask>().first;
+    expect(hold.id, '6');
+    expect(hold.state, TaskState.blocked);
+    expect((hold.holder as AgentAuthor).pane, 't4');
+    expect(hold.hold?.answered, isFalse);
+    expect(hold.hold?.text, startsWith('Can you commit'));
+
+    final done = msg.entries.whereType<ChannelTask>().last;
+    expect(done.id, '12');
+    expect(done.state, TaskState.done);
+    expect(done.hold?.answered, isTrue);
+    expect(done.result, 'reviewed · a1c9e3');
+    expect(done.finishedAt, 1795341000);
+    expect(done.needs, ['8', '10']);
+
+    final host = msg.entries.whereType<ChannelHost>().single;
+    final started = host.did as HostStarted;
+    expect(started.lead, 't2');
+    expect(started.workers, ['t4', 't5']);
+
+    final bySomeone = msg.entries.whereType<ChannelMessage>().last;
+    expect((bySomeone.by as SomeoneAuthor).handle, 'ada');
+    expect(bySomeone.media.single.kind, MediaKind.photo);
+  });
+
+  test('a worker and its hold decode off the pane, and a fleet member leads', () {
+    final fleet = (ServerMsg.fromJson(
+      lines.firstWhere((l) => l['type'] == 'fleet' && l['workspaces'] != null &&
+          (l['workspaces']! as List<Object?>).any((w) => (w! as Map<String, Object?>).containsKey('channel'))),
+    ) as FleetMsg).fleet;
+    final workspace = fleet.workspaces.single;
+    expect(workspace.channel?.id, 'nails');
+    expect(workspace.channel?.onHold, 1);
+    expect(workspace.channel?.inPlay, 4);
+    final lead = workspace.panes[0];
+    expect(lead.member?.lead, isTrue);
+    final worker = workspace.panes[1];
+    expect(worker.member?.workerOf, 't2');
+    expect(worker.heldTask, '6');
+    expect(worker.shown, AgentStatus.blocked);
+  });
+
+  test('a post and a resume decode with their request ids', () {
+    final post = ClientMsg.fromJson(lines.firstWhere((l) => l['type'] == 'post')) as PostMsg;
+    expect(post.request, 20);
+    expect(post.mentions, ['t2']);
+    expect(post.thread, isNull);
+    final reply = ClientMsg.fromJson(lines.where((l) => l['type'] == 'post').last) as PostMsg;
+    expect(reply.thread, '6');
+    expect(reply.resume, isTrue);
+    expect(reply.media.single, endsWith('.jpg'));
+    final resume = ClientMsg.fromJson(lines.firstWhere((l) => l['type'] == 'resume')) as ResumeMsg;
+    expect(resume.task, '6');
+    expect(resume.channel, 'nails');
+  });
+
   test('a harness this build does not know keeps its name instead of failing the fleet', () {
     expect(Harness.fromJson({'name': 'gemini'}).name, 'gemini');
     expect(Harness.fromJson({'name': 'gemini'}), isA<OtherHarness>());
@@ -191,6 +260,7 @@ const _serverTypes = {
   'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
   'received', 'upload_failed', 'send_failed', 'workspace_created', 'create_workspace_failed',
   'worktree_created', 'create_worktree_failed', 'sessions',
+  'channel', 'channel_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

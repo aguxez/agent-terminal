@@ -1,0 +1,558 @@
+//! What a board says about the workspaces on this host, and who is in them.
+//!
+//! The glue keeps one [`Directory`] of the tasks in each channel, refreshed
+//! from the board's event feed. A fleet is built from it, never from an HTTP
+//! call of its own: the counts the workspace menu shows are read from the
+//! cache, and every task's hold is looked up in it.
+//!
+//! [`View`] is the piece the fleet needs: what each channel holds, and where
+//! each bound terminal sits in its channel. It is pure data, so the mapping is
+//! a unit test.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use at_proto::{ChannelEntry, ChannelId, ChannelSummary, HostDid, Member, PaneId, TaskId};
+use tokio::sync::watch;
+
+use crate::board::client::TaskThread;
+use crate::board::{binding_of, CHANNEL_LABEL, PROFILE_LABEL};
+use crate::runtime::RuntimeFleet;
+
+/// How long a channel's tasks are trusted before the glue reads them again.
+/// Events keep them current while the board is talking; this is the floor for
+/// a feed that went quiet.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+
+/// The board's task states that are finished.
+pub fn finished(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "canceled")
+}
+
+/// What the workspace menu's Channel row says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    pub on_hold: u32,
+    pub in_play: u32,
+}
+
+impl Counts {
+    pub fn of(tasks: &[TaskThread]) -> Self {
+        let mut counts = Counts::default();
+        for thread in tasks {
+            let Some(task) = thread.message.task.as_ref() else { continue };
+            if finished(&task.state) {
+                continue;
+            }
+            counts.in_play += 1;
+            if task.state == "blocked" {
+                counts.on_hold += 1;
+            }
+        }
+        counts
+    }
+
+    pub fn summary(self, channel: &str) -> ChannelSummary {
+        ChannelSummary {
+            id: ChannelId(channel.to_owned()),
+            on_hold: self.on_hold,
+            in_play: self.in_play,
+        }
+    }
+}
+
+/// One channel's tasks, and when they were read.
+#[derive(Debug, Clone)]
+struct Cached {
+    tasks: Vec<TaskThread>,
+    read_at: Instant,
+}
+
+/// The tasks of every channel this host serves, and who put a task on hold.
+#[derive(Debug, Default)]
+pub struct Directory {
+    channels: BTreeMap<String, Cached>,
+    blocks: BTreeMap<String, String>,
+    asks: BTreeMap<String, (Seen, Option<(String, String)>)>,
+    files: BTreeMap<String, at_proto::Media>,
+}
+
+/// What a task looked like when its history was read: its claim count, its
+/// state and its newest message. A hold or a lift changes one of them, so an
+/// unchanged task needs no second read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub epoch: u64,
+    pub state: String,
+    pub last: Option<String>,
+}
+
+impl Seen {
+    pub fn of(thread: &TaskThread) -> Option<Self> {
+        let task = thread.message.task.as_ref()?;
+        Some(Self { epoch: task.epoch, state: task.state.clone(), last: thread.last.as_ref().map(|last| last.id.clone()) })
+    }
+}
+
+impl Directory {
+    pub fn counts(&self, channel: &str) -> Counts {
+        self.channels.get(channel).map(|cached| Counts::of(&cached.tasks)).unwrap_or_default()
+    }
+
+    pub fn tasks(&self, channel: &str) -> Vec<TaskThread> {
+        self.channels.get(channel).map(|cached| cached.tasks.clone()).unwrap_or_default()
+    }
+
+    /// A channel nobody has read yet, or one the floor says to read again.
+    pub fn stale(&self, channel: &str) -> bool {
+        match self.channels.get(channel) {
+            Some(cached) => cached.read_at.elapsed() >= REFRESH_EVERY,
+            None => true,
+        }
+    }
+
+    /// The actor that put `task` on hold, when an event or a read said.
+    pub fn blocked_by(&self, task: &str) -> Option<&str> {
+        self.blocks.get(task).map(String::as_str)
+    }
+}
+
+/// The directory as the glue and every connection share it: one cache, and a
+/// generation the board's event feed bumps so a watching connection re-reads.
+#[derive(Clone)]
+pub struct Shared {
+    inner: Arc<RwLock<Directory>>,
+    feed: Arc<watch::Sender<u64>>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shared {
+    pub fn new() -> Self {
+        let (feed, _) = watch::channel(0_u64);
+        Self { inner: Arc::new(RwLock::new(Directory::default())), feed: Arc::new(feed) }
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Directory> {
+        self.inner.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Directory> {
+        self.inner.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn counts(&self, channel: &str) -> Counts {
+        self.read().counts(channel)
+    }
+
+    pub fn tasks(&self, channel: &str) -> Vec<TaskThread> {
+        self.read().tasks(channel)
+    }
+
+    pub fn stale(&self, channel: &str) -> bool {
+        self.read().stale(channel)
+    }
+
+    pub fn blocked_by(&self, task: &str) -> Option<String> {
+        self.read().blocked_by(task).map(str::to_owned)
+    }
+
+    /// One channel's tasks as the board listed them, now.
+    pub fn put(&self, channel: &str, tasks: Vec<TaskThread>) {
+        self.write().channels.insert(channel.to_owned(), Cached { tasks, read_at: Instant::now() });
+        self.bump();
+    }
+
+    /// The newest question asked on `task` (actor and text), as read from its
+    /// history while it looked like `seen`; `None` when it was not read then.
+    pub fn ask(&self, task: &str, seen: &Seen) -> Option<Option<(String, String)>> {
+        self.read().asks.get(task).filter(|(at, _)| at == seen).map(|(_, ask)| ask.clone())
+    }
+
+    /// An attachment as the phone draws it, once it has been read: a board
+    /// file never changes under its id.
+    pub fn file(&self, attachment: &str) -> Option<at_proto::Media> {
+        self.read().files.get(attachment).cloned()
+    }
+
+    pub fn remember_file(&self, attachment: &str, media: at_proto::Media) {
+        self.write().files.insert(attachment.to_owned(), media);
+    }
+
+    pub fn remember_ask(&self, task: &str, seen: Seen, ask: Option<(String, String)>) {
+        self.write().asks.insert(task.to_owned(), (seen, ask));
+    }
+
+    pub fn remember_blocked(&self, task: &str, actor: &str) {
+        self.write().blocks.insert(task.to_owned(), actor.to_owned());
+        self.bump();
+    }
+
+    pub fn forget_blocked(&self, task: &str) {
+        self.write().blocks.remove(task);
+        self.bump();
+    }
+
+    /// Something in the board's log moved, so a watching channel reads again.
+    pub fn bump(&self) {
+        self.feed.send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.feed.subscribe()
+    }
+
+    /// What the fleet needs to show this board, from the cache now.
+    pub fn view(&self, principal: &str, bound: &[Bound]) -> View {
+        view(&self.read(), principal, bound)
+    }
+}
+
+/// A terminal bound to a board profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub pane: PaneId,
+    pub profile: String,
+    pub channel: String,
+    /// The terminal that started it, when one did.
+    pub parent: Option<PaneId>,
+    /// The join's own lead mark (`Some(false)` for an agent that joined after
+    /// the channel had a lead), read from the terminal's labels.
+    pub lead: Option<bool>,
+}
+
+/// The bound terminals of a runtime fleet, read back from their labels.
+pub fn bound(runtime: &RuntimeFleet, url: &str) -> Vec<Bound> {
+    runtime
+        .panes
+        .iter()
+        .filter(|pane| runtime.agents.iter().any(|agent| agent.pane_id == pane.id))
+        .filter_map(|pane| {
+            let binding = binding_of(&pane.labels, url)?;
+            Some(Bound {
+                pane: PaneId(pane.id.clone()),
+                profile: binding.profile,
+                channel: binding.channel,
+                parent: pane.parent.clone().filter(|parent| !parent.is_empty()).map(PaneId),
+                lead: crate::board::lead_of_labels(&pane.labels),
+            })
+        })
+        .collect()
+}
+
+/// The channel's lead among bound terminals: one no other terminal started
+/// and that a join did not mark as not the lead, lowest pane so two hosts
+/// reading one board agree. A joined agent that arrived after a lead existed
+/// carries `lead=0`, so it never displaces it.
+pub fn lead_of<'a>(channel: &str, terminals: &'a [Bound]) -> Option<&'a Bound> {
+    terminals
+        .iter()
+        .filter(|terminal| terminal.channel == channel && terminal.parent.is_none())
+        .filter(|terminal| terminal.lead != Some(false))
+        .min_by_key(|terminal| crate::board::workers::pane_rank(&terminal.pane.0))
+}
+
+/// What a fleet needs from the board: each channel's counts, and each bound
+/// terminal's place in its channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct View {
+    pub counts: BTreeMap<String, Counts>,
+    pub members: BTreeMap<PaneId, Member>,
+}
+
+/// The fleet's view of the board, from the cache and the bound terminals.
+pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
+    let mut view = View::default();
+    for (channel, cached) in &directory.channels {
+        view.counts.insert(channel.clone(), Counts::of(&cached.tasks));
+    }
+    for terminal in bound {
+        view.counts.entry(terminal.channel.clone()).or_default();
+        let leader = lead_of(&terminal.channel, bound).map(|lead| &lead.pane);
+        let held = directory
+            .channels
+            .get(&terminal.channel)
+            .into_iter()
+            .flat_map(|cached| cached.tasks.iter())
+            .find(|thread| {
+                thread.message.task.as_ref().is_some_and(|task| task.state == "blocked")
+                    && directory.blocks.get(&thread.message.id).is_some_and(|actor| {
+                        *actor == terminal.profile || *actor == format!("{principal}+{}", terminal.profile)
+                    })
+            })
+            .map(|thread| TaskId(thread.message.id.clone()));
+        view.members.insert(
+            terminal.pane.clone(),
+            Member { lead: leader == Some(&terminal.pane), worker_of: terminal.parent.clone(), hold: held },
+        );
+    }
+    view
+}
+
+/// Every channel the fleet's workspaces serve, whether anybody is bound in one
+/// or not.
+pub fn channels(runtime: &RuntimeFleet) -> Vec<String> {
+    runtime
+        .workspaces
+        .iter()
+        .map(|workspace| {
+            let repo = workspace.worktree.as_ref().map(|worktree| worktree.repo_key.as_str());
+            let path = workspace
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree.checkout_path.as_str())
+                .filter(|path| !path.is_empty());
+            crate::board::channel::of(repo, &workspace.label, path)
+        })
+        .collect()
+}
+
+/// One worker the host started, in the order it came up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub at: i64,
+    pub channel: String,
+    pub lead: PaneId,
+    pub worker: PaneId,
+}
+
+/// The workers a fleet says the host started: each carries its start time,
+/// its channel and its lead as labels and parent, so a restarted host still
+/// draws the line that started them.
+pub fn starts_of(runtime: &RuntimeFleet) -> Vec<Start> {
+    runtime
+        .panes
+        .iter()
+        .filter_map(|pane| {
+            Some(Start {
+                at: pane.labels.get(crate::board::STARTED_LABEL)?.parse().ok()?,
+                channel: pane.labels.get(crate::board::CHANNEL_LABEL)?.clone(),
+                lead: PaneId(pane.parent.clone().filter(|parent| !parent.is_empty())?),
+                worker: PaneId(pane.id.clone()),
+            })
+        })
+        .collect()
+}
+
+/// The starts this host saw, joined with those its fleet still carries, in
+/// the order they happened.
+pub fn all_starts(seen: Vec<Start>, carried: Vec<Start>) -> Vec<Start> {
+    let mut starts = seen;
+    for start in carried {
+        if !starts.iter().any(|known| known.worker == start.worker) {
+            starts.push(start);
+        }
+    }
+    starts.sort_by_key(|start| start.at);
+    starts
+}
+
+/// Workers started for one lead within this many seconds are one line: a plan
+/// of tasks makes several at once, and the log says that as one thing.
+pub const START_GROUP: i64 = 5;
+
+/// What the host did in `channel`, as the channel log's quiet lines.
+pub fn host_entries(starts: &[Start], channel: &str) -> Vec<ChannelEntry> {
+    let mut entries: Vec<ChannelEntry> = Vec::new();
+    for start in starts.iter().filter(|start| start.channel == channel) {
+        match entries.last_mut() {
+            Some(ChannelEntry::Host { at, did: HostDid::Started { lead, workers } })
+                if *lead == start.lead && start.at.saturating_sub(*at) <= START_GROUP =>
+            {
+                workers.push(start.worker.clone());
+            }
+            _ => entries.push(ChannelEntry::Host {
+                at: start.at,
+                did: HostDid::Started { lead: start.lead.clone(), workers: vec![start.worker.clone()] },
+            }),
+        }
+    }
+    entries
+}
+
+/// The labels a bound terminal carries are its binding; a test that builds one
+/// by hand uses these.
+pub fn labels(profile: &str, channel: &str) -> BTreeMap<String, String> {
+    [(PROFILE_LABEL.to_owned(), profile.to_owned()), (CHANNEL_LABEL.to_owned(), channel.to_owned())]
+        .into_iter()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace};
+    use crate::runtime::{Episode, RuntimeAgent, RuntimeWorktree, RuntimeWorkspace, Status};
+
+    fn agent(pane: &str) -> RuntimeAgent {
+        RuntimeAgent {
+            pane_id: pane.into(),
+            kind: Some("codex".into()),
+            name: None,
+            status: Status::Idle,
+            completion_seq: None,
+            episode: Episode(1),
+            interactive_ready: true,
+            session: None,
+        }
+    }
+
+    fn task(id: &str, state: &str, channel: &str) -> TaskThread {
+        let json = format!(
+            r#"{{"message":{{"id":"{id}","channel":"{channel}","text":"line one\nmore","task":{{"state":"{state}"}}}},"replies":0,"last":null}}"#
+        );
+        serde_json::from_str(&json).expect("a task")
+    }
+
+    #[test]
+    fn the_menu_counts_hold_tasks_and_everything_still_in_play() {
+        let tasks = vec![
+            task("2", "ready", "nails"),
+            task("4", "waiting", "nails"),
+            task("6", "blocked", "nails"),
+            task("8", "claimed", "nails"),
+            task("10", "completed", "nails"),
+            task("12", "failed", "nails"),
+            task("14", "canceled", "nails"),
+        ];
+        assert_eq!(Counts::of(&tasks), Counts { on_hold: 1, in_play: 4 });
+        assert_eq!(Counts::of(&[]), Counts::default());
+    }
+
+    #[test]
+    fn a_bound_terminal_is_a_lead_with_no_parent_and_a_worker_with_one() {
+        let mut lead = fake_pane("t2", "w1", Some("/home/u/src/nails"));
+        lead.labels = labels("codex", "nails");
+        let mut worker = fake_pane("t4", "w1", Some("/home/u/src/nails-codex-2"));
+        worker.labels = labels("codex-2", "nails");
+        worker.parent = Some("t2".into());
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "nails", None)],
+            vec![lead, worker],
+            vec![agent("t2"), agent("t4")],
+        );
+        let bound = bound(&fleet, "http://127.0.0.1:4100/api/board");
+        assert_eq!(
+            bound,
+            vec![
+                Bound { pane: PaneId("t2".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: None },
+                Bound {
+                    pane: PaneId("t4".into()),
+                    profile: "codex-2".into(),
+                    channel: "nails".into(),
+                    parent: Some(PaneId("t2".into())),
+                    lead: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hold_belongs_to_the_profile_that_asked() {
+        let mut directory = Directory::default();
+        directory.channels.insert(
+            "nails".into(),
+            Cached {
+                tasks: vec![task("6", "blocked", "nails"), task("8", "blocked", "nails")],
+                read_at: Instant::now(),
+            },
+        );
+        directory.blocks.insert("6".into(), "local:user:ada+codex-2".into());
+        directory.blocks.insert("8".into(), "local:user:ada+claude".into());
+        let bound = vec![
+            Bound { pane: PaneId("t4".into()), profile: "codex-2".into(), channel: "nails".into(), parent: Some(PaneId("t2".into())), lead: None },
+            Bound { pane: PaneId("t6".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None },
+        ];
+        let view = view(&directory, "local:user:ada", &bound);
+        assert_eq!(view.members[&PaneId("t4".into())].hold, Some(TaskId("6".into())));
+        assert_eq!(view.members[&PaneId("t6".into())].hold, None, "hermes holds nothing");
+        assert_eq!(view.counts["nails"], Counts { on_hold: 2, in_play: 2 });
+    }
+
+    #[test]
+    fn a_start_this_host_saw_and_the_fleet_carries_is_one_line() {
+        let start = |at, worker: &str| Start { at, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId(worker.into()) };
+        let all = all_starts(vec![start(100, "t4")], vec![start(100, "t4"), start(90, "t3")]);
+        assert_eq!(all, vec![start(90, "t3"), start(100, "t4")], "after a restart the fleet's own record fills in, oldest first");
+    }
+
+    #[test]
+    fn workers_started_together_are_one_quiet_line() {
+        let starts = vec![
+            Start { at: 100, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t4".into()) },
+            Start { at: 102, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t6".into()) },
+            Start { at: 140, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t8".into()) },
+            Start { at: 141, channel: "other".into(), lead: PaneId("t2".into()), worker: PaneId("t9".into()) },
+        ];
+        assert_eq!(
+            host_entries(&starts, "nails"),
+            vec![
+                ChannelEntry::Host {
+                    at: 100,
+                    did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into()), PaneId("t6".into())] },
+                },
+                ChannelEntry::Host {
+                    at: 140,
+                    did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t8".into())] },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_joined_agent_that_joined_after_a_lead_is_not_drawn_as_one() {
+        let bound = vec![
+            Bound { pane: PaneId("t9".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None },
+            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false) },
+        ];
+        let view = view(&Directory::default(), "local:user:ada", &bound);
+        assert!(view.members[&PaneId("t9".into())].lead, "the older agent keeps the lead");
+        assert!(!view.members[&PaneId("t5".into())].lead, "the joiner is a member, not the lead");
+    }
+
+    #[test]
+    fn a_joiner_is_the_lead_when_the_channel_had_none() {
+        let bound = vec![
+            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false) },
+            Bound { pane: PaneId("t7".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: Some(true) },
+        ];
+        let view = view(&Directory::default(), "local:user:ada", &bound);
+        assert!(view.members[&PaneId("t7".into())].lead);
+        assert!(!view.members[&PaneId("t5".into())].lead, "a mark left from a lead that is gone still means not the lead");
+    }
+
+    #[test]
+    fn a_workspace_channel_comes_from_its_checkout_even_with_nobody_bound() {
+        let fleet = fleet_with(
+            vec![
+                RuntimeWorkspace {
+                    id: "w1".into(),
+                    label: "Agent Terminal".into(),
+                    worktree: Some(RuntimeWorktree {
+                        repo_key: "/home/u/src/agent-terminal/.git".into(),
+                        checkout_path: "/home/u/src/agent-terminal".into(),
+                        linked: false,
+                    }),
+                },
+                fake_workspace("w2", "notes", None),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(channels(&fleet), vec!["agent-terminal".to_owned(), "notes".to_owned()]);
+    }
+
+    #[test]
+    fn a_channel_read_goes_stale_after_the_floor() {
+        let shared = Shared::new();
+        assert!(shared.stale("nails"));
+        shared.put("nails", Vec::new());
+        assert!(!shared.stale("nails"));
+        assert_eq!(shared.counts("nails"), Counts::default());
+    }
+}

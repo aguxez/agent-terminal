@@ -182,6 +182,10 @@ impl Runtime for CoreRuntime {
         Box::pin(async move { self.client.send(pane, text).await })
     }
 
+    fn label<'a>(&'a self, pane: &'a str, labels: &'a [(&'a str, &'a str)]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.client.label(pane, labels).await })
+    }
+
     /// In core a tab is a terminal running the login shell, labelled with its
     /// workspace and, for a worker, a child of its lead.
     fn create_tab<'a>(
@@ -208,7 +212,7 @@ impl Runtime for CoreRuntime {
         binding: Option<&'a Binding>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let mut labels = vec![(hc::AGENT_LABEL, kind), ("name", name)];
+            let mut labels = vec![(hc::AGENT_LABEL, kind), (hc::NAME_LABEL, name)];
             if let Some(binding) = binding {
                 labels.push((crate::board::PROFILE_LABEL, binding.profile.as_str()));
                 labels.push((crate::board::CHANNEL_LABEL, binding.channel.as_str()));

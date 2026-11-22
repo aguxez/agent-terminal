@@ -272,6 +272,7 @@ mod tests {
             size: None,
             seen: false,
             subagents: 0,
+            member: None,
         }
     }
 
@@ -285,6 +286,7 @@ mod tests {
                 linked_worktree: false,
                 path: Some("/tmp/lab".into()),
                 panes,
+                channel: None,
             }],
         })
     }

@@ -80,6 +80,26 @@ pub struct Pane {
     /// Subagents the agent runs; they can outlive its own turn.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub subagents: u32,
+    /// The agent's place in its workspace's channel, when the host runs a board
+    /// and the agent is bound to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Member>,
+}
+
+/// An agent's place in a channel (decision BG).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    /// The channel's lead: the agent the person started there, not one the
+    /// host started for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
+    /// A worker the host started under `lead`'s pane for a ready task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_of: Option<PaneId>,
+    /// The task this agent put on hold for the person: it counts in Next like
+    /// a question, and Next opens the channel on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<TaskId>,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -103,6 +123,127 @@ pub struct Workspace {
     #[serde(default)]
     pub path: Option<String>,
     pub panes: Vec<Pane>,
+    /// The workspace's channel, when the host runs a board. Every workspace
+    /// the board serves has one, members or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChannelId(pub String);
+
+/// A board task's number, as the board names it (`#6` is `"6"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TaskId(pub String);
+
+/// What the workspace menu's Channel row says: `1 needs you` while a task is
+/// on hold, else the number of tasks in play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSummary {
+    pub id: ChannelId,
+    /// Tasks on hold for the person.
+    pub on_hold: u32,
+    /// Tasks not finished: waiting, ready, working or on hold.
+    pub in_play: u32,
+}
+
+/// Who wrote something in a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Author {
+    /// The person, from this phone or any other client of the board.
+    You,
+    /// A bound agent. `pane` is None once its terminal is gone; `profile` is
+    /// its board name, for an agent the fleet no longer holds.
+    Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
+        profile: String,
+    },
+    /// Anyone else the board knows, by its handle.
+    Someone { handle: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    /// Waiting on other tasks (`needs`).
+    Waiting,
+    /// Ready, nobody holds it yet.
+    Ready,
+    /// Claimed and being worked on.
+    Working,
+    /// On hold for the person.
+    Blocked,
+    Done,
+    Failed,
+    Canceled,
+}
+
+/// A task's hold: the question its holder asked the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub by: Author,
+    pub text: String,
+    /// The hold was lifted; the question stays, without its buttons.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
+}
+
+/// One entry of a channel's log, in the board's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum ChannelEntry {
+    /// A message. `thread` is the root it replies in, None at the top level.
+    /// In `text` a mention of a member the fleet holds is `@[<pane id>]`, which
+    /// the app draws as the member's name; any other mention is `@<name>`.
+    Message {
+        id: String,
+        by: Author,
+        at: i64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<Media>,
+    },
+    /// A task, where it was posted. Its line changes in place as it moves.
+    Task {
+        id: TaskId,
+        by: Author,
+        at: i64,
+        /// The task's first line.
+        title: String,
+        /// The rest of its text: the thread's one sentence of detail.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+        state: TaskState,
+        /// Who holds it while working or on hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Author>,
+        /// The tasks it waits on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<TaskId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold: Option<Hold>,
+        /// The holder's one line on what it did, once done or failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        /// When it was last done, failed or canceled, for the log's time order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at: Option<i64>,
+    },
+    /// What the host did: the quiet mono lines.
+    Host { at: i64, did: HostDid },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum HostDid {
+    /// The host started `workers` under `lead` for ready tasks.
+    Started { lead: PaneId, workers: Vec<PaneId> },
 }
 
 /// An agent the host can start in a workspace, as the workspace menu lists it.
@@ -402,6 +543,31 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<String>,
     },
+    /// Start streaming a channel's log (`ServerMsg::Channel`).
+    WatchChannel { channel: ChannelId },
+    UnwatchChannel { channel: ChannelId },
+    /// Post to a channel as the person: at the top level, or in `thread`.
+    /// The text writes each mention as `@[<pane id>]`, the same token the log
+    /// carries, and `mentions` lists those panes; the host writes them the way
+    /// the board stores a mention. `media`/`files` as in `Send`. With
+    /// `resume`, `thread` is a task on hold and the reply lifts the hold.
+    Post {
+        request: u32,
+        channel: ChannelId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<PaneId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SentFile>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resume: bool,
+    },
+    /// Lift a task's hold with no words.
+    Resume { request: u32, channel: ChannelId, task: TaskId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,6 +642,18 @@ pub enum ServerMsg {
     Commands { harness: Harness, commands: Vec<SlashCommand> },
     /// The host's running herdr sessions, by name, each with what it holds now.
     Sessions { sessions: Vec<SessionSummary> },
+    /// A watched channel's log. `from` is the index of the first entry in this
+    /// batch; a batch starting at 0 replaces everything the client had, and a
+    /// later one replaces from `from` on (a task line changes in place).
+    Channel { channel: ChannelId, from: u32, entries: Vec<ChannelEntry> },
+    /// The channel could not be watched (no board, or the board is not answering).
+    ChannelFailed { channel: ChannelId, reason: String },
+    /// The `Post` with this `request` is on the board as message `id`.
+    Posted { request: u32, id: String },
+    PostFailed { request: u32, reason: String },
+    /// The hold of `Resume` is lifted.
+    Resumed { request: u32 },
+    ResumeFailed { request: u32, reason: String },
 }
 
 /// One running herdr session, counted the way Home counts its own.
@@ -595,7 +773,7 @@ mod tests {
 
     #[test]
     fn a_pane_without_subagents_keeps_its_old_shape() {
-        let pane = Pane { id: PaneId("w1:p1".into()), tab: 1, kind: PaneKind::Shell, title: String::new(), size: None, seen: false, subagents: 0 };
+        let pane = Pane { id: PaneId("w1:p1".into()), tab: 1, kind: PaneKind::Shell, title: String::new(), size: None, seen: false, subagents: 0, member: None };
         let json = serde_json::to_string(&pane).expect("encode");
         assert_eq!(json, r#"{"id":"w1:p1","tab":1,"kind":{"kind":"shell"},"title":"","size":null,"seen":false}"#);
         assert_eq!(serde_json::from_str::<Pane>(&json).expect("decode"), pane);
@@ -607,5 +785,49 @@ mod tests {
         let json = serde_json::to_string(&msg).expect("encode");
         assert_eq!(json, r#"{"type":"subagents","pane":"w1:p1","subagents":{"live":0,"shown":[]}}"#);
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).expect("decode"), msg);
+    }
+
+    #[test]
+    fn a_member_and_a_channel_are_optional_and_old_shapes_still_decode() {
+        let ws = r#"{"id":"w1","label":"at","repo":null,"linked_worktree":false,"panes":[]}"#;
+        let ws: Workspace = serde_json::from_str(ws).expect("decode");
+        assert_eq!(ws.channel, None);
+        let worker = Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())) };
+        let json = serde_json::to_string(&worker).expect("encode");
+        assert_eq!(json, r#"{"worker_of":"t2","hold":"6"}"#);
+        assert_eq!(serde_json::from_str::<Member>(&json).expect("decode"), worker);
+    }
+
+    #[test]
+    fn a_channel_log_round_trips() {
+        let msg = ServerMsg::Channel {
+            channel: ChannelId("nails".into()),
+            from: 0,
+            entries: vec![
+                ChannelEntry::Message { id: "2".into(), by: Author::You, at: 1, text: "@[t2] plan it".into(), thread: None, media: vec![] },
+                ChannelEntry::Task {
+                    id: TaskId("6".into()),
+                    by: Author::Agent { pane: Some(PaneId("t2".into())), profile: "hermes".into() },
+                    at: 2,
+                    title: "Add reminder_at to bookings".into(),
+                    detail: String::new(),
+                    state: TaskState::Blocked,
+                    holder: Some(Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }),
+                    needs: vec![],
+                    hold: Some(Hold { by: Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }, text: "commit it?".into(), answered: false }),
+                    result: None,
+                    finished_at: None,
+                },
+                ChannelEntry::Host { at: 3, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into())] } },
+            ],
+        };
+        let line = encode_line(&msg).expect("encode");
+        assert!(line.starts_with(r#"{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"message""#), "{line}");
+        assert_eq!(decode_line::<ServerMsg>(line.trim_end()).expect("decode"), msg);
+        let post: ClientMsg = decode_line(r#"{"type":"post","request":4,"channel":"nails","text":"Committed as a1c9e3.","thread":"6","resume":true}"#).expect("decode");
+        let ClientMsg::Post { resume, thread, mentions, .. } = post else { panic!("not a post") };
+        assert!(resume);
+        assert_eq!(thread.as_deref(), Some("6"));
+        assert!(mentions.is_empty());
     }
 }

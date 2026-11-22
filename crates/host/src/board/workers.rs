@@ -96,12 +96,14 @@ pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<St
     starts
 }
 
-/// The channel's lead: its bound terminal that no other terminal started,
-/// lowest pane so two hosts reading one board pick the same one.
-fn lead_of<'a>(channel: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+/// The channel's lead: its bound terminal that no other terminal started and
+/// that a join did not mark as not the lead, lowest pane so two hosts reading
+/// one board pick the same one.
+pub(crate) fn lead_of<'a>(channel: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
     terminals
         .iter()
         .filter(|terminal| terminal.channel == channel && terminal.parent.as_deref().is_none_or(str::is_empty))
+        .filter(|terminal| terminal.lead != Some(false))
         .min_by_key(|terminal| pane_rank(&terminal.pane))
 }
 
@@ -119,7 +121,7 @@ fn starts_in(channel: &str, ledger: &Ledger) -> usize {
 
 /// Core's pane ids are `t7`, and their number is the order they were made in;
 /// anything else ranks after them by its id.
-fn pane_rank(pane: &str) -> (u64, &str) {
+pub(crate) fn pane_rank(pane: &str) -> (u64, &str) {
     let number = pane.strip_prefix('t').and_then(|rest| rest.parse().ok()).unwrap_or(u64::MAX);
     (number, pane)
 }
@@ -137,6 +139,7 @@ mod tests {
             channel: "agent-terminal".into(),
             kind: Some(kind.into()),
             parent: parent.map(str::to_owned),
+            lead: None,
             cwd: Some("/home/u/src/agent-terminal".into()),
             status: Status::Idle,
             ready: true,
@@ -318,6 +321,27 @@ mod tests {
         busy.status = Status::Working;
         let starts = plan(&[ready("12", None)], &[busy], &Ledger::default());
         assert_eq!(starts.len(), 1, "a worker is the help a working lead does not have to ask for");
+    }
+
+    #[test]
+    fn a_joined_agent_marked_not_the_lead_never_displaces_the_lead() {
+        let mut joined = terminal("t5", "claude", None);
+        joined.lead = Some(false);
+        let terminals = vec![joined, terminal("t9", "codex", None)];
+        assert_eq!(lead_of("agent-terminal", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
+    }
+
+    #[test]
+    fn the_first_joiner_leads_a_channel_that_had_no_lead() {
+        let mut joined_before = terminal("t5", "claude", None);
+        joined_before.lead = Some(false);
+        let mut joined_now = terminal("t7", "codex", None);
+        joined_now.lead = Some(true);
+        assert_eq!(
+            lead_of("agent-terminal", &[joined_before, joined_now]).map(|lead| lead.pane.as_str()),
+            Some("t7"),
+            "an agent marked not the lead stays one when the lead that made it so is gone"
+        );
     }
 
     #[test]

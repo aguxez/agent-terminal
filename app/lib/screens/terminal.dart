@@ -8,7 +8,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:at_native/at_native.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart'
     show
@@ -35,8 +34,9 @@ import '../state/media.dart';
 import '../state/settings.dart';
 import '../state/since_left.dart';
 import '../voice/voice_input.dart';
-import '../voice/voice_model.dart';
 import 'attach_menu.dart';
+import 'composer.dart';
+import 'connection_line.dart';
 import 'home.dart' show AgentTile;
 import 'insets.dart';
 import 'markdown_view.dart';
@@ -270,42 +270,21 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// above the box says so until the strip changes or the message is sent.
   String? _fileNote;
 
-  /// Decision AF: the composer row turning into the listening row, 0 to 1.
-  /// It enters over 260 ms and leaves as the entrance played backwards in
-  /// 180 ms, starting fast like every exit in the app.
-  late final _listen = AnimationController(
+  /// Decision AF: dictation in the box — the listening row, its clock and
+  /// wave, the words landing — shared with a channel's box.
+  late final _dictation = Dictation(
     vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tExit,
-  );
-  late final _listenCurve = CurvedAnimation(
-    parent: _listen,
-    curve: AtMotion.easeOut,
-    reverseCurve: AtMotion.reverseEaseOut,
-  );
-  _Voice _voice = _Voice.idle;
-  _VoiceNote? _voiceNote;
+    voice: () => widget.voice,
+    controller: _composer,
+    boxFocus: _composerFocus,
+    reduceMotion: () => MediaQuery.disableAnimationsOf(context),
+    canListen: () => _canListen,
+  )..addListener(_dictationChanged);
 
-  /// What the box held when listening started; the words join it.
-  String _voiceDraft = '';
-
-  /// Waiting on the mic (its permission prompt can take a while): taps on it do nothing.
-  bool _voiceStarting = false;
-
-  /// The listening row's clock; only the time redraws each second.
-  final _voiceSeconds = ValueNotifier<int>(0);
-  Timer? _voiceClock;
-  Timer? _voiceTick;
-  final _voiceLevels = ValueNotifier<List<double>>(_quietWave);
-  final _voiceFocus = FocusNode();
-
-  /// Transcribed words land muted and settle to ink, so they read as new.
-  late final _landed = AnimationController(
-    vsync: this,
-    duration: AtMotion.tFade,
-    value: 1,
-  );
-  late final _landedCurve = CurvedAnimation(parent: _landed, curve: Curves.ease);
+  /// The row's phase shows in Enter's slot, so a change repaints the foot.
+  void _dictationChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// Your messages the agent just took, by [youKey], with the label their
   /// outline had: each sweeps to ink once. One whose row was off screen goes
@@ -483,7 +462,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
     _noteBack(old.state.connection, widget.state.connection);
-    if (_voice == _Voice.listening && (!_canListen || widget.voice == null)) _dropVoice(old.voice);
+    if (_dictation.voicing && (!_canListen || widget.voice == null)) {
+      _dictation.drop();
+      if (widget.voice == null) unawaited(old.voice?.cancel());
+    }
     // a half-typed secret must not show in clear once its prompt has gone
     if (_secretIn(old.state) != null && _secret == null) _rawInput.clear();
     final before = _turns(old.state);
@@ -543,7 +525,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (now == Connection.live && dropped) {
       _backTimer?.cancel();
       _back = true;
-      _backTimer = Timer(_ConnectionLine.backFor, () {
+      _backTimer = Timer(ConnectionLine.backFor, () {
         if (mounted) setState(() => _back = false);
       });
     } else if (now != Connection.live && _back) {
@@ -678,17 +660,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _attach.dispose();
     _keysCurve.dispose();
     _keys.dispose();
-    if (_voice == _Voice.listening) unawaited(widget.voice?.cancel());
-    _voiceClock?.cancel();
-    _voiceTick?.cancel();
+    _dictation.dispose();
     _backTimer?.cancel();
-    _voiceLevels.dispose();
-    _voiceSeconds.dispose();
-    _voiceFocus.dispose();
-    _listenCurve.dispose();
-    _listen.dispose();
-    _landedCurve.dispose();
-    _landed.dispose();
     _switcher.dispose();
     _dock.dispose();
     _slide.dispose();
@@ -894,7 +867,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   void _switchView() {
     final next = _view == TerminalView.zen ? TerminalView.raw : TerminalView.zen;
-    if (_voice == _Voice.listening) _dropVoice(widget.voice);
+    _dictation.drop();
     setState(() {
       _view = next;
       if (next == TerminalView.zen) _closePhoneRaw();
@@ -1265,7 +1238,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 
   void _sendComposer() {
-    if (_voice != _Voice.idle) return;
+    if (!_dictation.idle) return;
     if (_submitSlash()) return;
     final text = _composer.text.trim();
     final media = _attached;
@@ -1340,11 +1313,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final d = event.position - from;
     if (d.dx.abs() < _swipe || d.dx.abs() <= d.dy.abs()) return;
     // Left to right on the listening row cancels, like closing the tray.
-    if (_voice == _Voice.listening) {
-      if (d.dx > 0) unawaited(_cancelVoice());
+    if (_dictation.phase == DictationPhase.listening) {
+      if (d.dx > 0) unawaited(_dictation.cancel());
       return;
     }
-    if (_voice != _Voice.idle) return;
+    if (!_dictation.idle) return;
     _setAttach(d.dx < 0);
   }
 
@@ -1354,138 +1327,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       _view == TerminalView.zen &&
       _pane?.agent?.status != AgentStatus.blocked;
 
+  /// The mic: opens dictation, or says why it can't. The tray folds away
+  /// either way, so the row — or the note — has the box to itself.
   Future<void> _startVoice() async {
-    final voice = widget.voice;
-    if (voice == null || _voice != _Voice.idle || _voiceStarting || !_canListen) return;
-    _voiceStarting = true;
-    VoiceRefusal? refusal;
-    try {
-      refusal = await voice.start();
-    } on Object {
-      refusal = VoiceRefusal.micBlocked;
-    } finally {
-      _voiceStarting = false;
-    }
-    if (!mounted) {
-      if (refusal == null) unawaited(voice.cancel());
-      return;
-    }
-    if (refusal != null || _voice != _Voice.idle || !_canListen) {
-      if (refusal == null) unawaited(voice.cancel());
-      setState(() {
-        _voiceNote = switch (refusal) {
-          VoiceRefusal.noModel => _VoiceNote.noModel,
-          VoiceRefusal.micBlocked => _VoiceNote.micBlocked,
-          null => _voiceNote,
-        };
-      });
-      _setAttach(false);
-      return;
-    }
-    final still = MediaQuery.disableAnimationsOf(context);
-    _voiceDraft = _composer.text;
-    _composerFocus.unfocus();
-    _voiceSeconds.value = 0;
-    setState(() {
-      _voice = _Voice.listening;
-      _voiceNote = null;
-    });
-    _setAttach(false);
-    // Reduced motion: the wave holds a still shape and only the time moves.
-    _voiceLevels.value = still ? _stillWave : _quietWave;
-    _voiceClock = Timer.periodic(const Duration(seconds: 1), (_) => _voiceSeconds.value++);
-    if (!still) {
-      _voiceTick = Timer.periodic(_waveTick, (_) {
-        _voiceLevels.value = [..._voiceLevels.value.skip(1), voice.level];
-      });
-    }
-    _voiceFocus.requestFocus();
-    if (still) {
-      _listen.value = 1;
-    } else {
-      unawaited(_listen.forward(from: 0));
-    }
-  }
-
-  void _stopVoiceTimers() {
-    _voiceClock?.cancel();
-    _voiceTick?.cancel();
-    _voiceClock = _voiceTick = null;
-  }
-
-  /// Plays the entrance backwards, then hands the row back to the composer.
-  Future<void> _leaveListening() async {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _listen.value = 0;
-      return;
-    }
-    await _listen.reverse().orCancel.catchError((Object _) {});
-  }
-
-  /// ✕, Escape or a swipe: the draft is back as it was.
-  Future<void> _cancelVoice() async {
-    if (_voice != _Voice.listening) return;
-    _stopVoiceTimers();
-    setState(() => _voice = _Voice.leaving);
-    unawaited(widget.voice?.cancel());
-    await _leaveListening();
-    if (!mounted) return;
-    setState(() => _voice = _Voice.idle);
-    _composerFocus.requestFocus();
-  }
-
-  /// The pane can't take a message any more: stop [voice] at once, keep the draft.
-  void _dropVoice(VoiceInput? voice) {
-    _stopVoiceTimers();
-    unawaited(voice?.cancel());
-    _listen.value = 0;
-    _voice = _Voice.idle;
-  }
-
-  /// ✓: Enter stays grey while the box reads `transcribing…`, then the words
-  /// join what was typed, ready to check. They never send on their own.
-  Future<void> _finishVoice() async {
-    final voice = widget.voice;
-    if (voice == null || _voice != _Voice.listening) return;
-    _stopVoiceTimers();
-    setState(() => _voice = _Voice.finishing);
-    final words = voice.finish();
-    await _leaveListening();
-    if (!mounted) return;
-    setState(() => _voice = _Voice.transcribing);
-    String said;
-    try {
-      // A model that never answers must not leave the box locked.
-      said = await words.timeout(_transcribeAtMost);
-    } on Object {
-      said = '';
-      if (mounted) setState(() => _voiceNote = _VoiceNote.failed);
-    }
-    if (!mounted) return;
-    final text = [_voiceDraft.trim(), said].where((part) => part.isNotEmpty).join(' ');
-    setState(() => _voice = _Voice.idle);
-    if (said.isNotEmpty) {
-      _composer.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(offset: text.length),
-      );
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _landed.value = 1;
-      } else {
-        unawaited(_landed.forward(from: 0));
-      }
-    }
-    _composerFocus.requestFocus();
-  }
-
-  KeyEventResult _onVoiceKey(FocusNode node, KeyEvent event) {
-    if (_voice == _Voice.listening &&
-        event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
-      unawaited(_cancelVoice());
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    if (!_dictation.idle) return;
+    await _dictation.start();
+    if (_dictation.voicing || _dictation.note != null) _setAttach(false);
   }
 
   String _agentName(Pane pane) =>
@@ -2047,7 +1894,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// up 1:1, as two fingers do elsewhere. Down or sideways is left alone.
   void _composerPullStart(DragStartDetails details) {
     final moved = details.globalPosition - _composerFrom;
-    if (_voice != _Voice.idle || moved.dy >= 0 || moved.dy.abs() <= moved.dx.abs()) return;
+    if (!_dictation.idle || moved.dy >= 0 || moved.dy.abs() <= moved.dx.abs()) return;
     _dragFrom = details.globalPosition.dy;
     _pullStart();
   }
@@ -2101,13 +1948,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final camera = agent != null && widget.onSendMedia != null;
     final mic = agent != null && widget.voice != null;
     final tray = camera || mic;
-    final voicing = switch (_voice) {
-      _Voice.listening || _Voice.leaving || _Voice.finishing => true,
-      _Voice.idle || _Voice.transcribing => false,
-    };
-    final idle = _voice == _Voice.idle;
+    final idle = _dictation.idle;
     // Enter's look; while words are on their way it is grey and takes nothing.
-    final waiting = _voice == _Voice.finishing || _voice == _Voice.transcribing;
+    final waiting = _dictation.waiting;
     final empty = !_typed && _attached.isEmpty;
     final Widget enter = _EnterSlot(
       stop: working && empty && !waiting,
@@ -2115,153 +1958,47 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       onStop: _stop,
       onSend: trouble || waiting || empty ? null : _sendComposer,
     );
-    final box = Container(
-      constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
-      decoration: BoxDecoration(
-        color: AtColors.tile,
-        border: Border.all(color: AtColors.line),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-      child: AnimatedBuilder(
-        animation: _landedCurve,
-        builder: (context, _) => TextField(
-          controller: _composer,
-          focusNode: _composerFocus,
-          minLines: 1,
-          maxLines: 4,
-          readOnly: !idle,
-          textInputAction: TextInputAction.send,
-          // Nothing goes while devbox is away, so the keyboard stays up with the text.
-          onEditingComplete: () {
-            if (!trouble) _keepFocusForSlash(_composerFocus);
+    // Decision AR: one finger up from the box pulls the switcher 1:1.
+    Widget pullable(Widget row) => GestureDetector(
+          onVerticalDragDown: (details) => _composerFrom = details.globalPosition,
+          onVerticalDragStart: _composerPullStart,
+          onVerticalDragUpdate: (details) {
+            if (_pulling) _pullTo(_dragFrom - details.globalPosition.dy);
           },
-          onSubmitted: (_) => _sendComposer(),
-          style: AtText.body.copyWith(
-            color: Color.lerp(AtColors.mu, AtColors.ink, _landedCurve.value),
-          ),
-          cursorColor: AtColors.ink,
-          cursorWidth: 1.5,
-          cursorRadius: Radius.zero,
-          decoration: InputDecoration.collapsed(
-            hintText: switch (_voice) {
-              _Voice.listening || _Voice.leaving => 'listening…',
-              _Voice.finishing || _Voice.transcribing => 'transcribing…',
-              _Voice.idle => '',
-            },
-            hintStyle: AtText.body.copyWith(color: AtColors.mu),
-          ),
-        ),
-      ),
-    );
-    // The listening row is the composer row with three parts opened up, so
-    // the box never jumps: ✕ on the left, the time beside Enter, and Enter's
-    // square turned into done. They have no width while the row is idle.
-    final row = Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          _ListenSlot(
-            animation: _listenCurve,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Semantics(
-                button: true,
-                label: 'Cancel dictation',
-                excludeSemantics: true,
-                child: Pressable(
-                  onTap: _voice == _Voice.listening ? _cancelVoice : null,
-                  child: const SizedBox(
-                    width: AtSizes.hit,
-                    height: AtSizes.hit,
-                    child: Center(child: Glyph(GlyphShape.close, size: 20)),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            // One shape whether listening or not, so the field is never rebuilt.
-            child: Semantics(
-              liveRegion: voicing ? true : null,
-              label: _voice == _Voice.listening ? 'Listening. What you already typed is kept.' : null,
-              child: Stack(
-                children: [
-                  box,
-                  if (voicing)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 0,
-                      height: _EdgeWave.height,
-                      child: _EdgeWave(levels: _voiceLevels, reveal: _listenCurve),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (tray)
-            _AttachTray(
-              animation: _attachCurve,
-              open: _attachOpen,
-              onAttach: !camera || trouble ? null : _openAttach,
-              onMic: !mic || trouble ? null : _startVoice,
-              attach: camera,
-              mic: mic,
-            ),
-          const SizedBox(width: AtSpace.space2),
-          _ListenSlot(
-            animation: _listenCurve,
-            child: Container(
-              height: AtSizes.hit,
-              constraints: const BoxConstraints(minWidth: 32),
-              margin: const EdgeInsets.only(right: 8),
-              alignment: Alignment.centerRight,
-              child: ExcludeSemantics(
-                child: ValueListenableBuilder(
-                  valueListenable: _voiceSeconds,
-                  builder: (context, seconds, _) => Text(
-                    '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
-                    style: AtText.mono.copyWith(
-                      fontSize: 12,
-                      color: AtColors.ink,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          if (voicing)
-            _DoneSquare(
-              animation: _listenCurve,
-              onTap: _voice == _Voice.listening ? _finishVoice : null,
-              child: enter,
-            )
-          else
-            enter,
-        ],
-      );
-    final pullable = GestureDetector(
-      onVerticalDragDown: (details) => _composerFrom = details.globalPosition,
-      onVerticalDragStart: _composerPullStart,
-      onVerticalDragUpdate: (details) {
-        if (_pulling) _pullTo(_dragFrom - details.globalPosition.dy);
+          onVerticalDragEnd: (details) {
+            if (_pulling) _pullEnd(-(details.primaryVelocity ?? 0), opening: true);
+          },
+          child: row,
+        );
+    final row = ComposerRow(
+      controller: _composer,
+      focus: _composerFocus,
+      enter: enter,
+      dictation: _dictation,
+      tray: tray ? _attachCurve : null,
+      trayOpen: _attachOpen,
+      attach: camera,
+      mic: mic,
+      onAttach: !camera || trouble ? null : _openAttach,
+      onMic: !mic || trouble ? null : _startVoice,
+      onSubmitted: (_) => _sendComposer(),
+      // Nothing goes while devbox is away, so the keyboard stays up with the text.
+      onEditingComplete: () {
+        if (!trouble) _keepFocusForSlash(_composerFocus);
       },
-      onVerticalDragEnd: (details) {
-        if (_pulling) _pullEnd(-(details.primaryVelocity ?? 0), opening: true);
-      },
-      child: row,
+      wrapper: pullable,
     );
-    final note = _voiceNote;
+    final note = _dictation.note;
     // Nothing on screen hints at the swipes; screen readers get them as actions.
     // The strip sits in a Column that is always there, so the box keeps its focus.
     final composer = _withUnsentNote(!tray
-        ? pullable
+        ? row
         : Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_attached.isNotEmpty)
-                _AttachedStrip(
+                AttachedStrip(
                   media: _attached,
                   onRemove: _unattach,
                   onAdd: trouble ? null : _openAttach,
@@ -2269,12 +2006,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               if (_fileNote case final note?)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: BlurIn(key: ValueKey(note), child: _FileNote(text: note)),
+                  child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
                 ),
               if (note != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: _VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
+                  child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
                 ),
               Semantics(
                 customSemanticsActions: trouble || !idle
@@ -2284,13 +2021,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         if (mic) const CustomSemanticsAction(label: 'Dictate a message'): _startVoice,
                       },
                 child: Focus(
-                  focusNode: _voiceFocus,
-                  onKeyEvent: _onVoiceKey,
+                  focusNode: _dictation.focusNode,
                   child: Listener(
                     onPointerDown: (event) => _swipeFrom = event.position,
                     onPointerUp: _swipeEnd,
                     onPointerCancel: (_) => _swipeFrom = null,
-                    child: pullable,
+                    child: row,
                   ),
                 ),
               ),
@@ -2375,7 +2111,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (connection == Connection.live && !_back) return null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
-      child: _ConnectionLine(
+      child: ConnectionLine(
         connection: connection,
         nextTry: widget.state.nextTry,
         onRetry: widget.onRetry,
@@ -2772,76 +2508,6 @@ class _WorkingLineState extends State<_WorkingLine> {
   }
 }
 
-/// Decision AN: the working line's place while devbox is away. Retry now
-/// keeps its place while an attempt runs, so nothing jumps.
-class _ConnectionLine extends StatelessWidget {
-  const _ConnectionLine({required this.connection, required this.nextTry, required this.onRetry});
-
-  /// How long `connected` stays once devbox answers again.
-  static const backFor = Duration(milliseconds: 1600);
-
-  final Connection connection;
-  final Duration? nextTry;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final waiting = connection == Connection.offline;
-    final word = switch (connection) {
-      Connection.live => 'connected',
-      Connection.connecting => 'connecting …',
-      Connection.reconnecting => 'reconnecting …',
-      Connection.offline => 'offline',
-    };
-    final next = nextTry;
-    return SizedBox(
-      height: AtSizes.hit,
-      child: Row(
-        children: [
-          // The working line's own 2px inset, so both lines start on one edge.
-          Padding(
-            padding: const EdgeInsets.only(left: 2),
-            child: Semantics(
-              liveRegion: true,
-              label: waiting && next != null ? 'Offline. Next try in ${next.inSeconds} seconds' : word,
-              excludeSemantics: true,
-              child: Row(
-                children: [
-                  connection == Connection.live
-                      ? const StatusDot(color: AtColors.stDone)
-                      : const StatusDot(hollow: true),
-                  const SizedBox(width: 8),
-                  Lbl(word, color: AtColors.ink),
-                  if (waiting && next != null) ...[
-                    const SizedBox(width: 8),
-                    const Lbl('·'),
-                    const SizedBox(width: 8),
-                    Lbl('next try ${next.inSeconds}s'),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const Spacer(),
-          Visibility(
-            visible: waiting,
-            maintainSize: true,
-            maintainAnimation: true,
-            maintainState: true,
-            child: AtButton(
-              label: 'Retry now',
-              small: true,
-              expand: false,
-              look: ButtonLook.ghost,
-              onPressed: waiting ? onRetry : null,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Hermes's own clock shape: `14s`, `10m 3s`, `1h 2m`.
 String workingClock(int seconds) {
   if (seconds < 60) return '${seconds}s';
@@ -3156,465 +2822,11 @@ class _NextSlotState extends State<_NextSlot> with SingleTickerProviderStateMixi
   }
 }
 
-/// The tray beside Enter: the + (attach media or files), and the mic when voice
-/// input is on. No width while closed, so the message box keeps the row.
-class _AttachTray extends StatelessWidget {
-  const _AttachTray({
-    required this.animation,
-    required this.open,
-    required this.attach,
-    required this.mic,
-    required this.onAttach,
-    required this.onMic,
-  });
-
-  final Animation<double> animation;
-  final bool open;
-  final bool attach;
-  final bool mic;
-  final VoidCallback? onAttach;
-  final VoidCallback? onMic;
-
-  @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-        excluding: !open,
-        child: IgnorePointer(
-          ignoring: !open,
-          child: SizeTransition(
-            sizeFactor: animation,
-            axis: Axis.horizontal,
-            alignment: AlignmentDirectional.centerStart,
-            child: FadeTransition(
-              opacity: animation,
-              child: Padding(
-                padding: const EdgeInsets.only(left: AtSpace.space2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (attach) _TrayButton(label: 'Attach media or files', shape: GlyphShape.plus, onTap: onAttach),
-                    if (mic) _TrayButton(label: 'Dictate a message', shape: GlyphShape.mic, onTap: onMic),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-}
-
-class _TrayButton extends StatelessWidget {
-  const _TrayButton({required this.label, required this.shape, required this.onTap});
-
-  final String label;
-  final GlyphShape shape;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        label: label,
-        excludeSemantics: true,
-        child: Pressable(
-          onTap: onTap,
-          child: SizedBox(
-            width: AtSizes.hit,
-            height: AtSizes.hit,
-            child: Center(child: Glyph(shape, size: 22)),
-          ),
-        ),
-      );
-}
-
-/// Where the composer is in dictation (decision AF). [leaving] follows ✕,
-/// [finishing] follows ✓ while the row folds back; [transcribing] is the
-/// composer again, waiting for the words.
 /// The old view while the views crossfade: a still image, drawn where the
 /// fingers left it and as faded.
 typedef _Ghost = ({ui.Image image, double dx, double opacity});
 
-enum _Voice { idle, listening, leaving, finishing, transcribing }
-
 /// The one line above the box when the mic couldn't be used.
-enum _VoiceNote { noModel, micBlocked, failed }
-
-const _transcribeAtMost = Duration(minutes: 2);
-
-const _waveBars = 40;
-const _waveTick = Duration(milliseconds: 70);
-const _waveRest = 0.04;
-final _quietWave = List<double>.filled(_waveBars, _waveRest, growable: false);
-
-/// A still shape that reads as speech, for reduced motion.
-final _stillWave = List<double>.generate(_waveBars, (k) {
-  final s = k * 0.09 + 2;
-  final syllable = (math.sin(s * 7.3 + math.sin(s * 1.9) * 2)).abs();
-  return math.max(_waveRest, 0.14 + syllable * 0.6);
-}, growable: false);
-
-/// A part of the listening row that opens from no width: its column widens
-/// with the entrance and its content fades in a beat later.
-class _ListenSlot extends StatelessWidget {
-  const _ListenSlot({required this.animation, required this.child});
-
-  final Animation<double> animation;
-  final Widget child;
-
-  static const _fade = Interval(0.23, 1);
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: animation,
-        builder: (context, child) {
-          final t = animation.value;
-          if (t <= 0) return const SizedBox.shrink();
-          return ClipRect(
-            child: Align(
-              alignment: AlignmentDirectional.centerEnd,
-              widthFactor: t,
-              child: Opacity(opacity: _fade.transform(t.clamp(0.0, 1.0)), child: child),
-            ),
-          );
-        },
-        child: child,
-      );
-}
-
-/// The edge wave: short ink bars rising from the box's bottom edge, newest
-/// on the right, drawing out from the centre of the edge as the row enters.
-/// Each bar eases toward its sample over about 90 ms, so the 70 ms samples
-/// read as motion rather than steps.
-class _EdgeWave extends StatefulWidget {
-  const _EdgeWave({required this.levels, required this.reveal});
-
-  final ValueListenable<List<double>> levels;
-  final Animation<double> reveal;
-
-  static const height = 8.0;
-
-  @override
-  State<_EdgeWave> createState() => _EdgeWaveState();
-}
-
-class _EdgeWaveState extends State<_EdgeWave> with SingleTickerProviderStateMixin {
-  late final _shown = ValueNotifier<List<double>>(List.of(widget.levels.value));
-  late final _ticker = createTicker(_onTick);
-  Duration _last = Duration.zero;
-
-  static const _follow = 90.0;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.levels.addListener(_wake);
-  }
-
-  @override
-  void dispose() {
-    widget.levels.removeListener(_wake);
-    _ticker.dispose();
-    _shown.dispose();
-    super.dispose();
-  }
-
-  void _wake() {
-    if (!_ticker.isActive) {
-      _last = Duration.zero;
-      unawaited(_ticker.start());
-    }
-  }
-
-  void _onTick(Duration elapsed) {
-    final dt = (elapsed - _last).inMicroseconds / 1000;
-    _last = elapsed;
-    final k = (dt / _follow).clamp(0.0, 1.0);
-    final target = widget.levels.value;
-    final shown = _shown.value;
-    final next = List<double>.generate(target.length, (i) {
-      final from = i < shown.length ? shown[i] : target[i];
-      return from + (target[i] - from) * k;
-    }, growable: false);
-    _shown.value = next;
-    var settled = true;
-    for (var i = 0; i < next.length; i++) {
-      if ((target[i] - next[i]).abs() > 0.005) settled = false;
-    }
-    if (settled) _ticker.stop();
-  }
-
-  @override
-  Widget build(BuildContext context) => IgnorePointer(
-        child: ExcludeSemantics(
-          child: RepaintBoundary(
-            child: CustomPaint(
-              painter: _WavePainter(levels: _shown, reveal: widget.reveal),
-              size: Size.infinite,
-            ),
-          ),
-        ),
-      );
-}
-
-class _WavePainter extends CustomPainter {
-  _WavePainter({required this.levels, required this.reveal})
-      : super(repaint: Listenable.merge([levels, reveal]));
-
-  final ValueListenable<List<double>> levels;
-  final Animation<double> reveal;
-
-  static const _bar = 2.0;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bars = levels.value;
-    final r = reveal.value.clamp(0.0, 1.0);
-    if (r <= 0 || bars.length < 2) return;
-    final paint = Paint()..color = AtColors.ink;
-    final step = (size.width - _bar) / (bars.length - 1);
-    final centre = size.width / 2;
-    for (var i = 0; i < bars.length; i++) {
-      final x = centre + (i * step - centre) * r;
-      final h = size.height * bars[i].clamp(0.1, 1.0);
-      canvas.drawRect(Rect.fromLTWH(x, size.height - h, _bar * r, h), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_WavePainter old) => old.levels != levels || old.reveal != reveal;
-}
-
-/// Enter's square while listening: it fills ink as its ✓ fades and scales in
-/// a beat after, then plays back to Enter on the way out. Ink, never orange.
-class _DoneSquare extends StatelessWidget {
-  const _DoneSquare({required this.animation, required this.onTap, required this.child});
-
-  final Animation<double> animation;
-  final VoidCallback? onTap;
-
-  /// The Enter it grows out of; it sets the square's size and takes no taps.
-  final Widget child;
-
-  static const _mark = Interval(0.38, 1);
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        enabled: onTap != null,
-        label: 'Stop and transcribe',
-        excludeSemantics: true,
-        child: Pressable(
-          onTap: onTap,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              // Gone once the square is ink, so no orange edge shows around it.
-              IgnorePointer(child: FadeTransition(opacity: ReverseAnimation(animation), child: child)),
-              Positioned.fill(
-                child: FadeTransition(
-                  opacity: animation,
-                  child: const ColoredBox(color: AtColors.ink),
-                ),
-              ),
-              AnimatedBuilder(
-                animation: animation,
-                builder: (context, mark) {
-                  final t = _mark.transform(animation.value.clamp(0.0, 1.0));
-                  return Opacity(
-                    opacity: t,
-                    child: Transform.scale(scale: 0.6 + 0.4 * t, child: mark),
-                  );
-                },
-                child: const Glyph(GlyphShape.check, size: 18, color: AtColors.paper),
-              ),
-            ],
-          ),
-        ),
-      );
-}
-
-class _VoiceNoteLine extends StatelessWidget {
-  const _VoiceNoteLine({required this.note, required this.onSettings});
-
-  final _VoiceNote note;
-  final VoidCallback? onSettings;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = AtText.label.copyWith(color: AtColors.ink);
-    return Semantics(
-      liveRegion: true,
-      child: switch (note) {
-        _VoiceNote.noModel => Text.rich(
-            TextSpan(
-              style: style,
-              children: [
-                const TextSpan(text: '// no voice model on this phone yet · '),
-                if (onSettings case final open?)
-                  WidgetSpan(
-                    alignment: PlaceholderAlignment.baseline,
-                    baseline: TextBaseline.alphabetic,
-                    child: Semantics(
-                      link: true,
-                      child: GestureDetector(
-                        onTap: open,
-                        child: Text(
-                          'download ${parakeet.name} in Settings',
-                          style: style.copyWith(decoration: TextDecoration.underline),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  TextSpan(text: 'download ${parakeet.name} in Settings'),
-              ],
-            ),
-          ),
-        _VoiceNote.micBlocked => Text(
-            '// mic blocked · allow the microphone for Redil in Android settings, then try again',
-            style: style,
-          ),
-        _VoiceNote.failed => Text("// couldn't transcribe that · try again", style: style),
-      },
-    );
-  }
-}
-
-/// What the message box carries (decision AB): a thumbnail per item with a
-/// remove ✕ on its corner, then a + that opens the media sheet again. Each cell
-/// leaves room above and right of its thumbnail for the ✕'s whole hit area,
-/// since a Stack takes no taps outside its own box.
-class _AttachedStrip extends StatelessWidget {
-  const _AttachedStrip({required this.media, required this.onRemove, required this.onAdd});
-
-  final List<Attachment> media;
-  final ValueChanged<Attachment> onRemove;
-  final VoidCallback? onAdd;
-
-  static const _side = 72.0;
-  static const _fileWidth = 156.0;
-  static const _overhang = 11.0;
-  static const _cell = _side + _overhang;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        container: true,
-        label: 'Attached to your message',
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Wrap(
-            children: [
-              for (final item in media) _thumb(item),
-              SizedBox.square(
-                dimension: _cell,
-                child: Align(
-                  alignment: Alignment.bottomLeft,
-                  child: Semantics(
-                    button: true,
-                    label: 'Add more media or files',
-                    excludeSemantics: true,
-                    child: Pressable(
-                      onTap: onAdd,
-                      child: Container(
-                        width: _side,
-                        height: _side,
-                        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-                        child: const Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-
-  Widget _thumb(Attachment item) {
-    final file = item.file;
-    if (file != null) return _fileThumb(item, file);
-    final video = item.kind == MediaKind.video;
-    final preview = item.preview;
-    return SizedBox.square(
-      dimension: _cell,
-      child: Stack(
-        children: [
-          Positioned(
-            left: 0,
-            bottom: 0,
-            width: _side,
-            height: _side,
-            child: Semantics(
-              image: true,
-              label: video ? 'Video' : 'Photo',
-              child: MediaTile(kind: item.kind, bytes: preview?.bytes, seconds: preview?.seconds),
-            ),
-          ),
-          _removeButton(label: 'Remove ${video ? 'video' : 'photo'}', onTap: () => onRemove(item)),
-        ],
-      ),
-    );
-  }
-
-  Widget _fileThumb(Attachment item, FileInfo file) => SizedBox(
-        width: _fileWidth + _overhang,
-        height: _cell,
-        child: Stack(
-          children: [
-            Positioned(
-              left: 0,
-              bottom: 0,
-              width: _fileWidth,
-              height: _side,
-              child: FileTile(file: file, ext: item.ext),
-            ),
-            _removeButton(label: 'Remove ${file.name}', onTap: () => onRemove(item)),
-          ],
-        ),
-      );
-
-  /// The ✕ on a cell's top right corner; the cell leaves it room for its whole hit area.
-  Widget _removeButton({required String label, required VoidCallback onTap}) => Positioned(
-        top: 0,
-        right: 0,
-        child: Semantics(
-          button: true,
-          label: label,
-          excludeSemantics: true,
-          child: Pressable(
-            onTap: onTap,
-            child: SizedBox.square(
-              dimension: AtSizes.hit,
-              child: Center(
-                child: Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: AtColors.ink,
-                    border: Border.all(color: AtColors.paper, width: 2),
-                  ),
-                  child: const Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-}
-
-/// The ink line above the box when a pick left a file out (decision AY): over
-/// [fileMax], or unreadable. Sizes keep their unit on the line they start.
-class _FileNote extends StatelessWidget {
-  const _FileNote({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        liveRegion: true,
-        child: Text(text, style: AtText.label.copyWith(color: AtColors.ink)),
-      );
-}
-
 class _YouBlock extends StatelessWidget {
   const _YouBlock({
     required this.label,

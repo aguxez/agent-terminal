@@ -196,7 +196,7 @@ mod tests {
     use at_proto::{Harness, Pane, PaneId, Workspace, WorkspaceId};
 
     fn pane(id: &str, kind: PaneKind) -> Pane {
-        Pane { id: PaneId(id.into()), tab: 1, kind, title: String::new(), size: None, seen: false, subagents: 0 }
+        Pane { id: PaneId(id.into()), tab: 1, kind, title: String::new(), size: None, seen: false, subagents: 0, member: None }
     }
 
     fn agent(status: AgentStatus) -> PaneKind {
@@ -219,6 +219,7 @@ mod tests {
                         pane("w1:p2", agent(AgentStatus::Blocked)),
                         pane("w1:p3", agent(AgentStatus::Working)),
                     ],
+                    channel: None,
                 },
                 Workspace {
                     id: WorkspaceId("w2".into()),
@@ -227,6 +228,7 @@ mod tests {
                     linked_worktree: false,
                     path: None,
                     panes: vec![pane("w2:p1", PaneKind::Shell)],
+                    channel: None,
                 },
             ],
         };

@@ -171,7 +171,10 @@ final class AppController extends ChangeNotifier {
         }
       },
       hello: Hello(proto: 1, client: 'phone', session: asked),
-      resume: () => [for (final pane in _watched) Watch(pane)],
+      resume: () => [
+        for (final pane in _watched) Watch(pane),
+        for (final channel in _channels) WatchChannel(channel),
+      ],
     );
     _gateway = gateway;
     final voiceEngine = this.voiceEngine;
@@ -291,8 +294,9 @@ final class AppController extends ChangeNotifier {
     final gateway = _gateway;
     if (gateway == null || _state.connection != Connection.live || name == _state.session) return false;
     if (_state.sessionSwitch is SwitchSent) return false;
-    // The panes being watched belong to the session being left.
+    // The panes and channels being watched belong to the session being left.
     _watched.clear();
+    _channels.clear();
     _syncAsked.clear();
     _syncRetried.clear();
     gateway.hello = Hello(proto: 1, client: 'phone', session: name);
@@ -487,11 +491,15 @@ final class AppController extends ChangeNotifier {
     if (_watched.isEmpty) _stopSyncTimer();
   }
 
-  /// The app came back to the foreground. The link may have died while it
-  /// was away without anything saying so, so ask for every open chat again.
+  /// Ask for every channel the phone has open again; the host forgets what it
+  /// last sent on this connection.
   void resumed() {
     for (final pane in _watched) {
       _resync(pane);
+    }
+    for (final channel in _channels) {
+      _gateway?.send(UnwatchChannel(channel));
+      _gateway?.send(WatchChannel(channel));
     }
   }
 
@@ -549,6 +557,134 @@ final class AppController extends ChangeNotifier {
   void _stopSyncTimer() {
     _syncTimer?.cancel();
     _syncTimer = null;
+  }
+
+  /// Channels the phone has open: the host streams each one's log while the
+  /// screen showing it is in front (decision BG).
+  final Set<String> _channels = {};
+
+  void watchChannel(String channel) {
+    _channels.add(channel);
+    _gateway?.send(WatchChannel(channel));
+  }
+
+  void unwatchChannel(String channel) {
+    if (!_channels.remove(channel)) return;
+    _gateway?.send(UnwatchChannel(channel));
+  }
+
+  int _postRequest = 0;
+
+  /// Posts to [channel] as the person: at the top level, in [thread], or as
+  /// the reply that lifts the hold of [thread] when [resume] is set.
+  /// [mentions] are the panes the text writes as `@[<pane id>]`.
+  ///
+  /// False when the link cannot carry it, so the box keeps the draft.
+  bool post(
+    String channel,
+    String text, {
+    String? thread,
+    List<String> mentions = const [],
+    List<Attachment> media = const [],
+    bool resume = false,
+  }) {
+    if (_gateway == null || _state.connection != Connection.live) return false;
+    if (text.trim().isEmpty && media.isEmpty) return false;
+    final request = ++_postRequest;
+    for (final item in media) {
+      if (item.preview case final preview?) mediaPreviews[item.id] = preview;
+    }
+    final post = PendingPost(
+      request: request,
+      channel: channel,
+      text: text,
+      thread: thread,
+      resume: resume,
+    );
+    _state = postSent(_state, post);
+    _notify();
+    if (media.isEmpty) {
+      final sent = _gateway?.send(PostMsg(
+            request: request,
+            channel: channel,
+            text: text,
+            thread: thread,
+            mentions: mentions,
+            resume: resume,
+          )) ??
+          false;
+      if (!sent) _failPost(request, 'the link to ${_state.host} is not open');
+      return sent;
+    }
+    unawaited(_deliverPost(post, media, mentions));
+    return true;
+  }
+
+  Future<void> _deliverPost(PendingPost post, List<Attachment> media, List<String> mentions) async {
+    final gateway = _gateway;
+    try {
+      for (final item in media) {
+        final bytes = await item.read();
+        if (!identical(gateway, _gateway)) return;
+        await _upload(item.name, bytes, (_) {}, file: item.kind == MediaKind.file);
+      }
+      if (!identical(gateway, _gateway)) return;
+      final files = [
+        for (final item in media)
+          if (item.file case final file?) SentFile(upload: item.name, name: file.name),
+      ];
+      final sent = _gateway?.send(PostMsg(
+            request: post.request,
+            channel: post.channel,
+            text: post.text,
+            thread: post.thread,
+            mentions: mentions,
+            media: [for (final item in media) item.name],
+            files: files,
+            resume: post.resume,
+          )) ??
+          false;
+      if (!sent) throw UploadError('the link to ${_state.host} dropped');
+    } on Object catch (error) {
+      if (!identical(gateway, _gateway)) return;
+      // Anything else (a file gone from the gallery) would leave it sending forever.
+      final reason = error is UploadError ? error.reason : '$error';
+      debugPrint('upload for ${post.channel} failed: $reason');
+      _failPost(post.request, reason);
+    }
+  }
+
+  void _failPost(int request, String reason) {
+    final post = _state.posts[request];
+    if (post == null) return;
+    _update(_state.copyWith(posts: {..._state.posts, request: post.failed(reason)}));
+  }
+
+  /// Sends a failed or unconfirmed post again, in place of the old block.
+  void retryPost(PendingPost failed) {
+    if (_state.connection != Connection.live) return;
+    _update(_state.copyWith(posts: {..._state.posts}..remove(failed.request)));
+    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume);
+  }
+
+  int _resumeRequest = 0;
+
+  /// Lifts [task]'s hold with no words. False when the link cannot carry it.
+  bool resumeHold(String channel, String task) {
+    if (_gateway == null || _state.connection != Connection.live) return false;
+    final request = ++_resumeRequest;
+    final sent =
+        _gateway?.send(ResumeMsg(request: request, channel: channel, task: task)) ?? false;
+    _update(resumeSent(
+      _state,
+      HoldResume(
+        request: request,
+        channel: channel,
+        task: task,
+        failure: sent ? null : 'the link to ${_state.host} is not open',
+      ),
+    ));
+    return sent;
   }
 
   void answer(String paneId, Answer answer) {
@@ -762,6 +898,7 @@ final class AppController extends ChangeNotifier {
 
   void _resetHost() {
     _watched.clear();
+    _channels.clear();
     _syncAsked.clear();
     _syncRetried.clear();
     _syncRedialed = false;

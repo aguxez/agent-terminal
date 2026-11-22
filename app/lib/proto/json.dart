@@ -75,3 +75,10 @@ List<Map<String, Object?>> jsonObjectList(Map<String, Object?> m, String key) =>
       }
       return e;
     }).toList(growable: false);
+
+/// A list the host leaves out when it is empty.
+List<String> jsonOptStrList(Map<String, Object?> m, String key) =>
+    m[key] == null ? const [] : jsonStrList(m, key);
+
+List<Map<String, Object?>> jsonOptObjectList(Map<String, Object?> m, String key) =>
+    m[key] == null ? const [] : jsonObjectList(m, key);

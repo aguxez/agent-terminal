@@ -239,7 +239,9 @@ mod tests {
                         size: None,
                         seen: true,
                         subagents: 0,
+                        member: None,
                     }],
+                    channel: None,
                 }],
             });
             let _ = write.write_all(encode_line(&fleet).expect("encode").as_bytes()).await;

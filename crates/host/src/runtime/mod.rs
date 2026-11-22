@@ -243,6 +243,10 @@ pub trait Runtime: Send + Sync {
     /// A prompt typed into the agent's composer and submitted.
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>>;
 
+    /// Add or change the runtime's free-form labels on a pane. Only a runtime
+    /// whose terminals carry labels supports this.
+    fn label<'a>(&'a self, pane: &'a str, labels: &'a [(&'a str, &'a str)]) -> BoxFuture<'a, Result<()>>;
+
     /// A new tab with a shell in `cwd`, under `parent` when the runtime records
     /// a child terminal; returns the tab and its pane.
     fn create_tab<'a>(

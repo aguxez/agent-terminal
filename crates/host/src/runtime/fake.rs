@@ -27,6 +27,7 @@ pub(crate) enum Call {
     TypeInput { pane: String, text: String },
     Press { pane: String, keys: Vec<String> },
     Prompt { pane: String, text: String },
+    Label { pane: String, labels: BTreeMap<String, String> },
     CreateTab { workspace: String, cwd: Option<String>, label: String, parent: Option<String> },
     StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding> },
     CreateWorkspace { cwd: String, label: Option<String> },
@@ -175,6 +176,21 @@ impl Runtime for FakeRuntime {
         })
     }
 
+    /// The labels land on the fleet's pane now, as a runtime's would.
+    fn label<'a>(&'a self, pane: &'a str, labels: &'a [(&'a str, &'a str)]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let map: BTreeMap<String, String> =
+                labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+            self.record(Call::Label { pane: pane.to_owned(), labels: map.clone() });
+            let mut fleet = self.fleet.lock().map_err(|_| anyhow::anyhow!("the fake fleet was poisoned"))?;
+            let Some(found) = fleet.panes.iter_mut().find(|candidate| candidate.id == pane) else {
+                bail!("no terminal {pane}")
+            };
+            found.labels.extend(map);
+            Ok(())
+        })
+    }
+
     fn create_tab<'a>(
         &'a self,
         workspace: &'a str,
@@ -224,6 +240,11 @@ impl Runtime for FakeRuntime {
             // herdr detects the agent in the tab's pane a moment later, ready
             // for input: a start's readiness wait is over then.
             if let Ok(mut fleet) = self.fleet.lock() {
+                // Core labels the terminal with the binding it starts it under.
+                if let (Some(binding), Some(found)) = (binding, fleet.panes.iter_mut().find(|candidate| candidate.id == pane)) {
+                    found.labels.insert(crate::board::PROFILE_LABEL.to_owned(), binding.profile.clone());
+                    found.labels.insert(crate::board::CHANNEL_LABEL.to_owned(), binding.channel.clone());
+                }
                 if fleet.panes.iter().any(|candidate| candidate.id == pane) && !fleet.agents.iter().any(|agent| agent.pane_id == pane) {
                     fleet.agents.push(RuntimeAgent {
                         pane_id: pane.to_owned(),

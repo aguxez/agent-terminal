@@ -292,6 +292,109 @@ final class Working {
   }
 }
 
+/// One channel's log as the host sent it (decision BG).
+final class ChannelLog {
+  const ChannelLog({this.entries = const [], this.failure});
+
+  final List<ChannelEntry> entries;
+
+  /// Why the host could not serve it, until the next batch: no board, or a
+  /// board that is not answering.
+  final String? failure;
+
+  /// Entries in the order the log draws them: a finished task's line moves to
+  /// when it finished ([ChannelTask.finishedAt]), everything else stays where
+  /// the board put it.
+  List<ChannelEntry> get ordered {
+    final indexed = [for (final (i, e) in entries.indexed) (i: i, e: e)];
+    indexed.sort((a, b) {
+      final byTime = _logTime(a.e).compareTo(_logTime(b.e));
+      return byTime != 0 ? byTime : a.i.compareTo(b.i);
+    });
+    return [for (final it in indexed) it.e];
+  }
+
+  static int _logTime(ChannelEntry entry) =>
+      entry is ChannelTask ? entry.finishedAt ?? entry.at : entry.at;
+}
+
+/// A message this phone posted to a channel, until the board shows it.
+final class PendingPost {
+  const PendingPost({
+    required this.request,
+    required this.channel,
+    required this.text,
+    this.thread,
+    this.resume = false,
+    this.delivery = Delivery.sending,
+    this.reason,
+    this.postedId,
+  });
+
+  final int request;
+  final String channel;
+  final String text;
+
+  /// The task it replies in; null at the top level.
+  final String? thread;
+
+  /// The reply lifts the hold of [thread].
+  final bool resume;
+  final Delivery delivery;
+
+  /// Why a [Delivery.failed] post never reached the board.
+  final String? reason;
+
+  /// The board's id once `Posted` named it: the block stays until the log has it.
+  final String? postedId;
+
+  PendingPost withDelivery(Delivery delivery) => PendingPost(
+        request: request,
+        channel: channel,
+        text: text,
+        thread: thread,
+        resume: resume,
+        delivery: delivery,
+        reason: reason,
+        postedId: postedId,
+      );
+
+  PendingPost failed(String reason) => PendingPost(
+        request: request,
+        channel: channel,
+        text: text,
+        thread: thread,
+        resume: resume,
+        delivery: Delivery.failed,
+        reason: reason,
+        postedId: postedId,
+      );
+
+  PendingPost posted(String id) => PendingPost(
+        request: request,
+        channel: channel,
+        text: text,
+        thread: thread,
+        resume: resume,
+        delivery: delivery,
+        reason: reason,
+        postedId: id,
+      );
+}
+
+/// A hold being lifted with no words, until the board answers.
+final class HoldResume {
+  const HoldResume({required this.request, required this.channel, required this.task, this.failure});
+
+  /// The phone's own id, echoed by `resumed` / `resume_failed`.
+  final int request;
+  final String channel;
+  final String task;
+
+  /// Why it was not lifted, shown under the hold.
+  final String? failure;
+}
+
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -323,6 +426,10 @@ final class AppState {
     this.lastSeenAt,
     this.sessions,
     this.sessionSwitch,
+    this.channels = const {},
+    this.posts = const {},
+    this.resumes = const {},
+    this.joined = const {},
   });
 
   final Connection connection;
@@ -395,6 +502,32 @@ final class AppState {
 
   /// The sessions sheet's switch (decision AX), until the next sheet opens.
   final SessionSwitch? sessionSwitch;
+
+  /// Each channel's log, keyed by channel id (decision BG).
+  final Map<String, ChannelLog> channels;
+
+  /// Messages this phone posted that the board does not show yet, by request, oldest first.
+  final Map<int, PendingPost> posts;
+
+  /// Holds being lifted with no words, keyed by channel.
+  final Map<String, HoldResume> resumes;
+
+  /// The workers a lead started that joined the fleet while it was known
+  /// (decision BG), pane id to the moment each joined: their row takes decision
+  /// AE's light once (see `joining` in `derive.dart`).
+  final Map<String, DateTime> joined;
+
+  /// The channel with [id], or null before the host sent it.
+  ChannelLog? channelById(String id) => channels[id];
+
+  /// The channel of [workspaceId], when the host runs a board there.
+  ChannelSummary? channelOf(String workspaceId) => workspaceById(workspaceId)?.channel;
+
+  /// Posts to [channel] the log does not show yet.
+  List<PendingPost> pendingPosts(String channel) => [
+        for (final post in posts.values)
+          if (post.channel == channel) post,
+      ];
 
   bool get hasFleet => workspaces.isNotEmpty;
 
@@ -482,6 +615,10 @@ final class AppState {
     List<SessionSummary>? sessions,
     SessionSwitch? sessionSwitch,
     bool clearSessionSwitch = false,
+    Map<String, ChannelLog>? channels,
+    Map<int, PendingPost>? posts,
+    Map<String, HoldResume>? resumes,
+    Map<String, DateTime>? joined,
   }) =>
       AppState(
         connection: connection ?? this.connection,
@@ -513,6 +650,10 @@ final class AppState {
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
         sessions: sessions ?? this.sessions,
         sessionSwitch: clearSessionSwitch ? null : sessionSwitch ?? this.sessionSwitch,
+        channels: channels ?? this.channels,
+        posts: posts ?? this.posts,
+        resumes: resumes ?? this.resumes,
+        joined: joined ?? this.joined,
       );
 }
 
@@ -552,6 +693,24 @@ AppState reduce(AppState state, AppEvent event) => switch (event) {
       ServerEvent() => _reduceMsg(state, event.msg),
     };
 
+/// The panes [after] gained that a lead started, by pane id, with the moment
+/// they joined (decision BG): their row, drawer row and strip cell take
+/// decision AE's light. A fleet that arrives on a connection the app did not
+/// know yet is the session's snapshot, not a worker joining, so nothing lights
+/// then — a reconnect included, since the host answers its Welcome with one.
+AppState _noteJoins(AppState before, AppState after) {
+  if (!before.fleetKnown) return after;
+  final had = {for (final w in before.workspaces) for (final p in w.panes) p.id};
+  final at = DateTime.now();
+  final joined = {
+    for (final w in after.workspaces)
+      for (final p in w.panes)
+        if (!had.contains(p.id) && p.member?.workerOf != null) p.id: at,
+  };
+  if (joined.isEmpty) return after;
+  return after.copyWith(joined: {...after.joined, ...joined});
+}
+
 /// A start or terminate in flight dies with the connection that carried it:
 /// the host cannot tell us any more, so the menu offers it again and says why.
 AppState _reduceConnection(AppState state, ConnectionEvent event) {
@@ -590,6 +749,17 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
         reason: 'the connection dropped',
       ),
     );
+  }
+  if (state.posts.values.any((post) => post.delivery == Delivery.sending)) {
+    next = next.copyWith(posts: {
+      for (final MapEntry(:key, :value) in state.posts.entries)
+        key: value.delivery == Delivery.sending
+            ? value.withDelivery(Delivery.unconfirmed)
+            : value,
+    });
+  }
+  if (state.resumes.isNotEmpty) {
+    next = next.copyWith(resumes: const {});
   }
   return next;
 }
@@ -635,11 +805,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case FleetMsg():
       if (msg.fleet.revision < state.revision) return state;
-      return state.copyWith(
-        revision: msg.fleet.revision,
-        fleetKnown: true,
-        workspaces: msg.fleet.workspaces,
-        lastSeenAt: DateTime.now(),
+      return _noteJoins(
+        state,
+        state.copyWith(
+          revision: msg.fleet.revision,
+          fleetKnown: true,
+          workspaces: msg.fleet.workspaces,
+          lastSeenAt: DateTime.now(),
+        ),
       );
     case ChangedMsg():
       if (msg.revision <= state.revision) return state;
@@ -655,7 +828,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       }
       final workspaces = [...state.workspaces];
       workspaces[index] = workspace.copyWith(panes: panes);
-      return state.copyWith(revision: msg.revision, workspaces: workspaces);
+      return _noteJoins(state, state.copyWith(revision: msg.revision, workspaces: workspaces));
     case GoneMsg():
       if (msg.revision <= state.revision) return state;
       final workspaces = [
@@ -671,6 +844,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         questions: questions,
         turns: turns,
         pending: pending,
+        joined: {...state.joined}..remove(msg.pane),
         synced: {...state.synced}..remove(msg.pane),
         working: {...state.working}..remove(msg.pane),
         subagents: {...state.subagents}..remove(msg.pane),
@@ -779,8 +953,71 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return state.copyWith(
         termination: TerminateRefused(pane: sent.pane, name: sent.name, reason: msg.reason),
       );
+    case ChannelMsg():
+      // A batch replaces from its `from` on: 0 starts the log over, a later one
+      // rewrites the task lines from there (decision BG).
+      final current = state.channels[msg.channel]?.entries ?? const <ChannelEntry>[];
+      final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
+      final next = [...kept, ...msg.entries];
+      final ids = {for (final e in next) if (e is ChannelMessage) e.id};
+      return state.copyWith(
+        channels: {...state.channels, msg.channel: ChannelLog(entries: next)},
+        posts: {
+          for (final MapEntry(:key, :value) in state.posts.entries)
+            if (value.channel != msg.channel ||
+                value.postedId == null ||
+                !ids.contains(value.postedId))
+              key: value,
+        },
+      );
+    case ChannelFailedMsg():
+      final current = state.channels[msg.channel];
+      return state.copyWith(channels: {
+        ...state.channels,
+        msg.channel: ChannelLog(entries: current?.entries ?? const [], failure: msg.reason),
+      });
+    case PostedMsg():
+      final post = state.posts[msg.request];
+      if (post == null) return state;
+      return state.copyWith(posts: {...state.posts, msg.request: post.posted(msg.id)});
+    case PostFailedMsg():
+      final post = state.posts[msg.request];
+      if (post == null) return state;
+      return state.copyWith(posts: {...state.posts, msg.request: post.failed(msg.reason)});
+    case ResumedMsg():
+      final resume = _resumeWith(state, msg.request);
+      if (resume == null) return state;
+      return state.copyWith(resumes: {...state.resumes}..remove(resume.channel));
+    case ResumeFailedMsg():
+      final resume = _resumeWith(state, msg.request);
+      if (resume == null) return state;
+      return state.copyWith(resumes: {
+        ...state.resumes,
+        resume.channel: HoldResume(
+          request: resume.request,
+          channel: resume.channel,
+          task: resume.task,
+          failure: msg.reason,
+        ),
+      });
   }
 }
+
+/// The hold this phone asked to lift as [request], when it is still in flight.
+HoldResume? _resumeWith(AppState state, int request) {
+  for (final resume in state.resumes.values) {
+    if (resume.request == request) return resume;
+  }
+  return null;
+}
+
+/// Records a post that left the phone, so the channel shows it at once.
+AppState postSent(AppState state, PendingPost post) =>
+    state.copyWith(posts: {...state.posts, post.request: post});
+
+/// Records a hold being lifted, so the hold's buttons wait for the answer.
+AppState resumeSent(AppState state, HoldResume resume) =>
+    state.copyWith(resumes: {...state.resumes, resume.channel: resume});
 
 /// Drops the prompts [turns] now shows; after a reconnect, the ones it doesn't
 /// show are no longer "sending".

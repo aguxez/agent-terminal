@@ -65,6 +65,98 @@ List<SlashRow> slashRows({
   return [for (final (_, c) in hits.take(slashRowsMax)) SlashRow(c, group(c))];
 }
 
+/// The panel a list sits in, above the box: paper, a hairline under it, and
+/// rows that scroll inside themselves. The slash list and the channel's `@`
+/// list are this one panel, in the same look (decisions V, BG).
+class SuggestionPanel extends StatelessWidget {
+  const SuggestionPanel({
+    required this.label,
+    required this.children,
+    this.ruleAbove = false,
+    this.maxHeight = 248,
+    super.key,
+  });
+
+  /// What a screen reader calls the list.
+  final String label;
+
+  /// A hairline above, when the list sits under the working line rather than the foot's own edge.
+  final bool ruleAbove;
+  final double maxHeight;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        decoration: BoxDecoration(
+          color: AtColors.paper,
+          border: Border(
+            top: ruleAbove ? const BorderSide(color: AtColors.line) : BorderSide.none,
+            bottom: const BorderSide(color: AtColors.line),
+          ),
+        ),
+        child: Semantics(
+          container: true,
+          label: label,
+          child: ListView(
+            padding: const EdgeInsets.only(top: 2, bottom: 6),
+            shrinkWrap: true,
+            children: children,
+          ),
+        ),
+      );
+}
+
+/// A group's heading inside [SuggestionPanel]: `// commands`.
+class SuggestionGroup extends StatelessWidget {
+  const SuggestionGroup(this.label, {super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 4),
+        child: ExcludeSemantics(child: Lbl('// $label')),
+      );
+}
+
+/// One row of [SuggestionPanel]. The marked row takes --tile and a 2px ink
+/// edge, whose width it takes out of its padding so nothing shifts.
+class SuggestionRow extends StatelessWidget {
+  const SuggestionRow({
+    required this.selected,
+    required this.onTap,
+    required this.child,
+    this.semanticsLabel,
+    super.key,
+  });
+
+  final bool selected;
+  final VoidCallback onTap;
+  final String? semanticsLabel;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        selected: selected,
+        label: semanticsLabel,
+        excludeSemantics: true,
+        child: Pressable(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: AtSizes.hit),
+            padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet - (selected ? 2 : 0), 0, AtSpace.edgeSheet, 0),
+            decoration: BoxDecoration(
+              color: selected ? AtColors.tile : null,
+              border: selected ? const Border(left: BorderSide(color: AtColors.ink, width: 2)) : null,
+            ),
+            child: child,
+          ),
+        ),
+      );
+}
+
 /// The list itself. It appears and goes without animation: it follows typing,
 /// which happens far too often to wait for motion.
 class SlashList extends StatefulWidget {
@@ -112,10 +204,7 @@ class _SlashListState extends State<SlashList> {
     for (final (i, row) in widget.rows.indexed) {
       if (row.group != group) {
         group = row.group;
-        children.add(Padding(
-          padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 10, AtSpace.edgeSheet, 4),
-          child: ExcludeSemantics(child: Lbl('// ${row.group.label}')),
-        ));
+        children.add(SuggestionGroup(row.group.label));
       }
       final selected = i == widget.selected;
       children.add(_SlashRowView(
@@ -126,24 +215,10 @@ class _SlashListState extends State<SlashList> {
         onTap: () => widget.onPick(row.command),
       ));
     }
-    return Container(
-      constraints: const BoxConstraints(maxHeight: 248),
-      decoration: BoxDecoration(
-        color: AtColors.paper,
-        border: Border(
-          top: widget.ruleAbove ? const BorderSide(color: AtColors.line) : BorderSide.none,
-          bottom: const BorderSide(color: AtColors.line),
-        ),
-      ),
-      child: Semantics(
-        container: true,
-        label: 'Commands and skills',
-        child: ListView(
-          padding: const EdgeInsets.only(top: 2, bottom: 6),
-          shrinkWrap: true,
-          children: children,
-        ),
-      ),
+    return SuggestionPanel(
+      label: 'Commands and skills',
+      ruleAbove: widget.ruleAbove,
+      children: children,
     );
   }
 }
@@ -168,49 +243,36 @@ class _SlashRowView extends StatelessWidget {
     final at = query.isEmpty ? -1 : name.indexOf(query);
     final base = AtText.mono.copyWith(fontSize: AtType.textSm, color: AtColors.inkSoft);
     final hit = base.copyWith(color: AtColors.ink, fontWeight: FontWeight.w500);
-    return Semantics(
-      button: true,
+    return SuggestionRow(
       selected: selected,
-      label: '/$name, ${command.description}',
-      excludeSemantics: true,
-      child: Pressable(
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: AtSizes.hit),
-          // The ink edge takes its width out of the padding so nothing shifts.
-          padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet - (selected ? 2 : 0), 0, AtSpace.edgeSheet, 0),
-          decoration: BoxDecoration(
-            color: selected ? AtColors.tile : null,
-            border: selected ? const Border(left: BorderSide(color: AtColors.ink, width: 2)) : null,
+      semanticsLabel: '/$name, ${command.description}',
+      onTap: onTap,
+      child: Row(
+        children: [
+          Text.rich(
+            TextSpan(style: base, children: [
+              const TextSpan(text: '/'),
+              if (at < 0)
+                TextSpan(text: name)
+              else ...[
+                TextSpan(text: name.substring(0, at)),
+                TextSpan(text: query, style: hit),
+                TextSpan(text: name.substring(at + query.length)),
+              ],
+            ]),
+            maxLines: 1,
+            softWrap: false,
           ),
-          child: Row(
-            children: [
-              Text.rich(
-                TextSpan(style: base, children: [
-                  const TextSpan(text: '/'),
-                  if (at < 0)
-                    TextSpan(text: name)
-                  else ...[
-                    TextSpan(text: name.substring(0, at)),
-                    TextSpan(text: query, style: hit),
-                    TextSpan(text: name.substring(at + query.length)),
-                  ],
-                ]),
-                maxLines: 1,
-                softWrap: false,
-              ),
-              const SizedBox(width: AtSpace.space3),
-              Expanded(
-                child: Text(
-                  command.description,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AtText.small.copyWith(color: AtColors.mu),
-                ),
-              ),
-            ],
+          const SizedBox(width: AtSpace.space3),
+          Expanded(
+            child: Text(
+              command.description,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AtText.small.copyWith(color: AtColors.mu),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

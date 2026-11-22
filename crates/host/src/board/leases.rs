@@ -301,7 +301,7 @@ mod tests {
 
         board.cli(&vb, &["tasks", "claim", &id, "--as", "codex-2", "--lease", "1m"]);
         let before = until_of(&client, &id).await;
-        let glue = crate::board::glue::Glue::new(client.clone(), vb.clone());
+        let glue = crate::board::glue::Glue::new(client.clone(), vb.clone(), crate::board::channels::Shared::new());
         let terminal = crate::board::doorbell::Terminal {
             pane: "t1".into(),
             profile: "codex-2".into(),
@@ -309,6 +309,7 @@ mod tests {
             channel: "work".into(),
             kind: Some("codex".into()),
             parent: None,
+            lead: None,
             cwd: Some("/work".into()),
             status: crate::runtime::Status::Working,
             ready: true,
@@ -318,6 +319,128 @@ mod tests {
         let after = until_of(&client, &id).await;
         assert!(after > before, "the renewal moved until: {before} -> {after}");
         assert!(after - before > 300, "a whole lease later, not a second: {before} -> {after}");
+
+        // The person posts, a profile puts the task on hold, and the board is
+        // read back through the host's own channel paths.
+        let host = crate::serve::Host::new(
+            std::sync::Arc::new(crate::runtime::fake::FakeRuntime::new(crate::runtime::fake::fleet_with(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ))),
+            "at-test".into(),
+            "test".into(),
+            crate::uploads::Uploads::new(dir.join("uploads")),
+            std::sync::Arc::default(),
+            Some(client.clone()),
+        );
+        let channel = at_proto::ChannelId("work".into());
+        let posted = host
+            .post(crate::serve::Posting { channel: &channel, text: "the hold is lifted", thread: None, mentions: &[], media: &[], files: &[], resume: false })
+            .await
+            .expect("the person posts");
+        assert!(!posted.is_empty(), "the board named the post");
+
+        board.cli(
+            &vb,
+            &["tasks", "block", &id, "commit it? the sandbox cannot write .git", "--as", "codex-2"],
+        );
+
+        let entries = host.channel_log("work").await.expect("the channel's log");
+        let held = |entries: &[at_proto::ChannelEntry]| {
+            entries
+                .iter()
+                .find_map(|entry| match entry {
+                    at_proto::ChannelEntry::Task { id: task, state, hold, .. } if task.0 == id => {
+                        Some((*state, hold.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("the task in the log")
+        };
+        let (state, hold) = held(&entries);
+        assert_eq!(state, at_proto::TaskState::Blocked);
+        let hold = hold.expect("a hold");
+        assert!(!hold.answered);
+        assert_eq!(hold.by, at_proto::Author::Agent { pane: None, profile: "codex-2".into() });
+        assert_eq!(hold.text, "commit it? the sandbox cannot write .git");
+        assert!(
+            entries.iter().any(|entry| matches!(
+                entry,
+                at_proto::ChannelEntry::Message { id, by: at_proto::Author::You, .. } if id == &posted
+            )),
+            "the person's post is in the log: {entries:?}"
+        );
+
+        // Reply as the design's Reply does: in the task's thread, lifting the
+        // hold, with a photo and a file from the phone.
+        let sha = |bytes: &[u8]| -> String {
+            use sha2::Digest as _;
+            sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let (photo, notes) = (b"not really a png".to_vec(), b"the notes".to_vec());
+        let (photo_name, notes_name) = (format!("{}.png", sha(&photo)), format!("{}.txt", sha(&notes)));
+        let uploads = crate::uploads::Uploads::new(dir.join("uploads"));
+        for (name, bytes) in [(&photo_name, &photo), (&notes_name, &notes)] {
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            uploads.write(name, 0, &data, true).await.expect("the upload lands");
+        }
+        let files = [at_proto::SentFile { upload: notes_name.clone(), name: "notes.txt".into() }];
+        let reply = host
+            .post(crate::serve::Posting {
+                channel: &channel,
+                text: "Committed as a1c9e3.",
+                thread: Some(&id),
+                mentions: &[],
+                media: &[photo_name.clone(), notes_name.clone()],
+                files: &files,
+                resume: true,
+            })
+            .await
+            .expect("the reply posts and lifts the hold");
+
+        // A host started after the lift, which never saw the hold, reads the
+        // question back from the board's history and draws it answered.
+        let restarted = crate::serve::Host::new(
+            std::sync::Arc::new(crate::runtime::fake::FakeRuntime::new(crate::runtime::fake::fleet_with(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ))),
+            "at-test".into(),
+            "test".into(),
+            crate::uploads::Uploads::new(dir.join("uploads-2")),
+            std::sync::Arc::default(),
+            Some(client.clone()),
+        );
+        let entries = restarted.channel_log("work").await.expect("the channel's log after the lift");
+        let (state, hold) = held(&entries);
+        assert_eq!(state, at_proto::TaskState::Ready, "the board lifted the task");
+        let hold = hold.expect("the question stays");
+        assert!(hold.answered, "the lifted hold is drawn answered: {hold:?}");
+        assert_eq!(hold.by, at_proto::Author::Agent { pane: None, profile: "codex-2".into() });
+        assert_eq!(hold.text, "commit it? the sandbox cannot write .git");
+        // Its attachments come back under the ids the phone keeps them by,
+        // the file read back from the board since its name is the picked one.
+        let media = entries
+            .iter()
+            .find_map(|entry| match entry {
+                at_proto::ChannelEntry::Message { id, media, .. } if id == &reply => Some(media.clone()),
+                _ => None,
+            })
+            .expect("the reply in the log");
+        assert_eq!(
+            media,
+            vec![
+                at_proto::Media { id: sha(&photo), kind: at_proto::MediaKind::Photo, file: None },
+                at_proto::Media {
+                    id: sha(&notes),
+                    kind: at_proto::MediaKind::File,
+                    file: Some(at_proto::FileInfo { name: "notes.txt".into(), bytes: notes.len() as u64 }),
+                },
+            ]
+        );
 
         drop(board);
         let _ = std::fs::remove_dir_all(&dir);

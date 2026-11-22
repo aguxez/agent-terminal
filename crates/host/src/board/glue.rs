@@ -38,11 +38,13 @@ const RETRY: Duration = Duration::from_secs(5);
 pub struct Glue {
     client: Client,
     cli: PathBuf,
+    /// What each channel holds, shared with the host the fleet is built for.
+    directory: crate::board::channels::Shared,
 }
 
 impl Glue {
-    pub fn new(client: Client, cli: PathBuf) -> Self {
-        Self { client, cli }
+    pub fn new(client: Client, cli: PathBuf, directory: crate::board::channels::Shared) -> Self {
+        Self { client, cli, directory }
     }
 
     pub fn client(&self) -> &Client {
@@ -69,6 +71,7 @@ impl Glue {
             }
         };
         self.catch_up(&host, &principal, &mut bell).await;
+        self.refresh_channels(&host).await;
         let (events, mut feed) = mpsc::channel(64);
         let tail = tokio::spawn(tail(self.client.clone(), head, events));
         let mut tick = tokio::time::interval(IDLE_TICK);
@@ -80,19 +83,26 @@ impl Glue {
                 _ = stopping.changed() => break,
                 _ = tick.tick() => {}
                 _ = lease_tick.tick() => {
-                    let terminals = self.terminals(&host, &principal).await;
+                    let terminals = self.terminals(&host, &principal, &mut bell).await;
                     self.renew(&terminals, &mut leases).await;
                 }
                 Some(event) = feed.recv() => {
-                    let terminals = self.terminals(&host, &principal).await;
-                    for note in self.notes_of(&event).await {
+                    let asked = self.who_asked(&event).await;
+                    self.note_task_event(&mut bell, &event);
+                    let terminals = self.terminals(&host, &principal, &mut bell).await;
+                    for note in answered_to(self.notes_of(&event).await, asked) {
                         if let Some(ring) = bell.note(note, &terminals) {
                             self.deliver(&host, &mut bell, ring).await;
                         }
                     }
+                    if let Some(channel) = channel_of(&event) {
+                        self.read_channel(&channel).await;
+                    }
+                    host.publish_board().await;
                 }
             }
             let terminals = self.settle(&host, &principal, &mut bell).await;
+            self.refresh_channels(&host).await;
             self.work(&host, &terminals, bell.unserved(), &ledger).await;
         }
         tail.abort();
@@ -101,7 +111,7 @@ impl Glue {
     /// What became ready while the host was down, for the channels its bound
     /// terminals serve.
     async fn catch_up(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
-        let terminals = self.terminals(host, principal).await;
+        let terminals = self.terminals(host, principal, bell).await;
         let channels: BTreeSet<String> = terminals.iter().map(|terminal| terminal.channel.clone()).collect();
         for channel in channels {
             let tasks = match self.client.tasks("ready", Some(&channel)).await {
@@ -125,10 +135,80 @@ impl Glue {
         }
     }
 
+    /// Read the tasks of every channel the workspaces serve that the cache
+    /// does not trust yet, then let the fleet say what moved. One workspace is
+    /// a channel whether anybody is bound in it or not.
+    async fn refresh_channels(&self, host: &Host) {
+        let snapshot = match host.runtime_fleet().await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("board: reading the fleet for its channels failed: {error:#}");
+                return;
+            }
+        };
+        for channel in crate::board::channels::channels(&snapshot) {
+            if !self.directory.stale(&channel) {
+                continue;
+            }
+            self.read_channel(&channel).await;
+        }
+        host.publish_board().await;
+    }
+
+    /// Read one channel's tasks now, whatever the floor says: the feed named it.
+    async fn read_channel(&self, channel: &str) {
+        match self.client.task_threads("all", Some(channel)).await {
+            Ok(tasks) => self.directory.put(channel, tasks),
+            Err(error) => eprintln!("board: reading the tasks in {channel} failed: {error:#}"),
+        }
+    }
+
+    /// For a lifted hold, the actor that asked: the person's answer is for it,
+    /// though the board puts the task back to ready for anyone. Read from the
+    /// cache, else from the thread (a host started after the hold has no cache).
+    async fn who_asked(&self, event: &Event) -> Option<String> {
+        if event.kind != "task.unblocked" {
+            return None;
+        }
+        let id = event.payload.id.as_deref()?;
+        if let Some(actor) = self.directory.blocked_by(id) {
+            return Some(actor);
+        }
+        match self.client.thread_events(id).await {
+            Ok(events) => last_asker(&events, id),
+            Err(error) => {
+                eprintln!("board: reading who put task #{id} on hold failed: {error:#}");
+                None
+            }
+        }
+    }
+
+    /// What a task event says for the fleet and the bell: who holds a task on
+    /// hold, and that a hold the person lifted rings its holder again.
+    fn note_task_event(&self, bell: &mut Doorbell, event: &Event) {
+        let Some(id) = event.payload.id.clone() else { return };
+        let actor = event.payload.by.as_ref().map(|by| by.actor.clone());
+        match event.kind.as_str() {
+            "task.blocked" => {
+                if let Some(actor) = actor {
+                    self.directory.remember_blocked(&id, &actor);
+                }
+            }
+            "task.unblocked" => {
+                self.directory.forget_blocked(&id);
+                bell.readmit(&id);
+            }
+            "task.claimed" | "task.completed" | "task.failed" | "task.canceled" | "task.released" | "task.expired" => {
+                self.directory.forget_blocked(&id);
+            }
+            _ => {}
+        }
+    }
+
     /// Type whatever waited for a terminal that is idle now, and hand back the
     /// fleet it was decided against.
     async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
-        let terminals = self.terminals(host, principal).await;
+        let terminals = self.terminals(host, principal, bell).await;
         for ring in bell.observe(&terminals) {
             self.deliver(host, bell, ring).await;
         }
@@ -183,8 +263,12 @@ impl Glue {
         }
         if let Err(error) = host.ring(&ring.pane, &ring.line).await {
             // The agent started a turn or asked something between the read and
-            // the send: hold the note for when it is idle again.
+            // the send: hold the note for when it is idle again, and say what
+            // the join owed it again with that ring.
             eprintln!("board: ringing {} failed: {error:#}", ring.pane);
+            if let Some(sentence) = &ring.introduction {
+                bell.introduce(&ring.profile, sentence);
+            }
             bell.hold(ring.note, &ring.profile);
         }
     }
@@ -208,6 +292,16 @@ impl Glue {
                     true
                 }
             },
+            Note::Said { root, .. } => {
+                let lead = format!("{}+{}", self.client.principal(), ring.profile);
+                match self.client.thread(root).await {
+                    Ok(detail) => !detail.replies.iter().any(|reply| reply.actor() == Some(lead.as_str())),
+                    Err(error) => {
+                        eprintln!("board: reading thread #{root} failed: {error:#}");
+                        true
+                    }
+                }
+            }
         }
     }
 
@@ -264,14 +358,34 @@ impl Glue {
                 }
             }
             "message.posted" => {
-                let Some(id) = event.payload.id.clone() else { return Vec::new() };
-                let Some(channel) = event.payload.channel.clone() else { return Vec::new() };
-                let text = event.payload.text.clone().unwrap_or_default();
-                let root = event.payload.re.clone().unwrap_or_else(|| id.clone());
-                crate::board::doorbell::mentions(&text)
+                // The posted message's id is only on the event's `message`: the
+                // payload carries what was sent, which has no id yet.
+                let Some(message) = event.message.as_ref() else { return Vec::new() };
+                let id = message.id.clone();
+                let channel = message.channel.clone();
+                let text = message.text.clone();
+                let root = message.re.clone().unwrap_or_else(|| id.clone());
+                let mentioned: Vec<Note> = crate::board::doorbell::mentions(&text)
                     .into_iter()
                     .map(|actor| Note::Mention { id: id.clone(), root: root.clone(), channel: channel.clone(), actor })
-                    .collect()
+                    .collect();
+                let by = message.actor().or_else(|| event.payload.by.as_ref().map(|by| by.actor.as_str()));
+                if !mentioned.is_empty() || by != Some(self.client.principal()) {
+                    return mentioned;
+                }
+                // A reply in a task's thread is for that task's people: a hold's
+                // answer goes back to who asked, through the lift.
+                if let Some(re) = &message.re {
+                    match self.client.thread(re).await {
+                        Ok(detail) if detail.message.task.is_some() => return Vec::new(),
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("board: reading thread #{re} failed: {error:#}");
+                            return Vec::new();
+                        }
+                    }
+                }
+                vec![Note::Said { id, root, channel }]
             }
             _ => Vec::new(),
         }
@@ -279,8 +393,12 @@ impl Glue {
 
     /// The terminals the fleet says are bound, with the status the runtime gives
     /// their agent. A labelled terminal with no agent in it is not one the host
-    /// can wake.
-    async fn terminals(&self, host: &Host, principal: &str) -> Vec<Terminal> {
+    /// can wake. A profile a join bound is told its identity before its first
+    /// ring, so the sentence is handed to the bell here.
+    async fn terminals(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
+        for profile in host.take_introductions() {
+            bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url()));
+        }
         match host.runtime_fleet().await {
             Ok(fleet) => bound(&fleet, self.client.url(), principal),
             Err(error) => {
@@ -289,6 +407,35 @@ impl Glue {
             }
         }
     }
+}
+
+/// The channel an event concerns, when it says: every task event carries its
+/// message, and a post carries its channel.
+fn channel_of(event: &Event) -> Option<String> {
+    event
+        .message
+        .as_ref()
+        .map(|message| message.channel.clone())
+        .filter(|channel| !channel.is_empty())
+        .or_else(|| event.payload.channel.clone())
+}
+
+/// The actor of the newest `task.blocked` on `task` in a thread's events.
+fn last_asker(events: &[Event], task: &str) -> Option<String> {
+    crate::board::log::last_ask(events, task).map(|(actor, _)| actor)
+}
+
+/// A lifted hold's ready task goes to the actor that asked, not to whoever in
+/// the channel is idle: the answer in its thread is for that agent.
+fn answered_to(notes: Vec<Note>, asked: Option<String>) -> Vec<Note> {
+    let Some(asked) = asked else { return notes };
+    notes
+        .into_iter()
+        .map(|note| match note {
+            Note::Ready { id, channel, assigned: None, wanted } => Note::Ready { id, channel, assigned: Some(asked.clone()), wanted },
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether an event of this type can leave its task ready. A task made with
@@ -347,7 +494,7 @@ async fn renew_claim(cli: &Path, url: &str, renew: &Renew) -> Result<()> {
     Ok(())
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs() as i64).unwrap_or_default()
 }
 
@@ -372,6 +519,7 @@ fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
                 channel: binding.channel,
                 kind: agent.kind.clone(),
                 parent: pane.parent.clone(),
+                lead: crate::board::lead_of_labels(&pane.labels),
                 cwd: pane.foreground_cwd.clone().or_else(|| pane.cwd.clone()),
                 status: agent.status,
                 ready: agent.interactive_ready,
@@ -440,6 +588,7 @@ mod tests {
                 channel: "agent-terminal".into(),
                 kind: Some("codex".into()),
                 parent: None,
+                lead: None,
                 cwd: Some("/home/u/src/agent-terminal".into()),
                 status: Status::Working,
                 ready: true,
@@ -530,7 +679,7 @@ mod tests {
         let record = dir.join("renewed");
         let body = claimed(&iso(until));
         let url = fake_board(Box::leak(body.into_boxed_str())).await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit), crate::board::channels::Shared::new());
         let terminal = Terminal {
             pane: "t1".into(),
             profile: "codex-2".into(),
@@ -538,6 +687,7 @@ mod tests {
             channel: "agent-terminal".into(),
             kind: Some("codex".into()),
             parent: None,
+            lead: None,
             cwd: Some("/home/u/src/agent-terminal".into()),
             status,
             ready: true,
@@ -553,13 +703,49 @@ mod tests {
         serde_json::from_str(&format!(r#"{{"cursor":"3","type":"{kind}","payload":{{"id":"{id}"}}}}"#)).expect("an event")
     }
 
+    #[test]
+    fn an_unblocked_task_forgets_its_holder_and_may_ring_them_again() {
+        let directory = crate::board::channels::Shared::new();
+        directory.remember_blocked("12", "local:user:ada+codex-2");
+        let glue = Glue::new(
+            Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada"),
+            PathBuf::from("vb"),
+            directory.clone(),
+        );
+        let idle = vec![Terminal {
+            pane: "t1".into(),
+            profile: "codex-2".into(),
+            actor: "local:user:ada+codex-2".into(),
+            channel: "agent-terminal".into(),
+            kind: Some("codex".into()),
+            parent: None,
+            lead: None,
+            cwd: None,
+            status: Status::Idle,
+            ready: true,
+            since: 1,
+        }];
+        let note = Note::Mention {
+            id: "12".into(),
+            root: "12".into(),
+            channel: "agent-terminal".into(),
+            actor: "local:user:ada+codex-2".into(),
+        };
+        let mut bell = Doorbell::new();
+        assert!(bell.note(note.clone(), &idle).is_some(), "the holder heard when the task was blocked");
+        assert_eq!(bell.note(note.clone(), &idle), None, "and is not nagged");
+        glue.note_task_event(&mut bell, &event("task.unblocked", "12"));
+        assert_eq!(directory.blocked_by("12"), None, "the hold is gone from the cache");
+        assert!(bell.note(note, &idle).is_some(), "a lifted hold rings its holder in the same idle stretch");
+    }
+
     #[tokio::test]
     async fn a_task_made_with_nothing_to_wait_for_rings_from_its_creation() {
         let url = fake_board(
             r#"{"message":{"id":"2","channel":"wordcount","text":"add --lines","task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"3"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
         let notes = glue.notes_of(&event("task.created", "2")).await;
         assert_eq!(notes, vec![Note::Ready { id: "2".into(), channel: "wordcount".into(), assigned: None, wanted: None }]);
     }
@@ -570,7 +756,7 @@ mod tests {
             r#"{"message":{"id":"3","channel":"wordcount","text":"add --lines","labels":{"agent":"claude"},"task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"4"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
         let notes = glue.notes_of(&event("task.created", "3")).await;
         assert_eq!(
             notes,
@@ -584,7 +770,7 @@ mod tests {
             r#"{"message":{"id":"4","channel":"wordcount","text":"review","task":{"state":"waiting","for":null,"epoch":0}},"replies":[],"cursor":"5"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
         assert_eq!(glue.notes_of(&event("task.created", "4")).await, Vec::new());
     }
 
@@ -605,6 +791,59 @@ mod tests {
         for kind in ["task.claimed", "task.completed", "task.failed", "task.blocked", "task.canceled", "message.posted"] {
             assert!(!leaves_a_task_ready(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_lifted_hold_goes_back_to_the_agent_that_asked() {
+        let events: Vec<Event> = serde_json::from_str(
+            r#"[{"cursor":"1","type":"task.blocked","payload":{"id":"11","by":{"actor":"local:user:a+claude","principal":"local:user:a","profile":"claude"}}},
+                {"cursor":"2","type":"task.blocked","payload":{"id":"11","by":{"actor":"local:user:a+claude-2","principal":"local:user:a","profile":"claude-2"}}},
+                {"cursor":"3","type":"task.unblocked","payload":{"id":"11","by":{"actor":"local:user:a","principal":"local:user:a","profile":null}}}]"#,
+        )
+        .expect("events");
+        let asked = last_asker(&events, "11");
+        assert_eq!(asked.as_deref(), Some("local:user:a+claude-2"));
+        let ready = |assigned: Option<&str>| Note::Ready { id: "11".into(), channel: "greet".into(), assigned: assigned.map(str::to_owned), wanted: None };
+        assert_eq!(answered_to(vec![ready(None)], asked.clone()), vec![ready(Some("local:user:a+claude-2"))]);
+        assert_eq!(answered_to(vec![ready(Some("local:user:a+codex"))], asked), vec![ready(Some("local:user:a+codex"))], "an assignment stands");
+        assert_eq!(answered_to(vec![ready(None)], None), vec![ready(None)]);
+    }
+
+    #[tokio::test]
+    async fn a_posted_mention_rings_from_the_message_the_event_carries() {
+        // As `vb serve` 0.54.0 sends it: no id in the payload.
+        let event: Event = serde_json::from_str(
+            r#"{"cursor":"2","type":"message.posted","createdAt":"2026-11-22T12:28:30.506Z",
+                "payload":{"channel":"greet","text":"@[local:user:aguxez+codex] plan it","re":null,"thread":"1fc2"},
+                "message":{"id":"2","channel":"greet","text":"@[local:user:aguxez+codex] plan it","re":null,"thread":"1fc2"}}"#,
+        )
+        .expect("an event");
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        assert_eq!(
+            glue.notes_of(&event).await,
+            vec![Note::Mention { id: "2".into(), root: "2".into(), channel: "greet".into(), actor: "local:user:aguxez+codex".into() }]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_persons_post_that_names_nobody_is_for_the_lead_and_an_agents_is_for_nobody() {
+        // As `vb serve` 0.54.0 sent the device test's post.
+        let posted = |actor: &str, profile: &str| -> Event {
+            serde_json::from_str(&format!(
+                r#"{{"cursor":"25","type":"message.posted","createdAt":"2026-11-22T15:46:23.609Z",
+                    "payload":{{"channel":"channel-trial","text":"read me the files contents","re":null,"replyTo":null,"thread":"87c4","labels":{{}},"noSync":false,
+                        "by":{{"actor":"{actor}","principal":"local:user:aguxez","profile":{profile}}},"origin":null,"from":null}},
+                    "message":{{"id":"25","channel":"channel-trial","text":"read me the files contents","re":null,"replyTo":null,"thread":"87c4","labels":{{}},
+                        "by":{{"actor":"{actor}","principal":"local:user:aguxez","profile":{profile}}},"createdAt":"2026-11-22T15:46:23.609Z"}}}}"#
+            ))
+            .expect("an event")
+        };
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        assert_eq!(
+            glue.notes_of(&posted("local:user:aguxez", "null")).await,
+            vec![Note::Said { id: "25".into(), root: "25".into(), channel: "channel-trial".into() }]
+        );
+        assert_eq!(glue.notes_of(&posted("local:user:aguxez+hermes", "\"hermes\"")).await, Vec::new(), "the lead's own reply rings nobody");
     }
 
     #[tokio::test]

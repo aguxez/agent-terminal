@@ -640,6 +640,7 @@ mod tests {
             size: None,
             seen: false,
             subagents: 0,
+            member: None,
         }
     }
 
@@ -654,6 +655,7 @@ mod tests {
                 linked_worktree: false,
                 path: None,
                 panes,
+                channel: None,
             }],
         }));
         view

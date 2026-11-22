@@ -9,7 +9,7 @@ pub mod sessions;
 #[cfg(test)]
 pub(crate) mod fake_herdr;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 use crate::board::Binding;
 use crate::runtime::{BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, RuntimePane};
@@ -95,6 +95,12 @@ impl Runtime for TuiRuntime {
 
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { herdr::Client::prompt_agent(&self.client, pane, text).await })
+    }
+
+    /// The TUI server has no labels; a board on this runtime is refused at
+    /// startup, so nothing that binds a profile ever reaches here.
+    fn label<'a>(&'a self, _pane: &'a str, _labels: &'a [(&'a str, &'a str)]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { bail!("the Herdr TUI server has no terminal labels") })
     }
 
     fn create_tab<'a>(

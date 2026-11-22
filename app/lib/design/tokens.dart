@@ -27,6 +27,7 @@ abstract final class AtColors {
   static const stWorking = Color(0xFF2F5FB8);
   static const stDone = Color(0xFF1F7543);
   static const stIdle = Color(0xFF64635E);
+  static const stFailed = Color(0xFFB3123A);
   static const scrim = Color(0x2E141414);
 }
 

@@ -135,6 +135,7 @@ pub fn build(runtime: &RuntimeFleet, seen: &Seen, revision: Revision) -> Fleet {
                     size: sizes.get(pane.id.as_str()).copied(),
                     seen: seen_flag,
                     subagents: 0,
+                    member: None,
                 }
             })
             .collect();
@@ -147,6 +148,7 @@ pub fn build(runtime: &RuntimeFleet, seen: &Seen, revision: Revision) -> Fleet {
             linked_worktree: workspace.worktree.as_ref().is_some_and(|worktree| worktree.linked),
             path: workspace_path(runtime, workspace),
             panes,
+            channel: None,
         });
     }
 
@@ -167,6 +169,22 @@ fn workspace_path(runtime: &RuntimeFleet, workspace: &RuntimeWorkspace) -> Optio
             .filter(|pane| pane.workspace_id == workspace.id)
             .find_map(|pane| pane.cwd.clone().filter(|cwd| !cwd.is_empty()))
     })
+}
+
+/// Mark every workspace with the channel it serves and every bound pane with
+/// its place in it, from the board's cache.
+///
+/// The channel comes from the workspace itself (its repo, its folder, its
+/// label), so a workspace with no member still shows the row the menu opens.
+pub fn apply_board(fleet: &mut Fleet, view: &crate::board::channels::View) {
+    for workspace in &mut fleet.workspaces {
+        let channel = crate::board::channel::of(workspace.repo.as_deref(), &workspace.label, workspace.path.as_deref());
+        let counts = view.counts.get(&channel).copied().unwrap_or_default();
+        workspace.channel = Some(counts.summary(&channel));
+    }
+    for pane in fleet.workspaces.iter_mut().flat_map(|workspace| workspace.panes.iter_mut()) {
+        pane.member = view.members.get(&pane.id).cloned();
+    }
 }
 
 /// What changed between two fleets, as gateway messages worth sending.
@@ -206,22 +224,27 @@ pub fn diff(old: &Fleet, new: &Fleet, revision: Revision) -> Vec<Delta> {
 }
 
 /// Panes whose workspace metadata changed, so the app can repaint the whole workspace.
+/// Whether any workspace's channel summary moved. `Changed` carries a pane and
+/// no workspace fields, so this is told with a whole `Fleet`.
+pub fn channels_changed(old: &Fleet, new: &Fleet) -> bool {
+    new.workspaces.iter().any(|workspace| {
+        old.workspaces
+            .iter()
+            .find(|candidate| candidate.id == workspace.id)
+            .is_some_and(|previously| previously.channel != workspace.channel)
+    })
+}
+
 pub fn changed_workspaces(old: &Fleet, new: &Fleet) -> Vec<WorkspaceId> {
-    let old_meta: HashMap<&WorkspaceId, (&str, Option<&str>, bool)> = old
-        .workspaces
-        .iter()
-        .map(|w| (&w.id, (w.label.as_str(), w.repo.as_deref(), w.linked_worktree)))
-        .collect();
     new.workspaces
         .iter()
-        .filter(|workspace| {
-            old_meta
-                .get(&workspace.id)
-                .is_none_or(|(label, repo, linked)| {
-                    *label != workspace.label.as_str()
-                        || *repo != workspace.repo.as_deref()
-                        || *linked != workspace.linked_worktree
-                })
+        .filter(|workspace| match old.workspaces.iter().find(|candidate| candidate.id == workspace.id) {
+            None => true,
+            Some(previously) => {
+                previously.label != workspace.label
+                    || previously.repo != workspace.repo
+                    || previously.linked_worktree != workspace.linked_worktree
+            }
         })
         .map(|workspace| workspace.id.clone())
         .collect()
@@ -340,6 +363,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_appearing_on_a_bound_pane_is_a_changed_pane() {
+        let snapshot = pi_snapshot();
+        let mut fleet = build(&snapshot, &Seen::default(), Revision(1));
+        let pane = fleet.workspaces[0].panes[0].id.clone();
+        let member = at_proto::Member { lead: true, worker_of: None, hold: None };
+        let mut members = std::collections::BTreeMap::new();
+        members.insert(pane.clone(), member);
+        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+        let before = fleet.clone();
+
+        let held = at_proto::Member { lead: true, worker_of: None, hold: Some(at_proto::TaskId("6".into())) };
+        let mut members = std::collections::BTreeMap::new();
+        members.insert(pane.clone(), held.clone());
+        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+
+        let deltas = diff(&before, &fleet, Revision(2));
+        assert_eq!(deltas.len(), 1, "only the held pane moved: {deltas:?}");
+        match &deltas[0] {
+            Delta::Changed { pane: changed, .. } => {
+                assert_eq!(changed.id, pane);
+                assert_eq!(changed.member, Some(held), "the app learns whose task is on hold");
+            }
+            other => panic!("expected a changed pane, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn diff_reports_changed_and_gone_panes() {
         let snapshot = pi_snapshot();
         let mut before = build(&snapshot, &Seen::default(), Revision(1));
@@ -366,5 +416,54 @@ mod tests {
         after.workspaces[0].label = "renamed".into();
         assert_eq!(changed_workspaces(&before, &after), vec![before.workspaces[0].id.clone()]);
         assert!(changed_workspaces(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn every_workspace_carries_its_channel_and_its_counts() {
+        let snapshot = pi_snapshot();
+        let mut fleet = build(&snapshot, &Seen::default(), Revision(1));
+        let mut counts = std::collections::BTreeMap::new();
+        counts.insert(
+            "nails".to_owned(),
+            crate::board::channels::Counts { on_hold: 1, in_play: 3 },
+        );
+        let view = crate::board::channels::View { counts, members: Default::default() };
+        apply_board(&mut fleet, &view);
+        for workspace in &fleet.workspaces {
+            let channel = workspace.channel.as_ref().expect("every workspace has a channel");
+            assert_eq!(channel.id, at_proto::ChannelId(crate::board::channel::of(
+                workspace.repo.as_deref(),
+                &workspace.label,
+                workspace.path.as_deref()
+            )));
+            let expected = if channel.id.0 == "nails" { (1, 3) } else { (0, 0) };
+            assert_eq!((channel.on_hold, channel.in_play), expected, "{}", workspace.label);
+        }
+    }
+
+    #[test]
+    fn a_bound_pane_carries_its_place_in_the_channel() {
+        let snapshot = pi_snapshot();
+        let mut fleet = build(&snapshot, &Seen::default(), Revision(1));
+        let pane = fleet.workspaces[0].panes[0].id.clone();
+        let member = at_proto::Member { lead: true, worker_of: None, hold: None };
+        let mut members = std::collections::BTreeMap::new();
+        members.insert(pane.clone(), member.clone());
+        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+        assert_eq!(fleet.workspaces[0].panes[0].member, Some(member));
+        assert!(fleet.workspaces[0].panes[1..].iter().all(|pane| pane.member.is_none()));
+    }
+
+    #[test]
+    fn a_count_change_is_a_channel_change_and_not_a_rename() {
+        let snapshot = pi_snapshot();
+        let mut before = build(&snapshot, &Seen::default(), Revision(1));
+        apply_board(&mut before, &crate::board::channels::View::default());
+        let mut after = before.clone();
+        let channel = after.workspaces[0].channel.as_mut().expect("a channel");
+        channel.on_hold += 1;
+        assert!(channels_changed(&before, &after));
+        assert!(!channels_changed(&before, &before));
+        assert!(changed_workspaces(&before, &after).is_empty());
     }
 }

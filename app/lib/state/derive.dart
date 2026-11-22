@@ -2,6 +2,7 @@
 /// grouped by repo, worktrees nested), per-harness agent numbers, shell counts.
 library;
 
+import '../design/motion.dart';
 import '../proto/messages.dart';
 import 'app_state.dart';
 
@@ -110,6 +111,34 @@ List<Pane> agentsOf(Workspace workspace) => [...workspace.panes.where((p) => p.a
     return byRank != 0 ? byRank : a.id.compareTo(b.id);
   });
 
+/// Where Next on Home lands (decisions AG, BG).
+sealed class NextTarget {
+  const NextTarget();
+}
+
+/// The agent's terminal: it waits on you there, or finished with something to
+/// read.
+final class NextTerminal extends NextTarget {
+  const NextTerminal();
+}
+
+/// The workspace's channel: a member's hold is a task waiting on you there, so
+/// Next opens the log where the question sits.
+final class NextChannel extends NextTarget {
+  const NextChannel(this.workspace);
+
+  final Workspace workspace;
+}
+
+/// What Next opens for [pane]: the channel of the workspace that holds its
+/// task, or its terminal when the hold has no board to answer it in.
+NextTarget nextTarget(AppState state, Pane pane) {
+  if (pane.member?.hold == null) return const NextTerminal();
+  final workspace = state.workspaceOf(pane.id);
+  if (workspace == null || state.channelOf(workspace.id) == null) return const NextTerminal();
+  return NextChannel(workspace);
+}
+
 /// `screens › tab 1 › claude 01`, the path the sheet and the breadcrumb share.
 String panePath(AppState state, Pane pane) {
   final workspace = state.workspaceOf(pane.id);
@@ -127,6 +156,154 @@ String subagentCount(int count) => count == 1 ? '1 subagent' : '$count subagents
 
 /// `1 process`, `2 processes`.
 String processCount(int count) => count == 1 ? '1 process' : '$count processes';
+
+/// The name the app gives an agent everywhere: `codex 01`.
+String agentName(AppState state, Pane pane) =>
+    '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(state)[pane.id] ?? '01'}';
+
+/// When [paneId] joined the fleet as a worker a lead started, while decision
+/// AE's light is still on it (decision BG); null once it has settled, and for
+/// anything that was in the fleet from the start.
+DateTime? joining(AppState state, String paneId) {
+  final at = state.joined[paneId];
+  if (at == null || DateTime.now().difference(at) >= aeLight) return null;
+  return at;
+}
+
+/// The newest light still on [workspace]'s row for a worker a lead started
+/// (decision BG), or null: the row lights once per worker that joins it.
+DateTime? joiningRow(AppState state, Workspace workspace) {
+  DateTime? newest;
+  for (final pane in workspace.panes) {
+    final at = joining(state, pane.id);
+    if (at != null && (newest == null || at.isAfter(newest))) newest = at;
+  }
+  return newest;
+}
+
+/// The channel's members: the workspace's bound agents, shells out, in Home's
+/// rank (needs you first), then by pane id.
+List<Pane> channelMembers(Workspace workspace) =>
+    [for (final pane in workspace.panes) if (pane.member != null && pane.agent != null) pane]
+      ..sort(_stripOrder);
+
+/// Home's rank (needs you first), then by pane id: the strip's own order.
+int _stripOrder(Pane a, Pane b) {
+  final byRank = rankOf(a.shown ?? AgentStatus.idle).compareTo(rankOf(b.shown ?? AgentStatus.idle));
+  return byRank != 0 ? byRank : a.id.compareTo(b.id);
+}
+
+/// Every agent the `@` list offers in a channel: its members first, then the
+/// other agents in the workspace that are not members yet, in the strip's
+/// order. The host binds one the first time the person mentions it there; a
+/// shell is never offered.
+List<Pane> channelMentionRows(Workspace workspace) {
+  final members = channelMembers(workspace);
+  final memberIds = {for (final pane in members) pane.id};
+  final other = [
+    for (final pane in workspace.panes)
+      if (pane.member == null && pane.agent != null && !memberIds.contains(pane.id)) pane,
+  ]..sort(_stripOrder);
+  return [...members, ...other];
+}
+
+/// What the channel's dot says: needs you while a task is on hold or a member
+/// is blocked, else working while anyone works, else resting.
+AgentStatus channelState(List<Pane> members) {
+  final states = [for (final m in members) m.shown];
+  if (states.contains(AgentStatus.blocked)) return AgentStatus.blocked;
+  if (states.contains(AgentStatus.working)) return AgentStatus.working;
+  return AgentStatus.idle;
+}
+
+/// Who wrote something, as the channel names them: `you`, `codex 01`, `ada`.
+String authorName(AppState state, Author author) {
+  switch (author) {
+    case YouAuthor():
+      return 'you';
+    case AgentAuthor(:final pane, :final profile):
+      final held = pane == null ? null : state.paneById(pane);
+      return held == null ? profile : agentName(state, held);
+    case SomeoneAuthor(:final handle):
+      return handle;
+  }
+}
+
+/// A task's word in its line: the board's own for every state the design
+/// names, `waiting` for one held behind the tasks it needs (decision BH).
+String taskWord(TaskState task) => switch (task) {
+      TaskState.blocked => 'needs you',
+      TaskState.working => 'working',
+      TaskState.waiting => 'waiting',
+      TaskState.ready => 'ready',
+      TaskState.done => 'done',
+      TaskState.failed => 'failed',
+      TaskState.canceled => 'canceled',
+    };
+
+/// A task's line's state column: its word, and who holds it (or the tasks it
+/// waits on, for a waiting one). A ready task has no holder, because anyone
+/// may take it; a canceled one has none either (decision BH).
+String taskHolder(AppState state, ChannelTask task) {
+  if (task.state == TaskState.waiting) {
+    return [for (final need in task.needs) '#$need'].join(' ');
+  }
+  if (task.state == TaskState.ready || task.state == TaskState.canceled) return '';
+  final holder = task.holder;
+  return holder == null ? '' : authorName(state, holder);
+}
+
+/// The mention token of a member the fleet holds: `@[<pane id>]`.
+String mentionToken(String pane) => '@[$pane]';
+
+final _mentionTail = RegExp(r'@(\S*)$');
+
+/// What follows the last `@`, lower-cased, when the box ends in one: `@cl` is
+/// `cl`; `@codex 01 ` (a space after it) and a box with no `@` are null.
+String? mentionQuery(String text) => _mentionTail.firstMatch(text)?.group(1)?.toLowerCase();
+
+/// How far into [text] the `@` that opened the list sits.
+int mentionStart(String text) => text.lastIndexOf('@');
+
+/// The members the `@` list shows for [query], in the strip's own order.
+List<Pane> mentionRows(AppState state, List<Pane> members, String query) => [
+      for (final pane in members)
+        if (query.isEmpty || agentName(state, pane).toLowerCase().contains(query)) pane,
+    ];
+
+/// [text] as the channel draws it: every `@[<pane id>]` becomes `@<member name>`.
+String channelText(AppState state, String text) => text.replaceAllMapped(
+      RegExp(r'@\[([^\]]+)\]'),
+      (hit) {
+        final paneId = hit.group(1)!;
+        final pane = state.paneById(paneId);
+        return pane == null ? '@$paneId' : '@${agentName(state, pane)}';
+      },
+    );
+
+/// The text a post sends: each member named `@<name>` becomes the fleet's
+/// `@[<pane id>]`, and the panes it names come back for `mentions`. Longest
+/// names first, so `@hermes 01` never matches as `@hermes`.
+({String text, List<String> mentions}) postedText(
+  AppState state,
+  String typed,
+  List<Pane> members,
+) {
+  var text = typed;
+  final mentioned = <String>[];
+  final byName = [
+    for (final pane in members) (name: agentName(state, pane), pane: pane),
+  ]..sort((a, b) => b.name.length.compareTo(a.name.length));
+  for (final member in byName) {
+    final token = '@${member.name}';
+    if (!text.contains(token)) continue;
+    final boundary = RegExp('${RegExp.escape(token)}(?![\\w])');
+    if (!boundary.hasMatch(text)) continue;
+    text = text.replaceAll(boundary, mentionToken(member.pane.id));
+    mentioned.add(member.pane.id);
+  }
+  return (text: text, mentions: mentioned);
+}
 
 /// Folders the session already uses, main checkouts first in herdr's order,
 /// as `~/…`: the New workspace form offers them as chips.

@@ -34,6 +34,9 @@ pub struct Terminal {
     /// The terminal that started it, when the runtime records one: a worker
     /// names its lead here, and a terminal without one is a channel's lead.
     pub parent: Option<String>,
+    /// The join's own lead mark: `Some(false)` for an agent that joined after
+    /// the channel already had a lead, so it never displaces it.
+    pub lead: Option<bool>,
     /// The folder the agent works in, which a worker's repo is found from.
     pub cwd: Option<String>,
     pub status: Status,
@@ -61,6 +64,8 @@ pub enum Note {
     Ready { id: String, channel: String, assigned: Option<String>, wanted: Option<String> },
     /// A message that mentions a bound actor; `root` is its thread.
     Mention { id: String, root: String, channel: String, actor: String },
+    /// The person's message that names nobody: it is for the channel's lead.
+    Said { id: String, root: String, channel: String },
 }
 
 impl Note {
@@ -68,13 +73,13 @@ impl Note {
     pub fn thread(&self) -> &str {
         match self {
             Note::Ready { id, .. } => id,
-            Note::Mention { root, .. } => root,
+            Note::Mention { root, .. } | Note::Said { root, .. } => root,
         }
     }
 
     pub fn channel(&self) -> &str {
         match self {
-            Note::Ready { channel, .. } | Note::Mention { channel, .. } => channel,
+            Note::Ready { channel, .. } | Note::Mention { channel, .. } | Note::Said { channel, .. } => channel,
         }
     }
 
@@ -88,6 +93,9 @@ impl Note {
             Note::Mention { id, channel, .. } => {
                 format!("board: you were mentioned in #{id} in channel {channel}; read it with vb read {id}")
             }
+            Note::Said { id, channel, .. } => {
+                format!("board: a message for you, the lead, in #{id} in channel {channel}; read it with vb read {id}")
+            }
         }
     }
 }
@@ -99,6 +107,23 @@ pub struct Ring {
     pub profile: String,
     pub note: Note,
     pub line: String,
+    /// The sentence that introduces a just-joined profile, when this ring is
+    /// the first it gets: it is already at the front of `line`, and kept here
+    /// so a refused ring can be introduced again.
+    pub introduction: Option<String>,
+}
+
+/// The one terminal writing as `profile`. Two that share it cannot be told
+/// apart on the board, so a note for that profile rings neither rather than
+/// the wrong one.
+fn only<'a>(profile: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+    let mut carrying = terminals.iter().filter(|terminal| terminal.profile == profile);
+    let first = carrying.next()?;
+    if let Some(second) = carrying.next() {
+        eprintln!("board: {} and {} both write as {profile}; ringing neither", first.pane, second.pane);
+        return None;
+    }
+    Some(first)
 }
 
 /// Where a note waits when no terminal could take it.
@@ -114,6 +139,9 @@ pub struct Doorbell {
     rung: BTreeSet<(String, String)>,
     /// Notes no terminal could take yet.
     waiting: Vec<(Note, To)>,
+    /// Profiles a join bound but has not yet told their board profile, with
+    /// the sentence that does it. The first ring carries it.
+    introductions: std::collections::BTreeMap<String, String>,
 }
 
 impl Doorbell {
@@ -128,6 +156,8 @@ impl Doorbell {
             Note::Ready { assigned: Some(actor), .. } => Some(actor.as_str()),
             Note::Mention { actor, .. } => Some(actor.as_str()),
             Note::Ready { assigned: None, .. } => None,
+            // A channel with no lead bound here has nobody this host can tell.
+            Note::Said { channel, .. } => Some(crate::board::workers::lead_of(channel, terminals)?.actor.as_str()),
         };
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host
@@ -140,14 +170,14 @@ impl Doorbell {
                     // now is kept for whoever goes idle there next.
                     let channel = match &note {
                         Note::Ready { channel, .. } => channel.clone(),
-                        Note::Mention { .. } => return None,
+                        Note::Mention { .. } | Note::Said { .. } => return None,
                     };
                     self.wait(note, To::Channel(channel));
                     return None;
                 }
             },
         };
-        let terminal = terminals.iter().find(|terminal| terminal.profile == profile)?;
+        let terminal = only(&profile, terminals)?;
         if terminal.busy() {
             self.wait(note, To::Profile(profile));
             return None;
@@ -166,7 +196,7 @@ impl Doorbell {
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         for (index, (note, to)) in self.waiting.iter().enumerate() {
             let found = match to {
-                To::Profile(profile) => terminals.iter().find(|terminal| &terminal.profile == profile),
+                To::Profile(profile) => only(profile, terminals),
                 To::Channel(channel) => idle_in(channel, wanted(note), terminals),
             };
             let Some(found) = found else { continue };
@@ -189,6 +219,13 @@ impl Doorbell {
         rings
     }
 
+    /// The first ring a profile gets after a join carries what the join should
+    /// have told it: its board profile and URL. Every harness needs it, since
+    /// its terminal started without that in the environment.
+    pub fn introduce(&mut self, profile: &str, sentence: &str) {
+        self.introductions.insert(profile.to_owned(), sentence.to_owned());
+    }
+
     /// Put a note back for a profile that could not take it, to be typed when
     /// that profile is next idle.
     pub fn hold(&mut self, note: Note, profile: &str) {
@@ -200,6 +237,13 @@ impl Doorbell {
     /// mention answered), so a later note about that thread rings again.
     pub fn forget(&mut self, profile: &str, thread: &str) {
         self.rung.remove(&(profile.to_owned(), thread.to_owned()));
+    }
+
+    /// A task's hold was lifted: the profile that asked for the person may be
+    /// told about the task again in the same idle stretch, since it was blocked
+    /// rather than working when it last heard.
+    pub fn readmit(&mut self, thread: &str) {
+        self.rung.retain(|(_, rung)| rung != thread);
     }
 
     /// The tasks waiting for anyone in their channel, in the order they came:
@@ -222,11 +266,17 @@ impl Doorbell {
         if !self.rung.insert((terminal.profile.clone(), note.thread().to_owned())) {
             return None;
         }
+        let introduction = self.introductions.remove(&terminal.profile);
+        let line = match &introduction {
+            Some(sentence) => format!("{sentence} {}", note.line()),
+            None => note.line(),
+        };
         Some(Ring {
             pane: terminal.pane.clone(),
             profile: terminal.profile.clone(),
-            line: note.line(),
+            line,
             note,
+            introduction,
         })
     }
 
@@ -246,7 +296,7 @@ fn busy(status: Status) -> bool {
 fn wanted(note: &Note) -> Option<&str> {
     match note {
         Note::Ready { wanted, .. } => wanted.as_deref(),
-        Note::Mention { .. } => None,
+        Note::Mention { .. } | Note::Said { .. } => None,
     }
 }
 
@@ -291,6 +341,7 @@ mod tests {
             channel: "agent-terminal".into(),
             kind: None,
             parent: None,
+            lead: None,
             cwd: None,
             status,
             ready: true,
@@ -343,6 +394,27 @@ mod tests {
         let ring = bell.note(ready("12", Some("local:user:ada+codex-2")), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t1");
         assert_eq!(ring.line, "board: task #12 is ready in channel agent-terminal; claim it with vb tasks claim 12");
+    }
+
+    #[test]
+    fn the_persons_message_that_names_nobody_rings_the_channels_lead() {
+        let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
+        worker.parent = Some("t2".into());
+        let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
+        let said = Note::Said { id: "25".into(), root: "25".into(), channel: "agent-terminal".into() };
+        let mut bell = Doorbell::new();
+        let ring = bell.note(said.clone(), &terminals).expect("a ring");
+        assert_eq!(ring.pane, "t2", "the lead, not the worker idle longest");
+        assert_eq!(ring.line, "board: a message for you, the lead, in #25 in channel agent-terminal; read it with vb read 25");
+        assert_eq!(Doorbell::new().note(said, &terminals[..1]), None, "a channel with no lead bound here rings nobody");
+    }
+
+    #[test]
+    fn a_profile_two_terminals_share_rings_neither() {
+        let terminals = vec![terminal("t7", "codex", Status::Idle, 10), terminal("t10", "codex", Status::Idle, 20)];
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(ready("6", Some("local:user:ada+codex")), &terminals), None);
+        assert_eq!(bell.observe(&terminals), Vec::new());
     }
 
     #[test]
@@ -483,12 +555,69 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_whose_hold_was_lifted_may_be_told_again_in_the_same_idle_stretch() {
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 1)];
+        let mut bell = Doorbell::new();
+        assert!(bell.note(mention("40", "codex-2"), &idle).is_some(), "the first ring");
+        assert_eq!(bell.note(mention("40", "codex-2"), &idle), None, "told once");
+        bell.readmit("40");
+        assert!(bell.note(mention("40", "codex-2"), &idle).is_some(), "the hold was lifted, so the holder hears again");
+        bell.readmit("other");
+        assert_eq!(bell.note(mention("40", "codex-2"), &idle), None, "another thread's lift changes nothing here");
+    }
+
+    #[test]
     fn a_refused_ring_is_held_for_the_same_profile() {
         let idle = vec![terminal("t1", "codex-2", Status::Idle, 1)];
         let mut bell = Doorbell::new();
         let ring = bell.note(ready("12", None), &idle).expect("a ring");
         bell.hold(ring.note.clone(), &ring.profile);
         assert_eq!(bell.observe(&idle).len(), 1, "the held note comes back on the next pass");
+    }
+
+    #[test]
+    fn a_joined_agent_is_introduced_once_with_its_first_ring() {
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 1)];
+        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board");
+        let mut bell = Doorbell::new();
+        bell.introduce("codex-2", &sentence);
+        let note = mention("40", "codex-2");
+        let ring = bell.note(note.clone(), &idle).expect("a ring");
+        assert_eq!(ring.line, format!("{sentence} {}", note.line()), "one prompt says who it is and what happened");
+        assert_eq!(ring.introduction.as_deref(), Some(sentence.as_str()), "kept for a refused ring");
+        let later = Note::Mention {
+            id: "41".into(),
+            root: "41".into(),
+            channel: "agent-terminal".into(),
+            actor: "local:user:ada+codex-2".into(),
+        };
+        let ring = bell.note(later.clone(), &idle).expect("another ring");
+        assert_eq!(ring.line, later.line(), "told once, never again");
+        assert_eq!(ring.introduction, None);
+    }
+
+    #[test]
+    fn a_joined_agent_that_is_working_is_introduced_when_it_goes_idle() {
+        let sentence = crate::board::introduction("codex-2", "http://127.0.0.1:4100/api/board");
+        let mut bell = Doorbell::new();
+        bell.introduce("codex-2", &sentence);
+        let working = vec![terminal("t1", "codex-2", Status::Working, 1)];
+        assert_eq!(bell.note(mention("40", "codex-2"), &working), None, "nothing is typed mid-turn");
+        assert!(bell.observe(&working).is_empty());
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 90)];
+        let rings = bell.observe(&idle);
+        assert_eq!(rings.len(), 1);
+        assert!(rings[0].line.starts_with(&sentence), "{}", rings[0].line);
+        assert!(bell.observe(&idle).is_empty(), "delivered once");
+    }
+
+    #[test]
+    fn only_a_joined_agent_is_introduced() {
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 1)];
+        let mut bell = Doorbell::new();
+        let ring = bell.note(mention("40", "codex-2"), &idle).expect("a ring");
+        assert_eq!(ring.introduction, None);
+        assert_eq!(ring.line, "board: you were mentioned in #40 in channel agent-terminal; read it with vb read 40");
     }
 
     #[test]

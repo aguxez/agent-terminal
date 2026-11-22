@@ -166,6 +166,55 @@ final class GridSize {
   Map<String, Object?> toJson() => {'cols': cols, 'rows': rows};
 }
 
+/// An agent's place in its workspace's channel (decision BG). Null on a pane
+/// the host does not bind to a board.
+final class Member {
+  const Member({this.lead = false, this.workerOf, this.hold});
+
+  factory Member.fromJson(Map<String, Object?> m) => Member(
+        lead: m['lead'] == true,
+        workerOf: jsonOptStr(m, 'worker_of'),
+        hold: jsonOptStr(m, 'hold'),
+      );
+
+  /// The channel's lead: the agent the person started there, not one the host
+  /// started for it.
+  final bool lead;
+
+  /// A worker the host started under this pane's id for a ready task.
+  final String? workerOf;
+
+  /// The task this agent put on hold for the person.
+  final String? hold;
+
+  Map<String, Object?> toJson() => {
+        if (lead) 'lead': true,
+        'worker_of': ?workerOf,
+        'hold': ?hold,
+      };
+}
+
+/// What the workspace menu's Channel row says.
+final class ChannelSummary {
+  const ChannelSummary({required this.id, required this.onHold, required this.inPlay});
+
+  factory ChannelSummary.fromJson(Map<String, Object?> m) => ChannelSummary(
+        id: jsonStr(m, 'id'),
+        onHold: jsonInt(m, 'on_hold'),
+        inPlay: jsonInt(m, 'in_play'),
+      );
+
+  final String id;
+
+  /// Tasks on hold for the person.
+  final int onHold;
+
+  /// Tasks not finished: waiting, ready, working or on hold.
+  final int inPlay;
+
+  Map<String, Object?> toJson() => {'id': id, 'on_hold': onHold, 'in_play': inPlay};
+}
+
 final class Pane {
   const Pane({
     required this.id,
@@ -175,6 +224,7 @@ final class Pane {
     required this.size,
     required this.seen,
     this.subagents = 0,
+    this.member,
   });
 
   factory Pane.fromJson(Map<String, Object?> m) => Pane(
@@ -185,6 +235,7 @@ final class Pane {
         size: jsonOptMap(m, 'size') == null ? null : GridSize.fromJson(jsonMap(m, 'size')),
         seen: jsonBool(m, 'seen'),
         subagents: jsonOptInt(m, 'subagents') ?? 0,
+        member: jsonOptMap(m, 'member') == null ? null : Member.fromJson(jsonMap(m, 'member')),
       );
 
   final String id;
@@ -201,6 +252,10 @@ final class Pane {
   /// Subagents the agent runs; they can outlive its own turn.
   final int subagents;
 
+  /// A task this agent put on hold for the person: needs you, whatever the
+  /// agent's own screen says (decision BG).
+  final Member? member;
+
   AgentKind? get agent => kind is AgentKind ? kind as AgentKind : null;
 
   AgentStatus? get status => agent?.status;
@@ -208,10 +263,16 @@ final class Pane {
   /// The status the screens draw: an agent whose subagents still run is not
   /// finished or resting yet, though its own turn ended. Stop and the working
   /// bar keep reading [status], since only the agent's own turn can be stopped.
+  /// A hold on the board reads as needs you: the task waits on the person.
   AgentStatus? get shown => switch (status) {
+        null => null,
+        _ when member?.hold != null => AgentStatus.blocked,
         AgentStatus.done || AgentStatus.idle when subagents > 0 => AgentStatus.working,
         final other => other,
       };
+
+  /// The task this agent holds for the person, when it does.
+  String? get heldTask => member?.hold;
 
   /// The task title as the app shows it; herdr leaves it empty until a task exists.
   String get displayTitle => title.trim().isEmpty ? 'No task title yet' : title.trim();
@@ -224,6 +285,7 @@ final class Pane {
         size: size,
         seen: seen ?? this.seen,
         subagents: subagents,
+        member: member,
       );
 
   Map<String, Object?> toJson() => {
@@ -234,6 +296,7 @@ final class Pane {
         'size': size?.toJson(),
         'seen': seen,
         if (subagents > 0) 'subagents': subagents,
+        if (member case final member?) 'member': member.toJson(),
       };
 }
 
@@ -245,6 +308,7 @@ final class Workspace {
     required this.linkedWorktree,
     required this.path,
     required this.panes,
+    this.channel,
   });
 
   factory Workspace.fromJson(Map<String, Object?> m) => Workspace(
@@ -255,6 +319,9 @@ final class Workspace {
         // Hosts before the workspace menu sent no folder: the menu shows none.
         path: jsonOptStr(m, 'path'),
         panes: jsonObjectList(m, 'panes').map(Pane.fromJson).toList(growable: false),
+        channel: jsonOptMap(m, 'channel') == null
+            ? null
+            : ChannelSummary.fromJson(jsonMap(m, 'channel')),
       );
 
   final String id;
@@ -268,6 +335,9 @@ final class Workspace {
   final String? path;
   final List<Pane> panes;
 
+  /// The workspace's channel, when the host runs a board (decision BG).
+  final ChannelSummary? channel;
+
   Workspace copyWith({List<Pane>? panes}) => Workspace(
         id: id,
         label: label,
@@ -275,6 +345,7 @@ final class Workspace {
         linkedWorktree: linkedWorktree,
         path: path,
         panes: panes ?? this.panes,
+        channel: channel,
       );
 
   Map<String, Object?> toJson() => {
@@ -284,6 +355,7 @@ final class Workspace {
         'linked_worktree': linkedWorktree,
         'path': path,
         'panes': panes.map((p) => p.toJson()).toList(growable: false),
+        if (channel case final channel?) 'channel': channel.toJson(),
       };
 }
 
@@ -586,6 +658,270 @@ final class ReplyAnswer extends Answer {
   Map<String, Object?> toJson() => {'kind': 'reply', 'value': text};
 }
 
+/// Who wrote something in a channel (decision BG).
+sealed class Author {
+  const Author();
+
+  factory Author.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'you' => const YouAuthor(),
+        'agent' => AgentAuthor(
+            pane: jsonOptStr(m, 'pane'),
+            profile: jsonStr(m, 'profile'),
+          ),
+        'someone' => SomeoneAuthor(jsonStr(m, 'handle')),
+        final other => throw FormatException('unknown author: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+/// The person, from this phone or any other client of the board.
+final class YouAuthor extends Author {
+  const YouAuthor();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'you'};
+}
+
+/// A bound agent. [pane] is null once its terminal is gone; [profile] is its
+/// board name, for an agent the fleet no longer holds.
+final class AgentAuthor extends Author {
+  const AgentAuthor({required this.pane, required this.profile});
+
+  final String? pane;
+  final String profile;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'kind': 'agent', 'pane': ?pane, 'profile': profile};
+}
+
+/// Anyone else the board knows, by its handle.
+final class SomeoneAuthor extends Author {
+  const SomeoneAuthor(this.handle);
+
+  final String handle;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'someone', 'handle': handle};
+}
+
+/// A task's place on the board, as the app draws it (decision BG).
+enum TaskState {
+  waiting,
+  ready,
+  working,
+  blocked,
+  done,
+  failed,
+  canceled;
+
+  static TaskState fromJson(String raw) => switch (raw) {
+        'waiting' => TaskState.waiting,
+        'ready' => TaskState.ready,
+        'working' => TaskState.working,
+        'blocked' => TaskState.blocked,
+        'done' => TaskState.done,
+        'failed' => TaskState.failed,
+        'canceled' => TaskState.canceled,
+        _ => throw FormatException('unknown task state: $raw'),
+      };
+
+  String get json => name;
+}
+
+/// A task's hold: the question its holder asked the person.
+final class Hold {
+  const Hold({required this.by, required this.text, this.answered = false});
+
+  factory Hold.fromJson(Map<String, Object?> m) => Hold(
+        by: Author.fromJson(jsonMap(m, 'by')),
+        text: jsonStr(m, 'text'),
+        answered: m['answered'] == true,
+      );
+
+  final Author by;
+  final String text;
+
+  /// The hold was lifted; the question stays, without its buttons.
+  final bool answered;
+
+  Map<String, Object?> toJson() =>
+      {'by': by.toJson(), 'text': text, if (answered) 'answered': true};
+}
+
+/// One entry of a channel's log, in the board's order (decision BG).
+sealed class ChannelEntry {
+  const ChannelEntry();
+
+  factory ChannelEntry.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'message' => ChannelMessage(
+            id: jsonStr(m, 'id'),
+            by: Author.fromJson(jsonMap(m, 'by')),
+            at: jsonInt(m, 'at'),
+            text: jsonStr(m, 'text'),
+            thread: jsonOptStr(m, 'thread'),
+            media: jsonOptObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
+          ),
+        'task' => ChannelTask(
+            id: jsonStr(m, 'id'),
+            by: Author.fromJson(jsonMap(m, 'by')),
+            at: jsonInt(m, 'at'),
+            title: jsonStr(m, 'title'),
+            detail: jsonOptStr(m, 'detail') ?? '',
+            state: TaskState.fromJson(jsonStr(m, 'state')),
+            holder: jsonOptMap(m, 'holder') == null
+                ? null
+                : Author.fromJson(jsonMap(m, 'holder')),
+            needs: jsonOptStrList(m, 'needs'),
+            hold: jsonOptMap(m, 'hold') == null ? null : Hold.fromJson(jsonMap(m, 'hold')),
+            result: jsonOptStr(m, 'result'),
+            finishedAt: jsonOptInt(m, 'finished_at'),
+          ),
+        'host' => ChannelHost(
+            at: jsonInt(m, 'at'),
+            did: HostDid.fromJson(jsonMap(m, 'did')),
+          ),
+        final other => throw FormatException('unknown channel entry: $other'),
+      };
+
+  /// Unix seconds, where the entry sits in the log.
+  int get at;
+
+  Map<String, Object?> toJson();
+}
+
+/// A message. [thread] is the root it replies in, null at the top level. In
+/// [text] a mention of a member the fleet holds is `@[<pane id>]`, which the
+/// app draws as the member's name; any other mention is `@<name>`.
+final class ChannelMessage extends ChannelEntry {
+  const ChannelMessage({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.text,
+    this.thread,
+    this.media = const [],
+  });
+
+  final String id;
+  final Author by;
+
+  @override
+  final int at;
+  final String text;
+  final String? thread;
+  final List<Media> media;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'kind': 'message',
+        'id': id,
+        'by': by.toJson(),
+        'at': at,
+        'text': text,
+        'thread': ?thread,
+        if (media.isNotEmpty) 'media': [for (final m in media) m.toJson()],
+      };
+}
+
+/// A task, where it was posted. Its line changes in place as it moves.
+final class ChannelTask extends ChannelEntry {
+  const ChannelTask({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.title,
+    this.detail = '',
+    required this.state,
+    this.holder,
+    this.needs = const [],
+    this.hold,
+    this.result,
+    this.finishedAt,
+  });
+
+  /// The board's number, without the `#`.
+  final String id;
+  final Author by;
+
+  @override
+  final int at;
+
+  /// The task's first line.
+  final String title;
+
+  /// The rest of its text: the thread's one sentence of detail.
+  final String detail;
+  final TaskState state;
+
+  /// Who holds it while working or on hold.
+  final Author? holder;
+
+  /// The tasks it waits on.
+  final List<String> needs;
+  final Hold? hold;
+
+  /// The holder's one line on what it did, once done or failed.
+  final String? result;
+
+  /// When it was last done, failed or canceled, for the log's time order.
+  final int? finishedAt;
+
+  bool get isFinished =>
+      state == TaskState.done || state == TaskState.failed || state == TaskState.canceled;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'kind': 'task',
+        'id': id,
+        'by': by.toJson(),
+        'at': at,
+        'title': title,
+        if (detail.isNotEmpty) 'detail': detail,
+        'state': state.json,
+        if (holder case final holder?) 'holder': holder.toJson(),
+        if (needs.isNotEmpty) 'needs': needs,
+        if (hold case final hold?) 'hold': hold.toJson(),
+        'result': ?result,
+        'finished_at': ?finishedAt,
+      };
+}
+
+/// What the host did: the quiet mono lines.
+final class ChannelHost extends ChannelEntry {
+  const ChannelHost({required this.at, required this.did});
+
+  @override
+  final int at;
+  final HostDid did;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'host', 'at': at, 'did': did.toJson()};
+}
+
+sealed class HostDid {
+  const HostDid();
+
+  factory HostDid.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'started' => HostStarted(lead: jsonStr(m, 'lead'), workers: jsonStrList(m, 'workers')),
+        final other => throw FormatException('unknown host action: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+/// The host started [workers] under [lead] for ready tasks.
+final class HostStarted extends HostDid {
+  const HostStarted({required this.lead, required this.workers});
+
+  final String lead;
+  final List<String> workers;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'started', 'lead': lead, 'workers': workers};
+}
+
 sealed class Turn {
   const Turn();
 
@@ -804,6 +1140,30 @@ sealed class ClientMsg {
           base: jsonOptStr(m, 'base'),
           start: jsonOptStr(m, 'start'),
         );
+      case 'watch_channel':
+        return WatchChannel(jsonStr(m, 'channel'));
+      case 'unwatch_channel':
+        return UnwatchChannel(jsonStr(m, 'channel'));
+      case 'post':
+        return PostMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          text: jsonStr(m, 'text'),
+          thread: jsonOptStr(m, 'thread'),
+          mentions: jsonOptStrList(m, 'mentions'),
+          media: jsonOptStrList(m, 'media'),
+          files: [
+            for (final f in jsonOptObjectList(m, 'files'))
+              SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name')),
+          ],
+          resume: m['resume'] == true,
+        );
+      case 'resume':
+        return ResumeMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          task: jsonStr(m, 'task'),
+        );
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -915,6 +1275,79 @@ final class UploadMsg extends ClientMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'upload', 'name': name, 'offset': offset, 'data': data, 'last': last};
+}
+
+/// Start streaming a channel's log ([ChannelMsg]) (decision BG).
+final class WatchChannel extends ClientMsg {
+  const WatchChannel(this.channel);
+
+  final String channel;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'watch_channel', 'channel': channel};
+}
+
+final class UnwatchChannel extends ClientMsg {
+  const UnwatchChannel(this.channel);
+
+  final String channel;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'unwatch_channel', 'channel': channel};
+}
+
+/// Post to a channel as the person: at the top level, or in [thread]. The text
+/// writes each mention as `@[<pane id>]`, and [mentions] lists those panes.
+/// With [resume], [thread] is a task on hold and the reply lifts the hold.
+final class PostMsg extends ClientMsg {
+  const PostMsg({
+    required this.request,
+    required this.channel,
+    required this.text,
+    this.thread,
+    this.mentions = const [],
+    this.media = const [],
+    this.files = const [],
+    this.resume = false,
+  });
+
+  /// Comes back in a `PostFailed` when the board does not take it.
+  final int request;
+  final String channel;
+  final String text;
+  final String? thread;
+  final List<String> mentions;
+
+  /// Upload names (`<id>.<ext>`) that finished before this message.
+  final List<String> media;
+  final List<SentFile> files;
+  final bool resume;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'post',
+        'request': request,
+        'channel': channel,
+        'text': text,
+        'thread': ?thread,
+        if (mentions.isNotEmpty) 'mentions': mentions,
+        if (media.isNotEmpty) 'media': media,
+        if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
+        if (resume) 'resume': true,
+      };
+}
+
+/// Lift a task's hold with no words.
+final class ResumeMsg extends ClientMsg {
+  const ResumeMsg({required this.request, required this.channel, required this.task});
+
+  final int request;
+  final String channel;
+  final String task;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'resume', 'request': request, 'channel': channel, 'task': task};
 }
 
 final class OpenedMsg extends ClientMsg {
@@ -1103,6 +1536,22 @@ sealed class ServerMsg {
         return SessionsMsg(
           jsonObjectList(m, 'sessions').map(SessionSummary.fromJson).toList(growable: false),
         );
+      case 'channel':
+        return ChannelMsg(
+          channel: jsonStr(m, 'channel'),
+          from: jsonInt(m, 'from'),
+          entries: jsonOptObjectList(m, 'entries').map(ChannelEntry.fromJson).toList(growable: false),
+        );
+      case 'channel_failed':
+        return ChannelFailedMsg(channel: jsonStr(m, 'channel'), reason: jsonStr(m, 'reason'));
+      case 'posted':
+        return PostedMsg(request: jsonInt(m, 'request'), id: jsonStr(m, 'id'));
+      case 'post_failed':
+        return PostFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'resumed':
+        return ResumedMsg(jsonInt(m, 'request'));
+      case 'resume_failed':
+        return ResumeFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -1478,4 +1927,78 @@ final class CloseWorkspaceFailedMsg extends ServerMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'close_workspace_failed', 'request': request, 'reason': reason};
+}
+
+/// A watched channel's log (decision BG). [from] is the index of the first
+/// entry in this batch; a batch starting at 0 replaces everything the client
+/// had, and a later one replaces from [from] on (a task line changes in place).
+final class ChannelMsg extends ServerMsg {
+  const ChannelMsg({required this.channel, required this.from, required this.entries});
+
+  final String channel;
+  final int from;
+  final List<ChannelEntry> entries;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'channel',
+        'channel': channel,
+        'from': from,
+        'entries': entries.map((e) => e.toJson()).toList(growable: false),
+      };
+}
+
+/// The channel could not be watched: no board, or the board is not answering.
+final class ChannelFailedMsg extends ServerMsg {
+  const ChannelFailedMsg({required this.channel, required this.reason});
+
+  final String channel;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'channel_failed', 'channel': channel, 'reason': reason};
+}
+
+/// The `Post` with [request] is on the board as message [id].
+final class PostedMsg extends ServerMsg {
+  const PostedMsg({required this.request, required this.id});
+
+  final int request;
+  final String id;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'posted', 'request': request, 'id': id};
+}
+
+final class PostFailedMsg extends ServerMsg {
+  const PostFailedMsg({required this.request, required this.reason});
+
+  final int request;
+
+  /// The board's own words, shown where a failed send shows.
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'post_failed', 'request': request, 'reason': reason};
+}
+
+/// The hold of a `Resume` is lifted.
+final class ResumedMsg extends ServerMsg {
+  const ResumedMsg(this.request);
+
+  final int request;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'resumed', 'request': request};
+}
+
+final class ResumeFailedMsg extends ServerMsg {
+  const ResumeFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'resume_failed', 'request': request, 'reason': reason};
 }
