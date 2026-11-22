@@ -75,6 +75,9 @@ pub struct Terminal {
     pub foreground: Option<Foreground>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// The terminal that started this one (`t3`), set once at start.
+    #[serde(default)]
+    pub parent: Option<String>,
     #[serde(default)]
     pub reported: bool,
     #[serde(default)]
@@ -209,13 +212,22 @@ impl Client {
         self.request("terminal.send", json!({ "terminal": terminal, "text": text })).await.map(drop)
     }
 
-    pub async fn run(&self, argv: Option<&[String]>, cwd: Option<&str>, labels: &[(&str, &str)]) -> Result<Terminal> {
+    pub async fn run(
+        &self,
+        argv: Option<&[String]>,
+        cwd: Option<&str>,
+        labels: &[(&str, &str)],
+        parent: Option<&str>,
+    ) -> Result<Terminal> {
         let mut params = json!({ "labels": label_map(labels) });
         if let Some(argv) = argv {
             params["argv"] = json!(argv);
         }
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
+        }
+        if let Some(parent) = parent {
+            params["parent"] = json!(parent);
         }
         self.call("terminal.run", params).await
     }
@@ -488,6 +500,7 @@ pub fn fleet_of(terminals: &[Terminal], derived: &BTreeMap<String, Derived>) -> 
             id: terminal.address.clone(),
             workspace_id: workspace.clone(),
             tab_id: terminal.address.clone(),
+            parent: terminal.parent.clone(),
             cwd: Some(terminal.cwd.clone()),
             foreground_cwd: cwd,
             label: terminal.name.clone(),

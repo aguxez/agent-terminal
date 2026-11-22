@@ -183,10 +183,16 @@ impl Runtime for CoreRuntime {
     }
 
     /// In core a tab is a terminal running the login shell, labelled with its
-    /// workspace.
-    fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, _label: &'a str) -> BoxFuture<'a, Result<(String, String)>> {
+    /// workspace and, for a worker, a child of its lead.
+    fn create_tab<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: Option<&'a str>,
+        _label: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, String)>> {
         Box::pin(async move {
-            let made = self.client.run(None, cwd, &[(hc::WORKSPACE_LABEL, workspace)]).await?;
+            let made = self.client.run(None, cwd, &[(hc::WORKSPACE_LABEL, workspace)], parent).await?;
             Ok((made.address.clone(), made.address))
         })
     }
@@ -214,7 +220,7 @@ impl Runtime for CoreRuntime {
 
     fn create_workspace<'a>(&'a self, cwd: &'a str, _label: Option<&'a str>) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            self.client.run(None, Some(cwd), &[(hc::WORKSPACE_LABEL, cwd)]).await?;
+            self.client.run(None, Some(cwd), &[(hc::WORKSPACE_LABEL, cwd)], None).await?;
             Ok(cwd.to_owned())
         })
     }

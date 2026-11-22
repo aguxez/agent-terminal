@@ -97,7 +97,13 @@ impl Runtime for TuiRuntime {
         Box::pin(async move { herdr::Client::prompt_agent(&self.client, pane, text).await })
     }
 
-    fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, label: &'a str) -> BoxFuture<'a, Result<(String, String)>> {
+    fn create_tab<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: Option<&'a str>,
+        label: &'a str,
+        _parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, String)>> {
         Box::pin(async move { herdr::Client::create_tab(&self.client, workspace, cwd, label).await })
     }
 

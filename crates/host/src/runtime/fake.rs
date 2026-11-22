@@ -27,7 +27,7 @@ pub(crate) enum Call {
     TypeInput { pane: String, text: String },
     Press { pane: String, keys: Vec<String> },
     Prompt { pane: String, text: String },
-    CreateTab { workspace: String, cwd: Option<String>, label: String },
+    CreateTab { workspace: String, cwd: Option<String>, label: String, parent: Option<String> },
     StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding> },
     CreateWorkspace { cwd: String, label: Option<String> },
     CreateWorktree { workspace: String, branch: String, base: Option<String> },
@@ -175,19 +175,28 @@ impl Runtime for FakeRuntime {
         })
     }
 
-    fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, label: &'a str) -> BoxFuture<'a, Result<(String, String)>> {
+    fn create_tab<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: Option<&'a str>,
+        label: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, String)>> {
         Box::pin(async move {
             self.record(Call::CreateTab {
                 workspace: workspace.to_owned(),
                 cwd: cwd.map(str::to_owned),
                 label: label.to_owned(),
+                parent: parent.map(str::to_owned),
             });
             let opened = self.tab.lock().ok().and_then(|tab| tab.clone());
             let Some((tab, opened_pane)) = opened else {
                 bail!("a fake runtime opens no tabs")
             };
             if let Ok(mut fleet) = self.fleet.lock() {
-                fleet.panes.push(pane(&opened_pane, workspace, cwd));
+                let mut made = pane(&opened_pane, workspace, cwd);
+                made.parent = parent.map(str::to_owned);
+                fleet.panes.push(made);
             }
             Ok((tab, opened_pane))
         })
@@ -266,6 +275,7 @@ impl Runtime for FakeRuntime {
                     id: pane.clone(),
                     workspace_id: made.clone(),
                     tab_id: format!("{made}:t1"),
+                    parent: None,
                     cwd: Some(format!("/worktrees/{made}")),
                     foreground_cwd: None,
                     label: None,
@@ -321,6 +331,7 @@ pub(crate) fn pane(id: &str, workspace: &str, cwd: Option<&str>) -> RuntimePane 
         id: id.to_owned(),
         workspace_id: workspace.to_owned(),
         tab_id: format!("{workspace}:t-{id}"),
+        parent: None,
         cwd: cwd.map(str::to_owned),
         foreground_cwd: None,
         label: None,

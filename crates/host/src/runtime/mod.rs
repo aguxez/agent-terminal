@@ -146,6 +146,9 @@ pub struct RuntimePane {
     pub id: String,
     pub workspace_id: String,
     pub tab_id: String,
+    /// The terminal that started this one, when the runtime records it: a
+    /// worker carries its lead here. The TUI has no such relation.
+    pub parent: Option<String>,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
     pub label: Option<String>,
@@ -240,8 +243,15 @@ pub trait Runtime: Send + Sync {
     /// A prompt typed into the agent's composer and submitted.
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>>;
 
-    /// A new tab with a shell in `cwd`; returns the tab and its pane.
-    fn create_tab<'a>(&'a self, workspace: &'a str, cwd: Option<&'a str>, label: &'a str) -> BoxFuture<'a, Result<(String, String)>>;
+    /// A new tab with a shell in `cwd`, under `parent` when the runtime records
+    /// a child terminal; returns the tab and its pane.
+    fn create_tab<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: Option<&'a str>,
+        label: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, String)>>;
 
     /// Start `kind` in the shell of `pane` under `name`, bound to `binding`
     /// when the runtime can carry one (a label, and the command's environment).

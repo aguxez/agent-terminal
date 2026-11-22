@@ -9,6 +9,7 @@
 //! `vb serve` writes for its board, sent as a bearer header, and never put in
 //! an error, a log line or a `Debug` rendering.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -276,6 +277,9 @@ pub struct Message {
     pub by: Option<By>,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The labels on the message; a task's `agent=<kind>` is one of them.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub task: Option<Task>,
 }

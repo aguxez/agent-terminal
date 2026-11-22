@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-22
 
-Status: phase 2 steps 1-4 and 7 accepted (2026-11-22); steps 5-6 next (decided 2026-11-22: the host starts workers, at most 3 per workspace, each in its own worktree)
+Status: phase 2 steps 5-6 in review (steps 1-4 and 7 merged in #124); phase 3 next
 Owner: orchestrator
 Final outcome:
 
@@ -384,6 +384,63 @@ only the shape comes from the spike.
     the board, both Codex threads, both Hermes sessions, the folder's trust
     block in `~/.codex/config.toml`, its `~/.claude.json` entry, Claude
     project dir and history lines.
+- 2026-11-22: phase 2 steps 5-6 on branch `board-workers`, off main's
+  `183c1ed`.
+  - **Lead and workers.** In a channel, a bound terminal with no core
+    `parent` is a lead (the lowest terminal id when there are several); a
+    worker is one whose `parent` is set. `RuntimePane` carries core's
+    `parent`, and `create_tab` takes one. A channel with no lead gets no
+    workers.
+  - **Kind.** A task label `agent=<kind>` names the harness: the doorbell's
+    unassigned-ready rule then rings only an idle terminal of that kind, and a
+    worker started for it is that kind. Without the label (or with a kind the
+    host does not launch) a worker is the lead's kind.
+  - **When** (`board::workers`, a pure rule): an unassigned ready task waiting
+    in its channel because no terminal of its kind there is idle gets one
+    worker, while the channel's workers plus the starts in flight are under
+    3. A task held for one profile after a refused ring is that profile's and
+    starts nothing; an assigned task never starts one. Each task starts at
+    most one worker for as long as the host runs, so a failed start is one
+    stderr line, not a retry every tick.
+  - **Worktree** (`board::worktree`): git, run by the host (core has none),
+    makes `<repo parent>/<repo>-<profile>` on a new branch `board/<profile>`
+    from the lead checkout's HEAD; a lead in a linked worktree is refused, and
+    a profile whose branch or folder already exists is skipped. Making one is
+    serialised, since starts run on tasks of their own. The worker's terminal
+    is labelled with the tree (its own workspace in the fleet) and the lead's
+    channel, and hangs under the lead. `Host::start` and `Host::start_worker`
+    share one start path (`open_agent`), so a Hermes worker gets its first
+    prompt too.
+  - **A bound terminal takes a line only once its agent is up**
+    (`interactive_ready`). The acceptance run found the doorbell typing into
+    a worker's terminal while it was still the shell its launcher is typed
+    into: one task line ran as a bash command, and a later one's Enter
+    answered Claude's first-run trust question with its default, "No, exit".
+    A terminal that is not up still counts toward the three.
+  - Measured: `cargo test -p agent-terminal-host --lib` 247 passed, 1
+    ignored; clippy `--workspace --all-targets -D warnings` clean.
+  - **Acceptance** on a scratch core (`at-accept2`), a scratch board (:4232)
+    and a test host from this branch: a Codex lead started through the
+    gateway, then four tasks labelled `agent=claude` made at once. The host
+    started exactly three Claude workers under the lead (`wordcount-claude-3`,
+    `-4`, `-5`, skipping the `claude` and `claude-2` trees an earlier,
+    failed run had left), the doorbell rang each once it was up, and each
+    committed on its own `board/claude-N` branch; the fourth task went to
+    `claude-3` when it went idle. All four completed within 90 s of the host
+    starting; main kept its one commit. No line was typed by hand.
+  - **Trust carries over.** Codex and Claude Code both treat a linked
+    worktree as the repo it came from: neither asked to trust a worker's
+    tree once the main checkout was trusted (Claude: "trusting it there
+    lasts, and covers its whole repository"; `~/.claude.json` held only the
+    main checkout's key afterwards). A repo Claude has never been trusted in
+    stops each Claude worker at that question, which core reports as
+    `blocked`.
+  - Not built: removing a worker's tree or branch when it ends (they hold its
+    commits), merging worker branches, the phone (phase 3).
+  - Cleaned up: the terminals, the test host, the cores `at-accept2` and a
+    `default` one a probe had started, their state dirs, the board, both Codex
+    threads, the folder's trust block in `~/.codex/config.toml`, its
+    `~/.claude.json` entry, four Claude project dirs and their history lines.
 
 ## Decision Log
 
@@ -414,3 +471,12 @@ only the shape comes from the spike.
   one, at most 3 per workspace, each in its own worktree. The spike's chain
   left every other worker idle, and Codex's sandbox cannot commit in a tree
   several agents share.
+- 2026-11-22: a channel's lead is its bound terminal with no core `parent`;
+  workers hang under it, and the cap of 3 counts terminals with a `parent`.
+- 2026-11-22: a task's harness is its `agent=<kind>` label, else the lead's
+  kind; the same label narrows who the doorbell rings.
+- 2026-11-22: a worker's profile is fixed before its tree exists (the branch
+  carries it), so a name taken meanwhile fails the start instead of renaming
+  the agent; a task starts at most one worker per host run.
+- 2026-11-22: worker trees sit next to the repo (`<repo>-<profile>`), like the
+  repo's own worktree convention; they are never removed by the host.

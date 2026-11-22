@@ -3,7 +3,8 @@
 //!
 //! `client` is the only module here that speaks Board HTTP. Everything else is
 //! data in and data out: the doorbell decides who to ring, the leases decide
-//! which claim to renew, and `channel` turns a workspace into a channel path.
+//! which claim to renew, the workers decide which ready task needs an agent
+//! of its own, and `channel` turns a workspace into a channel path.
 //! The board is experimental, so the version this was written against is named
 //! here and checked at start if it changes.
 //!
@@ -15,6 +16,8 @@ pub mod client;
 pub mod doorbell;
 pub mod glue;
 pub mod leases;
+pub mod workers;
+pub mod worktree;
 
 use std::collections::BTreeMap;
 
@@ -26,6 +29,15 @@ pub const PROFILE_LABEL: &str = "board";
 
 /// The terminal label that carries the channel the agent serves.
 pub const CHANNEL_LABEL: &str = "channel";
+
+/// The board task label that names the harness a worker for that task runs
+/// (`agent=codex`); a task without it is for a worker of the lead's kind.
+pub const KIND_LABEL: &str = "agent";
+
+/// The kind a task's labels ask for, when the label names one.
+pub fn wanted_kind(labels: &BTreeMap<String, String>) -> Option<String> {
+    labels.get(KIND_LABEL).map(|kind| kind.trim()).filter(|kind| !kind.is_empty()).map(str::to_owned)
+}
 
 /// What the host binds a terminal to: the board, the profile it writes as
 /// there, and the channel its workspace is.
@@ -65,6 +77,15 @@ mod tests {
                 channel: "agent-terminal".into(),
             })
         );
+    }
+
+    #[test]
+    fn a_task_label_names_the_kind_a_worker_for_it_runs() {
+        let labels: BTreeMap<String, String> = [(KIND_LABEL.to_owned(), "codex".to_owned())].into_iter().collect();
+        assert_eq!(wanted_kind(&labels), Some("codex".to_owned()));
+        let blank: BTreeMap<String, String> = [(KIND_LABEL.to_owned(), "  ".to_owned())].into_iter().collect();
+        assert_eq!(wanted_kind(&blank), None);
+        assert_eq!(wanted_kind(&BTreeMap::new()), None);
     }
 
     #[test]

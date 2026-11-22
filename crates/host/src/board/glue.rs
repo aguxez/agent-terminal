@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, watch};
 use crate::board::client::{Client, Event, Message};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
+use crate::board::workers::{self, Ledger};
 use crate::runtime::{RuntimeFleet, Status};
 use crate::serve::Host;
 
@@ -59,6 +60,7 @@ impl Glue {
         let principal = self.client.principal().to_owned();
         let mut bell = Doorbell::new();
         let mut leases = Leases::new();
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
         let head = match self.client.head().await {
             Ok(cursor) => cursor,
             Err(error) => {
@@ -90,7 +92,8 @@ impl Glue {
                     }
                 }
             }
-            self.settle(&host, &principal, &mut bell).await;
+            let terminals = self.settle(&host, &principal, &mut bell).await;
+            self.work(&host, &terminals, bell.unserved(), &ledger).await;
         }
         tail.abort();
     }
@@ -110,9 +113,10 @@ impl Glue {
             };
             for task in tasks {
                 let note = Note::Ready {
-                    id: task.id,
+                    id: task.id.clone(),
                     channel: channel.clone(),
-                    assigned: task.task.and_then(|task| task.assigned),
+                    assigned: task.task.as_ref().and_then(|task| task.assigned.clone()),
+                    wanted: crate::board::wanted_kind(&task.labels),
                 };
                 if let Some(ring) = bell.note(note, &terminals) {
                     self.deliver(host, bell, ring).await;
@@ -121,11 +125,52 @@ impl Glue {
         }
     }
 
-    /// Type whatever waited for a terminal that is idle now.
-    async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
+    /// Type whatever waited for a terminal that is idle now, and hand back the
+    /// fleet it was decided against.
+    async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
         let terminals = self.terminals(host, principal).await;
         for ring in bell.observe(&terminals) {
             self.deliver(host, bell, ring).await;
+        }
+        terminals
+    }
+
+    /// Start a worker for each ready task no terminal of its kind can take,
+    /// up to the channel's limit.
+    ///
+    /// A start runs on a task of its own: a harness takes 10-60 s to reach its
+    /// prompt, and the doorbell has to keep ringing and renewing meanwhile. The
+    /// ledger is what stops the tick from starting a second worker for the same
+    /// note while the first is booting, or ever again if it failed.
+    async fn work(&self, host: &Arc<Host>, terminals: &[Terminal], waiting: Vec<Note>, ledger: &Arc<Mutex<Ledger>>) {
+        let planned = workers::plan(&waiting, terminals, &lock(ledger));
+        for start in planned {
+            let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
+            let Some(folder) = lead.cwd.clone() else {
+                eprintln!("board: no worker for task #{}: {} has no folder to branch from", start.task, start.lead);
+                lock(ledger).gave_up(&start);
+                continue;
+            };
+            let taken = host.taken_names().await;
+            lock(ledger).began(&start);
+            let host = host.clone();
+            let ledger = ledger.clone();
+            tokio::spawn(async move {
+                match crate::board::worktree::make(&folder, &start.kind, &taken).await {
+                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree).await {
+                        Ok(_) => {}
+                        Err(error) => eprintln!(
+                            "board: worker for task #{} in {} failed: {error}",
+                            start.task, start.channel
+                        ),
+                    },
+                    Err(error) => eprintln!(
+                        "board: worker for task #{} in {} has no worktree: {error:#}",
+                        start.task, start.channel
+                    ),
+                }
+                lock(&ledger).finished(&start);
+            });
         }
     }
 
@@ -213,6 +258,7 @@ impl Glue {
                         id,
                         channel: detail.message.channel.clone(),
                         assigned: task.assigned.clone(),
+                        wanted: crate::board::wanted_kind(&detail.message.labels),
                     }],
                     None => Vec::new(),
                 }
@@ -305,6 +351,11 @@ fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs() as i64).unwrap_or_default()
 }
 
+/// The starts this run made, shared with the tasks that make them.
+fn lock(ledger: &Mutex<Ledger>) -> std::sync::MutexGuard<'_, Ledger> {
+    ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The fleet's bound terminals: a binding is read back from the labels, so a
 /// terminal started some other way with the same labels is bound too.
 fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
@@ -319,7 +370,11 @@ fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
                 actor: format!("{principal}+{}", binding.profile),
                 profile: binding.profile,
                 channel: binding.channel,
+                kind: agent.kind.clone(),
+                parent: pane.parent.clone(),
+                cwd: pane.foreground_cwd.clone().or_else(|| pane.cwd.clone()),
                 status: agent.status,
+                ready: agent.interactive_ready,
                 since: agent.episode.0,
             })
         })
@@ -383,7 +438,11 @@ mod tests {
                 profile: "codex-2".into(),
                 actor: "local:user:ada+codex-2".into(),
                 channel: "agent-terminal".into(),
+                kind: Some("codex".into()),
+                parent: None,
+                cwd: Some("/home/u/src/agent-terminal".into()),
                 status: Status::Working,
+                ready: true,
                 since: 7,
             }],
             "the unlabelled terminal is not bound, and a labelled one is"
@@ -477,7 +536,11 @@ mod tests {
             profile: "codex-2".into(),
             actor: "local:user:ada+codex-2".into(),
             channel: "agent-terminal".into(),
+            kind: Some("codex".into()),
+            parent: None,
+            cwd: Some("/home/u/src/agent-terminal".into()),
             status,
+            ready: true,
             since: 1,
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
@@ -498,7 +561,21 @@ mod tests {
         .await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
         let notes = glue.notes_of(&event("task.created", "2")).await;
-        assert_eq!(notes, vec![Note::Ready { id: "2".into(), channel: "wordcount".into(), assigned: None }]);
+        assert_eq!(notes, vec![Note::Ready { id: "2".into(), channel: "wordcount".into(), assigned: None, wanted: None }]);
+    }
+
+    #[tokio::test]
+    async fn a_task_label_asking_for_a_kind_travels_with_the_note() {
+        let url = fake_board(
+            r#"{"message":{"id":"3","channel":"wordcount","text":"add --lines","labels":{"agent":"claude"},"task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"4"}"#,
+        )
+        .await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"));
+        let notes = glue.notes_of(&event("task.created", "3")).await;
+        assert_eq!(
+            notes,
+            vec![Note::Ready { id: "3".into(), channel: "wordcount".into(), assigned: None, wanted: Some("claude".into()) }]
+        );
     }
 
     #[tokio::test]

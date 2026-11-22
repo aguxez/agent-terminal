@@ -70,6 +70,8 @@ pub(crate) fn pane_of(pane: &herdr::PaneInfo) -> RuntimePane {
         id: pane.pane_id.clone(),
         workspace_id: pane.workspace_id.clone(),
         tab_id: pane.tab_id.clone(),
+        // herdr's socket carries no parent relation between panes.
+        parent: None,
         cwd: pane.cwd.clone(),
         foreground_cwd: pane.foreground_cwd.clone(),
         label: pane.label.clone(),

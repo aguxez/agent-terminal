@@ -785,7 +785,7 @@ impl Host {
         let launched = {
             let _serial = self.starting.lock().await;
             let taken = self.taken_names().await;
-            self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref())
+            self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref(), None)
                 .await
                 .map_err(|error| format!("{kind} did not start: {error:#}"))
         };
@@ -830,7 +830,6 @@ impl Host {
 
     /// Start a launcher's agent in a new tab at the workspace's folder; returns its pane.
     async fn start(&self, workspace: &WorkspaceId, kind: &str) -> Result<PaneId, String> {
-        let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let channel = self.channel_of(workspace).await;
         let path = {
             let state = self.state.read().await;
@@ -842,31 +841,10 @@ impl Host {
                 .map(|found| found.path.clone())
                 .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?
         };
-        // Agent names are unique per session and two phones can start at once:
-        // hold the serial until herdr took a name, which is also when the name
-        // stops being free. Readiness is waited for outside it, so two starts
-        // in different workspaces still come up together.
-        let (pane, name) = {
-            let _serial = self.starting.lock().await;
-            let taken = self.taken_names().await;
-            let (tab, pane) = self
-                .runtime
-                .create_tab(&workspace.0, path.as_deref(), kind)
-                .await
-                .map_err(|error| format!("could not open a tab: {error:#}"))?;
-            let name = match self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref()).await {
-                Ok(name) => name,
-                Err(error) => {
-                    // an empty tab left behind would read as a stray shell on Home
-                    if let Err(close) = self.runtime.close_tab(&tab).await {
-                        eprintln!("closing tab {tab} after a failed start failed: {close:#}");
-                    }
-                    return Err(format!("{kind} did not start: {error:#}"));
-                }
-            };
-            (pane, name)
-        };
-        if let Err(error) = self.wait_ready(&pane, kind).await {
+        let launched = self
+            .open_agent(kind, &workspace.0, path.as_deref(), channel.as_deref(), None, None)
+            .await?;
+        if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
             // agent that is starting. The refresh puts it in this client's fleet,
             // so the phone holds the pane the answer says it left open.
@@ -878,8 +856,76 @@ impl Host {
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a start failed: {error:#}");
         }
-        self.greet(&pane, kind, self.binding_for(&name, channel.as_deref())).await;
-        Ok(PaneId(pane))
+        self.greet(&launched.pane, kind, self.binding_for(&launched.name, channel.as_deref())).await;
+        Ok(PaneId(launched.pane))
+    }
+
+    /// Start a board worker under its lead, in the tree the host made for it.
+    ///
+    /// Its labels are the tree (a workspace of its own in the fleet) and the
+    /// lead's channel — never a channel derived from its folder — and its
+    /// profile is fixed by its branch. Once it is idle the doorbell rings it
+    /// for the task like any other terminal.
+    pub(crate) async fn start_worker(
+        &self,
+        lead: &str,
+        kind: &str,
+        channel: &str,
+        tree: &crate::board::worktree::Made,
+    ) -> Result<PaneId, String> {
+        let launched = self
+            .open_agent(kind, &tree.path, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
+            .await?;
+        if let Err(error) = self.wait_ready(&launched.pane, kind).await {
+            // A boot the host stopped watching is not a boot that failed: the
+            // pane and its tree stay, and the next refresh shows it if it comes.
+            if let Err(refresh) = self.refresh().await {
+                eprintln!("refresh after a slow worker start failed: {refresh:#}");
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a worker start failed: {error:#}");
+        }
+        self.greet(&launched.pane, kind, self.binding_for(&launched.name, Some(channel))).await;
+        Ok(PaneId(launched.pane))
+    }
+
+    /// Open a tab at `cwd` in `workspace` and start `kind` in it, under the
+    /// `starting` serial. `profile` fixes the agent's name: a worker's branch
+    /// already carries it, so a name the runtime has taken is an error there
+    /// rather than a rename.
+    async fn open_agent(
+        &self,
+        kind: &str,
+        workspace: &str,
+        cwd: Option<&str>,
+        channel: Option<&str>,
+        parent: Option<&str>,
+        profile: Option<&str>,
+    ) -> Result<Launched, String> {
+        let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        // Agent names are unique per session and two phones can start at once:
+        // hold the serial until herdr took a name, which is also when the name
+        // stops being free. Readiness is waited for outside it, so two starts
+        // in different workspaces still come up together.
+        let _serial = self.starting.lock().await;
+        let taken = self.taken_names().await;
+        let (tab, pane) = self
+            .runtime
+            .create_tab(workspace, cwd, kind, parent)
+            .await
+            .map_err(|error| format!("could not open a tab: {error:#}"))?;
+        match self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel, profile).await {
+            Ok(name) => Ok(Launched { pane, name }),
+            Err(error) => {
+                // an empty tab left behind would read as a stray shell on Home
+                if let Err(close) = self.runtime.close_tab(&tab).await {
+                    eprintln!("closing tab {tab} after a failed start failed: {close:#}");
+                }
+                Err(format!("{kind} did not start: {error:#}"))
+            }
+        }
     }
 
     /// The binding the runtime was told to start `profile` with, so the same
@@ -914,7 +960,7 @@ impl Host {
     }
 
     /// Every agent name in the session, as herdr has them now.
-    async fn taken_names(&self) -> Vec<String> {
+    pub(crate) async fn taken_names(&self) -> Vec<String> {
         self.runtime
             .snapshot()
             .await
@@ -933,7 +979,7 @@ impl Host {
     /// A new tab's shell needs a moment to reach its prompt, so herdr answers
     /// `agent_pane_busy` for a while, and a name another start took meanwhile
     /// comes back as `agent_name_taken`: only those two are retried, the second
-    /// with the next free name.
+    /// with the next free name unless `profile` fixed one.
     async fn start_when_shell_ready(
         &self,
         kind: &str,
@@ -941,11 +987,15 @@ impl Host {
         args: &[String],
         mut taken: Vec<String>,
         channel: Option<&str>,
+        profile: Option<&str>,
     ) -> Result<String> {
         let deadline = Instant::now() + SHELL_READY_TIMEOUT;
         let mut collisions = 0;
         loop {
-            let name = launch::free_name(kind, taken.iter().map(String::as_str));
+            let name = match profile {
+                Some(profile) => profile.to_owned(),
+                None => launch::free_name(kind, taken.iter().map(String::as_str)),
+            };
             // The profile is the name herdr gives this agent, so `codex`, then
             // `codex-2`: two workers in a channel must not write as one.
             let binding = self.board.as_ref().zip(channel).map(|(board, channel)| crate::board::Binding {
@@ -958,7 +1008,7 @@ impl Host {
                 Err(error) if code_of(&error) == Some(&Refusal::AgentPaneBusy) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
                 }
-                Err(error) if code_of(&error) == Some(&Refusal::AgentNameTaken) && collisions < NAME_ATTEMPTS => {
+                Err(error) if profile.is_none() && code_of(&error) == Some(&Refusal::AgentNameTaken) && collisions < NAME_ATTEMPTS => {
                     collisions += 1;
                     taken.push(name);
                     taken.extend(self.taken_names().await);
@@ -992,6 +1042,13 @@ impl Host {
             tokio::time::sleep(START_READY_POLL).await;
         }
     }
+}
+
+/// A tab the host opened with an agent starting in it, and the name the
+/// runtime took for that agent (which is its board profile).
+struct Launched {
+    pane: String,
+    name: String,
 }
 
 /// A worktree herdr made, and the agent started in it when one was asked for.
@@ -1993,7 +2050,7 @@ mod tests {
         assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("agent-terminal"));
 
         let name = host
-            .start_when_shell_ready("codex", "w1:p1", &["--tui".to_owned()], Vec::new(), Some("agent-terminal"))
+            .start_when_shell_ready("codex", "w1:p1", &["--tui".to_owned()], Vec::new(), Some("agent-terminal"), None)
             .await
             .expect("codex starts");
         assert_eq!(name, "codex");
@@ -2024,11 +2081,50 @@ mod tests {
         let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the workspace is in the fleet");
         assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await, None);
-        host.start_when_shell_ready("codex", "w1:p1", &[], Vec::new(), None).await.expect("codex starts");
+        host.start_when_shell_ready("codex", "w1:p1", &[], Vec::new(), None, None).await.expect("codex starts");
         let calls = runtime.calls();
         assert!(
             calls.iter().any(|call| matches!(call, Call::StartAgent { binding: None, .. })),
             "no board, no binding: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worker_starts_in_its_tree_under_its_lead_in_the_leads_channel() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let tree = crate::board::worktree::Made {
+            profile: "codex-2".into(),
+            branch: "board/codex-2".into(),
+            path: "/home/u/src/agent-terminal-codex-2".into(),
+        };
+        let pane = host
+            .start_worker("w1:p1", "codex", "agent-terminal", &tree)
+            .await
+            .expect("the worker starts");
+        assert_eq!(pane, PaneId("w1:p2".into()));
+
+        let calls = runtime.calls();
+        assert!(
+            calls.iter().any(|call| matches!(
+                call,
+                Call::CreateTab { workspace, cwd, parent, .. }
+                    if workspace == "/home/u/src/agent-terminal-codex-2"
+                        && cwd.as_deref() == Some("/home/u/src/agent-terminal-codex-2")
+                        && parent.as_deref() == Some("w1:p1")
+            )),
+            "the tree is the tab's workspace and its folder, under the lead: {calls:?}"
+        );
+        assert!(
+            calls.iter().any(|call| matches!(
+                call,
+                Call::StartAgent { name, kind, pane, binding: Some(binding), .. }
+                    if name == "codex-2"
+                        && kind == "codex"
+                        && pane == "w1:p2"
+                        && binding.profile == "codex-2"
+                        && binding.channel == "agent-terminal"
+            )),
+            "the profile is the branch's, and the channel is the lead's: {calls:?}"
         );
     }
 
@@ -2127,6 +2223,7 @@ mod tests {
             id: "12".into(),
             channel: "agent-terminal".into(),
             assigned: None,
+            wanted: None,
         }
         .line();
         host.ring("t1", &line).await.expect("the agent takes the line");

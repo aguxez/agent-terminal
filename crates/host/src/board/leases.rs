@@ -307,7 +307,11 @@ mod tests {
             profile: "codex-2".into(),
             actor: format!("{}+codex-2", client.principal()),
             channel: "work".into(),
+            kind: Some("codex".into()),
+            parent: None,
+            cwd: Some("/work".into()),
             status: crate::runtime::Status::Working,
+            ready: true,
             since: 1,
         };
         glue.renew(&[terminal], &mut Leases::new()).await;

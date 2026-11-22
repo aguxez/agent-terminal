@@ -29,17 +29,36 @@ pub struct Terminal {
     /// `<principal>+<profile>`, which is what a mention names.
     pub actor: String,
     pub channel: String,
+    /// The harness the terminal runs, when the runtime knows it.
+    pub kind: Option<String>,
+    /// The terminal that started it, when the runtime records one: a worker
+    /// names its lead here, and a terminal without one is a channel's lead.
+    pub parent: Option<String>,
+    /// The folder the agent works in, which a worker's repo is found from.
+    pub cwd: Option<String>,
     pub status: Status,
+    /// Whether the agent's own program is up. A terminal is labelled before its
+    /// launcher runs, so until then it is a bare shell: a line typed there runs
+    /// as a command, or answers the harness's first-run question.
+    pub ready: bool,
     /// When this status began, in milliseconds: the longest idle is the
     /// smallest.
     pub since: u64,
 }
 
+impl Terminal {
+    /// Mid-turn, on a question, or not up yet: no line is typed in.
+    fn busy(&self) -> bool {
+        !self.ready || busy(self.status)
+    }
+}
+
 /// Something on the board that wants one profile's attention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
-    /// A ready task, assigned to one actor or to whoever is idle.
-    Ready { id: String, channel: String, assigned: Option<String> },
+    /// A ready task, assigned to one actor or to whoever is idle. `wanted` is
+    /// the harness its `agent=` label asks for, when it names one.
+    Ready { id: String, channel: String, assigned: Option<String>, wanted: Option<String> },
     /// A message that mentions a bound actor; `root` is its thread.
     Mention { id: String, root: String, channel: String, actor: String },
 }
@@ -114,7 +133,7 @@ impl Doorbell {
             // A note for an actor no terminal carries is for somebody this host
             // does not serve, so nothing is waiting on it here.
             Some(actor) => self.bound(actor, terminals).map(|terminal| terminal.profile.clone())?,
-            None => match idle_in(note.channel(), terminals) {
+            None => match idle_in(note.channel(), wanted(&note), terminals) {
                 Some(terminal) => terminal.profile.clone(),
                 None => {
                     // An unassigned task in a channel where nobody is idle right
@@ -129,7 +148,7 @@ impl Doorbell {
             },
         };
         let terminal = terminals.iter().find(|terminal| terminal.profile == profile)?;
-        if busy(terminal.status) {
+        if terminal.busy() {
             self.wait(note, To::Profile(profile));
             return None;
         }
@@ -148,10 +167,10 @@ impl Doorbell {
         for (index, (note, to)) in self.waiting.iter().enumerate() {
             let found = match to {
                 To::Profile(profile) => terminals.iter().find(|terminal| &terminal.profile == profile),
-                To::Channel(channel) => idle_in(channel, terminals),
+                To::Channel(channel) => idle_in(channel, wanted(note), terminals),
             };
             let Some(found) = found else { continue };
-            if busy(found.status) || !taken.insert(found.pane.as_str()) {
+            if found.busy() || !taken.insert(found.pane.as_str()) {
                 continue;
             }
             picks.push((index, note.clone(), found.clone()));
@@ -183,6 +202,18 @@ impl Doorbell {
         self.rung.remove(&(profile.to_owned(), thread.to_owned()));
     }
 
+    /// The tasks waiting for anyone in their channel, in the order they came:
+    /// no terminal of their kind could take them, which is where a worker the
+    /// host starts comes in. A note held for one profile (its ring was
+    /// refused) is that profile's, so it is not here.
+    pub fn unserved(&self) -> Vec<Note> {
+        self.waiting
+            .iter()
+            .filter(|(_, to)| matches!(to, To::Channel(_)))
+            .map(|(note, _)| note.clone())
+            .collect()
+    }
+
     fn bound<'a>(&self, actor: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
         terminals.iter().find(|terminal| terminal.actor == actor)
     }
@@ -211,12 +242,23 @@ fn busy(status: Status) -> bool {
     matches!(status, Status::Working | Status::Blocked)
 }
 
+/// The kind a task asks for, when its label named one.
+fn wanted(note: &Note) -> Option<&str> {
+    match note {
+        Note::Ready { wanted, .. } => wanted.as_deref(),
+        Note::Mention { .. } => None,
+    }
+}
+
 /// The terminal idle longest in `channel`, ties broken by pane so two hosts
-/// reading one board pick the same one.
-fn idle_in<'a>(channel: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+/// reading one board pick the same one. A task that names a kind is only for a
+/// terminal that runs that kind: a worker of another harness would claim work
+/// it cannot do.
+fn idle_in<'a>(channel: &str, wanted: Option<&str>, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
     terminals
         .iter()
-        .filter(|terminal| terminal.channel == channel && !busy(terminal.status))
+        .filter(|terminal| terminal.channel == channel && !terminal.busy())
+        .filter(|terminal| wanted.is_none_or(|wanted| terminal.kind.as_deref() == Some(wanted)))
         .min_by(|left, right| (left.since, &left.pane).cmp(&(right.since, &right.pane)))
 }
 
@@ -247,13 +289,21 @@ mod tests {
             profile: profile.into(),
             actor: format!("local:user:ada+{profile}"),
             channel: "agent-terminal".into(),
+            kind: None,
+            parent: None,
+            cwd: None,
             status,
+            ready: true,
             since,
         }
     }
 
     fn ready(id: &str, assigned: Option<&str>) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: assigned.map(str::to_owned) }
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: assigned.map(str::to_owned), wanted: None }
+    }
+
+    fn ready_for(id: &str, kind: &str) -> Note {
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: Some(kind.into()) }
     }
 
     fn mention(id: &str, profile: &str) -> Note {
@@ -263,6 +313,27 @@ mod tests {
             channel: "agent-terminal".into(),
             actor: format!("local:user:ada+{profile}"),
         }
+    }
+
+    #[test]
+    fn a_terminal_whose_agent_is_not_up_yet_is_not_rung() {
+        let mut booting = terminal("t3", "claude", Status::Idle, 5);
+        booting.ready = false;
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(ready("2", None), &[booting.clone()]), None);
+        assert_eq!(bell.note(ready("4", Some("local:user:ada+claude")), &[booting.clone()]), None);
+        assert_eq!(bell.observe(&[booting.clone()]), Vec::new());
+        booting.ready = true;
+        assert_eq!(bell.observe(&[booting]).len(), 1, "once it is up, the first waiting note goes in");
+    }
+
+    #[test]
+    fn only_a_task_waiting_for_anyone_in_its_channel_is_unserved() {
+        let terminals = vec![terminal("t1", "codex-2", Status::Working, 10)];
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(ready("12", None), &terminals), None);
+        bell.hold(ready("14", None), "codex-2");
+        assert_eq!(bell.unserved(), vec![ready("12", None)]);
     }
 
     #[test]
@@ -293,6 +364,46 @@ mod tests {
         let mut bell = Doorbell::new();
         let ring = bell.note(ready("12", None), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2", "the longest idle, not the first in the list");
+    }
+
+    #[test]
+    fn a_task_that_names_a_kind_only_rings_an_idle_terminal_of_that_kind() {
+        let mut terminals = vec![
+            Terminal { kind: Some("claude".into()), ..terminal("t1", "claude", Status::Idle, 10) },
+            Terminal { kind: Some("codex".into()), ..terminal("t2", "codex", Status::Idle, 500) },
+            Terminal { kind: None, ..terminal("t3", "shell", Status::Idle, 1) },
+        ];
+        let mut bell = Doorbell::new();
+        let ring = bell.note(ready_for("12", "codex"), &terminals).expect("a ring");
+        assert_eq!(ring.pane, "t2", "the codex, though the claude has been idle longer");
+        let ring = bell.note(ready_for("13", "claude"), &terminals).expect("a ring");
+        assert_eq!(ring.pane, "t1");
+        bell.note(ready_for("14", "hermes"), &terminals);
+        terminals.retain(|terminal| terminal.pane != "t3");
+        assert_eq!(bell.observe(&terminals).len(), 0, "a kind nobody runs is not handed to another harness");
+    }
+
+    #[test]
+    fn a_task_for_a_kind_with_nobody_idle_waits_for_that_kind() {
+        let idle_other = vec![Terminal { kind: Some("claude".into()), ..terminal("t1", "claude-1", Status::Idle, 1) }];
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(ready_for("12", "codex"), &idle_other), None, "a claude does not take codex work");
+        assert!(bell.observe(&idle_other).is_empty());
+
+        let codex_idle = vec![
+            idle_other[0].clone(),
+            Terminal { kind: Some("codex".into()), ..terminal("t2", "codex", Status::Idle, 900) },
+        ];
+        let rings = bell.observe(&codex_idle);
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].pane, "t2", "the task waited for a terminal of its kind");
+    }
+
+    #[test]
+    fn an_unassigned_task_without_a_kind_still_rings_any_idle_harness() {
+        let terminals = vec![Terminal { kind: Some("claude".into()), ..terminal("t1", "claude-1", Status::Idle, 1) }];
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(ready("12", None), &terminals).map(|ring| ring.pane), Some("t1".to_owned()));
     }
 
     #[test]
