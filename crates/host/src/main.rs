@@ -71,6 +71,10 @@ struct ServeArgs {
     /// Board CLI used to renew a working agent's claim. Env: AT_BOARD_CLI.
     #[arg(long = "board-cli", env = "AT_BOARD_CLI", value_name = "PATH", default_value = "vb")]
     board_cli: PathBuf,
+    /// TOML naming the harness and model each role starts on and the model
+    /// lists to offer; without it, agents start as they always did.
+    #[arg(long = "agents-config", value_name = "TOML")]
+    agents_config: Option<PathBuf>,
 }
 
 /// `tui`: the Herdr TUI server (`--session` names it). `core`: herdr-core
@@ -136,6 +140,7 @@ fn main() -> Result<()> {
                 device_prefix: args.device_prefix,
                 board_url: args.board_url,
                 board_cli: Some(args.board_cli),
+                agents_config: args.agents_config,
             }))
         }
         Command::Pair(args) => {

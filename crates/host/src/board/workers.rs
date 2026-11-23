@@ -84,6 +84,12 @@ impl Ledger {
 /// One start per waiting unassigned ready task, as far as the channel's lead
 /// and the cap allow, in the order the notes came.
 pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<Start> {
+    plan_with(waiting, terminals, ledger, None)
+}
+
+/// [`plan`] under the agents config's worker harness: with one, every worker
+/// runs it, whatever the task's label or the lead's kind (Decided 4).
+pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, configured: Option<&str>) -> Vec<Start> {
     let mut starts: Vec<Start> = Vec::new();
     for note in waiting {
         let Note::Ready { id, channel, assigned: None, wanted } = note else { continue };
@@ -91,14 +97,17 @@ pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<St
             continue;
         }
         let Some(lead) = lead_of(channel, terminals) else { continue };
-        let Some(lead_kind) = lead.kind.clone() else { continue };
+        let Some(lead_kind) = configured.map(str::to_owned).or_else(|| lead.kind.clone()) else { continue };
         let taken = workers_in(channel, terminals)
             + starts_in(channel, ledger)
             + starts.iter().filter(|start| &start.channel == channel).count();
         if taken >= MAX_WORKERS {
             continue;
         }
-        let kind = wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind);
+        let kind = match configured {
+            Some(_) => lead_kind,
+            None => wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind),
+        };
         starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone() });
     }
     starts
@@ -457,5 +466,18 @@ mod tests {
         let lone = vec![finished_worker("t3")];
         assert_eq!(retirable(&lone, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "no lead to have its work");
         assert_eq!(retirable(&[lead()], &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "a lead is not a worker");
+    }
+
+    #[test]
+    fn a_configured_worker_harness_wins_over_the_label_and_the_leads_kind() {
+        let mut unknown = lead();
+        unknown.kind = None;
+        let starts = plan_with(&[ready("12", Some("codex")), ready("14", None)], &[unknown], &Ledger::default(), Some("hermes"));
+        assert_eq!(starts.iter().map(|start| (&start.task[..], &start.kind[..])).collect::<Vec<_>>(), [("12", "hermes"), ("14", "hermes")]);
+        assert_eq!(
+            plan(&[ready("12", Some("claude"))], &[lead()], &Ledger::default())[0].kind,
+            "claude",
+            "without a config the label still picks"
+        );
     }
 }

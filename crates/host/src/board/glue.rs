@@ -44,11 +44,38 @@ pub struct Glue {
     cli: PathBuf,
     /// What each channel holds, shared with the host the fleet is built for.
     directory: crate::board::channels::Shared,
+    /// The agents config's worker: what every worker starts on, when set.
+    worker: Option<crate::agents::Role>,
+    /// Tasks whose overruled labels were already said on stderr.
+    overruled: Mutex<BTreeSet<String>>,
 }
 
 impl Glue {
     pub fn new(client: Client, cli: PathBuf, directory: crate::board::channels::Shared) -> Self {
-        Self { client, cli, directory }
+        Self { client, cli, directory, worker: None, overruled: Mutex::new(BTreeSet::new()) }
+    }
+
+    /// Start every worker on the agents config's `worker` role.
+    pub fn with_worker(mut self, worker: Option<crate::agents::Role>) -> Self {
+        self.worker = worker;
+        self
+    }
+
+    /// The kind a ready task asks for. Under a configured worker an `agent=`
+    /// or `model=` label that disagrees is ignored, and said once on stderr
+    /// (Decided 4).
+    fn wanted(&self, id: &str, labels: &BTreeMap<String, String>) -> Option<String> {
+        let (kind, overruled) = crate::agents::wanted(labels, self.worker.as_ref());
+        let Some(worker) = &self.worker else { return kind };
+        if !overruled.is_empty() && self.overruled.lock().is_ok_and(|mut said| said.insert(id.to_owned())) {
+            let model = worker.model.as_ref().map_or_else(|| "its default model".to_owned(), ToString::to_string);
+            eprintln!(
+                "board: task #{id} asks for {}; the agents config starts workers on {} ({model}), so it is ignored",
+                overruled.join(" "),
+                worker.harness
+            );
+        }
+        kind
     }
 
     pub fn client(&self) -> &Client {
@@ -137,7 +164,7 @@ impl Glue {
                     id: task.id.clone(),
                     channel: channel.clone(),
                     assigned: task.task.as_ref().and_then(|task| task.assigned.clone()),
-                    wanted: crate::board::wanted_kind(&task.labels),
+                    wanted: self.wanted(&task.id, &task.labels),
                 };
                 if let Some(ring) = bell.note(note, &terminals) {
                     self.deliver(host, bell, ring).await;
@@ -234,7 +261,8 @@ impl Glue {
     /// ledger is what stops the tick from starting a second worker for the same
     /// note while the first is booting, or ever again if it failed.
     async fn work(&self, host: &Arc<Host>, terminals: &[Terminal], waiting: Vec<Note>, ledger: &Arc<Mutex<Ledger>>) {
-        let planned = workers::plan(&waiting, terminals, &lock(ledger));
+        let configured = self.worker.as_ref().map(|worker| worker.harness.as_str());
+        let planned = workers::plan_with(&waiting, terminals, &lock(ledger), configured);
         for start in planned {
             let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
             let Some(folder) = lead.cwd.clone() else {
@@ -246,9 +274,10 @@ impl Glue {
             lock(ledger).began(&start);
             let host = host.clone();
             let ledger = ledger.clone();
+            let model = self.worker.as_ref().and_then(|worker| worker.model.clone());
             tokio::spawn(async move {
                 match crate::board::worktree::make(&folder, &start.kind, &taken).await {
-                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree).await {
+                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, model.as_ref()).await {
                         Ok(_) => {}
                         Err(error) => eprintln!(
                             "board: worker for task #{} in {} failed: {error}",
@@ -461,10 +490,10 @@ impl Glue {
                 let task = detail.message.task.as_ref().filter(|task| task.state == "ready");
                 match task {
                     Some(task) => vec![Note::Ready {
+                        wanted: self.wanted(&id, &detail.message.labels),
                         id,
                         channel: detail.message.channel.clone(),
                         assigned: task.assigned.clone(),
-                        wanted: crate::board::wanted_kind(&detail.message.labels),
                     }],
                     None => Vec::new(),
                 }

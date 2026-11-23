@@ -8,6 +8,7 @@
 //! [`PaneView`], and sends whatever [`KeyAction`]s come back. `docs/HARNESSES.md`
 //! records what each harness draws for every one of these.
 
+use std::path::Path;
 use std::time::Duration;
 
 use at_proto::{Answer, Busy, FileInfo, Harness, MediaKind, Processes, Question, Subagents, Turn};
@@ -18,6 +19,7 @@ pub mod choices;
 pub mod composer;
 pub mod list;
 pub mod media;
+pub mod models;
 pub mod screen;
 pub mod text;
 pub mod tool;
@@ -86,6 +88,12 @@ pub trait Adapter: Sync {
     /// typed through the composer like any prompt: a lead starts each goal
     /// clean (channels plan, phase 5).
     fn fresh_command(&self) -> &'static str;
+    /// The models this harness can run, read from where it keeps them under
+    /// the user's `home`; a harness the host cannot list yet says why.
+    fn models(&self, home: &Path) -> Result<Vec<models::Model>, models::ModelsError>;
+    /// The arguments that start this harness on `model`, after
+    /// [`Adapter::launch_args`].
+    fn model_args(&self, model: &models::Model) -> Vec<String>;
 
     /// The question a waiting pane asks. A masked prompt (a password, a
     /// secret, a code) is `QuestionKind::Secret`, naming what it needs.

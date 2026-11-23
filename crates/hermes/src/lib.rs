@@ -15,6 +15,7 @@ mod composer;
 mod failure;
 mod masked;
 mod media;
+mod models;
 mod panel;
 mod process;
 mod queue;
@@ -78,6 +79,14 @@ impl Adapter for Hermes {
 
     fn fresh_command(&self) -> &'static str {
         "/new"
+    }
+
+    fn models(&self, home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
+        models::read(home)
+    }
+
+    fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {
+        models::args(model)
     }
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {

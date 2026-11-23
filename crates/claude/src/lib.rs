@@ -38,6 +38,16 @@ impl Adapter for Claude {
         "/clear"
     }
 
+    fn models(&self, _home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
+        Err(at_harness::models::ModelsError::NotListed(
+            "Claude Code has no list command: `claude --help` names aliases that follow each family's newest model (`fable`, `opus`, `sonnet`) and takes a full model name",
+        ))
+    }
+
+    fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {
+        vec!["--model".to_owned(), model.id.clone()]
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         let kind = asked.kind();

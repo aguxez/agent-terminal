@@ -11,6 +11,7 @@ Shared pieces live in `at-harness`: `screen::lines` (escapes stripped), `list` (
 | Action | Adapter method | Host use |
 | --- | --- | --- |
 | Start | `agent`, `launch_args` | Workspace menu launchers, herdr `agent.start` |
+| Models | `models(home)`, `model_args(model)` | The model list the host would offer per harness (`crates/host/src/agents.rs`, the agents config's fallback when a harness gives none), and the arguments a configured worker starts with (goal-threads plan, phase 2; see Models below) |
 | Ask (approval, choice, text, secret) | `question(view, episode)` | `Asked`; also the waiting fallback (DECISIONS 9) |
 | Approval rows | `approval::Approval::read(labels, row)`, the adapter's `approval_row`, `Approval::pick` | `QuestionKind::Approve { command, more }`: the row that allows once is Allow, the one that denies is Deny, every other way to allow goes in `more` and is answered with `Pick(i)` (Open Design AM). `pick` turns an answer back into the key the list takes, so nothing is found by its words. A list with any other row stays `Choose`. |
 | Answer | `answer(view, answer)` | Re-reads the screen, so the keys match the front end that asked, and re-reads herdr's episode first, so they never land on a later question |
@@ -130,3 +131,14 @@ A start on herdr-core with a board binds the agent to a board profile: the termi
 3. One entry in `adapters::ALL`.
 4. A section here, written from captures, not from memory of the harness's usual format.
 5. Before trusting the transcript reader, run it over every real log on devbox (read-only) and count blank tool titles; it should be close to 0.
+
+## Models
+
+What each harness says about the models it can run, and how the host starts it on one (goal-threads plan, phase 2). Hermes is listed first (#211); the others start on a configured model but give no list yet, so the host offers the agents config's list for them.
+
+| Harness | `models(home)` | `model_args(model)` |
+| --- | --- | --- |
+| Hermes | Its picker's cache, `~/.hermes/provider_models_cache.json` (an internal file: `{"<provider>": {"models": [...], "at": …, "fp": …}}`, `fp` a fingerprint of the credentials and never read). One list of provider and model pairs, providers in name order. A missing or corrupt file is `Unreadable` with the path. Fixture: `crates/hermes/tests/fixtures/provider-models-cache.json` (trimmed, no `fp`). | `--provider <p> -m <id>` |
+| Claude Code | Not listed yet: no list command. `claude --help` names aliases that follow each family's newest model (`fable`, `opus`, `sonnet`) and takes a full model name. | `--model <id>` |
+| Codex | Not listed yet: `codex debug models` prints the catalog as JSON (the `visibility: "list"` entries are pickable), but it is a debug command whose shape may change between versions. | `--model <id>` |
+| Antigravity | Not listed yet: `agy models` prints `id<TAB>name` lines; reading it waits on Hermes going first (#211). | `--model <id>` |

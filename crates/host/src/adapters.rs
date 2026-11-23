@@ -75,4 +75,32 @@ mod tests {
             vec![("hermes".to_owned(), vec!["--tui".to_owned()]), ("claude".to_owned(), vec![]), ("codex".to_owned(), vec!["--approve-for-me".to_owned()]), ("agy".to_owned(), vec![])]
         );
     }
+
+    #[test]
+    fn hermes_lists_its_models_and_the_others_say_why_not() {
+        let home = std::env::temp_dir().join("at-host-adapters-no-home");
+        for adapter in ALL {
+            match (adapter.agent(), adapter.models(&home)) {
+                ("hermes", Err(at_harness::models::ModelsError::Unreadable(_))) => {}
+                (_, Err(at_harness::models::ModelsError::NotListed(why))) => assert!(!why.is_empty()),
+                (agent, other) => panic!("{agent}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_adapter_starts_on_a_model() {
+        let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() };
+        let args: Vec<(&str, Vec<String>)> = ALL.iter().map(|adapter| (adapter.agent(), adapter.model_args(&model))).collect();
+        let flag = |name: &str| vec![name.to_owned(), "claude-opus-5-5".to_owned()];
+        assert_eq!(
+            args,
+            vec![
+                ("hermes", vec!["--provider".to_owned(), "anthropic".to_owned(), "-m".to_owned(), "claude-opus-5-5".to_owned()]),
+                ("claude", flag("--model")),
+                ("codex", flag("--model")),
+                ("agy", flag("--model")),
+            ]
+        );
+    }
 }

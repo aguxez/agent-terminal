@@ -6,6 +6,7 @@
 
 mod accept;
 pub mod adapters;
+pub mod agents;
 pub mod asked;
 pub mod attachments;
 pub mod board;

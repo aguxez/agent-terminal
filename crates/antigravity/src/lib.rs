@@ -23,6 +23,16 @@ impl Adapter for Antigravity {
     fn launch_args(&self) -> &'static [&'static str] { &[] }
     fn fresh_command(&self) -> &'static str { "/clear" }
 
+    fn models(&self, _home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
+        Err(at_harness::models::ModelsError::NotListed(
+            "`agy models` prints `id<TAB>name` lines; reading it waits on Hermes going first (#211)",
+        ))
+    }
+
+    fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {
+        vec!["--model".to_owned(), model.id.clone()]
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind: asked.ask.kind() })

@@ -125,6 +125,8 @@ pub struct ServeOptions {
     pub board_url: Option<String>,
     /// The Board CLI used to renew claims (`vb` when not given).
     pub board_cli: Option<PathBuf>,
+    /// The agents config file; without one, agents start as they always did.
+    pub agents_config: Option<PathBuf>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -208,6 +210,8 @@ pub struct Host {
     /// Profiles a mention bound to the board, whose terminal never knew it:
     /// each is owed one introduction before its first ring.
     introductions: Mutex<BTreeSet<String>>,
+    /// The agents config (`--agents-config`), when the host was given one.
+    agents: Option<Arc<crate::agents::AgentsConfig>>,
 }
 
 
@@ -257,7 +261,22 @@ impl Host {
             directory: crate::board::channels::Shared::new(),
             started: Mutex::new(Vec::new()),
             introductions: Mutex::new(BTreeSet::new()),
+            agents: None,
         }
+    }
+
+    /// Start agents on the agents config's roles and offer its model lists.
+    pub(crate) fn with_agents(mut self, agents: Option<Arc<crate::agents::AgentsConfig>>) -> Self {
+        self.agents = agents;
+        self
+    }
+
+    /// Per harness, the models the host would offer: the harness's own list,
+    /// else the agents config's, with why the harness gave none. Phase 4 of
+    /// the goal-threads plan sends this to the phone.
+    pub(crate) fn model_offers(&self) -> Vec<(&'static str, crate::agents::Offer)> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        crate::agents::offers(&home, self.agents.as_deref())
     }
 
     /// Another session on the same host machine, sharing the uploads folder and the slash lists.
@@ -271,6 +290,7 @@ impl Host {
             self.board.clone(),
         )
         .sharing(self.directory.clone())
+        .with_agents(self.agents.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -1356,8 +1376,9 @@ impl Host {
                 .map(|found| found.path.clone())
                 .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?
         };
+        let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let launched = self
-            .open_agent(kind, &workspace.0, path.as_deref(), channel.as_deref(), None, None)
+            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None)
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
@@ -1388,13 +1409,15 @@ impl Host {
         kind: &str,
         channel: &str,
         tree: &crate::board::worktree::Made,
+        model: Option<&at_harness::models::Model>,
     ) -> Result<PaneId, String> {
         let workspace = self
             .workspace_of(lead)
             .await
             .ok_or_else(|| format!("{lead} is not in this session"))?;
+        let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let launched = self
-            .open_agent(kind, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
+            .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // A boot the host stopped watching is not a boot that failed: the
@@ -1430,14 +1453,14 @@ impl Host {
     /// rather than a rename.
     async fn open_agent(
         &self,
-        kind: &str,
+        launcher: &at_proto::Launcher,
         workspace: &str,
         cwd: Option<&str>,
         channel: Option<&str>,
         parent: Option<&str>,
         profile: Option<&str>,
     ) -> Result<Launched, String> {
-        let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let kind = launcher.kind.as_str();
         // Agent names are unique per session and two phones can start at once:
         // hold the serial until herdr took a name, which is also when the name
         // stops being free. Readiness is waited for outside it, so two starts
@@ -1920,6 +1943,15 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     // neither the labels nor the guarded send they need. A board whose URL is
     // wrong, down or tokenless is a startup error at `Client::open`, not a host
     // that looks healthy and never rings.
+    // A config that does not parse stops the host here, before anything binds.
+    let agents = match options.agents_config.as_deref() {
+        Some(path) => {
+            let config = crate::agents::load(path)?;
+            eprintln!("redil: agents config {}", path.display());
+            Some(Arc::new(config))
+        }
+        None => None,
+    };
     let board = match options.board_url.as_deref() {
         None => None,
         Some(url) => {
@@ -1980,13 +2012,19 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         uploads,
         Arc::default(),
         board.clone(),
-    ));
+    ).with_agents(agents.clone()));
+    for (kind, offer) in host.model_offers() {
+        eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
+    }
     let glue = board.map(|client| {
-        Arc::new(crate::board::glue::Glue::new(
-            client,
-            options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
-            host.directory(),
-        ))
+        Arc::new(
+            crate::board::glue::Glue::new(
+                client,
+                options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
+                host.directory(),
+            )
+            .with_worker(agents.as_ref().and_then(|agents| agents.worker.clone())),
+        )
     });
     let sessions = Arc::new(Sessions::new(host.clone(), named));
 
@@ -3438,7 +3476,7 @@ mod tests {
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
         let pane = host
-            .start_worker("w1:p1", "codex", "agent-terminal", &tree)
+            .start_worker("w1:p1", "codex", "agent-terminal", &tree, None)
             .await
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
@@ -3483,7 +3521,7 @@ mod tests {
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
-        host.start_worker("w1:p1", "codex", "agent-terminal", &tree).await.expect("the worker starts");
+        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None).await.expect("the worker starts");
         runtime
             .label("w1:p1", &[(crate::board::PROFILE_LABEL, "hermes"), (crate::board::CHANNEL_LABEL, "agent-terminal")])
             .await
@@ -3509,6 +3547,34 @@ mod tests {
 
     fn call_has_ended(call: &Call) -> bool {
         matches!(call, Call::Label { labels, .. } if labels.keys().any(|key| key.starts_with("ended.")))
+    }
+
+    #[tokio::test]
+    async fn a_configured_worker_starts_on_its_model_and_an_unconfigured_one_as_before() {
+        let tree = |profile: &str| crate::board::worktree::Made {
+            profile: profile.into(),
+            branch: format!("board/{profile}"),
+            path: format!("/home/u/src/agent-terminal-{profile}"),
+        };
+        let args_of = |runtime: &FakeRuntime| {
+            runtime
+                .calls()
+                .into_iter()
+                .find_map(|call| match call {
+                    Call::StartAgent { args, .. } => Some(args),
+                    _ => None,
+                })
+                .expect("an agent started")
+        };
+        let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
+
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), Some(&model)).await.expect("the worker starts");
+        assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5"]);
+
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
+        assert_eq!(args_of(&runtime), ["--tui"], "no config, the argv it always had");
     }
 
     /// A host ready to start an agent into `w1` (the agent-terminal checkout),
