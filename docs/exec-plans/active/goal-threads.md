@@ -1,0 +1,174 @@
+# Goals in threads, each with its own lead, on the harness and model you pick
+
+Last verified: 2026-11-23
+
+Status: drafting
+Owner: orchestrator
+Final outcome:
+
+## Objective
+
+- Task: every new message in a channel opens a goal. The goal is a board task
+  whose thread holds the whole conversation about it, and it gets a lead of
+  its own that the host starts and later ends. Which harness and model a lead
+  and its workers run is configured, per channel from the phone, over host
+  defaults.
+- Why:
+  - Miguel, channel `agent-terminal` #196: isolate goals, work on several in
+    parallel, and talk about each one in its own thread.
+  - Today one lead serves the whole channel, in one conversation. Phase 5 of
+    the channels plan starts it fresh only when no task in the channel is
+    open (`crates/host/src/board/fresh.rs:45`, `at_rest`), and a task waiting
+    on the person or on another task counts as open. On 2026-11-23 channel
+    `agent-terminal` had five such tasks (#156, #164, #166, #168, #170), so
+    the rule could not fire and every new goal landed in the same
+    conversation.
+  - Miguel, #184 and #197: he wants to pick the harness and model of the lead
+    and of the workers ("a Hermes lead on one model, Codex workers on
+    another"), not have a fixed preference written into the host.
+- Non-goals: model choice in New agent outside a channel (#197: "in the
+  future we'll only use channels"); a brief the lead keeps on the board
+  (phase 5 option C, still parked); a manual "start fresh" action (#179: not
+  needed, and moot once each goal has its own lead).
+
+## What this supersedes
+
+| Now (channels plan, `docs/exec-plans/completed/channels.md`) | Here |
+| --- | --- |
+| One lead per channel: the bound terminal with no `parent` (`board/channels.rs:252`, `lead_of`) | One lead per goal thread; a channel can hold several |
+| A message that `@`s nobody rings the channel's lead | A new top-level message opens a goal; a reply in a goal's thread rings that goal's lead |
+| Phase 5: a fresh conversation for the lead when the channel is at rest (`fresh.rs`) | Moot: every goal's lead starts with a clean conversation |
+| Option A of #187 (count only tasks someone works on) | Not built; superseded by this plan (#196) |
+| Parked: worker harness and model, a host preference order | Configured per channel over host defaults (answers below) |
+| A worker is its task's `agent=` label, else the lead's kind (`board/workers.rs:15`) | A worker is the channel's configured worker harness and model; a lead's `agent=`/`model=` never overrides it |
+
+## Current state (measured 2026-11-23)
+
+- Agents start with fixed arguments: `Adapter::launch_args`
+  (`crates/harness/src/lib.rs:84`), turned into `Launcher { kind, args }` by
+  `adapters::launchers` (`crates/host/src/adapters.rs:38`). No model is ever
+  passed, so every harness runs its own default.
+- Workers: at most `MAX_WORKERS` = 3 per workspace
+  (`crates/host/src/board/workers.rs:33`).
+- What each harness can say about its models, tried on devbox:
+  - Codex: `codex debug models` prints the catalog as JSON; the entries with
+    `visibility: "list"` are the pickable ones (10, e.g. `gpt-6.2-sol`). A
+    debug command, so its shape may change between versions.
+  - Antigravity: `agy models` prints `id<TAB>name` lines
+    (`gemini-3.8-flash-high	Gemini 3.8 Flash (High)`).
+  - Claude Code: no list command. `claude --help` names the aliases that
+    follow the newest model of each family (`fable`, `opus`, `sonnet`) and
+    accepts a full model name.
+  - Hermes: no list command. Its picker caches each provider's model list in
+    `~/.hermes/provider_models_cache.json` (an internal file; providers on
+    devbox: `copilot`, `opencode-go`, `anthropic`), and a Hermes model goes
+    with a provider. `-m` takes the model.
+
+## Decided (Miguel, 2026-11-23)
+
+From #184/#193/#197 (configuration) and #196 (goal threads):
+
+1. Configuration lives in two places: a host file with the defaults
+   (deployed by the `redil` role) and per-channel settings from the phone
+   that override them (#197, 1c).
+2. A change applies from the next goal: a lead already running keeps its
+   harness and model (#197, 2a).
+3. The model list comes from each harness where it can (#197, 3), not typed
+   by hand.
+4. A lead cannot override the configured harness or model per task (#197,
+   4): a task's `agent=`/`model=` that disagrees is ignored and the host logs
+   why.
+5. Model choice only in channels, not in New agent (#197, 5).
+6. Goals live in threads with a lead each (#196); option A is not built.
+
+## Proposal
+
+### Goals
+
+- A top-level message the person posts in a channel opens a goal: the host
+  makes that message a board task owned by the person (`vb tasks create <id>`
+  turns an existing thread into a task) and starts a lead for it. The goal's
+  state is the task's: working, needs you, done.
+- The goal's lead is bound to that thread: it is rung for replies in it and
+  for the tasks it creates (they carry a `goal=<root id>` label), never for
+  another goal's.
+- Workers stay under their goal's lead (`parent`), in their own worktrees,
+  with the cap of 3 counted per workspace across goals.
+- A goal ends when the lead proposes it and the person confirms, or the
+  person closes it. Then its lead ends the way a worker does today: idle,
+  holding nothing, its work in the checkout.
+- At most N goals run at once per workspace; a goal past the cap waits, and
+  its line says so.
+
+### Configuration
+
+- `at-harness` gains `Adapter::models` (how to list the harness's models)
+  and `Adapter::model_args(model)` (`-m <m>`, `--model <m>`), one per
+  adapter, with fixtures of each CLI's output. Harness parity: every adapter
+  implements both or `docs/HARNESSES.md` says why not.
+- The host reads the lists at start and on a refresh, falls back to the
+  host file's list when a harness gives none or fails, and sends them to the
+  phone with the launchers.
+- The host file: per role (lead, worker) a default harness and model, plus
+  per harness an optional model list. Per channel settings are kept on the
+  host (or the board), keyed by the channel path.
+- Starting a lead or a worker reads the channel's settings, else the
+  defaults, and passes `model_args`.
+
+### The phone (Open Design first)
+
+- The channel log draws goals as lines like task lines; a goal opens its
+  thread, where the conversation and the goal's tasks live.
+- The channel's menu gets its settings: lead harness and model, workers'
+  harness and model, from the host's lists.
+- Copy and states (a waiting goal, a goal done, a list that failed to load)
+  are drawn before anything is built.
+
+## Open questions
+
+1. Does every top-level message open a goal, or does something mark one?
+   Recommended: every one; a quick question is a goal that ends quickly.
+2. Who ends a goal? Recommended: the lead proposes, the person confirms, or
+   the person closes it.
+3. How many goals at once per workspace, and what a goal past the cap does?
+   Recommended: 3, the fourth waits.
+4. Workers capped per workspace or per goal? Recommended: per workspace, so
+   cost stays bounded.
+5. Hermes: is the provider part of the choice (provider + model), or only
+   the model under the configured provider? Not asked yet.
+6. Where per-channel settings are stored: host state or the board (a
+   channel's own metadata). To measure what Board 0.54.0 can hold.
+
+## Phases
+
+1. Open Design: goals in the channel log and their threads, the channel's
+   settings, the states above. Sent to Miguel; recorded as a decision.
+2. `at-harness`: `models` and `model_args` per adapter, with captured
+   fixtures; the host reads the lists and the host file. No phone change.
+3. Host: goals (a top-level post becomes a task, a lead per goal, rings by
+   goal, the goal cap, ending a goal's lead); configured starts.
+4. Proto and app, per the drawing.
+
+## Acceptance
+
+- Two goals posted one after the other in one channel each get their own
+  lead, in parallel; a reply in one goal's thread reaches only its lead.
+- A lead and its workers start on the harness and model the channel is set
+  to; with no channel setting, on the host defaults.
+- A task whose `agent=`/`model=` disagrees with the setting starts the
+  configured one, and the host logs why.
+- A goal that ends closes its lead once its work is in the checkout.
+
+## Progress
+
+- 2026-11-23: drafted from #184, #193, #196, #197 in channel
+  `agent-terminal`; model listing tried per harness on devbox (above).
+
+## Decision Log
+
+- 2026-11-23: goals live in threads with a lead each (Miguel, #196); this
+  replaces option A of #187 and makes phase 5's fresh-lead rule moot once
+  built.
+- 2026-11-23: harness and model are configured (host defaults, per-channel
+  overrides from the phone), take effect from the next goal, come from each
+  harness's own list, and cannot be overridden by a lead (Miguel, #197).
