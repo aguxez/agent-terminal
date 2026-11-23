@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-23
 
-Status: accepted_pending_implementation — questions 1-5 answered (#211); phase 1 (Open Design) next
+Status: accepted_pending_implementation — phase 1 done (Open Design decision BO, #252); phases 2-4 are board tasks
 Owner: orchestrator
 Final outcome:
 
@@ -140,8 +140,8 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 
 1. Where per-channel settings are stored: host state or the board (a
    channel's own metadata). To measure what Board 0.54.0 can hold.
-2. Whether the person can close a goal from the phone too. To draw in phase
-   1.
+2. Settled by BO: the person can close a goal from the phone (hold the goal
+   line, `Close goal`; it reads `canceled`).
 3. How the host knows a goal's work is merged: the tasks' results name a sha
    or a PR; the host checks the sha is in the checkout's `main` (the same
    `merge-tree` test phase 4 uses for workers). To settle in phase 3.
@@ -155,7 +155,10 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
    lists and the host file. The other adapters follow, or `docs/HARNESSES.md`
    names why not. No phone change.
 3. Host: goals (a top-level post becomes a task, a lead per goal, rings by
-   goal, the goal cap, ending a goal's lead); configured starts.
+   goal, the goal cap, ending a goal's lead); configured starts. The record
+   behind decision BM's `ended` line and the started line is a label on the
+   lead's terminal (`ended.<worker>`, #143); once leads end with their goal
+   it would go with them, so this phase keeps it per channel instead.
 4. Proto and app, per the drawing.
 
 ## Acceptance
@@ -174,6 +177,11 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   `agent-terminal`; model listing tried per harness on devbox (above).
 - 2026-11-23: questions 1-5 answered by Miguel (#211), recorded under
   Decided (7-11).
+- 2026-11-23: phase 1 drawn and accepted as Open Design decision BO
+  (Miguel, #252 "si"): goal lines, a goal's thread, a waiting goal, three ways
+  to close, Channel settings under Channel in the workspace menu, the model
+  list and its failure. The waiting goal's empty middle column is
+  provisional ("not sure about C, I'll try it").
 
 ## Decision Log
 
@@ -186,3 +194,5 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 - 2026-11-23: every message is a goal; a goal closes by its lead or once its
   tasks are done and merged; 3 goals and 3 workers per workspace; Hermes
   first, provider and model as one choice (Miguel, #211).
+- 2026-11-23: the drawing is decision BO; the person can close a goal from
+  the phone (Miguel, #252).
