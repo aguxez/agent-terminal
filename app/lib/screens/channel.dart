@@ -35,6 +35,7 @@ import 'media_tiles.dart';
 import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn;
 import 'next_row.dart';
+import 'switcher_layer.dart';
 
 /// Posts what the box holds; false when it never left the phone.
 typedef ChannelPost = bool Function(
@@ -65,6 +66,10 @@ class ChannelScreen extends StatefulWidget {
     this.pickFiles = pickPhoneFiles,
     this.voice,
     this.onVoiceSettings,
+    this.onWorkspaceMenu,
+    this.onAgentMenu,
+    this.switcherActive = false,
+    this.onSwitcherActive,
     super.key,
   });
 
@@ -113,6 +118,15 @@ class ChannelScreen extends StatefulWidget {
   final VoiceInput? voice;
   final VoidCallback? onVoiceSettings;
 
+  /// Held in the pane switcher, as in zen: a workspace heading opens its
+  /// menu, an agent row that agent's menu. Without them nothing holds.
+  final ValueChanged<Workspace>? onWorkspaceMenu;
+  final ValueChanged<Pane>? onAgentMenu;
+
+  /// The switcher's active-only pick (decision AZ), the same setting as zen's.
+  final bool switcherActive;
+  final ValueChanged<bool>? onSwitcherActive;
+
   @override
   State<ChannelScreen> createState() => _ChannelScreenState();
 }
@@ -120,7 +134,7 @@ class ChannelScreen extends StatefulWidget {
 Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
 
-class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, ConversationScroll<ChannelScreen> {
+class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   late final _dictation = Dictation(
@@ -178,6 +192,27 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   bool _seekHold = false;
 
   static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
+
+  @override
+  AppState get switcherState => widget.state;
+  @override
+  String? get switcherCurrent => null;
+
+  /// Picking an agent opens its terminal, as a member's tile does.
+  @override
+  void switcherOpens(Pane pane) => widget.onOpenAgent(pane);
+  @override
+  ValueChanged<Workspace>? get switcherWorkspaceMenu => widget.onWorkspaceMenu;
+  @override
+  ValueChanged<Pane>? get switcherAgentMenu => widget.onAgentMenu;
+  @override
+  Set<String> get switcherPriority => widget.priority;
+  @override
+  bool get switcherActiveOnly => widget.switcherActive;
+  @override
+  ValueChanged<bool>? get switcherOnActiveOnly => widget.onSwitcherActive;
+  @override
+  bool get switcherCanPull => _dictation.idle;
 
   /// The channel and each thread remember their own place.
   @override
@@ -441,16 +476,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final members = channelMembers(workspace);
     final thread = _thread;
     final dot = thread == null ? channelState(members) : _taskState(thread.state);
-    // Back in a thread goes to the channel, as the rail's ← does.
-    return PopScope(
-      canPop: thread == null,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _thread != null) _closeThread();
-      },
-      child: ColoredBox(
+    // Back shuts an open switcher first, as in zen; in a thread it then goes
+    // to the channel, as the rail's ← does.
+    final screen = ColoredBox(
         color: AtColors.bg,
         // One column on a medium window, and room for a docked pane (decision BD).
         child: AtPaneSeat(
+          localDocked: switcherDocked && switcherOpen,
           child: AtColumn(
             child: SafeArea(
               bottom: false,
@@ -466,6 +498,26 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
           ),
         ),
+      );
+    return PopScope(
+      canPop: thread == null && !switcherOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (switcherOpen) {
+          closeSwitcher();
+        } else if (_thread != null) {
+          _closeThread();
+        }
+      },
+      child: Stack(
+        children: [
+          Positioned.fill(
+            // A sheet covers the log, so its voice goes with it; a docked
+            // pane sits beside it and both stay readable (decision BD).
+            child: ExcludeSemantics(excluding: switcherOpen && !switcherDocked, child: screen),
+          ),
+          switcherLayer(),
+        ],
       ),
     );
   }
@@ -506,10 +558,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               ),
             ),
             Expanded(
-              child: ExcludeSemantics(
-                child: Semantics(
-                  label: said,
+              // Decision Z, as zen's breadcrumb: a label, not a control; screen
+              // readers get the switcher as its action.
+              child: Semantics(
+                  button: true,
+                  label: 'Switch pane. Now on $said',
                   excludeSemantics: true,
+                  onTap: openSwitcher,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     child: Column(
@@ -544,8 +599,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     ),
                   ),
                 ),
-              ),
             ),
+            // Decision BD: the docked pane's control, as in zen's header.
+            if (switcherDocked) switcherGlyph(),
           ],
         ),
       );
@@ -1255,12 +1311,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 onEditingComplete: () {
                   if (_mention == null) _focus.unfocus();
                 },
-                wrapper: (row) => Listener(
+                // Decision AR: one finger up from the box pulls the switcher, as in zen.
+                wrapper: (row) => switcherPullable(Listener(
                   onPointerDown: (event) => _swipeFrom = event.position,
                   onPointerUp: _swipeEnd,
                   onPointerCancel: (_) => _swipeFrom = null,
                   child: row,
-                ),
+                )),
               ),
                 ),
               ),

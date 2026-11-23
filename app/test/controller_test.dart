@@ -106,6 +106,19 @@ void main() {
     native.dispose();
   });
 
+  test('a channel open on two screens stays watched until the last one leaves', () async {
+    final (controller, gw, native) = await _live();
+    controller.watchChannel('nails');
+    controller.watchChannel('nails');
+    controller.unwatchChannel('nails');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(gw.received.whereType<UnwatchChannel>(), isEmpty, reason: 'the screen under it still shows the log');
+
+    controller.unwatchChannel('nails');
+    await _until(() => gw.received.whereType<UnwatchChannel>().length == 1);
+    await _close(controller, gw, native);
+  });
+
   test('a chat syncs until its turns arrive', () async {
     final (controller, gw, native) = await _live();
     gw.turnsFor = (_) => _turns;

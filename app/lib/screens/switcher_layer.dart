@@ -1,0 +1,459 @@
+/// The pane switcher as a layer over a screen (decisions Z, AR, BD), shared by
+/// zen and a channel: the pull from the message box, the sheet with its
+/// springs and scrim, and the docked pane at an expanded window.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
+import 'package:flutter/widgets.dart';
+
+import '../design/layout.dart';
+import '../design/style.dart';
+import '../design/tokens.dart';
+import '../proto/messages.dart';
+import '../state/app_state.dart';
+import 'pane_switcher.dart';
+
+const paneSwitcherGlyphKey = ValueKey('pane switcher glyph');
+
+mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
+  /// What the switcher lists.
+  AppState get switcherState;
+
+  /// The pane the screen shows, marked current; a channel shows none.
+  String? get switcherCurrent;
+
+  /// Another pane was picked: the screen opens it.
+  void switcherOpens(Pane pane);
+
+  ValueChanged<Workspace>? get switcherWorkspaceMenu;
+  ValueChanged<Pane>? get switcherAgentMenu;
+  Set<String> get switcherPriority;
+  bool get switcherActiveOnly;
+  ValueChanged<bool>? get switcherOnActiveOnly;
+
+  /// The box may pull the switcher now: not while dictating.
+  bool get switcherCanPull;
+
+  /// Decision Z: how much of the pane switcher shows, 0 hidden to 1 open;
+  /// past 1 while two fingers pull beyond the top.
+  late final switcherMotion = AnimationController.unbounded(vsync: this);
+  final _switcherKey = GlobalKey();
+
+  /// Settled or settling open: Back and the scrim close it.
+  bool switcherOpen = false;
+  bool switcherPulling = false;
+  double _pullFrom = 0;
+  double _pulled = 0;
+  double _dragFrom = 0;
+
+  /// Where a finger landed on the message box (decision AR).
+  Offset _composerFrom = Offset.zero;
+
+  /// Decision BD: at an expanded window the switcher is a supporting pane on
+  /// the right, so it slides in from the window's edge instead of up from the
+  /// foot, and it does not bounce ([_moveDock]).
+  late final _dock = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tExit,
+  );
+  bool _draggingDock = false;
+  double _dockDragFrom = 0;
+  double _dockDragDx = 0;
+
+  static const _dockSwipeDistance = 140.0;
+  static const _dockSwipeTarget = 44.0;
+
+  /// Whether the window the last build saw has room for a pane: it needs width
+  /// *and* height (decision BD), so a phone in landscape keeps its sheet.
+  /// Crossing that line opens or shuts the switcher, settled, because a
+  /// rotation changes what is already open and never what a gesture means.
+  bool? _docks;
+
+  /// The switcher is a supporting pane, not a sheet (decision BD).
+  bool get switcherDocked => _docks ?? false;
+
+  /// A pull past this share of the sheet, or a flick, opens it.
+  static const _openAt = 0.4;
+  static const _flick = 500.0;
+  static const _elastic = 0.2;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final size = MediaQuery.sizeOf(context);
+    final docks = atDocksBeside(size.width, size.height);
+    if (docks == _docks) return;
+    final firstLayout = _docks == null;
+    _docks = docks;
+    if (firstLayout) {
+      switcherOpen = docks;
+      _dock.value = docks ? 1 : 0;
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _settleWindow();
+    });
+  }
+
+  /// Decision BD: the switcher is a supporting pane at an expanded window and
+  /// a shut sheet below it. A rotation opens or shuts it at once, since it
+  /// changes what is already open and never what a gesture means.
+  void _settleWindow() {
+    final docked = switcherDocked;
+    final at = docked ? 1.0 : 0.0;
+    _draggingDock = false;
+    if (switcherOpen == docked && switcherMotion.value == 0 && _dock.value == at) return;
+    setState(() => switcherOpen = docked);
+    switcherMotion.value = 0;
+    _dock.value = at;
+  }
+
+  @override
+  void dispose() {
+    switcherMotion.dispose();
+    _dock.dispose();
+    super.dispose();
+  }
+
+  double get _sheetHeight =>
+      _switcherKey.currentContext?.size?.height ?? MediaQuery.sizeOf(context).height * 0.6;
+
+  /// Fingers on the switcher (one swiping up from the message box, two
+  /// elsewhere, or one on its head): from
+  /// here it follows them 1:1 and can be caught while it settles.
+  void pullStart() {
+    switcherMotion.stop();
+    _pullFrom = switcherMotion.value.clamp(0.0, 1.0);
+    _pulled = _pullFrom;
+    // The keyboard would cover the sheet.
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => switcherPulling = true);
+  }
+
+  void pullTo(double up) {
+    final p = _pullFrom + up / _sheetHeight;
+    _pulled = p;
+    switcherMotion.value = p <= 1 ? math.max(0, p) : 1 + (p - 1) * _elastic;
+  }
+
+  void pullEnd(double velocityUp, {required bool opening}) {
+    final open = opening
+        ? _pulled >= _openAt || velocityUp >= _flick
+        : 1 - _pulled < _openAt && velocityUp > -_flick;
+    setState(() {
+      switcherPulling = false;
+      switcherOpen = open;
+    });
+    _settleSwitcher(open ? 1 : 0, velocityUp / _sheetHeight);
+  }
+
+  /// Released by a gesture: a spring seeded with the fingers' speed, a little
+  /// bounce when it opens, none when it drops back.
+  void _settleSwitcher(double to, double velocity) => springTo(
+    switcherMotion,
+    to,
+    velocity,
+    to == 1
+        ? SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 0.82)
+        : SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
+  );
+
+  /// A gesture's release: [spring] from where the fingers left [controller],
+  /// at their speed; at once under reduced motion.
+  void springTo(AnimationController controller, double to, double velocity, SpringDescription spring) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      controller.value = to;
+      return;
+    }
+    unawaited(
+      controller
+          .animateWith(SpringSimulation(spring, controller.value, to, velocity))
+          .then((_) => controller.value = to),
+    );
+  }
+
+  /// Opened without a gesture (the breadcrumb's accessibility action, or the
+  /// header glyph at an expanded window): no force was applied, so no bounce.
+  void openSwitcher() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => switcherOpen = true);
+    if (switcherDocked) {
+      _moveDock(to: 1);
+      return;
+    }
+    _moveSwitcher(1, AtMotion.tEnter, AtMotion.easeDrawer);
+  }
+
+  void closeSwitcher() {
+    setState(() => switcherOpen = false);
+    if (switcherDocked) {
+      _moveDock(to: 0);
+      return;
+    }
+    _moveSwitcher(0, AtMotion.tExit, AtMotion.easeOut);
+  }
+
+  void toggleSwitcher() => switcherOpen ? closeSwitcher() : openSwitcher();
+
+  void _moveDock({required double to}) {
+    _draggingDock = false;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _dock.value = to;
+      return;
+    }
+    unawaited(to == 1
+        ? _dock.animateTo(1, curve: AtMotion.easeOut)
+        : _dock.animateBack(0, curve: AtMotion.easeOut));
+  }
+
+  void _startDockDrag() {
+    _dock.stop();
+    _draggingDock = true;
+    _dockDragFrom = _dock.value;
+    _dockDragDx = 0;
+  }
+
+  void _updateDockDrag(double dx, double width) {
+    if (!_draggingDock) return;
+    _dockDragDx += dx;
+    _dock.value = _dockDragFrom - _dockDragDx / width;
+  }
+
+  void _endDockDrag(double velocity, double width) {
+    if (!_draggingDock) return;
+    final flicked = velocity.abs() >= _flick && velocity.sign == _dockDragDx.sign;
+    final open = flicked
+        ? velocity < 0
+        : switcherOpen
+            ? (1 - _dock.value) * width <= _dockSwipeDistance
+            : _dock.value * width > _dockSwipeDistance;
+    _settleDockDrag(open, -velocity / width);
+  }
+
+  void _settleDockDrag(bool open, double velocity) {
+    if (!_draggingDock) return;
+    _draggingDock = false;
+    if (switcherOpen != open) {
+      if (open) FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => switcherOpen = open);
+    }
+    final target = open ? 1.0 : 0.0;
+    if (_dock.value == target) return;
+    springTo(
+      _dock,
+      target,
+      velocity,
+      SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
+    );
+  }
+
+  void _moveSwitcher(double to, Duration duration, Curve curve) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      switcherMotion.value = to;
+      return;
+    }
+    unawaited(switcherMotion.animateTo(to, duration: duration, curve: curve));
+  }
+
+  void _pick(Pane pane) {
+    if (pane.id == switcherCurrent) {
+      closeSwitcher();
+      return;
+    }
+    if (switcherDocked) {
+      // The switcher is navigation at an expanded window, so it stays out
+      // across the change; no sheet to drop (decision BD).
+      switcherOpens(pane);
+      return;
+    }
+    switcherMotion.value = 0;
+    setState(() => switcherOpen = false);
+    switcherOpens(pane);
+  }
+
+  /// Decision AR: one finger swiped up from the message box pulls the switcher
+  /// up 1:1, as two fingers do elsewhere. Down or sideways is left alone.
+  void _composerPullStart(DragStartDetails details) {
+    final moved = details.globalPosition - _composerFrom;
+    if (!switcherCanPull || moved.dy >= 0 || moved.dy.abs() <= moved.dx.abs()) return;
+    _dragFrom = details.globalPosition.dy;
+    pullStart();
+  }
+
+  /// The message box's row, wrapped so one finger up from it pulls the
+  /// switcher 1:1 (decision AR).
+  /// A docked pane is beside the box, not under it, so the box pulls nothing
+  /// there (decision BD).
+  Widget switcherPullable(Widget row) => switcherDocked
+      ? row
+      : GestureDetector(
+          onVerticalDragDown: (details) => _composerFrom = details.globalPosition,
+          onVerticalDragStart: _composerPullStart,
+          onVerticalDragUpdate: (details) {
+            if (switcherPulling) pullTo(_dragFrom - details.globalPosition.dy);
+          },
+          onVerticalDragEnd: (details) {
+            if (switcherPulling) pullEnd(-(details.primaryVelocity ?? 0), opening: true);
+          },
+          child: row,
+        );
+
+  /// Decision BD: the pane is out with the screen, and a gesture alone
+  /// leaves a keyboard with no way back to it, so the header carries the
+  /// control that shuts and reopens it.
+  Widget switcherGlyph() => FocusableActionDetector(
+        actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => toggleSwitcher())},
+        child: Semantics(
+          key: paneSwitcherGlyphKey,
+          container: true,
+          button: true,
+          expanded: switcherOpen,
+          label: 'Show or hide the pane switcher',
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Pressable(
+              onTap: toggleSwitcher,
+              child: const Center(child: Glyph(GlyphShape.pane, size: 20)),
+            ),
+          ),
+        ),
+      );
+
+  Widget switcherLayer() => switcherDocked ? _dockedPane() : _sheetLayer();
+
+  PaneSwitcher _switcher({bool docked = false}) => PaneSwitcher(
+        state: switcherState,
+        currentPaneId: switcherCurrent,
+        onPick: _pick,
+        onClose: closeSwitcher,
+        onWorkspaceMenu: switcherWorkspaceMenu,
+        onAgentMenu: switcherAgentMenu,
+        priority: switcherPriority,
+        activeOnly: switcherActiveOnly,
+        onActiveOnly: switcherOnActiveOnly,
+        docked: docked,
+      );
+
+  Widget _dockedPane() {
+    final windowWidth = MediaQuery.sizeOf(context).width;
+    final width = atPaneWidth(windowWidth);
+    final backInset = MediaQuery.systemGestureInsetsOf(context).right;
+    return AnimatedBuilder(
+      animation: _dock,
+      child: SizedBox(
+        width: width,
+        height: double.infinity,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            color: AtColors.paper,
+            border: Border(left: BorderSide(color: AtColors.line)),
+          ),
+          child: SafeArea(
+            left: false,
+            child: _switcher(docked: true),
+          ),
+        ),
+      ),
+      builder: (context, child) {
+        final progress = _dock.value;
+        final seam = windowWidth - progress * width;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (progress > 0)
+              IgnorePointer(
+                ignoring: !switcherOpen,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FractionalTranslation(
+                    translation: Offset(1 - progress, 0),
+                    child: child,
+                  ),
+                ),
+              ),
+            Positioned(
+              // Follow the moving seam so a swipe can catch it. At the window
+              // edge, leave Android's system Back gesture its own strip.
+              left: math.min(seam, windowWidth - backInset - _dockSwipeTarget),
+              width: _dockSwipeTarget,
+              top: 0,
+              bottom: 0,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                excludeFromSemantics: true,
+                onHorizontalDragStart: (_) => _startDockDrag(),
+                onHorizontalDragUpdate: (details) => _updateDockDrag(details.delta.dx, width),
+                onHorizontalDragEnd: (details) => _endDockDrag(details.velocity.pixelsPerSecond.dx, width),
+                onHorizontalDragCancel: () => _settleDockDrag(switcherOpen, 0),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _sheetLayer() => AnimatedBuilder(
+    animation: switcherMotion,
+    builder: (context, _) {
+      final v = switcherMotion.value;
+      if (v <= 0 && !switcherPulling) return const SizedBox.shrink();
+      return IgnorePointer(
+        // While it drops back, taps reach the screen again.
+        ignoring: !switcherOpen && !switcherPulling,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: closeSwitcher,
+                child: Opacity(
+                  opacity: v.clamp(0.0, 1.0),
+                  child: const ColoredBox(color: AtColors.scrim),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Center(
+                child: ConstrainedBox(
+                  // The sheet rides on the column under it (decision BD).
+                  constraints: BoxConstraints(maxWidth: atColumnMax(MediaQuery.sizeOf(context).width)),
+                  child: FractionalTranslation(
+                    translation: Offset(0, 1 - v),
+                    child: GestureDetector(
+                      // One finger drags it back down from its head; the list keeps its own scroll.
+                      onVerticalDragStart: (d) {
+                        _dragFrom = d.globalPosition.dy;
+                        pullStart();
+                      },
+                      onVerticalDragUpdate: (d) => pullTo(_dragFrom - d.globalPosition.dy),
+                      onVerticalDragEnd: (d) => pullEnd(-(d.primaryVelocity ?? 0), opening: false),
+                      child: DecoratedBox(
+                        // Paper below the sheet fills the gap a pull past the top opens.
+                        decoration: const BoxDecoration(
+                          boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
+                        ),
+                        child: KeyedSubtree(
+                          key: _switcherKey,
+                          child: _switcher(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}

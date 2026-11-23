@@ -31,7 +31,7 @@ class PaneSwitcher extends StatefulWidget {
   });
 
   final AppState state;
-  final String currentPaneId;
+  final String? currentPaneId;
   final ValueChanged<Pane> onPick;
   final VoidCallback onClose;
 

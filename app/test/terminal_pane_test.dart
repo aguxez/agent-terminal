@@ -7,6 +7,7 @@ import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/pane_switcher.dart';
+import 'package:agent_terminal/screens/switcher_layer.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
@@ -136,7 +137,7 @@ void main() {
     testWidgets('the header glyph shuts it and gives the log the window back', (tester) async {
       await _open(tester, const Size(1203, 752));
 
-      final glyph = find.byKey(TerminalScreen.paneGlyphKey);
+      final glyph = find.byKey(paneSwitcherGlyphKey);
       expect(glyph, findsOneWidget, reason: 'a keyboard needs its own way to the pane');
       expect(tester.widget<Semantics>(glyph).properties.expanded, isTrue);
       expect(tester.widget<Semantics>(glyph).properties.label, 'Show or hide the pane switcher');
@@ -259,7 +260,7 @@ void main() {
     testWidgets('no glyph, and the pull still opens a sheet with a Close', (tester) async {
       await _open(tester, const Size(412, 915));
 
-      expect(find.byKey(TerminalScreen.paneGlyphKey), findsNothing);
+      expect(find.byKey(paneSwitcherGlyphKey), findsNothing);
       expect(find.byType(PaneSwitcher), findsNothing, reason: 'a phone starts with it shut');
 
       await _pullUp(tester, up: 500);
@@ -293,7 +294,7 @@ void main() {
   group('a phone in landscape is wide but not tall (decision BD)', () {
     testWidgets('1040 x 480 keeps the sheet: no glyph, nothing docked', (tester) async {
       await _open(tester, const Size(1040, 480));
-      expect(find.byKey(TerminalScreen.paneGlyphKey), findsNothing,
+      expect(find.byKey(paneSwitcherGlyphKey), findsNothing,
           reason: 'a pull gesture is enough where the pane never stays out');
       expect(find.byType(PaneSwitcher), findsNothing, reason: 'the sheet is shut');
       expect(tester.getRect(find.byType(ListView)).width, AtSizes.colMax,

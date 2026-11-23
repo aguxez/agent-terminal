@@ -272,7 +272,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       );
 
-  void _push(Widget screen, {bool replace = false, bool fade = true, String? name}) {
+  Route<void> _push(Widget screen, {bool replace = false, bool fade = true, String? name}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
     final duration = still ? Duration.zero : AtMotion.tExit;
     final route = PageRouteBuilder<void>(
@@ -299,7 +299,12 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     } else {
       navigator?.push(route);
     }
+    return route;
   }
+
+  /// Channels with a screen in the stack: opening one again goes back to it,
+  /// because a second screen's unwatch would stop the first one's log.
+  final Set<String> _channelRoutes = {};
 
   Future<void> _openAgent(Pane pane) async {
     _controller.setOpenPane(pane.id);
@@ -432,7 +437,14 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     final channel = _controller.state.channelOf(workspace.id);
     if (channel == null) return;
     final id = channel.id;
-    _push(
+    final name = 'channel:$id';
+    if (focusTask == null && _channelRoutes.contains(id)) {
+      _navigator.currentState?.popUntil((route) => route.settings.name == name || route.isFirst);
+      return;
+    }
+    _channelRoutes.add(id);
+    final route = _push(
+      name: name,
       ListenableBuilder(
         listenable: _controller,
         builder: (_, _) => ChannelScreen(
@@ -462,9 +474,14 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           },
           voice: _controller.settings.dictation ? _voice : null,
           onVoiceSettings: _openSettingsOver,
+          onWorkspaceMenu: _openWorkspaceMenu,
+          onAgentMenu: _openAgentMenu,
+          switcherActive: _controller.settings.switcherActive,
+          onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
         ),
       ),
     );
+    unawaited(route.popped.then((_) => _channelRoutes.remove(id)));
   }
 
   /// The workspace a menu just made, until its row's light has settled.

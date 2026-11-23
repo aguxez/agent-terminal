@@ -173,7 +173,7 @@ final class AppController extends ChangeNotifier {
       hello: Hello(proto: 1, client: 'phone', session: asked),
       resume: () => [
         for (final pane in _watched) Watch(pane),
-        for (final channel in _channels) WatchChannel(channel),
+        for (final channel in _channels.keys) WatchChannel(channel),
       ],
     );
     _gateway = gateway;
@@ -497,7 +497,7 @@ final class AppController extends ChangeNotifier {
     for (final pane in _watched) {
       _resync(pane);
     }
-    for (final channel in _channels) {
+    for (final channel in _channels.keys) {
       _gateway?.send(UnwatchChannel(channel));
       _gateway?.send(WatchChannel(channel));
     }
@@ -561,15 +561,23 @@ final class AppController extends ChangeNotifier {
 
   /// Channels the phone has open: the host streams each one's log while the
   /// screen showing it is in front (decision BG).
-  final Set<String> _channels = {};
+  /// Counted, since one channel can be open on two screens (a hold Next opens
+  /// over the channel itself).
+  final Map<String, int> _channels = {};
 
   void watchChannel(String channel) {
-    _channels.add(channel);
+    _channels[channel] = (_channels[channel] ?? 0) + 1;
     _gateway?.send(WatchChannel(channel));
   }
 
   void unwatchChannel(String channel) {
-    if (!_channels.remove(channel)) return;
+    final open = _channels[channel];
+    if (open == null) return;
+    if (open > 1) {
+      _channels[channel] = open - 1;
+      return;
+    }
+    _channels.remove(channel);
     _gateway?.send(UnwatchChannel(channel));
   }
 

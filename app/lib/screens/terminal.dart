@@ -8,7 +8,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:at_native/at_native.dart';
-import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart'
     show
         ClipRectLayer,
@@ -41,9 +40,9 @@ import 'markdown_view.dart';
 import 'next_row.dart';
 import 'media_sheet.dart';
 import 'menu_parts.dart' show BlurIn;
-import 'pane_switcher.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
+import 'switcher_layer.dart';
 import 'two_fingers.dart';
 
 class TerminalScreen extends StatefulWidget {
@@ -90,7 +89,6 @@ class TerminalScreen extends StatefulWidget {
   static const viewFadeKey = ValueKey('view fade');
   static const ghostFadeKey = ValueKey('old view fade');
   static const viewSwitchKey = ValueKey('switch view');
-  static const paneGlyphKey = ValueKey('pane switcher glyph');
 
   final AppState state;
   final String paneId;
@@ -185,7 +183,7 @@ Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> att
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
-class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, ConversationScroll<TerminalScreen> {
+class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, ConversationScroll<TerminalScreen>, PaneSwitcherHost<TerminalScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
@@ -253,9 +251,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool _attachOpen = false;
   Offset? _swipeFrom;
 
-  /// Where a finger landed on the zen message box (decision AR).
-  Offset _composerFrom = Offset.zero;
-
   /// Photos, videos and files riding in the message box until the next Enter
   /// (decisions AB, AY). Files come after the media.
   List<Attachment> _attached = const [];
@@ -291,42 +286,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
 
-  /// Decision Z: how much of the pane switcher shows, 0 hidden to 1 open;
-  /// past 1 while two fingers pull beyond the top.
-  late final _switcher = AnimationController.unbounded(vsync: this);
-  final _switcherKey = GlobalKey();
-
-  /// Settled or settling open: Back and the scrim close it.
-  bool _switcherOpen = false;
-  bool _pulling = false;
-  double _pullFrom = 0;
-  double _pulled = 0;
-  double _dragFrom = 0;
-
-  /// Decision BD: at an expanded window the switcher is a supporting pane on
-  /// the right, so it slides in from the window's edge instead of up from the
-  /// foot, and it does not bounce ([_moveDock]).
-  late final _dock = AnimationController(
-    vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tExit,
-  );
-  bool _draggingDock = false;
-  double _dockDragFrom = 0;
-  double _dockDragDx = 0;
-
-  static const _dockSwipeDistance = 140.0;
-  static const _dockSwipeTarget = 44.0;
-
-  /// Whether the window the last build saw has room for a pane: it needs width
-  /// *and* height (decision BD), so a phone in landscape keeps its sheet.
-  /// Crossing that line opens or shuts the switcher, settled, because a
-  /// rotation changes what is already open and never what a gesture means.
-  bool? _docks;
-
-  /// The switcher is a supporting pane, not a sheet (decision BD).
-  bool get _docked => _docks ?? false;
-
   /// Decision BB: how far, in pixels, two fingers moved sideways carry the
   /// view while they switch it. Its opacity is read from the same value, so
   /// the two never drift apart.
@@ -357,11 +316,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   _Ghost? _ghost;
   bool _crossfading = false;
 
-  /// A pull past this share of the sheet, or a flick, opens it.
-  static const _openAt = 0.4;
-  static const _flick = 500.0;
-  static const _elastic = 0.2;
-
   /// Two fingers let go past this share of the width, or flicked this fast
   /// (px/s) the way they moved, switch the view.
   static const _slideAt = 0.4;
@@ -377,6 +331,25 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   static const _flickKeys = 300.0;
 
   Pane? get _pane => widget.state.paneById(widget.paneId);
+
+  @override
+  AppState get switcherState => widget.state;
+  @override
+  String get switcherCurrent => widget.paneId;
+  @override
+  void switcherOpens(Pane pane) => widget.onSwitch(pane);
+  @override
+  ValueChanged<Workspace>? get switcherWorkspaceMenu => widget.onWorkspaceMenu;
+  @override
+  ValueChanged<Pane>? get switcherAgentMenu => widget.onAgentMenu;
+  @override
+  Set<String> get switcherPriority => widget.priority;
+  @override
+  bool get switcherActiveOnly => widget.switcherActive;
+  @override
+  ValueChanged<bool>? get switcherOnActiveOnly => widget.onSwitcherActive;
+  @override
+  bool get switcherCanPull => _dictation.idle;
 
   @override
   void initState() {
@@ -405,37 +378,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         _composerFocus.requestFocus();
       }
     });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final size = MediaQuery.sizeOf(context);
-    final docks = atDocksBeside(size.width, size.height);
-    if (docks == _docks) return;
-    final firstLayout = _docks == null;
-    _docks = docks;
-    if (firstLayout) {
-      _switcherOpen = docks;
-      _dock.value = docks ? 1 : 0;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _settleWindow();
-    });
-  }
-
-  /// Decision BD: the switcher is a supporting pane at an expanded window and
-  /// a shut sheet below it. A rotation opens or shuts it at once, since it
-  /// changes what is already open and never what a gesture means.
-  void _settleWindow() {
-    final docked = _docked;
-    final at = docked ? 1.0 : 0.0;
-    _draggingDock = false;
-    if (_switcherOpen == docked && _switcher.value == 0 && _dock.value == at) return;
-    setState(() => _switcherOpen = docked);
-    _switcher.value = 0;
-    _dock.value = at;
   }
 
   @override
@@ -548,8 +490,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _keys.dispose();
     _dictation.dispose();
     _beat.dispose();
-    _switcher.dispose();
-    _dock.dispose();
     _slide.dispose();
     _arriveCurve.dispose();
     _arrive.dispose();
@@ -592,63 +532,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
   }
 
-  double get _sheetHeight =>
-      _switcherKey.currentContext?.size?.height ?? MediaQuery.sizeOf(context).height * 0.6;
-
-  /// Fingers on the switcher (one swiping up from the message box, two
-  /// elsewhere, or one on its head): from
-  /// here it follows them 1:1 and can be caught while it settles.
-  void _pullStart() {
-    _switcher.stop();
-    _pullFrom = _switcher.value.clamp(0.0, 1.0);
-    _pulled = _pullFrom;
-    // The keyboard would cover the sheet.
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _pulling = true);
-  }
-
-  void _pullTo(double up) {
-    final p = _pullFrom + up / _sheetHeight;
-    _pulled = p;
-    _switcher.value = p <= 1 ? math.max(0, p) : 1 + (p - 1) * _elastic;
-  }
-
-  void _pullEnd(double velocityUp, {required bool opening}) {
-    final open = opening
-        ? _pulled >= _openAt || velocityUp >= _flick
-        : 1 - _pulled < _openAt && velocityUp > -_flick;
-    setState(() {
-      _pulling = false;
-      _switcherOpen = open;
-    });
-    _settleSwitcher(open ? 1 : 0, velocityUp / _sheetHeight);
-  }
-
-  /// Released by a gesture: a spring seeded with the fingers' speed, a little
-  /// bounce when it opens, none when it drops back.
-  void _settleSwitcher(double to, double velocity) => _springTo(
-    _switcher,
-    to,
-    velocity,
-    to == 1
-        ? SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 0.82)
-        : SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
-  );
-
-  /// A gesture's release: [spring] from where the fingers left [controller],
-  /// at their speed; at once under reduced motion.
-  void _springTo(AnimationController controller, double to, double velocity, SpringDescription spring) {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      controller.value = to;
-      return;
-    }
-    unawaited(
-      controller
-          .animateWith(SpringSimulation(spring, controller.value, to, velocity))
-          .then((_) => controller.value = to),
-    );
-  }
-
   void _slideStart() {
     _viewWidth = math.max(_viewKey.currentContext?.size?.width ?? 1, 1);
     _slide.stop();
@@ -677,7 +560,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _slideBack(velocity);
   }
 
-  void _slideBack(double velocity) => _springTo(
+  void _slideBack(double velocity) => springTo(
     _slide,
     0,
     velocity,
@@ -780,246 +663,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           ),
         ),
     ],
-  );
-
-  /// Opened without a gesture (the breadcrumb's accessibility action, or the
-  /// header glyph at an expanded window): no force was applied, so no bounce.
-  void _openSwitcher() {
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _switcherOpen = true);
-    if (_docked) {
-      _moveDock(to: 1);
-      return;
-    }
-    _moveSwitcher(1, AtMotion.tEnter, AtMotion.easeDrawer);
-  }
-
-  void _closeSwitcher() {
-    setState(() => _switcherOpen = false);
-    if (_docked) {
-      _moveDock(to: 0);
-      return;
-    }
-    _moveSwitcher(0, AtMotion.tExit, AtMotion.easeOut);
-  }
-
-  void _toggleSwitcher() => _switcherOpen ? _closeSwitcher() : _openSwitcher();
-
-  void _moveDock({required double to}) {
-    _draggingDock = false;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _dock.value = to;
-      return;
-    }
-    unawaited(to == 1
-        ? _dock.animateTo(1, curve: AtMotion.easeOut)
-        : _dock.animateBack(0, curve: AtMotion.easeOut));
-  }
-
-  void _startDockDrag() {
-    _dock.stop();
-    _draggingDock = true;
-    _dockDragFrom = _dock.value;
-    _dockDragDx = 0;
-  }
-
-  void _updateDockDrag(double dx, double width) {
-    if (!_draggingDock) return;
-    _dockDragDx += dx;
-    _dock.value = _dockDragFrom - _dockDragDx / width;
-  }
-
-  void _endDockDrag(double velocity, double width) {
-    if (!_draggingDock) return;
-    final flicked = velocity.abs() >= _flick && velocity.sign == _dockDragDx.sign;
-    final open = flicked
-        ? velocity < 0
-        : _switcherOpen
-            ? (1 - _dock.value) * width <= _dockSwipeDistance
-            : _dock.value * width > _dockSwipeDistance;
-    _settleDockDrag(open, -velocity / width);
-  }
-
-  void _settleDockDrag(bool open, double velocity) {
-    if (!_draggingDock) return;
-    _draggingDock = false;
-    if (_switcherOpen != open) {
-      if (open) FocusManager.instance.primaryFocus?.unfocus();
-      setState(() => _switcherOpen = open);
-    }
-    final target = open ? 1.0 : 0.0;
-    if (_dock.value == target) return;
-    _springTo(
-      _dock,
-      target,
-      velocity,
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 1),
-    );
-  }
-
-  void _moveSwitcher(double to, Duration duration, Curve curve) {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _switcher.value = to;
-      return;
-    }
-    unawaited(_switcher.animateTo(to, duration: duration, curve: curve));
-  }
-
-  void _pick(Pane pane) {
-    if (pane.id == widget.paneId) {
-      _closeSwitcher();
-      return;
-    }
-    if (_docked) {
-      // The switcher is navigation at an expanded window, so it stays out
-      // across the change; no sheet to drop (decision BD).
-      widget.onSwitch(pane);
-      return;
-    }
-    _switcher.value = 0;
-    setState(() => _switcherOpen = false);
-    widget.onSwitch(pane);
-  }
-
-  Widget _switcherLayer() => _docked ? _dockedPane() : _sheetLayer();
-
-  Widget _dockedPane() {
-    final windowWidth = MediaQuery.sizeOf(context).width;
-    final width = atPaneWidth(windowWidth);
-    final backInset = MediaQuery.systemGestureInsetsOf(context).right;
-    return AnimatedBuilder(
-      animation: _dock,
-      child: SizedBox(
-        width: width,
-        height: double.infinity,
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            color: AtColors.paper,
-            border: Border(left: BorderSide(color: AtColors.line)),
-          ),
-          child: SafeArea(
-            left: false,
-            child: PaneSwitcher(
-              state: widget.state,
-              currentPaneId: widget.paneId,
-              onPick: _pick,
-              onClose: _closeSwitcher,
-              onWorkspaceMenu: widget.onWorkspaceMenu,
-              onAgentMenu: widget.onAgentMenu,
-              priority: widget.priority,
-              activeOnly: widget.switcherActive,
-              onActiveOnly: widget.onSwitcherActive,
-              docked: true,
-            ),
-          ),
-        ),
-      ),
-      builder: (context, child) {
-        final progress = _dock.value;
-        final seam = windowWidth - progress * width;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            if (progress > 0)
-              IgnorePointer(
-                ignoring: !_switcherOpen,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FractionalTranslation(
-                    translation: Offset(1 - progress, 0),
-                    child: child,
-                  ),
-                ),
-              ),
-            Positioned(
-              // Follow the moving seam so a swipe can catch it. At the window
-              // edge, leave Android's system Back gesture its own strip.
-              left: math.min(seam, windowWidth - backInset - _dockSwipeTarget),
-              width: _dockSwipeTarget,
-              top: 0,
-              bottom: 0,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                excludeFromSemantics: true,
-                onHorizontalDragStart: (_) => _startDockDrag(),
-                onHorizontalDragUpdate: (details) => _updateDockDrag(details.delta.dx, width),
-                onHorizontalDragEnd: (details) => _endDockDrag(details.velocity.pixelsPerSecond.dx, width),
-                onHorizontalDragCancel: () => _settleDockDrag(_switcherOpen, 0),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _sheetLayer() => AnimatedBuilder(
-    animation: _switcher,
-    builder: (context, _) {
-      final v = _switcher.value;
-      if (v <= 0 && !_pulling) return const SizedBox.shrink();
-      return IgnorePointer(
-        // While it drops back, taps reach the terminal again.
-        ignoring: !_switcherOpen && !_pulling,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _closeSwitcher,
-                child: Opacity(
-                  opacity: v.clamp(0.0, 1.0),
-                  child: const ColoredBox(color: AtColors.scrim),
-                ),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Center(
-                child: ConstrainedBox(
-                  // The sheet rides on the column under it (decision BD).
-                  constraints: BoxConstraints(maxWidth: atColumnMax(MediaQuery.sizeOf(context).width)),
-                  child: FractionalTranslation(
-                translation: Offset(0, 1 - v),
-                child: GestureDetector(
-                  // One finger drags it back down from its head; the list keeps its own scroll.
-                  onVerticalDragStart: (d) {
-                    _dragFrom = d.globalPosition.dy;
-                    _pullStart();
-                  },
-                  onVerticalDragUpdate: (d) => _pullTo(_dragFrom - d.globalPosition.dy),
-                  onVerticalDragEnd: (d) => _pullEnd(-(d.primaryVelocity ?? 0), opening: false),
-                  child: DecoratedBox(
-                    // Paper below the sheet fills the gap a pull past the top opens.
-                    decoration: const BoxDecoration(
-                      boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
-                    ),
-                    child: KeyedSubtree(
-                      key: _switcherKey,
-                      child: PaneSwitcher(
-                        state: widget.state,
-                        currentPaneId: widget.paneId,
-                        onPick: _pick,
-                        onClose: _closeSwitcher,
-                        onWorkspaceMenu: widget.onWorkspaceMenu,
-                        onAgentMenu: widget.onAgentMenu,
-                        priority: widget.priority,
-                        activeOnly: widget.switcherActive,
-                        onActiveOnly: widget.onSwitcherActive,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              ),
-              ),
-            ),
-          ],
-        ),
-      );
-    },
   );
 
   TextEditingController get _input => _view == TerminalView.raw ? _rawInput : _composer;
@@ -1334,7 +977,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       // A docked pane takes its column from the screen, and a medium window
       // draws one column, header and foot included (decision BD).
       child: AtPaneSeat(
-        localDocked: _docked && _switcherOpen,
+        localDocked: switcherDocked && switcherOpen,
         child: AtColumn(
         child: SafeArea(
         bottom: false,
@@ -1372,23 +1015,23 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
 
     return PopScope(
-      canPop: !_switcherOpen,
+      canPop: !switcherOpen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeSwitcher();
+        if (!didPop) closeSwitcher();
       },
       child: RawGestureDetector(
         gestures: {
           // A docked pane keeps the fingers: two going sideways still switch
           // the view beside it, and the pull has nothing left to open.
-          if (!_switcherOpen || _docked)
+          if (!switcherOpen || switcherDocked)
             TwoFingers: GestureRecognizerFactoryWithHandlers<TwoFingers>(
               () => TwoFingers(debugOwner: this),
               (r) => r
                 ..canSide = twoViews
                 ..canZoom = _view == TerminalView.raw && _session != null
-                ..canSwipe = !_docked && !_composing(pane, agent)
-                ..onSwipeStart = _pullStart
-                ..onSwipeUpdate = _pullTo
+                ..canSwipe = !switcherDocked && !_composing(pane, agent)
+                ..onSwipeStart = pullStart
+                ..onSwipeUpdate = pullTo
                 ..onSideStart = _slideStart
                 ..onSideUpdate = _slideTo
                 ..onSideEnd = _slideEnd
@@ -1396,7 +1039,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 ..onZoomStart = _rawZoom.pinchStart
                 ..onZoomUpdate = _rawZoom.pinchUpdate
                 ..onZoomEnd = _rawZoom.pinchEnd
-                ..onSwipeEnd = (velocity) => _pullEnd(velocity, opening: true),
+                ..onSwipeEnd = (velocity) => pullEnd(velocity, opening: true),
             ),
         },
         child: Stack(
@@ -1404,9 +1047,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             Positioned.fill(
               // A sheet covers the log, so its voice goes with it; a docked
               // pane sits beside it and both stay readable (decision BD).
-              child: ExcludeSemantics(excluding: _switcherOpen && !_docked, child: screen),
+              child: ExcludeSemantics(excluding: switcherOpen && !switcherDocked, child: screen),
             ),
-            _switcherLayer(),
+            switcherLayer(),
           ],
         ),
       ),
@@ -1450,7 +1093,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               button: true,
               label: 'Switch pane. Now on ${panePath(widget.state, pane)}',
               excludeSemantics: true,
-              onTap: _openSwitcher,
+              onTap: openSwitcher,
               customSemanticsActions: {
                 if (twoViews)
                   CustomSemanticsAction(
@@ -1502,28 +1145,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 child: const SizedBox.shrink(),
               ),
             ),
-          if (_docked)
-            // Decision BD: the pane is out with the screen, and a gesture
-            // alone leaves a keyboard with no way back to it, so the header
-            // carries the control that shuts and reopens it.
-            FocusableActionDetector(
-              actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _toggleSwitcher())},
-              child: Semantics(
-                key: TerminalScreen.paneGlyphKey,
-                container: true,
-                button: true,
-                expanded: _switcherOpen,
-                label: 'Show or hide the pane switcher',
-                child: SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: Pressable(
-                    onTap: _toggleSwitcher,
-                    child: const Center(child: Glyph(GlyphShape.pane, size: 20)),
-                  ),
-                ),
-              ),
-            ),
+          if (switcherDocked) switcherGlyph(),
         ],
       ),
     );
@@ -1710,15 +1332,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   Question? _question(Pane pane, AgentKind? agent) =>
       agent?.status == AgentStatus.blocked ? widget.state.questionFor(pane.id) : null;
 
-  /// Decision AR: one finger swiped up from the message box pulls the switcher
-  /// up 1:1, as two fingers do elsewhere. Down or sideways is left alone.
-  void _composerPullStart(DragStartDetails details) {
-    final moved = details.globalPosition - _composerFrom;
-    if (!_dictation.idle || moved.dy >= 0 || moved.dy.abs() <= moved.dx.abs()) return;
-    _dragFrom = details.globalPosition.dy;
-    _pullStart();
-  }
-
   Widget _foot(Pane pane, AgentKind? agent, bool trouble) {
     if (_view == TerminalView.raw || !widget.hasRawPath) {
       return _rawFoot(pane, trouble);
@@ -1778,18 +1391,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       onStop: _stop,
       onSend: trouble || waiting || empty ? null : _sendComposer,
     );
-    // Decision AR: one finger up from the box pulls the switcher 1:1.
-    Widget pullable(Widget row) => GestureDetector(
-          onVerticalDragDown: (details) => _composerFrom = details.globalPosition,
-          onVerticalDragStart: _composerPullStart,
-          onVerticalDragUpdate: (details) {
-            if (_pulling) _pullTo(_dragFrom - details.globalPosition.dy);
-          },
-          onVerticalDragEnd: (details) {
-            if (_pulling) _pullEnd(-(details.primaryVelocity ?? 0), opening: true);
-          },
-          child: row,
-        );
     final row = ComposerRow(
       controller: _composer,
       focus: _composerFocus,
@@ -1806,7 +1407,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       onEditingComplete: () {
         if (!trouble) _keepFocusForSlash(_composerFocus);
       },
-      wrapper: pullable,
+      wrapper: switcherPullable,
     );
     final note = _dictation.note;
     // Nothing on screen hints at the swipes; screen readers get them as actions.
