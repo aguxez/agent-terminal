@@ -7,7 +7,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart' show RenderAbstractViewport, ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
@@ -172,6 +172,25 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     WidgetsBinding.instance.scheduleFrame();
   }
 
+  /// Decision AH: the view opens with [divider] at the top. Until its row is
+  /// laid out the divider has no offset, so the jump goes to the end first (the
+  /// list is an estimate until then) and [settle] takes it from there.
+  void openAtDivider(GlobalKey divider) {
+    follow = false;
+    settle((position) => _dividerOffset(divider, position), onSettled: () {
+      if (!mounted) return;
+      final more = !atBottom;
+      if (more != newBelow) setState(() => newBelow = more);
+      follow = !more;
+    });
+  }
+
+  static double _dividerOffset(GlobalKey divider, ScrollPosition position) {
+    final box = divider.currentContext?.findRenderObject();
+    if (box is! RenderBox) return position.maxScrollExtent;
+    return RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset;
+  }
+
   /// With [glide], the end is near and you just sent: get there over
   /// [AtMotion.tEnter] rather than in one frame.
   void toBottom({bool glide = false}) {
@@ -217,6 +236,36 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
             ),
         ],
       );
+}
+
+/// `since you left · 52 min` between two hairlines, where catching up starts
+/// (decisions AH, BK). A divider, not a card.
+class SinceLine extends StatelessWidget {
+  const SinceLine({required this.ago, super.key});
+
+  final String? ago;
+
+  @override
+  Widget build(BuildContext context) {
+    final ago = this.ago;
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Semantics(
+        excludeSemantics: true,
+        label: ago == null ? 'Since you left' : 'Since you left, $ago ago',
+        child: Row(
+          children: [
+            const Expanded(child: Rule()),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Lbl(ago == null ? 'since you left' : 'since you left · $ago'),
+            ),
+            const Expanded(child: Rule()),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Decision AN's `connected`: once the link comes back the line stays a

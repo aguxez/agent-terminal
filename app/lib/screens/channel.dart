@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
@@ -20,8 +21,10 @@ import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/attach_files.dart';
+import '../state/channel_reads.dart';
 import '../state/derive.dart';
 import '../state/media.dart';
+import '../state/since_left.dart' show sinceLabel;
 import '../voice/voice_input.dart';
 import 'attach_menu.dart';
 import 'composer.dart';
@@ -70,6 +73,8 @@ class ChannelScreen extends StatefulWidget {
     this.onAgentMenu,
     this.switcherActive = false,
     this.onSwitcherActive,
+    this.readAt,
+    this.onRead,
     super.key,
   });
 
@@ -126,6 +131,13 @@ class ChannelScreen extends StatefulWidget {
   /// The switcher's active-only pick (decision AZ), the same setting as zen's.
   final bool switcherActive;
   final ValueChanged<bool>? onSwitcherActive;
+
+  /// When the channel (a null thread) or one of its threads was last open
+  /// (decision BK); without it nothing reads as new.
+  final DateTime? Function(String? thread)? readAt;
+
+  /// The channel (a null thread) or a thread was open until [at].
+  final void Function(String? thread, DateTime at)? onRead;
 
   @override
   State<ChannelScreen> createState() => _ChannelScreenState();
@@ -225,6 +237,19 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// the log is laid out.
   final _holdKey = GlobalKey();
 
+  /// Decision BK: when you last had the channel open, read once as it opens.
+  DateTime? _left;
+
+  /// Where the channel's and the open thread's dividers count from, until
+  /// you post or answer.
+  DateTime? _channelFrom;
+  DateTime? _threadFrom;
+
+  /// Threads opened on this screen, and when: their counts start there.
+  final _opened = <String, DateTime>{};
+  final _sinceKey = GlobalKey();
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
@@ -232,17 +257,72 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _focus.onKeyEvent = _onMentionKey;
     widget.onWatch();
     _seekHold = widget.focusTask != null;
+    _left = widget.readAt?.call(null);
+    _channelFrom = _left;
+    // The phone may be put away with the channel open: it was read until then,
+    // unless a screen over it (a terminal Next opened) was what you read.
+    _lifecycle = AppLifecycleListener(onPause: () {
+      if (ModalRoute.of(context)?.isCurrent ?? true) _read();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
-  /// Where the log opens: on the hold Next named, else where it was left.
+  /// The channel, and the thread open in it, were read up to what is on screen.
+  void _read() {
+    final seen = _seenUntil();
+    if (seen == null) return;
+    widget.onRead?.call(null, seen);
+    final thread = _thread;
+    if (thread != null) widget.onRead?.call(thread.id, seen);
+  }
+
+  /// The newest entry of the log, in the board's time; null before the log
+  /// came. Reads are kept in the board's time because the phone's clock may
+  /// be minutes off it, which would mark posts that came later as read.
+  DateTime? _seenUntil() {
+    final log = _log(widget.state);
+    if (log.isEmpty) return null;
+    final at = log.map(ChannelLog.logTime).reduce(math.max);
+    return DateTime.fromMillisecondsSinceEpoch(at * 1000);
+  }
+
+  /// Where the log opens: on the hold Next named, else at `since you left`
+  /// (decision BK), else where it was left.
   void _open() {
     if (!mounted) return;
+    final entries = _entries(widget.state);
+    final divider = _divider(entries);
+    // Nothing new as the log arrives: what comes next comes while you watch.
+    if (divider == null && entries.isNotEmpty) _channelFrom = null;
     if (_seekHold) {
       _toHold();
+    } else if (divider != null) {
+      openAtDivider(_sinceKey);
     } else {
       restoreScroll();
     }
+  }
+
+  /// Where the divider goes in [entries], the log on screen; null for none.
+  int? _divider(List<ChannelEntry> entries) {
+    final from = _thread == null ? _channelFrom : _threadFrom;
+    if (from == null) return null;
+    return sinceIndex(entries, from.millisecondsSinceEpoch ~/ 1000, thread: _thread != null);
+  }
+
+  /// Posting or answering ends the catch-up: from here you are watching
+  /// (decision BK, as AH in zen).
+  void _dropCatchUp() {
+    _channelFrom = null;
+    _threadFrom = null;
+  }
+
+  /// How many replies [task]'s thread took since you last opened it, or, never
+  /// opened, since you last had the channel open.
+  int _newIn(List<ChannelEntry> log, ChannelTask task) {
+    final since = _opened[task.id] ?? widget.readAt?.call(task.id) ?? _left;
+    if (since == null) return 0;
+    return newReplies(log, task.id, since.millisecondsSinceEpoch ~/ 1000);
   }
 
   @override
@@ -260,13 +340,18 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _logChanged(old.state);
   }
 
-  /// What the log shows: the channel's entries, or one thread's.
-  List<ChannelEntry> _entries(AppState state) {
+  /// The channel's whole log, as it is drawn.
+  List<ChannelEntry> _log(AppState state) {
     final id = state.channelOf(widget.workspaceId)?.id;
     final log = id == null ? null : state.channelById(id);
+    return log?.ordered ?? const <ChannelEntry>[];
+  }
+
+  /// What the log shows: the channel's entries, or one thread's.
+  List<ChannelEntry> _entries(AppState state) {
     final thread = _thread;
     return [
-      for (final entry in log?.ordered ?? const <ChannelEntry>[])
+      for (final entry in _log(state))
         if (thread == null || entry is ChannelMessage && entry.thread == thread.id) entry,
     ];
   }
@@ -326,6 +411,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   @override
   void dispose() {
+    _read();
+    _lifecycle.dispose();
     widget.onUnwatch();
     _beat.dispose();
     _dictation.dispose();
@@ -444,9 +531,18 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// Out of a thread to the channel's log, where it was left.
   void _closeThread() {
+    final thread = _thread;
+    final seen = _seenUntil();
+    if (thread != null && seen != null) {
+      _opened[thread.id] = seen;
+      widget.onRead?.call(thread.id, seen);
+    }
     remember();
     switchLog();
-    setState(() => _thread = null);
+    setState(() {
+      _thread = null;
+      _threadFrom = null;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
   }
 
@@ -699,7 +795,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// The log's messages as last built, and what they were built from: typing
   /// repaints the screen on every key, and an unchanged log is handed back as
   /// is, so its messages are not laid out and their markdown not parsed again.
-  ({AppState state, ChannelTask? thread, Widget column})? _built;
+  ({AppState state, ChannelTask? thread, int? divider, Widget column})? _built;
 
   Widget _logView(Workspace workspace, List<Pane> members) {
     return Listener(
@@ -719,22 +815,27 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   }
 
   Widget _column(Workspace workspace) {
+    final entries = _entries(widget.state);
+    final divider = _divider(entries);
     final built = _built;
-    if (built != null && identical(built.state, widget.state) && identical(built.thread, _thread)) {
+    if (built != null &&
+        identical(built.state, widget.state) &&
+        identical(built.thread, _thread) &&
+        built.divider == divider) {
       return built.column;
     }
     final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: _logChildren(workspace, _entries(widget.state)),
+      children: _logChildren(workspace, entries, divider: divider),
     );
-    _built = (state: widget.state, thread: _thread, column: column);
+    _built = (state: widget.state, thread: _thread, divider: divider, column: column);
     return column;
   }
 
   /// The log, oldest first: an agent's consecutive messages under one mark;
   /// your messages as the ink block; a task's line — and its hold — in place;
   /// what the host did in quiet mono.
-  List<Widget> _logChildren(Workspace workspace, List<ChannelEntry> entries) {
+  List<Widget> _logChildren(Workspace workspace, List<ChannelEntry> entries, {int? divider}) {
     final out = <Widget>[];
     var runPane = '';
     var run = <ChannelMessage>[];
@@ -765,7 +866,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       }
     }
 
-    for (final entry in entries) {
+    for (final (i, entry) in entries.indexed) {
+      if (i == divider) {
+        flush();
+        final from = _thread == null ? _channelFrom : _threadFrom;
+        out.add(SinceLine(
+          key: _sinceKey,
+          ago: from == null ? null : sinceLabel(DateTime.now().difference(from)),
+        ));
+      }
       switch (entry) {
         case ChannelMessage(:final by, :final thread):
           switch (by) {
@@ -782,12 +891,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           // in the line's place as the record of the ask, and the task's own
           // line comes back done, with what it left, when it finished.
           if (hold != null && !hold.answered) {
-            out.add(_task(entry));
+            out.add(_task(entry, entries));
             if (drawHold) out.add(_holdBlock(entry));
           } else {
             if (drawHold) out.add(_holdBlock(entry));
             if (hold == null || entry.state == TaskState.done || entry.state == TaskState.failed) {
-              out.add(_task(entry));
+              out.add(_task(entry, entries));
               // A failed task puts the board's reason where a done one leaves
               // its result (decision BH); a canceled one draws neither.
               if (entry.state == TaskState.done) out.add(_result(entry, 'result'));
@@ -947,15 +1056,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// A task: its number, its title cut before the state, and the state with
   /// its holder in one right column every row ends on. Tapped, it opens its
   /// thread.
-  Widget _task(ChannelTask task) {
+  Widget _task(ChannelTask task, List<ChannelEntry> log) {
     final word = taskWord(task.state);
     final holder = taskHolder(widget.state, task);
     final line = '$word${holder.isEmpty ? '' : ' · $holder'}';
     final dot = _taskState(task.state);
+    final fresh = _thread == null ? _newIn(log, task) : 0;
+    final title = Text(
+      task.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
+    );
     return SelectionContainer.disabled(
       child: Semantics(
       button: true,
-      label: '#${task.id} ${task.title}, $line',
+      label: '#${task.id} ${task.title}, $line${fresh > 0 ? ', $fresh new replies' : ''}',
       excludeSemantics: true,
       child: Pressable(
         onTap: () => _openThread(task),
@@ -974,12 +1090,19 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    task.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
-                  ),
+                  // Decision BK: the count takes the room the title can spare,
+                  // so the title is cut first and no other row moves.
+                  child: fresh == 0
+                      ? title
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Flexible(child: title),
+                            const SizedBox(width: 8),
+                            Lbl('$fresh new'),
+                          ],
+                        ),
                 ),
                 const SizedBox(width: 8),
                 SizedBox(
@@ -1054,15 +1177,29 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
+  /// A thread opens at its own divider when it took replies since you last
+  /// opened it (decision BK), and its task line's count clears.
   void _openThread(ChannelTask task) {
     remember();
     switchLog();
+    final since = _opened[task.id] ?? widget.readAt?.call(task.id) ?? _left;
+    final seen = _seenUntil();
+    if (seen != null) _opened[task.id] = seen;
     setState(() {
       _thread = task;
+      _threadFrom = since;
       _reply = null;
     });
     _closeTray();
-    WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_divider(_entries(widget.state)) != null) {
+        openAtDivider(_sinceKey);
+      } else {
+        _threadFrom = null;
+        restoreScroll();
+      }
+    });
   }
 
   /// The hold under its task's line: who needs you, the question, and — until
@@ -1135,7 +1272,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                       look: ButtonLook.ghost,
                       small: true,
                       expand: false,
-                      onPressed: _live ? () => widget.onResume(task.id) : null,
+                      onPressed: _live ? () => _resume(task) : null,
                     ),
                     const SizedBox(width: 8),
                     AtButton(
@@ -1152,6 +1289,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         ),
       ),
     );
+  }
+
+  void _resume(ChannelTask task) {
+    if (!widget.onResume(task.id)) return;
+    setState(_dropCatchUp);
   }
 
   void _startReply(ChannelTask task) {
@@ -1363,6 +1505,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _fileNote = null;
       _reply = null;
       _unsent = false;
+      _dropCatchUp();
     });
     _dictation.clearNote();
     WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -437,6 +437,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     final channel = _controller.state.channelOf(workspace.id);
     if (channel == null) return;
     final id = channel.id;
+    final place = (host: _controller.state.host, session: _controller.state.session, channel: id);
     final name = 'channel:$id';
     if (focusTask == null && _channelRoutes.contains(id)) {
       _navigator.currentState?.popUntil((route) => route.settings.name == name || route.isFirst);
@@ -478,6 +479,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onAgentMenu: _openAgentMenu,
           switcherActive: _controller.settings.switcherActive,
           onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
+          readAt: (thread) => _controller.channelReadAt(place, thread: thread),
+          onRead: (thread, at) => unawaited(_controller.markChannelRead(place, thread: thread, at: at)),
         ),
       ),
     );

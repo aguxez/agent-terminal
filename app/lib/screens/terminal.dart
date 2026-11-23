@@ -12,8 +12,6 @@ import 'package:flutter/rendering.dart'
     show
         ClipRectLayer,
         CustomSemanticsAction,
-        RenderAbstractViewport,
-        RenderBox,
         RenderProxyBox,
         RenderRepaintBoundary;
 import 'package:flutter/services.dart';
@@ -444,27 +442,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 
   void _restore() {
-    if (_since) return _openAtDivider();
+    if (_since) return openAtDivider(_sinceKey);
     restoreScroll();
-  }
-
-  /// Decision AH: the view opens with the divider at the top. Until its row is
-  /// laid out the divider has no offset, so the jump goes to the end first (the
-  /// list is an estimate until then) and [_settle] takes it from there.
-  void _openAtDivider() {
-    follow = false;
-    settle(_dividerOffset, onSettled: () {
-      if (!mounted) return;
-      final more = !atBottom;
-      if (more != newBelow) setState(() => newBelow = more);
-      follow = !more;
-    });
-  }
-
-  double _dividerOffset(ScrollPosition position) {
-    final box = _sinceKey.currentContext?.findRenderObject();
-    if (box is! RenderBox) return position.maxScrollExtent;
-    return RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset;
   }
 
   /// Sending or answering ends the catch-up: from here you are watching, not
@@ -1263,7 +1242,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         }
         final row = rows[i];
         return switch (row) {
-          DividerRow(:final ago) => _SinceLine(key: _sinceKey, ago: ago),
+          DividerRow(:final ago) => SinceLine(key: _sinceKey, ago: ago),
           RunRow() => _FoldedRun(turns: row.tools, digest: row.digest),
           TurnRow(:final index) => _turn(turns[index], index, lastAgent),
         };
@@ -2127,36 +2106,6 @@ class _CompactedMark extends StatelessWidget {
             child: Divider(height: 1, thickness: 1, color: AtColors.line),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// `since you left · 52 min` between two hairlines, over the message you last
-/// sent (decision AH). A divider, not a card.
-class _SinceLine extends StatelessWidget {
-  const _SinceLine({required this.ago, super.key});
-
-  final String? ago;
-
-  @override
-  Widget build(BuildContext context) {
-    final ago = this.ago;
-    return Padding(
-      padding: const EdgeInsets.only(top: 18),
-      child: Semantics(
-        excludeSemantics: true,
-        label: ago == null ? 'Since you left' : 'Since you left, $ago ago',
-        child: Row(
-          children: [
-            const Expanded(child: Rule()),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Lbl(ago == null ? 'since you left' : 'since you left · $ago'),
-            ),
-            const Expanded(child: Rule()),
-          ],
-        ),
       ),
     );
   }

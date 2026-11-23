@@ -308,13 +308,14 @@ final class ChannelLog {
   List<ChannelEntry> get ordered {
     final indexed = [for (final (i, e) in entries.indexed) (i: i, e: e)];
     indexed.sort((a, b) {
-      final byTime = _logTime(a.e).compareTo(_logTime(b.e));
+      final byTime = logTime(a.e).compareTo(logTime(b.e));
       return byTime != 0 ? byTime : a.i.compareTo(b.i);
     });
     return [for (final it in indexed) it.e];
   }
 
-  static int _logTime(ChannelEntry entry) =>
+  /// Where [entry] sits in the drawn log, in Unix seconds.
+  static int logTime(ChannelEntry entry) =>
       entry is ChannelTask ? entry.finishedAt ?? entry.at : entry.at;
 }
 

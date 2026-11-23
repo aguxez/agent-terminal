@@ -18,6 +18,7 @@ import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
 import 'proto/pair.dart';
 import 'state/app_state.dart';
+import 'state/channel_reads.dart';
 import 'state/media.dart';
 import 'state/settings.dart';
 import 'voice/voice_capture.dart';
@@ -982,6 +983,23 @@ final class AppController extends ChangeNotifier {
   Future<void> setDictation({required bool on}) async {
     _settings = _settings.copyWith(dictation: on);
     _notify();
+    await settingsStore.write(_settings);
+  }
+
+  /// When [place] (or, with [thread], one of its threads) was last open
+  /// (decision BK); null when never.
+  DateTime? channelReadAt(ChannelPlace place, {String? thread}) {
+    final at = _settings.channelReads[channelReadKey(place, thread: thread)];
+    return at == null ? null : DateTime.fromMillisecondsSinceEpoch(at * 1000);
+  }
+
+  /// [place] (or one of its threads) was read up to [at]. Nothing on screen
+  /// reads it until the channel opens again, so no listener is told.
+  Future<void> markChannelRead(ChannelPlace place, {String? thread, required DateTime at}) async {
+    final key = channelReadKey(place, thread: thread);
+    _settings = _settings.copyWith(
+      channelReads: withChannelRead(_settings.channelReads, key, at.millisecondsSinceEpoch ~/ 1000),
+    );
     await settingsStore.write(_settings);
   }
 

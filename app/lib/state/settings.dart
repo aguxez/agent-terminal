@@ -1,7 +1,8 @@
 /// Display settings: the labels toggle, which view Terminal opens in, whether
 /// an open terminal keeps the screen on and whether the message box takes
 /// dictation, the pane switcher's filter, plus the slash commands used last
-/// per harness, which head the slash list, and the workspaces marked priority.
+/// per harness, which head the slash list, the workspaces marked priority, and
+/// when each channel and thread was last open.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
 
@@ -27,6 +28,7 @@ final class Settings {
     this.captureRaw = true,
     this.lastSession = const {},
     this.switcherActive = false,
+    this.channelReads = const {},
   });
 
   /// Names under the agent icons on Home. Off is the calm default.
@@ -67,6 +69,10 @@ final class Settings {
   /// The pane switcher opens on `active` (decision AZ): resting agents and shells hidden.
   final bool switcherActive;
 
+  /// When each channel and thread was last open (decision BK), in Unix
+  /// seconds, by [channelReadKey].
+  final Map<String, int> channelReads;
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -101,6 +107,7 @@ final class Settings {
     bool? captureRaw,
     Map<String, String>? lastSession,
     bool? switcherActive,
+    Map<String, int>? channelReads,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -114,6 +121,7 @@ final class Settings {
         captureRaw: captureRaw ?? this.captureRaw,
         lastSession: lastSession ?? this.lastSession,
         switcherActive: switcherActive ?? this.switcherActive,
+        channelReads: channelReads ?? this.channelReads,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -137,6 +145,7 @@ final class Settings {
         'capture_raw': captureRaw,
         'last_session': lastSession,
         'switcher_active': switcherActive,
+        'channel_reads': channelReads,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -157,6 +166,13 @@ final class Settings {
         captureArmed: m['capture_armed'] == true,
         captureRaw: m['capture_raw'] != false,
         switcherActive: m['switcher_active'] == true,
+        channelReads: switch (m['channel_reads']) {
+          final Map<String, Object?> raw => {
+              for (final MapEntry(:key, :value) in raw.entries)
+                if (value is int) key: value,
+            },
+          _ => const {},
+        },
       );
 
   /// A map of string lists; anything else in it is dropped.
