@@ -586,8 +586,26 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _rail(workspace, dot, thread?.state),
-                  if (thread == null) _memberStrip(members) else _threadHead(thread),
-                  Expanded(child: _logView(workspace, members)),
+                  if (thread == null) ...[
+                    _memberStrip(members),
+                    Expanded(child: _logView(workspace, members)),
+                  ] else
+                    // Decision BL: the head takes at most 55% of the room
+                    // between the rail and the box; the log keeps the rest.
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, room) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
+                              child: _threadHead(thread),
+                            ),
+                            Expanded(child: _logView(workspace, members)),
+                          ],
+                        ),
+                      ),
+                    ),
                   _foot(workspace, members),
                 ],
               ),
@@ -705,44 +723,70 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// The task as the thread's root: its title in zen's title type (the frame's .head h1), the one sentence of
   /// detail, and its state with its holder under them.
+  static const _headShare = 0.55;
+
   Widget _threadHead(ChannelTask task) {
     final holder = taskHolder(widget.state, task);
     final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
     final dot = _taskState(task.state);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 14),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AtColors.line)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final title = Text(task.title, style: AtText.title);
+    final state = Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
         children: [
-          Text(task.title, style: AtText.title),
-          if (task.detail.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(task.detail, style: AtText.bodySoft),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Row(
-              children: [
-                _dot(dot, task: task.state),
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    line,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AtText.monoSmall.copyWith(color: AtColors.mu),
-                  ),
-                ),
-              ],
+          _dot(dot, task: task.state),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              line,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AtText.monoSmall.copyWith(color: AtColors.mu),
             ),
           ),
         ],
       ),
     );
+    const padding = EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 14);
+    const edge = BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line)));
+    return LayoutBuilder(builder: (context, box) {
+      final fold = task.detail.isEmpty
+          ? null
+          : _DetailFold.measure(context, task.detail, box.maxWidth - padding.horizontal);
+      if (fold == null) {
+        return Container(
+          padding: padding,
+          decoration: edge,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              title,
+              if (task.detail.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(task.detail, style: AtText.bodySoft),
+                ),
+              state,
+            ],
+          ),
+        );
+      }
+      return DecoratedBox(
+        decoration: edge,
+        child: SingleChildScrollView(
+          padding: padding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              title,
+              _FoldedDetail(key: ValueKey(task.id), text: task.detail, fold: fold),
+              state,
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   /// Home's tiles at 40, needs you first, the lead marked by a 2px ink bar
@@ -1722,4 +1766,128 @@ class _Mark extends StatelessWidget {
           ],
         ),
       );
+}
+
+/// How a long task description folds (decision BL): the lines it draws at the
+/// head's width, and the height of the first [shown] of them and of all.
+final class _DetailFold {
+  const _DetailFold({required this.lines, required this.shown, required this.full});
+
+  /// Past this many drawn lines a description folds.
+  static const cap = 4;
+
+  final int lines;
+  final double shown;
+  final double full;
+
+  int get more => lines - cap;
+
+  /// The fold for [text] at [width], or null when it draws [cap] lines or fewer.
+  static _DetailFold? measure(BuildContext context, String text, double width) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    TextPainter paint({int? maxLines}) => TextPainter(
+          text: TextSpan(text: text, style: AtText.bodySoft),
+          textDirection: direction,
+          textScaler: scaler,
+          maxLines: maxLines,
+        )..layout(maxWidth: width);
+    final all = paint();
+    final lines = all.computeLineMetrics().length;
+    final full = all.height;
+    all.dispose();
+    if (lines <= cap) return null;
+    final first = paint(maxLines: cap);
+    final shown = first.height;
+    first.dispose();
+    return _DetailFold(lines: lines, shown: shown, full: full);
+  }
+}
+
+/// A description past [_DetailFold.cap] lines: folded with its last line
+/// fading and zen's `+ N more lines` (decision O); a tap unfolds it in place
+/// with zen's fold timing (decision AI).
+class _FoldedDetail extends StatefulWidget {
+  const _FoldedDetail({required this.text, required this.fold, super.key});
+
+  final String text;
+  final _DetailFold fold;
+
+  @override
+  State<_FoldedDetail> createState() => _FoldedDetailState();
+}
+
+class _FoldedDetailState extends State<_FoldedDetail> with SingleTickerProviderStateMixin {
+  bool _open = false;
+  late final _run = AnimationController(
+    vsync: this,
+    duration: AtMotion.tEnter,
+    reverseDuration: AtMotion.tClose,
+  );
+  late final _size = CurvedAnimation(
+    parent: _run,
+    curve: AtMotion.easeOut,
+    // 1 → 0: closing is a morph on screen, so it runs the ease-in-out mirrored.
+    reverseCurve: const FlippedCurve(AtMotion.easeInOut),
+  );
+
+  @override
+  void dispose() {
+    _size.dispose();
+    _run.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    setState(() => _open = !_open);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _run.value = _open ? 1 : 0;
+    } else if (_open) {
+      _run.forward();
+    } else {
+      _run.reverse();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fold = widget.fold;
+    final line = fold.shown / _DetailFold.cap;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: AnimatedBuilder(
+            animation: _size,
+            child: Text(widget.text, style: AtText.bodySoft),
+            builder: (context, text) {
+              final open = _size.value;
+              final height = fold.shown + (fold.full - fold.shown) * open;
+              final clipped = ClipRect(
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  heightFactor: height / fold.full,
+                  child: text,
+                ),
+              );
+              if (open >= 1) return clipped;
+              // The last line shown fades out, so the cut reads as more to come.
+              return ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) => LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [((bounds.height - line) / bounds.height).clamp(0.0, 1.0), 1],
+                  colors: [const Color(0xFF000000), Color.fromRGBO(0, 0, 0, open)],
+                ).createShader(bounds),
+                child: clipped,
+              );
+            },
+          ),
+        ),
+        FoldLink(open: _open, more: fold.more, onTap: _toggle),
+      ],
+    );
+  }
 }

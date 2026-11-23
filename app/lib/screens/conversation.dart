@@ -238,6 +238,46 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
       );
 }
 
+/// Decision O's link under a folded text: `+ N more lines`, `show less` once
+/// open. Zen folds a long reply with it and a thread its long description
+/// (decision BL).
+class FoldLink extends StatelessWidget {
+  const FoldLink({required this.open, required this.more, required this.onTap, super.key});
+
+  final bool open;
+
+  /// The lines the fold hides, counted from the drawn text.
+  final int more;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => SelectionContainer.disabled(
+        child: Semantics(
+          button: true,
+          expanded: open,
+          child: Pressable(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: SizedBox(
+                height: 44,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    open ? 'show less' : '+ $more more lines',
+                    style: AtText.label.copyWith(
+                      color: AtColors.ink,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
 /// `since you left · 52 min` between two hairlines, where catching up starts
 /// (decisions AH, BK). A divider, not a card.
 class SinceLine extends StatelessWidget {

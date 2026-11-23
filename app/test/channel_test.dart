@@ -52,7 +52,14 @@ String _fleet({int onHold = 1, int inPlay = 4, bool joiners = false}) =>
 /// The channel's log as `app/channel.html` draws it. [answered] is the demo's
 /// `done`: your reply in #6 went, the hold is lifted, and #6's line came back
 /// after it, done, with its result.
-String _channel({bool answered = false, bool taskStates = false, bool strangers = false, bool thread9 = false}) {
+String _channel({
+  bool answered = false,
+  bool taskStates = false,
+  bool strangers = false,
+  bool thread9 = false,
+  String detail9 = 'One template the job runner fills in for every booking: when it starts, and the link to change it.',
+  String detail8 = 'Queues the mail from the existing job runner.',
+}) {
   final hold = answered
       ? '{"by":{"kind":"agent","pane":"w17:pZ1","profile":"codex"},"answered":true,'
           '"text":"The migration is written and its tests pass. My sandbox can\'t write .git, so I can\'t commit. Can you commit migrations/0042_reminder_at.sql and tell me the sha?"}'
@@ -92,7 +99,7 @@ String _channel({bool answered = false, bool taskStates = false, bool strangers 
   final empty = thread9
       ? ',{"kind":"task","id":"9","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340053,'
           '"title":"Write the reminder email template",'
-          '"detail":"One template the job runner fills in for every booking: when it starts, and the link to change it.",'
+          '"detail":"$detail9",'
           '"state":"working","holder":{"kind":"agent","pane":"w17:pZ2","profile":"claude"}}'
       : '';
   return '{"type":"channel","channel":"nails","from":0,"entries":['
@@ -105,13 +112,30 @@ String _channel({bool answered = false, bool taskStates = false, bool strangers 
       '{"kind":"host","at":1795340045,"did":{"kind":"started","lead":"w17:p38","workers":["w17:pZ1","w17:pZ2"]}},'
       '$task6,'
       '{"kind":"task","id":"8","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340051,'
-      '"title":"Send the reminder 24 h before","detail":"Queues the mail from the existing job runner.",'
+      '"title":"Send the reminder 24 h before","detail":"$detail8",'
       '"state":"working","holder":{"kind":"agent","pane":"w17:pZ2","profile":"claude"}},'
       '{"kind":"task","id":"10","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340052,'
       '"title":"Tests for the reminder job","state":"waiting","needs":["8"]},'
       '{"kind":"message","id":"14","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":1795340300,'
       '"thread":"8","text":"Job scheduled with the existing queue; writing the template now."}'
       '$extras$away$empty$done]}';
+}
+
+const _shortDetail9 = 'One template the job runner fills in for every booking: when it starts, and the link to change it.';
+const _shortDetail8 = 'Queues the mail from the existing job runner.';
+
+/// A lead's whole spec as a task's description (channel #104).
+final _longDetail = List.filled(60, 'The spec goes on with file paths, test commands and the rules to follow.').join(' ');
+
+/// The lines a thread's head draws [text] in at a 412 px phone.
+int _drawnLines(String text) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: AtText.bodySoft),
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: 412 - 2 * AtSpace.space5);
+  final lines = painter.computeLineMetrics().length;
+  painter.dispose();
+  return lines;
 }
 
 AppState _state({
@@ -122,6 +146,8 @@ AppState _state({
   bool taskStates = false,
   bool strangers = false,
   bool thread9 = false,
+  String? detail9,
+  String? detail8,
   bool log = true,
   Connection connection = Connection.live,
 }) {
@@ -129,7 +155,14 @@ AppState _state({
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_fleet(onHold: onHold, inPlay: inPlay, joiners: joiners)))));
   if (!log) return reduce(state, ConnectionEvent(connection));
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
-      _channel(answered: answered, taskStates: taskStates, strangers: strangers, thread9: thread9)))));
+      _channel(
+        answered: answered,
+        taskStates: taskStates,
+        strangers: strangers,
+        thread9: thread9,
+        detail9: detail9 ?? _shortDetail9,
+        detail8: detail8 ?? _shortDetail8,
+      )))));
   return reduce(state, ConnectionEvent(connection));
 }
 
@@ -506,6 +539,97 @@ void main() {
     expect(find.textContaining('Planned four tasks'), findsNothing);
     expect(find.bySemanticsLabel('Reply in #9'), findsOneWidget);
     semantics.dispose();
+  });
+
+  testWidgets('a long task description folds to four lines, and the box stays on screen (decision BL)', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(thread9: true, detail9: _longDetail)));
+
+    await tester.tap(find.text('Write the reminder email template'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final box = find.bySemanticsLabel('Reply in #9');
+    expect(box, findsOneWidget);
+    expect(tester.getRect(box).bottom, lessThanOrEqualTo(915));
+    expect(tester.getRect(box).top, greaterThan(400), reason: 'the box keeps its place at the foot');
+
+    // Four lines show, counted from the drawn text, with the link and the state line under them.
+    final more = _drawnLines(_longDetail) - 4;
+    expect(more, greaterThan(20));
+    final link = find.text('+ $more more lines');
+    expect(link, findsOneWidget);
+    final shown = tester.getRect(find.ancestor(of: find.text(_longDetail), matching: find.byType(ClipRect)).first);
+    expect(shown.height, closeTo(4 * AtType.textBody * 1.5, 1));
+    final state = tester.getRect(find.text('working · claude 01'));
+    expect(state.top, greaterThan(tester.getRect(link).bottom));
+    expect(state.bottom, lessThan(tester.getRect(box).top));
+    expect(find.byType(ShaderMask), findsOneWidget, reason: 'the fourth line fades');
+
+    // A screen reader hears the whole description, and the link as a button that is not expanded.
+    expect(find.bySemanticsLabel(_longDetail), findsOneWidget);
+    expect(tester.getSemantics(link), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
+    semantics.dispose();
+  });
+
+  testWidgets('a folded description unfolds in place to show less, capped at 55%, and folds again', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(detail8: _longDetail)));
+    await tester.tap(find.text('Send the reminder 24 h before'));
+    await tester.pumpAndSettle();
+    final more = _drawnLines(_longDetail) - 4;
+    final rail = tester.getRect(find.text('nails › #8'));
+    final box = find.bySemanticsLabel('Reply in #8');
+    final foot = tester.getRect(box).top;
+
+    await tester.tap(find.text('+ $more more lines'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 130));
+    final midway = tester.getRect(find.ancestor(of: find.text(_longDetail), matching: find.byType(ClipRect)).first);
+    expect(midway.height, greaterThan(4 * AtType.textBody * 1.5 + 1), reason: 'it unfolds over time, not at once');
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final less = find.text('show less');
+    expect(less, findsOneWidget);
+    expect(tester.getSemantics(less), isSemantics(isButton: true, hasExpandedState: true, isExpanded: true));
+    expect(find.byType(ShaderMask), findsNothing);
+
+    // The head stops at 55% of the room between the rail and the box; the reply and the box keep the rest.
+    final head = tester.getRect(find.ancestor(of: find.text(_longDetail), matching: find.byType(SingleChildScrollView)));
+    expect(head.height, lessThanOrEqualTo((foot - rail.bottom) * 0.55 + 1));
+    final reply = tester.getRect(find.text('Job scheduled with the existing queue; writing the template now.'));
+    expect(reply.top, greaterThan(head.bottom));
+    expect(reply.bottom, lessThan(tester.getRect(box).top));
+    expect(tester.getRect(box).top, foot, reason: 'the box did not move');
+
+    // The link sits under the whole description, inside the head's own scroll.
+    await tester.ensureVisible(less);
+    await tester.pumpAndSettle();
+    await tester.tap(less);
+    await tester.pumpAndSettle();
+    expect(find.text('+ $more more lines'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a description of four lines or fewer is drawn whole, with no fold', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(_screen(_state()));
+    await tester.tap(find.text('Send the reminder 24 h before'));
+    await tester.pumpAndSettle();
+    expect(find.text('Queues the mail from the existing job runner.'), findsOneWidget);
+    expect(find.textContaining('more lines'), findsNothing);
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      find.ancestor(of: find.text('Queues the mail from the existing job runner.'), matching: find.byType(SingleChildScrollView)),
+      findsNothing,
+    );
+    // The head takes only what it draws: the first reply sits right under it.
+    final state = tester.getRect(find.text('working · claude 01'));
+    final reply = tester.getRect(find.text('Job scheduled with the existing queue; writing the template now.'));
+    expect(reply.top - state.bottom, lessThan(80));
   });
 
   testWidgets('a task line opens its thread: the task in zen\'s title type, its replies, the box addressed to it',

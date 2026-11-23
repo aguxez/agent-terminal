@@ -2327,28 +2327,10 @@ class _ReplyBlockState extends State<_ReplyBlock> {
               else
                 MarkdownView(widget.turn.text),
               if (widget.foldable && lines > _capLines + 3)
-                SelectionContainer.disabled(
-                  child: Pressable(
-                    onTap: () => setState(() => _open = !_open),
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: SizedBox(
-                        height: 44,
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            _open
-                                ? 'show less'
-                                : '+ ${lines - _capLines} more lines',
-                            style: AtText.label.copyWith(
-                              color: AtColors.ink,
-                              decoration: TextDecoration.underline,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                FoldLink(
+                  open: _open,
+                  more: lines - _capLines,
+                  onTap: () => setState(() => _open = !_open),
                 ),
             ],
           );
