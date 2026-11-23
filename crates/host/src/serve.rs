@@ -403,9 +403,9 @@ impl Host {
 
     /// A channel's log as the phone reads it, read from the board now.
     ///
-    /// The task list comes from the glue's cache when it is fresh; a blocked
-    /// task's holder is read from its thread's events the first time, since no
-    /// view of a task says who put it on hold.
+    /// The task list comes from the glue's cache when it is fresh; who put a
+    /// task on hold and when it finished are read from its thread's events the
+    /// first time, since no view of a task says either.
     pub(crate) async fn channel_log(&self, channel: &str) -> Result<Vec<ChannelEntry>, String> {
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
         let messages = board
@@ -415,9 +415,14 @@ impl Host {
         let tasks = self.channel_tasks(board, channel).await?;
         let faces = self.faces(board);
         let mut asked = BTreeMap::new();
+        let mut finished = BTreeMap::new();
         for thread in &tasks {
-            if let Some((actor, text)) = self.asked(board, thread).await {
+            let history = self.history(board, thread).await;
+            if let Some((actor, text)) = history.ask {
                 asked.insert(thread.message.id.clone(), crate::board::log::Held { by: faces.author(&actor), text });
+            }
+            if let Some(at) = history.finished {
+                finished.insert(thread.message.id.clone(), at);
             }
         }
         let mut files = BTreeMap::new();
@@ -435,7 +440,7 @@ impl Host {
         };
         let starts = crate::board::channels::all_starts(self.lock_started(), carried);
         let host = crate::board::channels::host_entries(&starts, channel);
-        Ok(crate::board::log::entries(&messages, &tasks, &asked, &files, &faces, &host))
+        Ok(crate::board::log::entries(&messages, &tasks, &asked, &finished, &files, &faces, &host))
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
@@ -467,44 +472,47 @@ impl Host {
         Some(media)
     }
 
-    /// The newest question `thread`'s task was held on, from the board's
-    /// history: read once per change to the task, and never for a task that
-    /// was never claimed, since only a claim's holder can ask.
-    async fn asked(
+    /// What no view of a task says, read from its thread's events once per
+    /// change to the task: who put it on hold and what they asked, and when it
+    /// finished. Never read for a task never claimed that has not finished,
+    /// since only a claim's holder can ask.
+    async fn history(
         &self,
         board: &crate::board::client::Client,
         thread: &crate::board::client::TaskThread,
-    ) -> Option<(String, String)> {
+    ) -> crate::board::channels::History {
+        use crate::board::channels::History;
         let id = &thread.message.id;
-        let task = thread.message.task.as_ref()?;
+        let Some(task) = thread.message.task.as_ref() else { return History::default() };
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
         // The glue sees the hold's own event first; the history can lag it.
         if let (Some(text), Some(actor)) = (&held, self.directory.blocked_by(id)) {
-            return Some((actor, text.clone()));
+            return History { ask: Some((actor, text.clone())), finished: None };
         }
-        if task.epoch == 0 && held.is_none() {
-            return None;
+        if task.epoch == 0 && held.is_none() && !crate::board::channels::finished(&task.state) {
+            return History::default();
         }
-        let seen = crate::board::channels::Seen::of(thread)?;
-        let ask = match self.directory.ask(id, &seen) {
-            Some(ask) => ask,
+        let Some(seen) = crate::board::channels::Seen::of(thread) else { return History::default() };
+        let read = match self.directory.history(id, &seen) {
+            Some(read) => read,
             None => match board.thread_events(id).await {
                 Ok(events) => {
-                    let ask = crate::board::log::last_ask(&events, id);
-                    self.directory.remember_ask(id, seen, ask.clone());
-                    ask
+                    let read = History::of(&events, id);
+                    self.directory.remember_history(id, seen, read.clone());
+                    read
                 }
                 Err(error) => {
                     eprintln!("board: reading task #{id}'s history failed: {error:#}");
-                    None
+                    History::default()
                 }
             },
         };
-        match (ask, held) {
+        let ask = match (read.ask, held) {
             // What the board says is asked now wins over an older history read.
             (Some((actor, _)), Some(text)) => Some((actor, text)),
             (ask, _) => ask,
-        }
+        };
+        History { ask, finished: read.finished }
     }
 
     /// The tasks of one channel: the glue's read when it is fresh, else one

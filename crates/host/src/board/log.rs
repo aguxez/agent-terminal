@@ -219,12 +219,25 @@ pub fn last_ask(events: &[Event], task: &str) -> Option<(String, String)> {
         .find_map(|event| Some((event.payload.by.as_ref()?.actor.clone(), event.payload.reason.clone().unwrap_or_default())))
 }
 
+/// When the board recorded `task` finishing: its newest `task.completed`,
+/// `task.failed` or `task.canceled` in a thread's events. A failed task that
+/// was reopened and finished again takes the later one.
+pub fn finished_at(events: &[Event], task: &str) -> Option<i64> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| matches!(event.kind.as_str(), "task.completed" | "task.failed" | "task.canceled"))
+        .filter(|event| event.payload.id.as_deref() == Some(task))
+        .find_map(|event| event.created_at.as_deref().and_then(at_seconds))
+}
+
 /// The whole log: the channel's messages and tasks in the board's order, with
 /// what the host did merged in by time.
 pub fn entries(
     messages: &[Message],
     tasks: &[TaskThread],
     asked: &BTreeMap<String, Held>,
+    finished: &BTreeMap<String, i64>,
     files: &BTreeMap<String, Media>,
     faces: &Faces,
     host: &[ChannelEntry],
@@ -234,7 +247,7 @@ pub fn entries(
     for message in messages {
         let at = message_at(message);
         match roots.get(message.id.as_str()) {
-            Some(thread) => timed.push((at, task_entry(thread, asked, faces))),
+            Some(thread) => timed.push((at, task_entry(thread, asked, finished, faces))),
             None => timed.push((
                 at,
                 ChannelEntry::Message {
@@ -265,7 +278,12 @@ fn message_at(message: &Message) -> i64 {
     message.created_at.as_deref().and_then(at_seconds).unwrap_or_default()
 }
 
-fn task_entry(thread: &TaskThread, asked: &BTreeMap<String, Held>, faces: &Faces) -> ChannelEntry {
+fn task_entry(
+    thread: &TaskThread,
+    asked: &BTreeMap<String, Held>,
+    finished: &BTreeMap<String, i64>,
+    faces: &Faces,
+) -> ChannelEntry {
     let message = &thread.message;
     let id = message.id.clone();
     let at = message_at(message);
@@ -302,16 +320,19 @@ fn task_entry(thread: &TaskThread, asked: &BTreeMap<String, Held>, faces: &Faces
             "failed" | "canceled" => task.result.clone().or_else(|| task.reason.clone()),
             _ => None,
         }),
-        finished_at: finished_time(task, thread),
+        finished_at: finished_time(task, thread, finished.get(&thread.message.id).copied()),
     }
 }
 
-fn finished_time(task: Option<&Task>, thread: &TaskThread) -> Option<i64> {
+/// [`finished_at`] read from the task's history, `recorded`.
+fn finished_time(task: Option<&Task>, thread: &TaskThread, recorded: Option<i64>) -> Option<i64> {
     let state = task?.state.as_str();
     if !matches!(state, "completed" | "failed" | "canceled") {
         return None;
     }
-    thread.last.as_ref().and_then(|last| last.created_at.as_deref()).and_then(at_seconds)
+    // No view of a task says when it finished; without its history (the read
+    // failed) the thread's last message is the nearest the view gives.
+    recorded.or_else(|| thread.last.as_ref().and_then(|last| last.created_at.as_deref()).and_then(at_seconds))
 }
 
 #[cfg(test)]
@@ -366,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_channel_reads_oldest_first_and_every_message_is_one_entry() {
-        let entries = entries(&channel(), &[], &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&channel(), &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
         assert_eq!(
             entries.iter().map(id_of).collect::<Vec<_>>(),
             vec!["2", "4", "5", "7", "9", "14", "18", "22", "25"]
@@ -383,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_task_line_follows_its_state_needs_holder_and_result() {
-        let entries = entries(&channel(), &tasks(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&channel(), &tasks(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
         let line = |id: &str| entries.iter().find(|entry| id_of(entry) == id).cloned().expect("a task");
         match line("7") {
             ChannelEntry::Task { state, needs, holder, .. } => {
@@ -431,7 +452,7 @@ mod tests {
         let detail = blocked_thread();
         let messages = vec![detail.message.clone()];
         let threads = vec![TaskThread { message: detail.message, replies: 0, last: None }];
-        let entries = entries(&messages, &threads, &asked("local:user:aguxez+codex"), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&messages, &threads, &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
         match entries.first().expect("the task") {
             ChannelEntry::Task { state, holder, hold, .. } => {
                 assert_eq!(*state, TaskState::Blocked);
@@ -450,7 +471,7 @@ mod tests {
         // A fresh read, as after a reconnect or a host restart: nothing was
         // shown before, and the board's history still names the question.
         let ready = channel().into_iter().find(|message| message.id == "5").expect("the task, now ready");
-        let entries = entries(&[ready], &tasks(), &asked("local:user:aguxez+codex"), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&[ready], &tasks(), &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
         match entries.first().expect("the task") {
             ChannelEntry::Task { hold, state, .. } => {
                 assert_eq!(*state, TaskState::Ready);
@@ -461,6 +482,55 @@ mod tests {
             }
             other => panic!("expected a task, got {other:?}"),
         }
+    }
+
+    fn completed_history() -> Vec<Event> {
+        #[derive(Deserialize)]
+        struct Events {
+            events: Vec<Event>,
+        }
+        serde_json::from_str::<Events>(include_str!("../../tests/fixtures/board/events-completed.json"))
+            .expect("the captured history")
+            .events
+    }
+
+    #[test]
+    fn a_task_finished_when_the_board_recorded_it_not_at_a_later_reply() {
+        // Captured from vb serve 0.54.0: #100 completed at 10:27:27, and a reply came at 10:30:03.
+        let events = completed_history();
+        let completed = at_seconds("2026-11-23T10:27:27.580Z");
+        let reply = at_seconds("2026-11-23T10:30:03.076Z");
+        assert_eq!(finished_at(&events, "100"), completed);
+        assert_eq!(finished_at(&events, "101"), None, "another task's history says nothing of it");
+
+        let mut thread = tasks().into_iter().next().expect("a captured task");
+        thread.message.id = "100".into();
+        if let Some(task) = thread.message.task.as_mut() {
+            task.state = "completed".into();
+        }
+        thread.last = events.iter().rev().find_map(|event| event.message.clone().filter(|m| m.re.is_some()));
+        assert_eq!(thread.last.as_ref().and_then(|last| last.created_at.as_deref()).and_then(at_seconds), reply);
+
+        let finished = BTreeMap::from([("100".to_owned(), completed.expect("a time"))]);
+        let roots = [thread.message.clone()];
+        let at = |finished: &BTreeMap<String, i64>| match &entries(&roots, &[thread.clone()], &BTreeMap::new(), finished, &BTreeMap::new(), &faces(&[]), &[])[..] {
+            [ChannelEntry::Task { finished_at, .. }] => *finished_at,
+            other => panic!("one task line, got {other:?}"),
+        };
+        assert_eq!(at(&finished), completed);
+        assert_eq!(at(&BTreeMap::new()), reply, "with no history read, the last message is all the view gives");
+    }
+
+    #[test]
+    fn a_reopened_task_finished_at_its_newest_end() {
+        let events: Vec<Event> = serde_json::from_str(
+            r#"[{"cursor":"3","type":"task.failed","createdAt":"2026-11-23T10:00:00.000Z","payload":{"id":"6","reason":"tests failed"}},
+                {"cursor":"4","type":"task.reopened","createdAt":"2026-11-23T10:05:00.000Z","payload":{"id":"6"}},
+                {"cursor":"5","type":"task.completed","createdAt":"2026-11-23T10:20:00.000Z","payload":{"id":"6","result":"a1c9e3"}},
+                {"cursor":"6","type":"message.posted","createdAt":"2026-11-23T10:25:00.000Z","payload":{"re":"6"}}]"#,
+        )
+        .expect("events");
+        assert_eq!(finished_at(&events, "6"), at_seconds("2026-11-23T10:20:00.000Z"));
     }
 
     #[test]
@@ -540,7 +610,7 @@ mod tests {
             worker: PaneId("t4".into()),
         }];
         let host = crate::board::channels::host_entries(&starts, "nails");
-        let entries = entries(&[], &[], &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &host);
+        let entries = entries(&[], &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &host);
         assert!(matches!(&entries[0], ChannelEntry::Host { at: 1_760_000_000, .. }));
     }
 

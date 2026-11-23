@@ -720,6 +720,9 @@ pub struct Event {
     pub payload: Payload,
     #[serde(default)]
     pub message: Option<Message>,
+    /// When the board wrote it.
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 /// The fields of an event's payload this host reads; every event type carries

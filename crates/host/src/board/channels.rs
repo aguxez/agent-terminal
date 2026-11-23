@@ -69,13 +69,28 @@ struct Cached {
     read_at: Instant,
 }
 
-/// The tasks of every channel this host serves, and who put a task on hold.
+/// The tasks of every channel this host serves, who put a task on hold, and
+/// what each task's history said.
 #[derive(Debug, Default)]
 pub struct Directory {
     channels: BTreeMap<String, Cached>,
     blocks: BTreeMap<String, String>,
-    asks: BTreeMap<String, (Seen, Option<(String, String)>)>,
+    histories: BTreeMap<String, (Seen, History)>,
     files: BTreeMap<String, at_proto::Media>,
+}
+
+/// What a task's history says that no view of it does: the newest question
+/// asked on it (actor and text), and when it finished.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    pub ask: Option<(String, String)>,
+    pub finished: Option<i64>,
+}
+
+impl History {
+    pub fn of(events: &[crate::board::client::Event], task: &str) -> Self {
+        Self { ask: crate::board::log::last_ask(events, task), finished: crate::board::log::finished_at(events, task) }
+    }
 }
 
 /// What a task looked like when its history was read: its claim count, its
@@ -168,10 +183,10 @@ impl Shared {
         self.bump();
     }
 
-    /// The newest question asked on `task` (actor and text), as read from its
-    /// history while it looked like `seen`; `None` when it was not read then.
-    pub fn ask(&self, task: &str, seen: &Seen) -> Option<Option<(String, String)>> {
-        self.read().asks.get(task).filter(|(at, _)| at == seen).map(|(_, ask)| ask.clone())
+    /// `task`'s history as read while it looked like `seen`; `None` when it
+    /// was not read then.
+    pub fn history(&self, task: &str, seen: &Seen) -> Option<History> {
+        self.read().histories.get(task).filter(|(at, _)| at == seen).map(|(_, history)| history.clone())
     }
 
     /// An attachment as the phone draws it, once it has been read: a board
@@ -184,8 +199,8 @@ impl Shared {
         self.write().files.insert(attachment.to_owned(), media);
     }
 
-    pub fn remember_ask(&self, task: &str, seen: Seen, ask: Option<(String, String)>) {
-        self.write().asks.insert(task.to_owned(), (seen, ask));
+    pub fn remember_history(&self, task: &str, seen: Seen, history: History) {
+        self.write().histories.insert(task.to_owned(), (seen, history));
     }
 
     pub fn remember_blocked(&self, task: &str, actor: &str) {
