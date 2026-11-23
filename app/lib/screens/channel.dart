@@ -885,6 +885,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     var run = <ChannelMessage>[];
     // A hold is the record of one ask: the first line that carries it draws it.
     final holds = <String>{};
+    final ended = {
+      for (final entry in entries)
+        if (entry case ChannelHost(did: HostEnded(:final worker, :final name))) worker: name,
+    };
 
     void flush() {
       if (run.isEmpty) return;
@@ -949,16 +953,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           }
         case ChannelHost(:final did):
           flush();
-          if (did case HostStarted(:final lead, :final workers)) {
-            final names = [for (final id in workers) _paneName(id)].join(' · ');
-            out.add(Padding(
-              padding: const EdgeInsets.only(top: 11),
-              child: Text(
-                '${_paneName(lead)} started $names',
-                style: AtText.monoSmall.copyWith(color: AtColors.mu),
-              ),
-            ));
-          }
+          final line = switch (did) {
+            HostStarted(:final lead, :final workers) =>
+              '${_paneName(lead, ended)} started ${[for (final id in workers) _paneName(id, ended)].join(' · ')}',
+            HostEnded(:final lead, :final name) => '$name ended · ${_paneName(lead, ended)} has its work',
+          };
+          out.add(Padding(
+            padding: const EdgeInsets.only(top: 11),
+            child: Text(line, style: AtText.monoSmall.copyWith(color: AtColors.mu)),
+          ));
       }
     }
     flush();
@@ -978,9 +981,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     return false;
   }
 
-  String _paneName(String pane) {
+  /// A pane's name as the strip draws it; a worker the host ended has no pane
+  /// left, so its ended line's name stands in (decision BM).
+  String _paneName(String pane, Map<String, String> ended) {
     final held = widget.state.paneById(pane);
-    return held == null ? pane : agentName(widget.state, held);
+    return held == null ? ended[pane] ?? pane : agentName(widget.state, held);
   }
 
   Widget _run(String pane, List<ChannelMessage> messages) {

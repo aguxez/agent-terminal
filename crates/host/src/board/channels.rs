@@ -367,12 +367,87 @@ pub fn all_starts(seen: Vec<Start>, carried: Vec<Start>) -> Vec<Start> {
     starts
 }
 
+/// One worker the host ended once its lead's checkout had its work (decision
+/// BM). Its own terminal is gone, so the record lives on the lead's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End {
+    pub at: i64,
+    pub channel: String,
+    pub lead: PaneId,
+    pub worker: PaneId,
+    /// What the strip called the worker when it ended.
+    pub name: String,
+    /// When the host started it, so its started line outlives its terminal.
+    pub started: Option<i64>,
+}
+
+/// The lead's label for one ended worker: `ended.<worker pane>`.
+pub fn ended_label(worker: &str) -> String {
+    format!("{ENDED_PREFIX}{worker}")
+}
+
+const ENDED_PREFIX: &str = "ended.";
+
+/// An ended worker's label value: `<started or -> <ended> <name>`, the name
+/// last since it holds a space.
+pub fn ended_value(started: Option<i64>, at: i64, name: &str) -> String {
+    let started = started.map_or_else(|| "-".to_owned(), |started| started.to_string());
+    format!("{started} {at} {name}")
+}
+
+/// The workers a fleet's leads say the host ended, each in its lead's channel.
+pub fn ends_of(runtime: &RuntimeFleet) -> Vec<End> {
+    let mut ends = Vec::new();
+    for pane in &runtime.panes {
+        let Some(channel) = pane.labels.get(crate::board::CHANNEL_LABEL) else { continue };
+        for (key, value) in &pane.labels {
+            let Some(worker) = key.strip_prefix(ENDED_PREFIX).filter(|worker| !worker.is_empty()) else { continue };
+            let mut parts = value.splitn(3, ' ');
+            let (Some(started), Some(at), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            let (Ok(at), name) = (at.parse(), name.trim()) else { continue };
+            if name.is_empty() {
+                continue;
+            }
+            ends.push(End {
+                at,
+                channel: channel.clone(),
+                lead: PaneId(pane.id.clone()),
+                worker: PaneId(worker.to_owned()),
+                name: name.to_owned(),
+                started: started.parse().ok(),
+            });
+        }
+    }
+    ends
+}
+
+/// The starts the ended workers' records still carry, for workers whose own
+/// terminal, and with it the `started` label, is gone.
+pub fn starts_of_ends(ends: &[End]) -> Vec<Start> {
+    ends.iter()
+        .filter_map(|end| {
+            Some(Start { at: end.started?, channel: end.channel.clone(), lead: end.lead.clone(), worker: end.worker.clone() })
+        })
+        .collect()
+}
+
 /// Workers started for one lead within this many seconds are one line: a plan
 /// of tasks makes several at once, and the log says that as one thing.
 pub const START_GROUP: i64 = 5;
 
-/// What the host did in `channel`, as the channel log's quiet lines.
-pub fn host_entries(starts: &[Start], channel: &str) -> Vec<ChannelEntry> {
+/// What the host did in `channel`, as the channel log's quiet lines: the
+/// started lines, then each ended worker's line. `log::entries` puts them in
+/// time order among the messages.
+pub fn host_entries(starts: &[Start], ends: &[End], channel: &str) -> Vec<ChannelEntry> {
+    let mut entries = started_entries(starts, channel);
+    entries.extend(ends.iter().filter(|end| end.channel == channel).map(|end| ChannelEntry::Host {
+        at: end.at,
+        did: HostDid::Ended { lead: end.lead.clone(), worker: end.worker.clone(), name: end.name.clone() },
+    }));
+    entries
+}
+
+fn started_entries(starts: &[Start], channel: &str) -> Vec<ChannelEntry> {
     let mut entries: Vec<ChannelEntry> = Vec::new();
     for start in starts.iter().filter(|start| start.channel == channel) {
         match entries.last_mut() {
@@ -505,7 +580,7 @@ mod tests {
             Start { at: 141, channel: "other".into(), lead: PaneId("t2".into()), worker: PaneId("t9".into()) },
         ];
         assert_eq!(
-            host_entries(&starts, "nails"),
+            host_entries(&starts, &[], "nails"),
             vec![
                 ChannelEntry::Host {
                     at: 100,
@@ -514,6 +589,56 @@ mod tests {
                 ChannelEntry::Host {
                     at: 140,
                     did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t8".into())] },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ended_worker_is_kept_on_its_lead_and_read_back_with_its_start() {
+        let mut lead = fake_pane("t2", "w1", None);
+        lead.labels = labels("hermes", "nails");
+        lead.labels.insert(ended_label("t4"), ended_value(Some(100), 160, "codex 01"));
+        lead.labels.insert(ended_label("t6"), ended_value(None, 170, "codex 02"));
+        lead.labels.insert(ended_label(""), "1 2 nobody".into());
+        lead.labels.insert(ended_label("t8"), "garbled".into());
+        let mut unbound = fake_pane("t3", "w1", None);
+        unbound.labels.insert(ended_label("t9"), ended_value(Some(1), 2, "codex 03"));
+        let fleet = fleet_with(vec![fake_workspace("w1", "nails", None)], vec![lead, unbound], Vec::new());
+        let ends = ends_of(&fleet);
+        assert_eq!(
+            ends,
+            vec![
+                End { at: 160, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into(), started: Some(100) },
+                End { at: 170, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t6".into()), name: "codex 02".into(), started: None },
+            ],
+            "only a bound lead's well-formed records count"
+        );
+        assert_eq!(
+            starts_of_ends(&ends),
+            vec![Start { at: 100, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t4".into()) }],
+            "a worker whose terminal is gone still has its started line"
+        );
+    }
+
+    #[test]
+    fn an_ended_worker_is_one_quiet_line_in_its_channel() {
+        let starts = vec![Start { at: 100, channel: "nails".into(), lead: PaneId("t2".into()), worker: PaneId("t4".into()) }];
+        let end = |channel: &str| End {
+            at: 160,
+            channel: channel.into(),
+            lead: PaneId("t2".into()),
+            worker: PaneId("t4".into()),
+            name: "codex 01".into(),
+            started: Some(100),
+        };
+        assert_eq!(
+            host_entries(&starts, &[end("nails"), end("other")], "nails"),
+            vec![
+                ChannelEntry::Host { at: 100, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into())] } },
+                ChannelEntry::Host {
+                    at: 160,
+                    did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() },
                 },
             ]
         );

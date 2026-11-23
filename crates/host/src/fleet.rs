@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use at_proto::{
-    AgentStatus, Fleet, GridSize, Pane, PaneId, PaneKind, Revision, Workspace, WorkspaceId,
+    AgentStatus, Fleet, GridSize, Harness, Pane, PaneId, PaneKind, Revision, Workspace, WorkspaceId,
 };
 
 use crate::adapters;
@@ -250,10 +250,39 @@ pub fn changed_workspaces(old: &Fleet, new: &Fleet) -> Vec<WorkspaceId> {
         .collect()
 }
 
+/// The name the app gives an agent everywhere, `codex 01`: its harness and its
+/// place among that harness's agents in fleet order (the app's
+/// `agentNumbers`). Kept for a pane about to leave the fleet, whose name the
+/// app can no longer work out (decision BM).
+pub fn agent_name(fleet: &Fleet, pane: &PaneId) -> Option<String> {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for candidate in fleet.workspaces.iter().flat_map(|workspace| &workspace.panes) {
+        let PaneKind::Agent { harness, .. } = &candidate.kind else { continue };
+        let name = harness_name(harness);
+        let count = counts.entry(name.to_owned()).or_insert(0);
+        *count += 1;
+        if &candidate.id == pane {
+            return Some(format!("{name} {count:02}"));
+        }
+    }
+    None
+}
+
+/// A harness as the app names it: `hermes`, `claude`, `codex`, `agy`, or
+/// herdr's own name for any other.
+fn harness_name(harness: &Harness) -> &str {
+    match harness {
+        Harness::Hermes => "hermes",
+        Harness::Claude => "claude",
+        Harness::Codex => "codex",
+        Harness::Antigravity => "agy",
+        Harness::Other(name) => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use at_proto::Harness;
 
     fn pi_snapshot() -> RuntimeFleet {
         crate::runtime::tui::captured(include_str!("../tests/fixtures/pi-snapshot.json"))
@@ -465,5 +494,43 @@ mod tests {
         assert!(channels_changed(&before, &after));
         assert!(!channels_changed(&before, &before));
         assert!(changed_workspaces(&before, &after).is_empty());
+    }
+
+    #[test]
+    fn an_agent_is_named_as_the_app_numbers_it_across_workspaces() {
+        let pane = |id: &str, kind: PaneKind| Pane {
+            id: PaneId(id.into()),
+            tab: 1,
+            kind,
+            title: String::new(),
+            size: None,
+            seen: false,
+            subagents: 0,
+            member: None,
+        };
+        let agent = |harness: Harness| PaneKind::Agent { harness, status: AgentStatus::Idle, completion_seq: 0, state_change_seq: 0 };
+        let workspace = |id: &str, panes: Vec<Pane>| Workspace {
+            id: WorkspaceId(id.into()),
+            label: id.into(),
+            repo: None,
+            linked_worktree: false,
+            path: None,
+            panes,
+            channel: None,
+        };
+        let fleet = Fleet {
+            revision: Revision(1),
+            workspaces: vec![
+                workspace("w1", vec![pane("t1", agent(Harness::Codex)), pane("t2", PaneKind::Shell), pane("t3", agent(Harness::Hermes))]),
+                workspace("w2", vec![pane("t4", agent(Harness::Codex)), pane("t5", agent(Harness::Other("pi".into())))]),
+            ],
+        };
+        let name = |id: &str| agent_name(&fleet, &PaneId(id.into()));
+        assert_eq!(name("t1").as_deref(), Some("codex 01"));
+        assert_eq!(name("t3").as_deref(), Some("hermes 01"));
+        assert_eq!(name("t4").as_deref(), Some("codex 02"), "numbered across workspaces, as the app does");
+        assert_eq!(name("t5").as_deref(), Some("pi 01"));
+        assert_eq!(name("t2"), None, "a shell has no agent name");
+        assert_eq!(name("t9"), None);
     }
 }

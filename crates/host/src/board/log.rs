@@ -609,7 +609,7 @@ mod tests {
             lead: PaneId("t2".into()),
             worker: PaneId("t4".into()),
         }];
-        let host = crate::board::channels::host_entries(&starts, "nails");
+        let host = crate::board::channels::host_entries(&starts, &[], "nails");
         let entries = entries(&[], &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &host);
         assert!(matches!(&entries[0], ChannelEntry::Host { at: 1_760_000_000, .. }));
     }

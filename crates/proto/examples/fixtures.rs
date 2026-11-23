@@ -130,6 +130,7 @@ fn main() -> serde_json::Result<()> {
                     ChannelEntry::Message { id: "14".into(), by: claude(), at: 1_795_340_300, text: "Job scheduled; writing the template now.".into(), thread: Some("8".into()), media: Vec::new() },
                     ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000) },
                     ChannelEntry::Message { id: "16".into(), by: Author::Someone { handle: "ada".into() }, at: 1_795_341_100, text: "nice".into(), thread: None, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }] },
+                    ChannelEntry::Host { at: 1_795_341_200, did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() } },
                 ]
             },
         },

@@ -905,6 +905,7 @@ sealed class HostDid {
 
   factory HostDid.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
         'started' => HostStarted(lead: jsonStr(m, 'lead'), workers: jsonStrList(m, 'workers')),
+        'ended' => HostEnded(lead: jsonStr(m, 'lead'), worker: jsonStr(m, 'worker'), name: jsonStr(m, 'name')),
         final other => throw FormatException('unknown host action: $other'),
       };
 
@@ -920,6 +921,19 @@ final class HostStarted extends HostDid {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'started', 'lead': lead, 'workers': workers};
+}
+
+/// The host ended [worker] once [lead]'s checkout had its work (decision BM).
+/// Its pane is gone, so [name] is what the strip called it then.
+final class HostEnded extends HostDid {
+  const HostEnded({required this.lead, required this.worker, required this.name});
+
+  final String lead;
+  final String worker;
+  final String name;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'ended', 'lead': lead, 'worker': worker, 'name': name};
 }
 
 sealed class Turn {

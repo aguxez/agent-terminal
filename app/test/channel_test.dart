@@ -416,6 +416,26 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('an ended worker leaves the strip, and the log says where its work went (BM)', (tester) async {
+    _phone(tester);
+    var state = _state(answered: true);
+    state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"gone","revision":4,"pane":"w17:pZ1"}'))));
+    state = _more(state, '{"kind":"host","at":1795340900,"did":{"kind":"ended","lead":"w17:p38","worker":"w17:pZ1","name":"codex 01"}}');
+    await tester.pumpWidget(_screen(state));
+    await _atEnd(tester);
+
+    final tiles = tester.widgetList<AgentTile>(find.byType(AgentTile)).map((tile) => tile.pane.id);
+    expect(tiles, isNot(contains('w17:pZ1')), reason: 'its tile left the strip');
+    final ended = find.text('codex 01 ended · hermes 01 has its work');
+    expect(ended, findsOneWidget);
+    expect(tester.widget<Text>(ended).style?.color, AtColors.mu);
+    expect(tester.widget<Text>(ended).style?.fontFamily, tester.widget<Text>(find.text('hermes 01 started codex 01 · claude 01')).style?.fontFamily,
+        reason: 'the same quiet mono line as the started one, which still names the worker that is gone');
+    final done = find.text('migration 0042 · a1c9e3');
+    expect(done, findsOneWidget);
+    expect(tester.getTopLeft(ended).dy, greaterThan(tester.getTopLeft(done).dy), reason: 'after its done task line');
+  });
+
   testWidgets('Next lands in the channel on the task it holds, scrolled to the ask', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();

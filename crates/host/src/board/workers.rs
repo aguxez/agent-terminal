@@ -112,6 +112,7 @@ pub struct Retire {
     pub profile: String,
     pub channel: String,
     pub tree: String,
+    pub lead: String,
     pub lead_cwd: String,
 }
 
@@ -132,6 +133,7 @@ pub fn retirable(terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTre
                 profile: terminal.profile.clone(),
                 channel: terminal.channel.clone(),
                 tree: terminal.cwd.clone()?,
+                lead: lead.pane.clone(),
                 lead_cwd: lead.cwd.clone()?,
             })
         })
@@ -430,6 +432,7 @@ mod tests {
                 profile: "t3".into(),
                 channel: "agent-terminal".into(),
                 tree: "/home/u/src/agent-terminal-t3".into(),
+                lead: "t2".into(),
                 lead_cwd: "/home/u/src/agent-terminal".into(),
             }]
         );

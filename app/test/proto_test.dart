@@ -120,7 +120,7 @@ void main() {
     final msg = ServerMsg.fromJson(json) as ChannelMsg;
     expect(msg.channel, 'nails');
     expect(msg.from, 0);
-    expect(msg.entries, hasLength(9));
+    expect(msg.entries, hasLength(10));
     final goal = msg.entries.first as ChannelMessage;
     expect(goal.by, isA<YouAuthor>());
     expect(goal.text, '@[t2] add a reminder email 24 h before each booking.');
@@ -141,10 +141,12 @@ void main() {
     expect(done.finishedAt, 1795341000);
     expect(done.needs, ['8', '10']);
 
-    final host = msg.entries.whereType<ChannelHost>().single;
-    final started = host.did as HostStarted;
+    final hosts = msg.entries.whereType<ChannelHost>().toList();
+    final started = hosts.first.did as HostStarted;
     expect(started.lead, 't2');
     expect(started.workers, ['t4', 't5']);
+    final ended = hosts.last.did as HostEnded;
+    expect((ended.lead, ended.worker, ended.name), ('t2', 't4', 'codex 01'));
 
     final bySomeone = msg.entries.whereType<ChannelMessage>().last;
     expect((bySomeone.by as SomeoneAuthor).handle, 'ada');

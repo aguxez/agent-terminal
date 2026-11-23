@@ -336,7 +336,7 @@ impl Glue {
                     continue;
                 }
             }
-            if let Err(error) = host.retire_worker(&retire.pane).await {
+            if let Err(error) = host.retire_worker(&retire.pane, &retire.lead).await {
                 eprintln!("board: closing worker {} in {} failed: {error}", retire.profile, retire.channel);
                 continue;
             }

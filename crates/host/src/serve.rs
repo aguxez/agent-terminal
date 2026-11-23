@@ -431,15 +431,20 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        let carried = match self.runtime_fleet().await {
-            Ok(fleet) => crate::board::channels::starts_of(&fleet),
+        let (carried, ends) = match self.runtime_fleet().await {
+            Ok(fleet) => {
+                let ends = crate::board::channels::ends_of(&fleet);
+                let mut carried = crate::board::channels::starts_of(&fleet);
+                carried.extend(crate::board::channels::starts_of_ends(&ends));
+                (carried, ends)
+            }
             Err(error) => {
-                eprintln!("board: reading the fleet for {channel}'s started lines failed: {error:#}");
-                Vec::new()
+                eprintln!("board: reading the fleet for {channel}'s started and ended lines failed: {error:#}");
+                (Vec::new(), Vec::new())
             }
         };
         let starts = crate::board::channels::all_starts(self.lock_started(), carried);
-        let host = crate::board::channels::host_entries(&starts, channel);
+        let host = crate::board::channels::host_entries(&starts, &ends, channel);
         Ok(crate::board::log::entries(&messages, &tasks, &asked, &finished, &files, &faces, &host))
     }
 
@@ -1152,9 +1157,33 @@ impl Host {
     }
 
     /// Close a worker the board glue ended: its work is in its lead's
-    /// checkout, so its tree and branch go next.
-    pub(crate) async fn retire_worker(&self, pane: &str) -> Result<(), String> {
+    /// checkout, so its tree and branch go next. The lead's terminal keeps the
+    /// record the channel's `ended` line is drawn from (decision BM), with the
+    /// worker's name and start read before its pane leaves the fleet.
+    pub(crate) async fn retire_worker(&self, pane: &str, lead: &str) -> Result<(), String> {
+        let name = crate::fleet::agent_name(&self.fleet().await, &PaneId(pane.to_owned()));
+        let started = match self.runtime_fleet().await {
+            Ok(fleet) => fleet
+                .panes
+                .iter()
+                .find(|candidate| candidate.id == pane)
+                .and_then(|found| found.labels.get(crate::board::STARTED_LABEL)?.parse().ok()),
+            Err(error) => {
+                eprintln!("board: reading when {pane} started failed: {error:#}");
+                None
+            }
+        };
         self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
+        match name {
+            Some(name) => {
+                let label = crate::board::channels::ended_label(pane);
+                let value = crate::board::channels::ended_value(started, crate::board::glue::unix_now(), &name);
+                if let Err(error) = self.runtime.label(lead, &[(&label, &value)]).await {
+                    eprintln!("board: marking on {lead} that {pane} ended failed: {error:#}");
+                }
+            }
+            None => eprintln!("board: {pane} had no agent name in the fleet, so its channel gets no ended line"),
+        }
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a worker ended failed: {error:#}");
         }
@@ -3358,6 +3387,42 @@ mod tests {
             )),
             "the profile is the branch's, and the channel is the lead's: {calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_ended_worker_leaves_its_name_and_start_on_its_lead() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let tree = crate::board::worktree::Made {
+            profile: "codex-2".into(),
+            branch: "board/codex-2".into(),
+            path: "/home/u/src/agent-terminal-codex-2".into(),
+        };
+        host.start_worker("w1:p1", "codex", "agent-terminal", &tree).await.expect("the worker starts");
+        runtime
+            .label("w1:p1", &[(crate::board::PROFILE_LABEL, "hermes"), (crate::board::CHANNEL_LABEL, "agent-terminal")])
+            .await
+            .expect("the lead is bound");
+        let started = crate::board::channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
+
+        host.retire_worker("w1:p2", "w1:p1").await.expect("the worker ends");
+
+        let calls = runtime.calls();
+        let closed = calls.iter().position(|call| matches!(call, Call::ClosePane(pane) if pane == "w1:p2"));
+        let marked = calls.iter().position(|call| matches!(call, Call::Label { pane, .. } if pane == "w1:p1" && call_has_ended(call)));
+        assert!(closed.is_some() && closed < marked, "the lead is marked once the worker's terminal is closed: {calls:?}");
+        let ends = crate::board::channels::ends_of(&runtime.snapshot().await.expect("the fleet"));
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!((&ends[0].lead.0[..], &ends[0].worker.0[..], &ends[0].name[..]), ("w1:p1", "w1:p2", "codex 01"));
+        assert_eq!(ends[0].started, started.first().map(|start| start.at), "the start outlives the worker's own label");
+        assert_eq!(
+            crate::board::channels::starts_of_ends(&ends).len(),
+            1,
+            "a restarted host still draws the started line from the lead's record"
+        );
+    }
+
+    fn call_has_ended(call: &Call) -> bool {
+        matches!(call, Call::Label { labels, .. } if labels.keys().any(|key| key.starts_with("ended.")))
     }
 
     /// A host ready to start an agent into `w1` (the agent-terminal checkout),

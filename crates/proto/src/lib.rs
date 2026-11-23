@@ -244,6 +244,9 @@ pub enum ChannelEntry {
 pub enum HostDid {
     /// The host started `workers` under `lead` for ready tasks.
     Started { lead: PaneId, workers: Vec<PaneId> },
+    /// The host ended `worker` once `lead`'s checkout had its work (decision
+    /// BM). Its pane is gone, so `name` is what the strip called it then.
+    Ended { lead: PaneId, worker: PaneId, name: String },
 }
 
 /// An agent the host can start in a workspace, as the workspace menu lists it.
@@ -819,10 +822,18 @@ mod tests {
                     finished_at: None,
                 },
                 ChannelEntry::Host { at: 3, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into())] } },
+                ChannelEntry::Host {
+                    at: 4,
+                    did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() },
+                },
             ],
         };
         let line = encode_line(&msg).expect("encode");
         assert!(line.starts_with(r#"{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"message""#), "{line}");
+        assert!(
+            line.contains(r#"{"kind":"host","at":4,"did":{"kind":"ended","lead":"t2","worker":"t4","name":"codex 01"}}"#),
+            "{line}"
+        );
         assert_eq!(decode_line::<ServerMsg>(line.trim_end()).expect("decode"), msg);
         let post: ClientMsg = decode_line(r#"{"type":"post","request":4,"channel":"nails","text":"Committed as a1c9e3.","thread":"6","resume":true}"#).expect("decode");
         let ClientMsg::Post { resume, thread, mentions, .. } = post else { panic!("not a post") };
