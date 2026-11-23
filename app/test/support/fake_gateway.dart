@@ -45,6 +45,12 @@ final class FakeGateway {
   /// The lines to answer a Send with; null takes it in silence, as the host does.
   List<String> Function(SendMsg send)? sendFor;
 
+  /// The lines to answer a WatchChannel with; null leaves it unanswered.
+  List<String> Function(WatchChannel watch)? channelFor;
+
+  /// The lines to answer a ReadOlder with; null leaves it unanswered.
+  List<String> Function(ReadOlder read)? olderFor;
+
   /// The welcome and fleet lines for a Hello; null answers every Hello from the fixtures.
   (String, String) Function(Hello hello)? helloFor;
 
@@ -97,6 +103,10 @@ final class FakeGateway {
             lines = uploadFor?.call(msg);
           } else if (msg is SendMsg) {
             lines = sendFor?.call(msg);
+          } else if (msg is WatchChannel) {
+            lines = channelFor?.call(msg);
+          } else if (msg is ReadOlder) {
+            lines = olderFor?.call(msg);
           } else if (msg is ListSessions) {
             final sessions = sessionsLine;
             if (sessions != null) lines = [sessions];

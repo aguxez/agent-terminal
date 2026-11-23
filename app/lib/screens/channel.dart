@@ -9,7 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show CustomSemanticsAction;
+import 'package:flutter/rendering.dart' show CustomSemanticsAction, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -75,6 +75,8 @@ class ChannelScreen extends StatefulWidget {
     this.onSwitcherActive,
     this.readAt,
     this.onRead,
+    this.onReadOlder,
+    this.onRetryOlder,
     super.key,
   });
 
@@ -138,6 +140,13 @@ class ChannelScreen extends StatefulWidget {
 
   /// The channel (a null thread) or a thread was open until [at].
   final void Function(String? thread, DateTime at)? onRead;
+
+  /// Asks for the page before what the log holds (decision BN); without it
+  /// the log holds what the host sent first.
+  final VoidCallback? onReadOlder;
+
+  /// `retry` on `earlier messages didn't load`.
+  final VoidCallback? onRetryOlder;
 
   @override
   State<ChannelScreen> createState() => _ChannelScreenState();
@@ -253,6 +262,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   @override
   void initState() {
     super.initState();
+    log.addListener(_nearTop);
     _composer.addListener(_repaint);
     _focus.onKeyEvent = _onMentionKey;
     widget.onWatch();
@@ -301,7 +311,28 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     } else {
       restoreScroll();
     }
+    // The log passes its top before it settles where it opens, so the read
+    // of older pages waits for that (decision BN).
+    if (entries.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _armed = true;
+        _nearTop();
+      });
+    }
   }
+
+  /// Older pages are read only once the log has opened where it opens.
+  bool _armed = false;
+
+  /// Scrolled near the top of what the channel's log holds, the page before
+  /// it is asked for (decision BN).
+  void _nearTop() {
+    if (!_armed || _thread != null || !log.hasClients) return;
+    if (log.position.pixels < _olderReach) widget.onReadOlder?.call();
+  }
+
+  static const _olderReach = 48.0;
 
   /// Where the divider goes in [entries], the log on screen; null for none.
   int? _divider(List<ChannelEntry> entries) {
@@ -373,6 +404,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final now = _entries(widget.state);
     final postsThen = _posts(before);
     final postsNow = _posts(widget.state);
+    final id = widget.state.channelOf(widget.workspaceId)?.id;
+    final logThen = id == null ? null : before.channelById(id);
+    final logNow = id == null ? null : widget.state.channelById(id);
+    // An older page lands above: nothing new came, and what you read holds still.
+    if (logThen != null &&
+        logNow != null &&
+        identical(logThen.entries, logNow.entries) &&
+        postsThen.length == postsNow.length &&
+        then.isNotEmpty) {
+      if (logNow.older.length > logThen.older.length) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _nearTop();
+        });
+      }
+      return;
+    }
     if (then.length == now.length &&
         postsThen.length == postsNow.length &&
         (now.isEmpty || identical(then.last, now.last) || jsonEncode(then.last.toJson()) == jsonEncode(now.last.toJson()))) {
@@ -850,11 +897,52 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             child: SingleChildScrollView(
               controller: log,
               padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 20),
-              child: _column(workspace),
+              child: _HoldFromEnd(
+                controller: log,
+                above: _thread == null ? _channelLog?.older.length ?? 0 : 0,
+                child: _column(workspace),
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  ChannelLog? get _channelLog {
+    final id = widget.state.channelOf(widget.workspaceId)?.id;
+    return id == null ? null : widget.state.channelById(id);
+  }
+
+  /// The top of the channel's log (decision BN): where the channel starts once
+  /// that is held, or why the page before did not come. While it comes the
+  /// slot is empty.
+  Widget? _olderLine(List<ChannelEntry> entries) {
+    final log = _channelLog;
+    if (log == null || entries.isEmpty) return null;
+    final style = AtText.monoSmall.copyWith(color: AtColors.mu);
+    if (log.olderFailure != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 11),
+        child: Row(
+          children: [
+            Flexible(child: Text("earlier messages didn't load · ", style: style)),
+            const SizedBox(width: 8),
+            AtButton(
+              label: 'retry',
+              small: true,
+              expand: false,
+              look: ButtonLook.ghost,
+              onPressed: widget.onRetryOlder,
+            ),
+          ],
+        ),
+      );
+    }
+    if (!log.start) return null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 11),
+      child: Text('the channel starts here · ${dayMonth(entries.first.at)}', style: style),
     );
   }
 
@@ -870,7 +958,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: _logChildren(workspace, entries, divider: divider),
+      children: [
+        if (_thread == null) ?_olderLine(entries),
+        ..._logChildren(workspace, entries, divider: divider),
+      ],
     );
     _built = (state: widget.state, thread: _thread, divider: divider, column: column);
     return column;
@@ -1894,5 +1985,59 @@ class _FoldedDetailState extends State<_FoldedDetail> with SingleTickerProviderS
         FoldLink(open: _open, more: fold.more, onTap: _toggle),
       ],
     );
+  }
+}
+
+/// `21 Nov`: the day a Unix time falls on, as the log's top line says it.
+String dayMonth(int seconds) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final day = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+  return '${day.day} ${months[day.month - 1]}';
+}
+
+/// Keeps the reader's distance from the end of the log when a page lands
+/// above (decision BN). It corrects the scroll offset in the layout that grew
+/// the log, so the frame that draws the new page never shows the jump.
+class _HoldFromEnd extends SingleChildRenderObjectWidget {
+  const _HoldFromEnd({required this.controller, required this.above, required super.child});
+
+  final ScrollController controller;
+
+  /// How many entries sit in pages above the newest one; growing, a page landed.
+  final int above;
+
+  @override
+  _RenderHoldFromEnd createRenderObject(BuildContext context) => _RenderHoldFromEnd(controller, above);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderHoldFromEnd renderObject) {
+    renderObject
+      ..controller = controller
+      ..above = above;
+  }
+}
+
+class _RenderHoldFromEnd extends RenderProxyBox {
+  _RenderHoldFromEnd(this.controller, this._above) : _laidAbove = _above;
+
+  ScrollController controller;
+  int _above;
+  int _laidAbove;
+
+  set above(int value) {
+    if (value == _above) return;
+    _above = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final before = hasSize ? size.height : null;
+    super.performLayout();
+    final landed = _above > _laidAbove;
+    _laidAbove = _above;
+    if (!landed || before == null || !controller.hasClients) return;
+    final grew = size.height - before;
+    if (grew > 0) controller.position.correctBy(grew);
   }
 }

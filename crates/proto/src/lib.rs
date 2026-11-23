@@ -549,6 +549,10 @@ pub enum ClientMsg {
     /// Start streaming a channel's log (`ServerMsg::Channel`).
     WatchChannel { channel: ChannelId },
     UnwatchChannel { channel: ChannelId },
+    /// The page of a watched channel's log before message `before`, the oldest
+    /// board message the client holds (decision BN): `ServerMsg::ChannelOlder`
+    /// or `ServerMsg::ChannelOlderFailed` answers it.
+    ReadOlder { channel: ChannelId, before: String },
     /// Post to a channel as the person: at the top level, or in `thread`.
     /// The text writes each mention as `@[<pane id>]`, the same token the log
     /// carries, and `mentions` lists those panes; the host writes them the way
@@ -648,7 +652,25 @@ pub enum ServerMsg {
     /// A watched channel's log. `from` is the index of the first entry in this
     /// batch; a batch starting at 0 replaces everything the client had, and a
     /// later one replaces from `from` on (a task line changes in place).
-    Channel { channel: ChannelId, from: u32, entries: Vec<ChannelEntry> },
+    /// With `start`, a batch from 0 begins at the channel's first message.
+    Channel {
+        channel: ChannelId,
+        from: u32,
+        entries: Vec<ChannelEntry>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+    },
+    /// The page of a channel's log before message `before`, oldest first; with
+    /// `start` it begins at the channel's first message (decision BN).
+    ChannelOlder {
+        channel: ChannelId,
+        before: String,
+        entries: Vec<ChannelEntry>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+    },
+    /// The page before `before` could not be read.
+    ChannelOlderFailed { channel: ChannelId, before: String, reason: String },
     /// The channel could not be watched (no board, or the board is not answering).
     ChannelFailed { channel: ChannelId, reason: String },
     /// The `Post` with this `request` is on the board as message `id`.
@@ -802,6 +824,33 @@ mod tests {
     }
 
     #[test]
+    fn older_pages_are_additive_and_a_log_without_start_still_decodes() {
+        let old: ServerMsg = decode_line(r#"{"type":"channel","channel":"nails","from":0,"entries":[]}"#).expect("decode");
+        assert!(matches!(old, ServerMsg::Channel { start: false, .. }));
+        let line = encode_line(&ServerMsg::Channel { channel: ChannelId("nails".into()), from: 0, entries: vec![], start: false })
+            .expect("encode");
+        assert!(!line.contains("start"), "an older app sees the shape it knows: {line}");
+
+        let ask = ClientMsg::ReadOlder { channel: ChannelId("nails".into()), before: "41".into() };
+        let line = encode_line(&ask).expect("encode");
+        assert_eq!(line.trim_end(), r#"{"type":"read_older","channel":"nails","before":"41"}"#);
+        assert_eq!(decode_line::<ClientMsg>(line.trim_end()).expect("decode"), ask);
+
+        let page = ServerMsg::ChannelOlder {
+            channel: ChannelId("nails".into()),
+            before: "41".into(),
+            entries: vec![ChannelEntry::Message { id: "2".into(), by: Author::You, at: 1, text: "first".into(), thread: None, media: vec![] }],
+            start: true,
+        };
+        let line = encode_line(&page).expect("encode");
+        assert!(line.contains(r#""start":true"#), "{line}");
+        assert_eq!(decode_line::<ServerMsg>(line.trim_end()).expect("decode"), page);
+        let failed = ServerMsg::ChannelOlderFailed { channel: ChannelId("nails".into()), before: "41".into(), reason: "the board did not answer".into() };
+        let line = encode_line(&failed).expect("encode");
+        assert_eq!(decode_line::<ServerMsg>(line.trim_end()).expect("decode"), failed);
+    }
+
+    #[test]
     fn a_channel_log_round_trips() {
         let msg = ServerMsg::Channel {
             channel: ChannelId("nails".into()),
@@ -827,6 +876,7 @@ mod tests {
                     did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() },
                 },
             ],
+            start: false,
         };
         let line = encode_line(&msg).expect("encode");
         assert!(line.starts_with(r#"{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"message""#), "{line}");

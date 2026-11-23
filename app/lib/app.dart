@@ -481,6 +481,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
           readAt: (thread) => _controller.channelReadAt(place, thread: thread),
           onRead: (thread, at) => unawaited(_controller.markChannelRead(place, thread: thread, at: at)),
+          onReadOlder: () => _controller.readOlder(id),
+          onRetryOlder: () => _controller.retryOlder(id),
         ),
       ),
     );

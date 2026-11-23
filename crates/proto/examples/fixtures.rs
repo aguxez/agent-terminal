@@ -133,8 +133,17 @@ fn main() -> serde_json::Result<()> {
                     ChannelEntry::Host { at: 1_795_341_200, did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() } },
                 ]
             },
+            start: true,
         },
-        ServerMsg::Channel { channel: ChannelId("nails".into()), from: 2, entries: Vec::new() },
+        ServerMsg::Channel { channel: ChannelId("nails".into()), from: 2, entries: Vec::new(), start: false },
+        ServerMsg::ChannelOlder {
+            channel: ChannelId("nails".into()),
+            before: "2".into(),
+            entries: vec![ChannelEntry::Message { id: "1".into(), by: Author::You, at: 1_795_339_000, text: "set up the board".into(), thread: None, media: Vec::new() }],
+            start: true,
+        },
+        ServerMsg::ChannelOlder { channel: ChannelId("nails".into()), before: "1".into(), entries: Vec::new(), start: false },
+        ServerMsg::ChannelOlderFailed { channel: ChannelId("nails".into()), before: "2".into(), reason: "the board did not answer".into() },
         ServerMsg::ChannelFailed { channel: ChannelId("nails".into()), reason: "the board is not answering".into() },
         ServerMsg::Posted { request: 20, id: "18".into() },
         ServerMsg::PostFailed { request: 21, reason: "the board is not answering".into() },
@@ -172,6 +181,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::CreateWorktree { request: 10, workspace: WorkspaceId("w1".into()), branch: "feat/sms".into(), base: Some("main".into()), start: Some("hermes".into()) },
         ClientMsg::CreateWorktree { request: 12, workspace: WorkspaceId("w1".into()), branch: "fix".into(), base: None, start: None },
         ClientMsg::WatchChannel { channel: ChannelId("nails".into()) },
+        ClientMsg::ReadOlder { channel: ChannelId("nails".into()), before: "2".into() },
         ClientMsg::UnwatchChannel { channel: ChannelId("nails".into()) },
         ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false },
         ClientMsg::Post {

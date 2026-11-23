@@ -228,6 +228,38 @@ impl Client {
         Ok(page.messages)
     }
 
+    /// Up to `keep` of a channel's messages just before message `before`,
+    /// oldest first; `None` when `before` is not in the channel.
+    ///
+    /// `GET /messages` reads forward only (`after` and `limit`), so this reads
+    /// the channel from its start a page at a time until it reaches `before`.
+    pub async fn messages_before(&self, channel: &str, before: &str, keep: usize) -> Result<Option<Older>> {
+        self.read_before(channel, before, keep, OLDER_PAGE).await
+    }
+
+    async fn read_before(&self, channel: &str, before: &str, keep: usize, page_size: u32) -> Result<Option<Older>> {
+        let mut window = Window::new(keep);
+        // Reading after "0" starts at the channel's first message on vb serve 0.54.0.
+        let mut after = "0".to_owned();
+        for _ in 0..OLDER_PAGES {
+            let page: MessagePage = self
+                .get(
+                    "/messages",
+                    &[("channel", channel.to_owned()), ("after", after.clone()), ("limit", page_size.to_string())],
+                )
+                .await?;
+            let last = page.messages.len() < page_size as usize;
+            if window.take(page.messages, before) {
+                return Ok(Some(window.done()));
+            }
+            match page.cursor {
+                Some(cursor) if !last && cursor != after => after = cursor,
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     /// Board events after `after`, holding the request up to [`EVENT_WAIT`] for
     /// a match. Without `after` the board starts at its head, which is how a
     /// fresh tail finds where it is without replaying the log.
@@ -668,6 +700,8 @@ pub struct TaskThread {
 struct MessagePage {
     #[serde(default)]
     messages: Vec<Message>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 /// A post's answer.
@@ -751,6 +785,52 @@ pub struct Payload {
     /// What a hold is for.
     #[serde(default)]
     pub kind: Option<String>,
+}
+
+/// A page of messages read forward while looking for older ones.
+const OLDER_PAGE: u32 = 500;
+
+/// How far forward a read for older messages goes: 100,000 messages.
+const OLDER_PAGES: usize = 200;
+
+/// The messages before one message, and whether they start the channel.
+#[derive(Debug, Clone)]
+pub struct Older {
+    pub messages: Vec<Message>,
+    pub start: bool,
+}
+
+/// The last `keep` messages seen before a message, read a page at a time.
+#[derive(Debug)]
+pub struct Window {
+    keep: usize,
+    kept: std::collections::VecDeque<Message>,
+    dropped: bool,
+}
+
+impl Window {
+    pub fn new(keep: usize) -> Self {
+        Self { keep, kept: std::collections::VecDeque::new(), dropped: false }
+    }
+
+    /// Takes the next page, oldest first; true once `before` is in it.
+    pub fn take(&mut self, page: Vec<Message>, before: &str) -> bool {
+        for message in page {
+            if message.id == before {
+                return true;
+            }
+            if self.kept.len() == self.keep {
+                self.kept.pop_front();
+                self.dropped = true;
+            }
+            self.kept.push_back(message);
+        }
+        false
+    }
+
+    pub fn done(self) -> Older {
+        Older { messages: self.kept.into(), start: !self.dropped }
+    }
 }
 
 /// How many pages of one thread's events a history read follows.
@@ -863,6 +943,76 @@ mod tests {
         assert_eq!(token_written_for("http://127.0.0.1:4200/api/board", &home), None);
         assert_eq!(token_written_for("http://127.0.0.1:4199/api/board", &home.join("nowhere")), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn messages(ids: std::ops::RangeInclusive<u32>) -> Vec<Message> {
+        ids.map(|id| serde_json::from_str(&format!(r#"{{"id":"{id}","text":"m{id}"}}"#)).expect("a message")).collect()
+    }
+
+    fn ids(older: &Older) -> Vec<&str> {
+        older.messages.iter().map(|message| message.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_window_keeps_the_last_messages_before_one_across_pages() {
+        let mut window = Window::new(3);
+        assert!(!window.take(messages(1..=4), "9"));
+        assert!(window.take(messages(5..=10), "9"));
+        let older = window.done();
+        assert_eq!(ids(&older), ["6", "7", "8"]);
+        assert!(!older.start, "1 to 5 lie before it");
+    }
+
+    #[test]
+    fn a_window_that_kept_everything_starts_the_channel() {
+        let mut window = Window::new(500);
+        assert!(window.take(messages(1..=4), "3"));
+        let older = window.done();
+        assert_eq!(ids(&older), ["1", "2"]);
+        assert!(older.start);
+
+        let mut window = Window::new(500);
+        assert!(window.take(messages(1..=4), "1"));
+        let older = window.done();
+        assert!(older.messages.is_empty() && older.start, "nothing lies before the first message");
+    }
+
+    /// The page before a message on a real board: pages read forward with
+    /// `after`, other channels' messages between, and the channel's start.
+    ///
+    /// ```sh
+    /// AT_TEST_VB=/path/to/node_modules/.bin/vb cargo test -p redil -- --ignored board
+    /// ```
+    #[tokio::test]
+    #[ignore = "starts a real vb serve: name its binary in AT_TEST_VB"]
+    async fn a_real_board_gives_the_page_before_a_message() {
+        let Some(vb) = std::env::var_os("AT_TEST_VB").map(std::path::PathBuf::from) else {
+            eprintln!("AT_TEST_VB is not set: name the vb binary of a local @vercel/board 0.54.0");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("at-board-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        let board = crate::board::served::Served::start(&vb, &dir);
+        board.wait_ready().await;
+        for i in 1..=7 {
+            board.cli(&vb, &["post", "work", &format!("work {i}"), "--as", "codex"]);
+            board.cli(&vb, &["post", "other", &format!("other {i}"), "--as", "codex"]);
+        }
+        let client = Client::open(&board.url, None).await.expect("the host reaches the board").client;
+        let all = client.messages("work", 500).await.expect("the channel");
+        let texts = |messages: &[Message]| messages.iter().map(|message| message.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&all), (1..=7).map(|i| format!("work {i}")).collect::<Vec<_>>());
+
+        // Pages of two, so the read goes on past several cursors.
+        let older = client.read_before("work", &all[5].id, 3, 2).await.expect("the board answers").expect("found");
+        assert_eq!(texts(&older.messages), ["work 3", "work 4", "work 5"]);
+        assert!(!older.start);
+        let first = client.read_before("work", &all[2].id, 3, 2).await.expect("the board answers").expect("found");
+        assert_eq!(texts(&first.messages), ["work 1", "work 2"]);
+        assert!(first.start);
+        assert!(client.read_before("work", "999999", 3, 2).await.expect("the board answers").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

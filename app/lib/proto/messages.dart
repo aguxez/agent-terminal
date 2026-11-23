@@ -1158,6 +1158,8 @@ sealed class ClientMsg {
         return WatchChannel(jsonStr(m, 'channel'));
       case 'unwatch_channel':
         return UnwatchChannel(jsonStr(m, 'channel'));
+      case 'read_older':
+        return ReadOlder(channel: jsonStr(m, 'channel'), before: jsonStr(m, 'before'));
       case 'post':
         return PostMsg(
           request: jsonInt(m, 'request'),
@@ -1308,6 +1310,18 @@ final class UnwatchChannel extends ClientMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'unwatch_channel', 'channel': channel};
+}
+
+/// The page of [channel]'s log before message [before], the oldest board
+/// message the phone holds (decision BN).
+final class ReadOlder extends ClientMsg {
+  const ReadOlder({required this.channel, required this.before});
+
+  final String channel;
+  final String before;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'read_older', 'channel': channel, 'before': before};
 }
 
 /// Post to a channel as the person: at the top level, or in [thread]. The text
@@ -1555,6 +1569,20 @@ sealed class ServerMsg {
           channel: jsonStr(m, 'channel'),
           from: jsonInt(m, 'from'),
           entries: jsonOptObjectList(m, 'entries').map(ChannelEntry.fromJson).toList(growable: false),
+          start: m['start'] == true,
+        );
+      case 'channel_older':
+        return ChannelOlderMsg(
+          channel: jsonStr(m, 'channel'),
+          before: jsonStr(m, 'before'),
+          entries: jsonOptObjectList(m, 'entries').map(ChannelEntry.fromJson).toList(growable: false),
+          start: m['start'] == true,
+        );
+      case 'channel_older_failed':
+        return ChannelOlderFailedMsg(
+          channel: jsonStr(m, 'channel'),
+          before: jsonStr(m, 'before'),
+          reason: jsonStr(m, 'reason'),
         );
       case 'channel_failed':
         return ChannelFailedMsg(channel: jsonStr(m, 'channel'), reason: jsonStr(m, 'reason'));
@@ -1947,11 +1975,14 @@ final class CloseWorkspaceFailedMsg extends ServerMsg {
 /// entry in this batch; a batch starting at 0 replaces everything the client
 /// had, and a later one replaces from [from] on (a task line changes in place).
 final class ChannelMsg extends ServerMsg {
-  const ChannelMsg({required this.channel, required this.from, required this.entries});
+  const ChannelMsg({required this.channel, required this.from, required this.entries, this.start = false});
 
   final String channel;
   final int from;
   final List<ChannelEntry> entries;
+
+  /// A batch from 0 that begins at the channel's first message (decision BN).
+  final bool start;
 
   @override
   Map<String, Object?> toJson() => {
@@ -1959,7 +1990,41 @@ final class ChannelMsg extends ServerMsg {
         'channel': channel,
         'from': from,
         'entries': entries.map((e) => e.toJson()).toList(growable: false),
+        if (start) 'start': true,
       };
+}
+
+/// The page of [channel]'s log before message [before], oldest first; with
+/// [start] it begins at the channel's first message (decision BN).
+final class ChannelOlderMsg extends ServerMsg {
+  const ChannelOlderMsg({required this.channel, required this.before, required this.entries, this.start = false});
+
+  final String channel;
+  final String before;
+  final List<ChannelEntry> entries;
+  final bool start;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'channel_older',
+        'channel': channel,
+        'before': before,
+        'entries': entries.map((e) => e.toJson()).toList(growable: false),
+        if (start) 'start': true,
+      };
+}
+
+/// The page before [before] could not be read.
+final class ChannelOlderFailedMsg extends ServerMsg {
+  const ChannelOlderFailedMsg({required this.channel, required this.before, required this.reason});
+
+  final String channel;
+  final String before;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'channel_older_failed', 'channel': channel, 'before': before, 'reason': reason};
 }
 
 /// The channel could not be watched: no board, or the board is not answering.

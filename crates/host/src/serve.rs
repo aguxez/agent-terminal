@@ -38,9 +38,18 @@ use crate::waiting::{self, Waiting};
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(80);
 /// zen turns are re-read at most this often per client
 const TURNS_INTERVAL: Duration = Duration::from_millis(300);
-/// A channel's log is read as one page of the board's messages: 500 is its own
-/// largest, and a phone opening a channel wants the story it has.
+/// A channel's log is read a page of the board's messages at a time: 500 is its own
+/// largest. A phone opening a channel gets the newest page, and an older one
+/// each time it reads to the top (decision BN).
 const CHANNEL_PAGE: u32 = 500;
+
+/// A page of a channel's log, and whether it begins at the channel's first
+/// message (decision BN).
+#[derive(Debug)]
+pub(crate) struct LogPage {
+    pub entries: Vec<ChannelEntry>,
+    pub start: bool,
+}
 /// pause before resubscribing when herdr's event stream drops
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
@@ -406,12 +415,54 @@ impl Host {
     /// The task list comes from the glue's cache when it is fresh; who put a
     /// task on hold and when it finished are read from its thread's events the
     /// first time, since no view of a task says either.
-    pub(crate) async fn channel_log(&self, channel: &str) -> Result<Vec<ChannelEntry>, String> {
+    pub(crate) async fn channel_log(&self, channel: &str) -> Result<LogPage, String> {
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
         let messages = board
             .messages(channel, CHANNEL_PAGE)
             .await
             .map_err(|error| format!("the board did not answer: {error}"))?;
+        let start = messages.len() < CHANNEL_PAGE as usize;
+        let (carried, ends) = match self.runtime_fleet().await {
+            Ok(fleet) => {
+                let ends = crate::board::channels::ends_of(&fleet);
+                let mut carried = crate::board::channels::starts_of(&fleet);
+                carried.extend(crate::board::channels::starts_of_ends(&ends));
+                (carried, ends)
+            }
+            Err(error) => {
+                eprintln!("board: reading the fleet for {channel}'s started and ended lines failed: {error:#}");
+                (Vec::new(), Vec::new())
+            }
+        };
+        let starts = crate::board::channels::all_starts(self.lock_started(), carried);
+        let host = crate::board::channels::host_entries(&starts, &ends, channel);
+        let entries = self.log_entries(board, channel, &messages, &host).await?;
+        Ok(LogPage { entries, start })
+    }
+
+    /// The page of a channel's log before message `before` (decision BN): up
+    /// to [`CHANNEL_PAGE`] board messages, by the same rules as the newest
+    /// page. The host's own lines ride on the newest page only.
+    pub(crate) async fn channel_older(&self, channel: &str, before: &str) -> Result<LogPage, String> {
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        let older = board
+            .messages_before(channel, before, CHANNEL_PAGE as usize)
+            .await
+            .map_err(|error| format!("the board did not answer: {error}"))?
+            .ok_or_else(|| format!("message {before} is not in {channel}"))?;
+        let entries = self.log_entries(board, channel, &older.messages, &[]).await?;
+        Ok(LogPage { entries, start: older.start })
+    }
+
+    /// `messages` as log entries: the channel's tasks with what their
+    /// histories say, and the media the messages carry.
+    async fn log_entries(
+        &self,
+        board: &crate::board::client::Client,
+        channel: &str,
+        messages: &[crate::board::client::Message],
+        host: &[ChannelEntry],
+    ) -> Result<Vec<ChannelEntry>, String> {
         let tasks = self.channel_tasks(board, channel).await?;
         let faces = self.faces(board);
         let mut asked = BTreeMap::new();
@@ -431,21 +482,7 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        let (carried, ends) = match self.runtime_fleet().await {
-            Ok(fleet) => {
-                let ends = crate::board::channels::ends_of(&fleet);
-                let mut carried = crate::board::channels::starts_of(&fleet);
-                carried.extend(crate::board::channels::starts_of_ends(&ends));
-                (carried, ends)
-            }
-            Err(error) => {
-                eprintln!("board: reading the fleet for {channel}'s started and ended lines failed: {error:#}");
-                (Vec::new(), Vec::new())
-            }
-        };
-        let starts = crate::board::channels::all_starts(self.lock_started(), carried);
-        let host = crate::board::channels::host_entries(&starts, &ends, channel);
-        Ok(crate::board::log::entries(&messages, &tasks, &asked, &finished, &files, &faces, &host))
+        Ok(crate::board::log::entries(messages, &tasks, &asked, &finished, &files, &faces, host))
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
@@ -2334,12 +2371,13 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                         }
                         let result = host.channel_log(&channel.0).await;
                         match result {
-                            Ok(entries) => {
+                            Ok(LogPage { entries, start }) => {
                                 last_channels.insert(channel.clone(), entries.clone());
                                 write_message(&mut write, &ServerMsg::Channel {
                                     channel,
                                     from: 0,
                                     entries,
+                                    start,
                                 })
                                 .await?;
                             }
@@ -2351,6 +2389,13 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                     ClientMsg::UnwatchChannel { channel } => {
                         watched_channels.retain(|watched| watched != &channel);
                         last_channels.remove(&channel);
+                    }
+                    ClientMsg::ReadOlder { channel, before } => {
+                        let message = match host.channel_older(&channel.0, &before).await {
+                            Ok(LogPage { entries, start }) => ServerMsg::ChannelOlder { channel, before, entries, start },
+                            Err(reason) => ServerMsg::ChannelOlderFailed { channel, before, reason },
+                        };
+                        write_message(&mut write, &message).await?;
                     }
                     ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume } => {
                         match host.post(Posting { channel: &channel, text: &text, thread: thread.as_deref(), mentions: &mentions, media: &media, files: &files, resume }).await {
@@ -2497,7 +2542,7 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                 for channel in watched_channels.clone() {
                     let result = host.channel_log(&channel.0).await;
                     match result {
-                        Ok(entries) => {
+                        Ok(LogPage { entries, start }) => {
                             let from = last_channels.get(&channel)
                                 .map_or(Some(0), |previous| channel_update_from(previous, &entries));
                             if let Some(from) = from {
@@ -2505,6 +2550,7 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                                     channel: channel.clone(),
                                     from: from as u32,
                                     entries: entries[from..].to_vec(),
+                                    start: start && from == 0,
                                 })
                                 .await?;
                                 last_channels.insert(channel, entries);
@@ -3089,11 +3135,12 @@ mod tests {
         let nails = ChannelId("nails".into());
         phone.say(&ClientMsg::WatchChannel { channel: nails.clone() }).await;
         let first = phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await;
-        let ServerMsg::Channel { channel, from, mut entries } = first else {
+        let ServerMsg::Channel { channel, from, mut entries, start } = first else {
             panic!("expected a channel, got {first:?}");
         };
         assert_eq!(channel, nails);
         assert_eq!(from, 0, "the first batch replaces everything");
+        assert!(start, "fewer than a page of messages: the channel's first is in it");
         assert_eq!(entries.len(), 9, "every message, task roots included: {entries:?}");
         assert!(matches!(&entries[0], ChannelEntry::Message { id, .. } if id == "2"));
         assert!(entries.iter().any(|entry| matches!(entry, ChannelEntry::Task { id, state, .. } if id.0 == "9" && *state == at_proto::TaskState::Done)));
@@ -3104,17 +3151,56 @@ mod tests {
         host.directory.put(&nails.0, tasks);
 
         let update = phone.until(|message| matches!(message, ServerMsg::Channel { .. })).await;
-        let ServerMsg::Channel { channel, from, entries: suffix } = update else {
+        let ServerMsg::Channel { channel, from, entries: suffix, start } = update else {
             panic!("expected a channel update, got {update:?}");
         };
         assert_eq!(channel, nails);
         assert_eq!(from, 3, "the second batch starts at the changed task");
+        assert!(!start, "only a batch from 0 says where the channel starts");
         let ChannelEntry::Task { state, .. } = &mut entries[3] else {
             panic!("expected the reminder task at index 3");
         };
         assert_eq!(*state, at_proto::TaskState::Waiting);
         *state = at_proto::TaskState::Ready;
         assert_eq!(suffix, entries[3..]);
+    }
+
+    #[tokio::test]
+    async fn the_page_before_a_message_comes_on_request_and_a_missing_one_fails() {
+        let (url, _) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages", include_str!("../tests/fixtures/board/messages.json")),
+            Page::ok("GET", "/api/board/tasks", include_str!("../tests/fixtures/board/tasks.json")),
+        ])
+        .await;
+        let host = host_on(&url, false).await;
+        let mut phone = phone(host).await;
+        let nails = ChannelId("nails".into());
+        phone.say(&ClientMsg::ReadOlder { channel: nails.clone(), before: "5".into() }).await;
+        match phone.until(|message| matches!(message, ServerMsg::ChannelOlder { .. } | ServerMsg::ChannelOlderFailed { .. })).await {
+            ServerMsg::ChannelOlder { channel, before, entries, start } => {
+                assert_eq!((channel, before.as_str()), (nails.clone(), "5"));
+                let ids: Vec<&str> = entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        ChannelEntry::Message { id, .. } => Some(id.as_str()),
+                        ChannelEntry::Task { id, .. } => Some(id.0.as_str()),
+                        ChannelEntry::Host { .. } => None,
+                    })
+                    .collect();
+                assert_eq!(ids, ["2", "4"], "the messages before #5, oldest first, and no host lines");
+                assert!(start, "#2 is the channel's first");
+            }
+            other => panic!("expected the older page, got {other:?}"),
+        }
+
+        phone.say(&ClientMsg::ReadOlder { channel: nails.clone(), before: "999".into() }).await;
+        match phone.until(|message| matches!(message, ServerMsg::ChannelOlder { .. } | ServerMsg::ChannelOlderFailed { .. })).await {
+            ServerMsg::ChannelOlderFailed { channel, before, reason } => {
+                assert_eq!((channel, before.as_str()), (nails, "999"));
+                assert!(reason.contains("999"), "{reason}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
     }
 
     #[tokio::test]

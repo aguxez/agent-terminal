@@ -172,10 +172,14 @@ final class AppController extends ChangeNotifier {
         }
       },
       hello: Hello(proto: 1, client: 'phone', session: asked),
-      resume: () => [
-        for (final pane in _watched) Watch(pane),
-        for (final channel in _channels.keys) WatchChannel(channel),
-      ],
+      resume: () {
+        // An older page asked on the last link never comes on this one.
+        _olderAsked.clear();
+        return [
+          for (final pane in _watched) Watch(pane),
+          for (final channel in _channels.keys) WatchChannel(channel),
+        ];
+      },
     );
     _gateway = gateway;
     final voiceEngine = this.voiceEngine;
@@ -580,6 +584,31 @@ final class AppController extends ChangeNotifier {
     }
     _channels.remove(channel);
     _gateway?.send(UnwatchChannel(channel));
+  }
+
+  /// The older page each channel asked for, by the message it comes before.
+  final Map<String, String> _olderAsked = {};
+
+  /// Asks for the page before what [channel]'s log holds (decision BN): once
+  /// per oldest message, and not once the channel's start is held or the last
+  /// page failed (its retry asks again).
+  void readOlder(String channel) {
+    final log = _state.channels[channel];
+    final before = log?.oldestId;
+    if (log == null || before == null || log.start || log.olderFailure != null) return;
+    if (_olderAsked[channel] == before || _state.connection != Connection.live) return;
+    if (_gateway?.send(ReadOlder(channel: channel, before: before)) ?? false) {
+      _olderAsked[channel] = before;
+    }
+  }
+
+  /// `retry` on `earlier messages didn't load`.
+  void retryOlder(String channel) {
+    if (_state.channels[channel]?.olderFailure == null) return;
+    _state = olderRetried(_state, channel);
+    _olderAsked.remove(channel);
+    _notify();
+    readOlder(channel);
   }
 
   int _postRequest = 0;

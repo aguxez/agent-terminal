@@ -202,72 +202,6 @@ mod tests {
         assert_eq!(at_seconds("2026-13-01T00:00:00Z"), None);
     }
 
-    /// A `vb serve` a test started, with the folder it keeps its work in, and
-    /// the process is killed when the test's scope ends.
-    struct Served {
-        child: std::process::Child,
-        dir: std::path::PathBuf,
-        url: String,
-    }
-
-    impl Served {
-        /// A board on a free loopback port, its log under `dir`, its token and
-        /// its CLI's claim files under `dir/.xdg`.
-        fn start(vb: &std::path::Path, dir: &std::path::Path) -> Self {
-            let port = {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-                listener.local_addr().expect("the port it took").port()
-            };
-            // The CLI's token and claim files live under XDG, and the host reads
-            // the token from there too: this process points at the scratch dir.
-            std::env::set_var("XDG_CONFIG_HOME", dir.join(".xdg"));
-            let child = std::process::Command::new(vb)
-                .args(["serve", "--port", &port.to_string(), "--dir"])
-                .arg(dir.join(".board"))
-                .args(["--no-open", "--no-inspect"])
-                .current_dir(dir)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("vb serve starts");
-            Self { child, dir: dir.to_owned(), url: format!("http://127.0.0.1:{port}/api/board") }
-        }
-
-        /// `vb <args>` against this board, as the profile it names.
-        fn cli(&self, vb: &std::path::Path, args: &[&str]) -> String {
-            let output = std::process::Command::new(vb)
-                .args(args)
-                .env("BOARD_URL", &self.url)
-                .current_dir(&self.dir)
-                .output()
-                .expect("vb runs");
-            assert!(
-                output.status.success(),
-                "vb {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        }
-
-        async fn wait_ready(&self) {
-            let http = reqwest::Client::new();
-            for _ in 0..100 {
-                if http.get(&self.url).send().await.is_ok_and(|response| response.status().is_success()) {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
-            panic!("the board at {} did not answer", self.url);
-        }
-    }
-
-    impl Drop for Served {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
     /// The same path as the unit tests, against a real board: a task one profile
     /// creates, a second claims for a minute (short enough to be due at once),
     /// and the host's own renewal runs `vb tasks renew` on it, which moves
@@ -290,7 +224,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("at-board-lease-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch dir");
-        let board = Served::start(&vb, &dir);
+        let board = crate::board::served::Served::start(&vb, &dir);
         board.wait_ready().await;
 
         let created = board.cli(&vb, &["tasks", "create", "work", "renew the lease", "--as", "codex-1"]);
@@ -346,7 +280,7 @@ mod tests {
             &["tasks", "block", &id, "commit it? the sandbox cannot write .git", "--as", "codex-2"],
         );
 
-        let entries = host.channel_log("work").await.expect("the channel's log");
+        let entries = host.channel_log("work").await.expect("the channel's log").entries;
         let held = |entries: &[at_proto::ChannelEntry]| {
             entries
                 .iter()
@@ -414,7 +348,7 @@ mod tests {
             std::sync::Arc::default(),
             Some(client.clone()),
         );
-        let entries = restarted.channel_log("work").await.expect("the channel's log after the lift");
+        let entries = restarted.channel_log("work").await.expect("the channel's log after the lift").entries;
         let (state, hold) = held(&entries);
         assert_eq!(state, at_proto::TaskState::Ready, "the board lifted the task");
         let hold = hold.expect("the question stays");

@@ -19,6 +19,8 @@ pub mod fresh;
 pub mod glue;
 pub mod leases;
 pub mod log;
+#[cfg(test)]
+pub mod served;
 pub mod workers;
 pub mod worktree;
 

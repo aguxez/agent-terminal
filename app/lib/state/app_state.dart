@@ -294,19 +294,70 @@ final class Working {
 
 /// One channel's log as the host sent it (decision BG).
 final class ChannelLog {
-  const ChannelLog({this.entries = const [], this.failure});
+  const ChannelLog({
+    this.entries = const [],
+    this.failure,
+    this.older = const [],
+    this.start = false,
+    this.olderFailure,
+  });
 
+  /// The newest page, as the host indexes it: its batches' `from` count here.
   final List<ChannelEntry> entries;
 
   /// Why the host could not serve it, until the next batch: no board, or a
   /// board that is not answering.
   final String? failure;
 
+  /// Pages read before [entries] (decision BN), oldest first. Kept apart, so
+  /// the host's `from` keeps meaning an index into [entries].
+  final List<ChannelEntry> older;
+
+  /// What is held begins at the channel's first message: nothing older to read.
+  final bool start;
+
+  /// Why the page before [older] did not come, until it is asked for again.
+  final String? olderFailure;
+
+  /// Everything held, in the board's order: older pages, then the newest.
+  List<ChannelEntry> get held => [...older, ...entries];
+
+  /// The board id of the oldest message held, which the next older page
+  /// comes before; null while nothing is held.
+  String? get oldestId {
+    for (final entry in held) {
+      switch (entry) {
+        case ChannelMessage(:final id):
+          return id;
+        case ChannelTask(:final id):
+          return id;
+        case ChannelHost():
+          continue;
+      }
+    }
+    return null;
+  }
+
+  ChannelLog copyWith({
+    List<ChannelEntry>? entries,
+    String? Function()? failure,
+    List<ChannelEntry>? older,
+    bool? start,
+    String? Function()? olderFailure,
+  }) =>
+      ChannelLog(
+        entries: entries ?? this.entries,
+        failure: failure == null ? this.failure : failure(),
+        older: older ?? this.older,
+        start: start ?? this.start,
+        olderFailure: olderFailure == null ? this.olderFailure : olderFailure(),
+      );
+
   /// Entries in the order the log draws them: a finished task's line moves to
   /// when it finished ([ChannelTask.finishedAt]), everything else stays where
   /// the board put it.
   List<ChannelEntry> get ordered {
-    final indexed = [for (final (i, e) in entries.indexed) (i: i, e: e)];
+    final indexed = [for (final (i, e) in held.indexed) (i: i, e: e)];
     indexed.sort((a, b) {
       final byTime = logTime(a.e).compareTo(logTime(b.e));
       return byTime != 0 ? byTime : a.i.compareTo(b.i);
@@ -953,12 +1004,18 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     case ChannelMsg():
       // A batch replaces from its `from` on: 0 starts the log over, a later one
       // rewrites the task lines from there (decision BG).
-      final current = state.channels[msg.channel]?.entries ?? const <ChannelEntry>[];
+      final log = state.channels[msg.channel] ?? const ChannelLog();
+      final current = log.entries;
       final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
       final next = [...kept, ...msg.entries];
       final ids = {for (final e in next) if (e is ChannelMessage) e.id};
       return state.copyWith(
-        channels: {...state.channels, msg.channel: ChannelLog(entries: next)},
+        channels: {
+          ...state.channels,
+          msg.channel: msg.from == 0
+              ? slidLog(log, next, start: msg.start)
+              : log.copyWith(entries: next, failure: () => null),
+        },
         posts: {
           for (final MapEntry(:key, :value) in state.posts.entries)
             if (value.channel != msg.channel ||
@@ -971,7 +1028,26 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final current = state.channels[msg.channel];
       return state.copyWith(channels: {
         ...state.channels,
-        msg.channel: ChannelLog(entries: current?.entries ?? const [], failure: msg.reason),
+        msg.channel: (current ?? const ChannelLog()).copyWith(failure: () => msg.reason),
+      });
+    case ChannelOlderMsg():
+      final log = state.channels[msg.channel];
+      // An answer for a page the log no longer starts at is stale.
+      if (log == null || log.oldestId != msg.before) return state;
+      return state.copyWith(channels: {
+        ...state.channels,
+        msg.channel: log.copyWith(
+          older: [...msg.entries, ...log.older],
+          start: msg.start,
+          olderFailure: () => null,
+        ),
+      });
+    case ChannelOlderFailedMsg():
+      final log = state.channels[msg.channel];
+      if (log == null || log.oldestId != msg.before) return state;
+      return state.copyWith(channels: {
+        ...state.channels,
+        msg.channel: log.copyWith(olderFailure: () => msg.reason),
       });
     case PostedMsg():
       final post = state.posts[msg.request];
@@ -1181,3 +1257,41 @@ bool canCreateWorkspace(AppState state) =>
 /// Branching a worktree needs the link, and one at a time.
 bool canCreateWorktree(AppState state) =>
     state.connection == Connection.live && state.worktree is! WorktreeSent;
+
+/// [log] with a newest page [next] that replaces its [ChannelLog.entries]
+/// (decision BN). The newest window slides as the channel grows: what fell
+/// out of it joins the older pages rather than vanishing. A window that no
+/// longer meets what was held (the phone was away for more than a page)
+/// leaves a gap, so the older pages go and are read again.
+ChannelLog slidLog(ChannelLog log, List<ChannelEntry> next, {required bool start}) {
+  String? idOf(ChannelEntry entry) => switch (entry) {
+        ChannelMessage(:final id) => id,
+        ChannelTask(:final id) => id,
+        ChannelHost() => null,
+      };
+  final nextIds = {for (final entry in next) ?idOf(entry)};
+  final current = log.entries;
+  final meets = current.isEmpty || current.any((entry) => nextIds.contains(idOf(entry)));
+  if (!meets) return ChannelLog(entries: next, start: start);
+  final fell = <ChannelEntry>[];
+  for (final entry in current) {
+    final id = idOf(entry);
+    if (id == null) continue;
+    if (nextIds.contains(id)) break;
+    fell.add(entry);
+  }
+  final older = [...log.older, ...fell];
+  return ChannelLog(
+    entries: next,
+    older: older,
+    start: start || log.start,
+    olderFailure: log.olderFailure,
+  );
+}
+
+/// [channel]'s older page is asked for again: its failure line goes.
+AppState olderRetried(AppState state, String channel) {
+  final log = state.channels[channel];
+  if (log == null) return state;
+  return state.copyWith(channels: {...state.channels, channel: log.copyWith(olderFailure: () => null)});
+}

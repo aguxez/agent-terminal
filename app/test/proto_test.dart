@@ -29,7 +29,7 @@ void main() {
       'worktree_created', 'create_worktree_failed', 'create_worktree',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
       'create_workspace', 'close_workspace', 'list_sessions', 'sessions',
-      'channel', 'channel_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
+      'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'read_older', 'posted', 'post_failed', 'resumed', 'resume_failed',
       'watch_channel', 'unwatch_channel', 'post', 'resume',
       1, 'paired', 'expired',
     ]) {
@@ -262,7 +262,7 @@ const _serverTypes = {
   'started', 'start_failed', 'terminated', 'terminate_failed', 'workspace_closed', 'close_workspace_failed', 'working', 'subagents', 'commands',
   'received', 'upload_failed', 'send_failed', 'workspace_created', 'create_workspace_failed',
   'worktree_created', 'create_worktree_failed', 'sessions',
-  'channel', 'channel_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
+  'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);
