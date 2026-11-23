@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-23
 
-Status: drafting
+Status: accepted_pending_implementation — questions 1-5 answered (#211); phase 1 (Open Design) next
 Owner: orchestrator
 Final outcome:
 
@@ -80,6 +80,17 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
    why.
 5. Model choice only in channels, not in New agent (#197, 5).
 6. Goals live in threads with a lead each (#196); option A is not built.
+7. Every top-level message the person posts opens a goal (#211: a goal is
+   work that splits into tasks, but to keep it simple every message is
+   one).
+8. The goal's lead closes it, and it also closes by itself once all its
+   tasks are done and merged, through their PRs where they have one (#211).
+9. At most 3 goals at once per workspace for now (#211).
+10. The worker cap stays 3 per workspace, across goals, for now (#211).
+11. Hermes: the choice is provider and model together, one list
+    (`anthropic · claude-opus-5-5`). Configuration starts with Hermes only;
+    the other harnesses follow (#211, "usemos Hermes por ahora", read as
+    both).
 
 ## Proposal
 
@@ -94,8 +105,9 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   another goal's.
 - Workers stay under their goal's lead (`parent`), in their own worktrees,
   with the cap of 3 counted per workspace across goals.
-- A goal ends when the lead proposes it and the person confirms, or the
-  person closes it. Then its lead ends the way a worker does today: idle,
+- A goal ends when its lead closes it, or by itself once all its tasks are
+  completed and their work merged (through their PRs where they have one).
+  Then its lead ends the way a worker does today: idle,
   holding nothing, its work in the checkout.
 - At most N goals run at once per workspace; a goal past the cap waits, and
   its line says so.
@@ -126,25 +138,22 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 
 ## Open questions
 
-1. Does every top-level message open a goal, or does something mark one?
-   Recommended: every one; a quick question is a goal that ends quickly.
-2. Who ends a goal? Recommended: the lead proposes, the person confirms, or
-   the person closes it.
-3. How many goals at once per workspace, and what a goal past the cap does?
-   Recommended: 3, the fourth waits.
-4. Workers capped per workspace or per goal? Recommended: per workspace, so
-   cost stays bounded.
-5. Hermes: is the provider part of the choice (provider + model), or only
-   the model under the configured provider? Not asked yet.
-6. Where per-channel settings are stored: host state or the board (a
+1. Where per-channel settings are stored: host state or the board (a
    channel's own metadata). To measure what Board 0.54.0 can hold.
+2. Whether the person can close a goal from the phone too. To draw in phase
+   1.
+3. How the host knows a goal's work is merged: the tasks' results name a sha
+   or a PR; the host checks the sha is in the checkout's `main` (the same
+   `merge-tree` test phase 4 uses for workers). To settle in phase 3.
 
 ## Phases
 
 1. Open Design: goals in the channel log and their threads, the channel's
    settings, the states above. Sent to Miguel; recorded as a decision.
-2. `at-harness`: `models` and `model_args` per adapter, with captured
-   fixtures; the host reads the lists and the host file. No phone change.
+2. `at-harness`: `models` and `model_args`, Hermes first (provider and
+   model from its picker cache), with captured fixtures; the host reads the
+   lists and the host file. The other adapters follow, or `docs/HARNESSES.md`
+   names why not. No phone change.
 3. Host: goals (a top-level post becomes a task, a lead per goal, rings by
    goal, the goal cap, ending a goal's lead); configured starts.
 4. Proto and app, per the drawing.
@@ -163,6 +172,8 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 
 - 2026-11-23: drafted from #184, #193, #196, #197 in channel
   `agent-terminal`; model listing tried per harness on devbox (above).
+- 2026-11-23: questions 1-5 answered by Miguel (#211), recorded under
+  Decided (7-11).
 
 ## Decision Log
 
@@ -172,3 +183,6 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 - 2026-11-23: harness and model are configured (host defaults, per-channel
   overrides from the phone), take effect from the next goal, come from each
   harness's own list, and cannot be overridden by a lead (Miguel, #197).
+- 2026-11-23: every message is a goal; a goal closes by its lead or once its
+  tasks are done and merged; 3 goals and 3 workers per workspace; Hermes
+  first, provider and model as one choice (Miguel, #211).
