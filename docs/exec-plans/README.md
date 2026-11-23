@@ -17,7 +17,6 @@ Every plan has a `Status: <state>` line before its first `##` heading.
 - Needs-you notifications (Android and iOS): `docs/exec-plans/active/notifications.md`
 - Key tray: how it closes: `docs/exec-plans/active/key-tray-motion.md`
 - Prepare the host for herdr-core: `docs/exec-plans/active/herdr-core.md`
-- Channels: agents that work together, on herdr-core and a local Board: `docs/exec-plans/active/channels.md`
 - One pane, one session (pane identity across harnesses): `docs/exec-plans/active/pane-identity.md`
 - Media by path (send photos as paths, show any image any time): `docs/exec-plans/active/media-by-path.md`
 - Voice: talk to the fleet through a conductor on the host: `docs/exec-plans/active/voice-conductor.md`

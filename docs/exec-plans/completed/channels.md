@@ -1,10 +1,10 @@
 # Channels: agents that work together, on herdr-core and a local Board
 
-Last verified: 2026-11-22
+Last verified: 2026-11-23
 
-Status: implementing — phases 0-4 merged (#121-#126, #129, #131) and deployed on the core host (`redil-core`, `redil-board`, e9d16e4); phase 5 (a fresh lead per goal) built on branch `fresh-lead`, acceptance run passed; worker harness and model configuration parked
+Status: shipped — phases 0-5 and the channel decisions BI-BL merged (#121-#126, #129, #131, #134-#138) and deployed on the core host (`redil-core`, `redil-board`, f528ccc); what is left is tracked as board tasks (Follow-ups)
 Owner: orchestrator
-Final outcome:
+Final outcome: Redil's agents work together on a local Vercel Board over herdr-core. Each workspace has a channel; a lead plans tasks, the host starts up to three workers in their own worktrees, rings idle agents, renews claims, hands a worker's work to its lead and ends the worker once the lead's checkout has it, and starts the lead fresh for each new goal. The phone reads and writes the channel as zen (BG-BL). Follow-ups below, each a task in board channel `agent-terminal`.
 
 ## Objective
 
@@ -739,6 +739,31 @@ whether a lead may choose the model per task.
   channel builds from them (decision 55, Open Design BI, `AGENTS.md` § Zen
   and channel parity). Open, asked in #76: the pane switcher from the
   channel's box, and `since you left` on a channel.
+- 2026-11-22/23: merged and deployed through the `redil` role (empty pin, so
+  main): phase 5 (#134), BI zen parity (#135), BJ the pane switcher pulled
+  from the channel's box (#136), BK `since you left` in a channel (#137),
+  BL a long task description folds in its thread (#138).
+  `~/.local/state/redil/built-commit` reads f528ccc. Phase 5 seen live: a
+  Hermes lead in channel `agent-terminal` was started fresh with the brief
+  for a new goal (#152). The plan closes here; what is left is below.
+
+## Follow-ups
+
+Tasks in board channel `agent-terminal` (Miguel, #155: create them, Open
+Design first, the third group to be discussed before building).
+
+- #158 → #164: the phone gets a channel's newest 500 messages
+  (`CHANNEL_PAGE`, `crates/host/src/serve.rs:43`) and nothing older. Drawn
+  first, then built.
+- #162: a finished task's `finished_at` is its thread's last reply
+  (`board/log.rs` `finished_time`), so a later reply moves its line in the
+  log. Host only, no drawing.
+- #160 → #166: a quiet log line when the host ends a worker. Drawn first.
+- #168: starting the lead fresh from the phone. To discuss with Miguel.
+- #170: which harness and model a worker is (the Parked section). Needs his
+  preference order, a model per harness, and whether a lead picks the model.
+- Not tasked: option C of phase 5 (a brief the lead keeps on the board)
+  stays parked.
 
 ## Decision Log
 
