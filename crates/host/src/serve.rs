@@ -126,6 +126,8 @@ pub struct ServeOptions {
     pub board_cli: Option<PathBuf>,
     /// The agents config file; without one, agents start as they always did.
     pub agents_config: Option<PathBuf>,
+    /// The Hermes home and gateway lock directory core starts Hermes agents on.
+    pub hermes_home: Option<hc::HermesHome>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -2153,8 +2155,10 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     let runtime: Arc<dyn Runtime> = match (&options.socket, options.core) {
         (Some(socket), false) => Arc::new(TuiRuntime::at(socket.clone())),
         (None, false) => Arc::new(TuiRuntime::for_session(&options.session)?),
-        (Some(socket), true) => Arc::new(CoreRuntime::new(hc::Client::new(socket.clone()))),
-        (None, true) => Arc::new(CoreRuntime::new(hc::Client::new(hc::socket_path(&options.session)?))),
+        (Some(socket), true) => Arc::new(CoreRuntime::new(hc::Client::new(socket.clone())).with_hermes_home(options.hermes_home.clone())),
+        (None, true) => {
+            Arc::new(CoreRuntime::new(hc::Client::new(hc::socket_path(&options.session)?)).with_hermes_home(options.hermes_home.clone()))
+        }
     };
     // Channels are terminals the host starts and rings on core; the TUI has
     // neither the labels nor the guarded send they need. A board whose URL is

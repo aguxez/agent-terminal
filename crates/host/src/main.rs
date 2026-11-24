@@ -1,8 +1,8 @@
 //! CLI entry point: `serve`, `pair`, `mirror`.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use at_host::{hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -21,7 +21,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve the gateway and the pairing endpoint for one herdr session.
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Mint a pairing token and print its QR code and link.
     Pair(PairArgs),
     /// Repaint one pane into this terminal and relay stdin to it.
@@ -75,6 +75,39 @@ struct ServeArgs {
     /// lists to offer; without it, agents start as they always did.
     #[arg(long = "agents-config", value_name = "TOML")]
     agents_config: Option<PathBuf>,
+    /// Start every Hermes agent on this HERMES_HOME (herdr-core only; herdr's
+    /// own `agent.start` carries no environment).
+    #[arg(long = "hermes-home", value_name = "DIR", requires = "hermes_gateway_lock_dir")]
+    hermes_home: Option<PathBuf>,
+    /// HERMES_GATEWAY_LOCK_DIR for those Hermes agents.
+    #[arg(long = "hermes-gateway-lock-dir", value_name = "DIR", requires = "hermes_home")]
+    hermes_gateway_lock_dir: Option<PathBuf>,
+}
+
+impl ServeArgs {
+    /// The home is refused rather than passed on when Hermes would not give it
+    /// a gateway of its own: a relative path resolves against each pane's cwd,
+    /// a home inside the operator's `~/.hermes` is folded back into it, and
+    /// herdr's runtime cannot carry the environment at all.
+    fn hermes_home(&self, operator_home: Option<&Path>) -> Result<Option<hc::HermesHome>> {
+        let (Some(home), Some(lock_dir)) = (self.hermes_home.clone(), self.hermes_gateway_lock_dir.clone()) else {
+            return Ok(None);
+        };
+        if !matches!(self.runtime, RuntimeArg::Core) {
+            bail!("--hermes-home only applies to --runtime core: herdr's agent.start carries no environment");
+        }
+        for (flag, dir) in [("--hermes-home", &home), ("--hermes-gateway-lock-dir", &lock_dir)] {
+            if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
+                bail!("{flag} must be an absolute path without `..`: {}", dir.display());
+            }
+        }
+        if let Some(operator) = operator_home.map(|h| h.join(".hermes")) {
+            if home.starts_with(&operator) {
+                bail!("--hermes-home must sit outside {}: Hermes folds a home inside it back into the default one", operator.display());
+            }
+        }
+        Ok(Some(hc::HermesHome { home, lock_dir }))
+    }
 }
 
 /// `tui`: the Herdr TUI server (`--session` names it). `core`: herdr-core
@@ -122,6 +155,8 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve(args) => {
+            let args = *args;
+            let hermes_home = args.hermes_home(std::env::var_os("HOME").map(PathBuf::from).as_deref())?;
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
@@ -140,6 +175,7 @@ fn main() -> Result<()> {
                 device_prefix: args.device_prefix,
                 board_url: args.board_url,
                 board_cli: Some(args.board_cli),
+                hermes_home,
                 agents_config: args.agents_config,
             }))
         }
@@ -167,5 +203,51 @@ fn main() -> Result<()> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn serve(extra: &[&str]) -> Result<ServeArgs, clap::Error> {
+        let argv = ["redil", "serve"].into_iter().chain(extra.iter().copied());
+        match Cli::try_parse_from(argv)?.command {
+            Command::Serve(args) => Ok(*args),
+            _ => unreachable!("the argv names serve"),
+        }
+    }
+
+    fn home_of(extra: &[&str]) -> Result<Option<hc::HermesHome>> {
+        let argv: Vec<&str> = ["--runtime", "core"].into_iter().chain(extra.iter().copied()).collect();
+        serve(&argv).expect("the flags parse").hermes_home(Some(Path::new("/home/op")))
+    }
+
+    #[test]
+    fn hermes_home_flags_name_a_home_and_its_lock_directory() {
+        let own = home_of(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("a core home is taken");
+        assert_eq!(own, Some(hc::HermesHome { home: "/srv/h".into(), lock_dir: "/srv/l".into() }));
+        assert_eq!(home_of(&[]).expect("no flags are fine"), None);
+    }
+
+    #[test]
+    fn a_home_hermes_would_not_split_off_is_refused() {
+        for bad in [
+            ["--hermes-home", "board", "--hermes-gateway-lock-dir", "/srv/l"],
+            ["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "~/locks"],
+            ["--hermes-home", "/srv/../home/op/.hermes/b", "--hermes-gateway-lock-dir", "/srv/l"],
+            ["--hermes-home", "/home/op/.hermes/board", "--hermes-gateway-lock-dir", "/srv/l"],
+            ["--hermes-home", "/home/op/.hermes", "--hermes-gateway-lock-dir", "/srv/l"],
+        ] {
+            assert!(home_of(&bad).is_err(), "{bad:?} is refused");
+        }
+        let tui = serve(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("the flags parse");
+        assert!(tui.hermes_home(None).is_err(), "herdr's runtime cannot carry the environment");
+    }
+
+    #[test]
+    fn one_hermes_home_flag_without_the_other_is_refused() {
+        assert!(serve(&["--hermes-home", "/srv/h"]).is_err());
+        assert!(serve(&["--hermes-gateway-lock-dir", "/srv/l"]).is_err());
     }
 }

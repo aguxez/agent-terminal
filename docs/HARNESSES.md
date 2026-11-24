@@ -53,6 +53,8 @@ Known gaps:
 - A collapsed dock (`▸`) gives the count only, so the zen strip has no rows to open until the dock is expanded again.
 - The classic CLI's subagent dock is not read.
 
+Every window on one Hermes home shares one gateway process that answers a request at a time, so a busy home makes `prompt.submit` time out. A host started with `--hermes-home` and `--hermes-gateway-lock-dir` starts its Hermes agents on that home and its own gateway (DECISIONS 66; herdr-core only).
+
 ## Claude Code
 
 Captured from Claude Code 2.1.318 (Ink) in a scratch herdr session; screens in `crates/claude/tests/fixtures/`. The host starts plain `claude`: the user's settings decide the permission mode (Miguel's default is auto mode, which answers most tool approvals itself).
@@ -74,6 +76,8 @@ Captured from Claude Code 2.1.318 (Ink) in a scratch herdr session; screens in `
 | Photos, videos | A pasted image path becomes `[Image #N]`; each photo is pasted alone with 500 ms between, then the caption. Claude stores the image itself, re-encoded when large (a 2048 px phone photo became 1500x2000), with `[Image #1][Image #2] caption` as the text, so the adapter reads one photo per image block and the host puts back the ids of the uploads it pasted into that pane (`sent_media.rs`, in memory). Videos and files go as path hint lines (`[Video attached at: <path>]`, `[File "<name>" (<bytes> bytes) attached at: <path>]`, DECISIONS 45), and the transcript's text is read back into them (`caption`). |
 | Secrets | Claude Code draws no masked prompt of its own. |
 
+Claude Code starts one process per pane and shares no gateway, so it needs no home or lock-directory setting (DECISIONS 66).
+
 ## Codex
 
 Captured from Codex CLI 0.166.0 (ratatui) in a scratch herdr session; screens in `crates/codex/tests/fixtures/`. The host starts `codex --approve-for-me`, routing approval requests through automatic review with the workspace-write sandbox. `~/.codex/config.toml` still decides the model.
@@ -93,6 +97,8 @@ Captured from Codex CLI 0.166.0 (ratatui) in a scratch herdr session; screens in
 | Slash list | `/` completes only built-ins (skills go under `$`), and nothing lists them, so `crates/codex/src/commands.txt` is the popup as Codex 0.166.0 drew it, 56 commands in its order. Recapture it after a Codex upgrade: a bare `/` does not reopen the popup after Esc, so type `/m`, delete the `m`, and walk it with Down. Sent `/status` runs as typed. |
 | Photos, videos | A pasted image path becomes `[Image #N]`; photos are pasted one by one, then the caption. The rollout's `UserMessage` lists each as `local_image` with its path, so the id is the upload's file name; images pasted from anywhere else have no id the phone knows and are left out. Videos and files ride as path hints, read back the same way (DECISIONS 45). |
 | Secrets | Codex draws no masked prompt of its own. |
+
+Codex starts one process per pane and shares no gateway, so it needs no home or lock-directory setting (DECISIONS 66).
 
 ## Antigravity CLI
 

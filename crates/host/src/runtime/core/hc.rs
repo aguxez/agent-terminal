@@ -545,15 +545,32 @@ fn is_shell(name: &str) -> bool {
     matches!(name, "bash" | "zsh" | "fish" | "sh" | "dash")
 }
 
+/// A Hermes home and gateway lock directory of their own, for the Hermes
+/// agents the host starts: Hermes serves every window of one home from one
+/// gateway process, one request at a time (decision 66).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HermesHome {
+    pub home: PathBuf,
+    pub lock_dir: PathBuf,
+}
+
 /// The line the host types into a fresh shell to start an agent. A bound agent
 /// gets its board in the environment: core's `terminal.send` has no env of its
-/// own, and every other harness (and its `vb`) reads this one.
-pub fn agent_line(kind: &str, args: &[String], binding: Option<&Binding>) -> String {
+/// own, and every other harness (and its `vb`) reads this one. A Hermes agent
+/// also gets its own home when the host has one; no other harness does.
+pub fn agent_line(kind: &str, args: &[String], binding: Option<&Binding>, hermes_home: Option<&HermesHome>) -> String {
+    let hermes_home = hermes_home.filter(|_| kind == "hermes");
     let mut words = Vec::new();
-    if let Some(binding) = binding {
+    if binding.is_some() || hermes_home.is_some() {
         words.push("env".to_owned());
+    }
+    if let Some(binding) = binding {
         words.push(format!("BOARD_URL={}", shell_word(&binding.url)));
         words.push(format!("BOARD_PROFILE={}", shell_word(&binding.profile)));
+    }
+    if let Some(own) = hermes_home {
+        words.push(format!("HERMES_HOME={}", shell_word(&own.home.to_string_lossy())));
+        words.push(format!("HERMES_GATEWAY_LOCK_DIR={}", shell_word(&own.lock_dir.to_string_lossy())));
     }
     words.push(kind.to_owned());
     words.extend(args.iter().map(|arg| shell_word(arg)));
@@ -662,14 +679,44 @@ mod tests {
             channel: "agent-terminal".into(),
         };
         assert_eq!(
-            agent_line("codex", &["--tui".to_owned()], Some(&binding)),
+            agent_line("codex", &["--tui".to_owned()], Some(&binding), None),
             "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE=codex-2 codex --tui"
         );
-        assert_eq!(agent_line("hermes", &["--tui".to_owned()], None), "hermes --tui", "an unbound agent starts as it always did");
+        assert_eq!(agent_line("hermes", &["--tui".to_owned()], None, None), "hermes --tui", "an unbound agent starts as it always did");
         let awkward = Binding { profile: "it's".into(), ..binding };
         assert_eq!(
-            agent_line("codex", &[], Some(&awkward)),
+            agent_line("codex", &[], Some(&awkward), None),
             "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE='it'\\''s' codex"
+        );
+    }
+
+    #[test]
+    fn a_hermes_agent_starts_on_the_hosts_own_hermes_home_and_no_other_harness_does() {
+        let own = HermesHome { home: "/srv/hermes-board".into(), lock_dir: "/srv/hermes-board-locks".into() };
+        let binding = Binding {
+            url: "http://127.0.0.1:4100/api/board".into(),
+            profile: "hermes-3".into(),
+            channel: "agent-terminal".into(),
+        };
+        let args = ["--tui".to_owned()];
+        assert_eq!(
+            agent_line("hermes", &args, Some(&binding), Some(&own)),
+            "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE=hermes-3 HERMES_HOME=/srv/hermes-board HERMES_GATEWAY_LOCK_DIR=/srv/hermes-board-locks hermes --tui"
+        );
+        assert_eq!(
+            agent_line("hermes", &args, None, Some(&own)),
+            "env HERMES_HOME=/srv/hermes-board HERMES_GATEWAY_LOCK_DIR=/srv/hermes-board-locks hermes --tui",
+            "an unbound Hermes agent has its own home too"
+        );
+        assert_eq!(
+            agent_line("codex", &args, Some(&binding), Some(&own)),
+            "env BOARD_URL=http://127.0.0.1:4100/api/board BOARD_PROFILE=hermes-3 codex --tui"
+        );
+        assert_eq!(agent_line("claude", &[], None, Some(&own)), "claude");
+        let spaced = HermesHome { home: "/srv/my home".into(), lock_dir: "/srv/locks".into() };
+        assert_eq!(
+            agent_line("hermes", &[], None, Some(&spaced)),
+            "env HERMES_HOME='/srv/my home' HERMES_GATEWAY_LOCK_DIR=/srv/locks hermes"
         );
     }
 

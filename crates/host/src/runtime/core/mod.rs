@@ -21,11 +21,18 @@ use crate::runtime::{BoxFuture, Events, Runtime, RuntimeAgent, RuntimeFleet, Run
 pub struct CoreRuntime {
     client: hc::Client,
     derived: Arc<Mutex<BTreeMap<String, Derived>>>,
+    hermes_home: Option<hc::HermesHome>,
 }
 
 impl CoreRuntime {
     pub fn new(client: hc::Client) -> Self {
-        Self { client, derived: Arc::new(Mutex::new(BTreeMap::new())) }
+        Self { client, derived: Arc::new(Mutex::new(BTreeMap::new())), hermes_home: None }
+    }
+
+    /// Start every Hermes agent on this home and gateway lock directory.
+    pub fn with_hermes_home(mut self, hermes_home: Option<hc::HermesHome>) -> Self {
+        self.hermes_home = hermes_home;
+        self
     }
 
     /// Read the screen of every agent that reports no status and let its
@@ -218,7 +225,7 @@ impl Runtime for CoreRuntime {
                 labels.push((crate::board::CHANNEL_LABEL, binding.channel.as_str()));
             }
             self.client.label(pane, &labels).await?;
-            self.client.send(pane, &hc::agent_line(kind, args, binding)).await
+            self.client.send(pane, &hc::agent_line(kind, args, binding, self.hermes_home.as_ref())).await
         })
     }
 
