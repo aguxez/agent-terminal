@@ -88,11 +88,17 @@ pub struct Directory {
 pub struct History {
     pub ask: Option<(String, String)>,
     pub finished: Option<i64>,
+    /// The actor that finished it, which says who closed a goal.
+    pub closer: Option<String>,
 }
 
 impl History {
     pub fn of(events: &[crate::board::client::Event], task: &str) -> Self {
-        Self { ask: crate::board::log::last_ask(events, task), finished: crate::board::log::finished_at(events, task) }
+        Self {
+            ask: crate::board::log::last_ask(events, task),
+            finished: crate::board::log::finished_at(events, task),
+            closer: crate::board::log::closer(events, task),
+        }
     }
 }
 
@@ -128,6 +134,13 @@ impl Directory {
             Some(cached) => cached.read_at.elapsed() >= REFRESH_EVERY,
             None => true,
         }
+    }
+
+    /// The state `goal` finished in, when the cache holds it finished.
+    pub fn finished_goal(&self, channel: &str, goal: &str) -> Option<String> {
+        let cached = self.channels.get(channel)?;
+        let thread = cached.tasks.iter().find(|thread| thread.message.id == goal)?;
+        thread.message.task.as_ref().map(|task| task.state.clone()).filter(|state| finished(state))
     }
 
     /// The actor that put `task` on hold, when an event or a read said.
@@ -178,6 +191,10 @@ impl Shared {
 
     pub fn blocked_by(&self, task: &str) -> Option<String> {
         self.read().blocked_by(task).map(str::to_owned)
+    }
+
+    pub fn finished_goal(&self, channel: &str, goal: &str) -> Option<String> {
+        self.read().finished_goal(channel, goal)
     }
 
     /// One channel's tasks as the board listed them, now.

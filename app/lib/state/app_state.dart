@@ -331,7 +331,9 @@ final class ChannelLog {
           return id;
         case ChannelTask(:final id):
           return id;
-        case ChannelHost():
+        case ChannelGoal(:final id):
+          return id;
+        case ChannelHost() || ChannelUnknown():
           continue;
       }
     }
@@ -443,6 +445,56 @@ final class HoldResume {
   final String? failure;
 }
 
+/// What each role of a channel starts on from its next goal (decision BO),
+/// as the host last said.
+final class ChannelRoles {
+  const ChannelRoles({required this.lead, required this.workers});
+
+  final RoleSetting lead;
+  final RoleSetting workers;
+
+  RoleSetting of(AgentRole role) => switch (role) {
+        AgentRole.lead => lead,
+        AgentRole.workers => workers,
+      };
+}
+
+/// The models the host read for a harness; with [failed], the host file's
+/// list and why the harness's own could not be read.
+final class HarnessModels {
+  const HarnessModels({required this.models, this.failed});
+
+  final List<HarnessModel> models;
+  final String? failed;
+}
+
+/// A channel setting this phone sent, until the host answers.
+final class RoleSet {
+  const RoleSet({required this.request, required this.channel, required this.role, this.failure});
+
+  /// The phone's own id, echoed by `channel_settings_set` / `set_channel_settings_failed`.
+  final int request;
+  final String channel;
+  final AgentRole role;
+
+  /// Why the host did not take it.
+  final String? failure;
+}
+
+/// A goal this phone asked to close (decision BO), until the host answers.
+/// Once closed it leaves; the log's line turns `canceled` when the feed says so.
+final class GoalClose {
+  const GoalClose({required this.request, required this.channel, required this.goal, this.failure});
+
+  /// The phone's own id, echoed by `goal_closed` / `close_goal_failed`.
+  final int request;
+  final String channel;
+  final String goal;
+
+  /// Why it was not closed.
+  final String? failure;
+}
+
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -477,6 +529,10 @@ final class AppState {
     this.channels = const {},
     this.posts = const {},
     this.resumes = const {},
+    this.closes = const {},
+    this.channelRoles = const {},
+    this.harnessModels = const {},
+    this.roleSet,
     this.joined = const {},
   });
 
@@ -559,6 +615,18 @@ final class AppState {
 
   /// Holds being lifted with no words, keyed by channel.
   final Map<String, HoldResume> resumes;
+
+  /// Goals this phone asked to close, keyed by goal id.
+  final Map<String, GoalClose> closes;
+
+  /// Each channel's settings as the host last sent them, keyed by channel id.
+  final Map<String, ChannelRoles> channelRoles;
+
+  /// The models the host last read, keyed by harness.
+  final Map<String, HarnessModels> harnessModels;
+
+  /// The channel setting on its way, or the one the host refused.
+  final RoleSet? roleSet;
 
   /// The workers a lead started that joined the fleet while it was known
   /// (decision BG), pane id to the moment each joined: their row takes decision
@@ -666,6 +734,11 @@ final class AppState {
     Map<String, ChannelLog>? channels,
     Map<int, PendingPost>? posts,
     Map<String, HoldResume>? resumes,
+    Map<String, GoalClose>? closes,
+    Map<String, ChannelRoles>? channelRoles,
+    Map<String, HarnessModels>? harnessModels,
+    RoleSet? roleSet,
+    bool clearRoleSet = false,
     Map<String, DateTime>? joined,
   }) =>
       AppState(
@@ -701,6 +774,10 @@ final class AppState {
         channels: channels ?? this.channels,
         posts: posts ?? this.posts,
         resumes: resumes ?? this.resumes,
+        closes: closes ?? this.closes,
+        channelRoles: channelRoles ?? this.channelRoles,
+        harnessModels: harnessModels ?? this.harnessModels,
+        roleSet: clearRoleSet ? null : roleSet ?? this.roleSet,
         joined: joined ?? this.joined,
       );
 }
@@ -809,11 +886,41 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
   if (state.resumes.isNotEmpty) {
     next = next.copyWith(resumes: const {});
   }
+  if (state.closes.values.any((close) => close.failure == null)) {
+    next = next.copyWith(closes: {
+      for (final MapEntry(:key, :value) in state.closes.entries)
+        key: value.failure != null
+            ? value
+            : GoalClose(request: value.request, channel: value.channel, goal: value.goal, failure: 'the connection dropped'),
+    });
+  }
+  if (state.roleSet case final set? when set.failure == null) {
+    next = next.copyWith(clearRoleSet: true);
+  }
   return next;
 }
 
 AppState _reduceMsg(AppState state, ServerMsg msg) {
   switch (msg) {
+    case ChannelSettingsMsg():
+      return state.copyWith(channelRoles: {
+        ...state.channelRoles,
+        msg.channel: ChannelRoles(lead: msg.lead, workers: msg.workers),
+      });
+    case ModelsMsg():
+      return state.copyWith(harnessModels: {
+        ...state.harnessModels,
+        msg.harness: HarnessModels(models: msg.models, failed: msg.failed),
+      });
+    case ChannelSettingsSetMsg():
+      if (state.roleSet?.request != msg.request) return state;
+      return state.copyWith(clearRoleSet: true);
+    case SetChannelSettingsFailedMsg():
+      final set = state.roleSet;
+      if (set == null || set.request != msg.request) return state;
+      return state.copyWith(
+        roleSet: RoleSet(request: set.request, channel: set.channel, role: set.role, failure: msg.reason),
+      );
     case Welcome():
       final asked = state.sessionSwitch;
       final landed = switch (asked) {
@@ -1012,7 +1119,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       // post's id, not a message (goal-threads plan); either one lands it.
       final ids = {
         for (final e in next)
-          if (e is ChannelMessage) e.id else if (e is ChannelTask) e.id,
+          if (e is ChannelMessage) e.id else if (e is ChannelTask) e.id else if (e is ChannelGoal) e.id,
       };
       return state.copyWith(
         channels: {
@@ -1078,7 +1185,26 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
           failure: msg.reason,
         ),
       });
+    case GoalClosedMsg():
+      final close = _closeWith(state, msg.request);
+      if (close == null) return state;
+      return state.copyWith(closes: {...state.closes}..remove(close.goal));
+    case CloseGoalFailedMsg():
+      final close = _closeWith(state, msg.request);
+      if (close == null) return state;
+      return state.copyWith(closes: {
+        ...state.closes,
+        close.goal: GoalClose(request: close.request, channel: close.channel, goal: close.goal, failure: msg.reason),
+      });
   }
+}
+
+/// The goal this phone asked to close as [request], when it is still in flight.
+GoalClose? _closeWith(AppState state, int request) {
+  for (final close in state.closes.values) {
+    if (close.request == request) return close;
+  }
+  return null;
 }
 
 /// The hold this phone asked to lift as [request], when it is still in flight.
@@ -1092,6 +1218,20 @@ HoldResume? _resumeWith(AppState state, int request) {
 /// Records a post that left the phone, so the channel shows it at once.
 AppState postSent(AppState state, PendingPost post) =>
     state.copyWith(posts: {...state.posts, post.request: post});
+
+/// Records a channel setting on its way, until the host answers.
+AppState roleSetSent(AppState state, RoleSet set) => state.copyWith(roleSet: set);
+
+/// Records a goal being closed, until the host answers.
+AppState closeGoalSent(AppState state, GoalClose close) =>
+    state.copyWith(closes: {...state.closes, close.goal: close});
+
+/// Forgets why [goal] was not closed, as its menu opens again.
+AppState goalCloseCleared(AppState state, String goal) {
+  final close = state.closes[goal];
+  if (close == null || close.failure == null) return state;
+  return state.copyWith(closes: {...state.closes}..remove(goal));
+}
 
 /// Records a hold being lifted, so the hold's buttons wait for the answer.
 AppState resumeSent(AppState state, HoldResume resume) =>
@@ -1272,7 +1412,8 @@ ChannelLog slidLog(ChannelLog log, List<ChannelEntry> next, {required bool start
   String? idOf(ChannelEntry entry) => switch (entry) {
         ChannelMessage(:final id) => id,
         ChannelTask(:final id) => id,
-        ChannelHost() => null,
+        ChannelGoal(:final id) => id,
+        ChannelHost() || ChannelUnknown() => null,
       };
   final nextIds = {for (final entry in next) ?idOf(entry)};
   final current = log.entries;

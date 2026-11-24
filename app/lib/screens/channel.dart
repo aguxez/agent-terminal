@@ -30,7 +30,8 @@ import 'attach_menu.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
-import 'home.dart' show AgentTile;
+import 'goal_menu.dart' show goalFinished;
+import 'home.dart' show AgentTile, HoldName;
 import 'insets.dart';
 import 'media_sheet.dart';
 import 'markdown_view.dart';
@@ -77,6 +78,7 @@ class ChannelScreen extends StatefulWidget {
     this.onRead,
     this.onReadOlder,
     this.onRetryOlder,
+    this.onGoalMenu,
     super.key,
   });
 
@@ -129,6 +131,9 @@ class ChannelScreen extends StatefulWidget {
   /// menu, an agent row that agent's menu. Without them nothing holds.
   final ValueChanged<Workspace>? onWorkspaceMenu;
   final ValueChanged<Pane>? onAgentMenu;
+
+  /// Holding a goal line that is not over opens its menu (decision BP).
+  final ValueChanged<ChannelGoal>? onGoalMenu;
 
   /// The switcher's active-only pick (decision AZ), the same setting as zen's.
   final bool switcherActive;
@@ -185,6 +190,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// The thread the screen shows in place of the channel's log: the task whose
   /// line was tapped, and the box addressed to it.
   ChannelTask? _thread;
+
+  /// The open thread is a goal's (decision BO): [_thread] is its head, and
+  /// the log holds its replies and its tasks.
+  bool _goalThread = false;
+
+  /// The goal's thread a task was opened from: Back returns there.
+  ChannelTask? _parent;
 
   /// The `@` list's mark, and the box's text when Escape closed it.
   int _mentionSel = 0;
@@ -381,9 +393,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// What the log shows: the channel's entries, or one thread's.
   List<ChannelEntry> _entries(AppState state) {
     final thread = _thread;
+    final log = _log(state);
+    if (thread == null) return channelEntries(log);
+    if (_goalThread) return goalEntries(log, thread.id);
     return [
-      for (final entry in _log(state))
-        if (thread == null || entry is ChannelMessage && entry.thread == thread.id) entry,
+      for (final entry in log)
+        if (entry is ChannelMessage && entry.thread == thread.id) entry,
     ];
   }
 
@@ -430,7 +445,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       WidgetsBinding.instance.addPostFrameCallback((_) => _open());
       return;
     }
-    final logged = {for (final e in now) if (e is ChannelMessage) e.id};
+    final logged = {for (final e in now) if (e is ChannelMessage) e.id else if (e is ChannelGoal) e.id};
     final pending = {for (final p in postsNow) p.request};
     _inking.removeWhere((_, ink) => !_fresh(ink.at));
     final at = DateTime.now();
@@ -576,7 +591,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     });
   }
 
-  /// Out of a thread to the channel's log, where it was left.
+  /// Out of a thread to the channel's log, where it was left; out of a task
+  /// opened from a goal's thread, back to that thread.
   void _closeThread() {
     final thread = _thread;
     final seen = _seenUntil();
@@ -586,8 +602,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     remember();
     switchLog();
+    final parent = _parent;
     setState(() {
-      _thread = null;
+      _thread = parent;
+      _goalThread = parent != null;
+      _parent = null;
       _threadFrom = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
@@ -1032,6 +1051,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               if (entry.state == TaskState.failed) out.add(_result(entry, 'reason'));
             }
           }
+        case ChannelGoal():
+          flush();
+          out.add(_youGoal(entry));
+          out.add(_goalLine(entry));
+          if (goalResult(entry) case final result?) out.add(_resultLine('result', result));
+          if (goalSaid(entry) case final said?) out.add(_hostLine(said));
+        case ChannelUnknown():
+          break;
         case ChannelHost(:final did):
           flush();
           final line = switch (did) {
@@ -1039,10 +1066,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               '${_paneName(lead, ended)} started ${[for (final id in workers) _paneName(id, ended)].join(' · ')}',
             HostEnded(:final lead, :final name) => '$name ended · ${_paneName(lead, ended)} has its work',
           };
-          out.add(Padding(
-            padding: const EdgeInsets.only(top: 11),
-            child: Text(line, style: AtText.monoSmall.copyWith(color: AtColors.mu)),
-          ));
+          out.add(_hostLine(line));
       }
     }
     flush();
@@ -1051,6 +1075,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     return out;
   }
+
+  /// What the host did, in quiet mono.
+  static Widget _hostLine(String line) => Padding(
+        padding: const EdgeInsets.only(top: 11),
+        child: Text(line, style: AtText.monoSmall.copyWith(color: AtColors.mu)),
+      );
 
   /// A reply in a thread whose task's hold is lifted says `answered`, as the
   /// board and the design draw it.
@@ -1118,7 +1148,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   Widget _body(ChannelMessage message) {
     final text = channelText(widget.state, message.text);
-    final ref = message.thread;
+    // In a goal's thread, the goal's own replies need no `#`: only a reply in
+    // one of its tasks' threads says which (decision BO).
+    final ref = _goalThread && message.thread == _thread?.id ? null : message.thread;
     return Semantics(
       label: '${ref == null ? '' : '#$ref '}${text.isEmpty ? 'attached media' : text}',
       excludeSemantics: true,
@@ -1158,6 +1190,21 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
+  /// The message that opened a goal: your block, exactly as a top-level
+  /// message of yours draws it (decision BO).
+  Widget _youGoal(ChannelGoal goal) {
+    final ink = _inking.isEmpty ? null : _inking[goal.id];
+    final from = ink != null && _fresh(ink.at) ? ink.from : null;
+    return YouBlock(
+      label: youLabel(context, at: goal.at, answered: false),
+      text: channelText(widget.state, goal.text),
+      media: goal.media,
+      outlined: false,
+      inkFrom: from,
+      onInked: from == null ? null : () => _inking.remove(goal.id),
+    );
+  }
+
   /// A post the board does not show yet: zen's outlined block, saying where
   /// it is; a failed one says so, and the whole block sends it again
   /// (decision BH).
@@ -1187,24 +1234,70 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// its holder in one right column every row ends on. Tapped, it opens its
   /// thread.
   Widget _task(ChannelTask task, List<ChannelEntry> log) {
-    final word = taskWord(task.state);
     final holder = taskHolder(widget.state, task);
-    final line = '$word${holder.isEmpty ? '' : ' · $holder'}';
-    final dot = _taskState(task.state);
+    final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
     final fresh = _thread == null ? _newIn(log, task) : 0;
+    return _row(
+      id: task.id,
+      middle: task.title,
+      fresh: fresh,
+      state: task.state,
+      line: line,
+      label: '#${task.id} ${task.title}, $line${fresh > 0 ? ', $fresh new replies' : ''}',
+      onTap: () => _openThread(task),
+    );
+  }
+
+  /// A goal (decision BO): the task line's grid, with what it holds in the
+  /// middle and its lead where a task names its holder. Tapped, it opens the
+  /// goal's thread.
+  Widget _goalLine(ChannelGoal goal) {
+    final holder = goalHolder(widget.state, goal);
+    final word = taskWord(goal.state);
+    final tasks = goalTasks(goal.tasks);
+    return _row(
+      id: goal.id,
+      middle: tasks,
+      state: goal.state,
+      line: '$word${holder.isEmpty ? '' : ' · $holder'}',
+      label: 'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}',
+      onTap: () => _openThread(goalHead(widget.state, goal), goal: true),
+      onHold: switch (widget.onGoalMenu) {
+        final open? when !goalFinished(goal) => () => open(goal),
+        _ => null,
+      },
+    );
+  }
+
+  /// A log line's press: a tap, and with [onHold] the app's hold for more
+  /// about a row (the workspace menu's), which a screen reader long-presses.
+  Widget _press({required String label, required VoidCallback onTap, VoidCallback? onHold, required Widget child}) {
+    if (onHold != null) return HoldName(label: label, onTap: onTap, onOpen: onHold, child: child);
+    return Semantics(button: true, label: label, excludeSemantics: true, child: Pressable(onTap: onTap, child: child));
+  }
+
+  Widget _row({
+    required String id,
+    required String middle,
+    int fresh = 0,
+    required TaskState state,
+    required String line,
+    required String label,
+    required VoidCallback onTap,
+    VoidCallback? onHold,
+  }) {
+    final dot = _taskState(state);
     final title = Text(
-      task.title,
+      middle,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft),
     );
     return SelectionContainer.disabled(
-      child: Semantics(
-      button: true,
-      label: '#${task.id} ${task.title}, $line${fresh > 0 ? ', $fresh new replies' : ''}',
-      excludeSemantics: true,
-      child: Pressable(
-        onTap: () => _openThread(task),
+      child: _press(
+        label: label,
+        onTap: onTap,
+        onHold: onHold,
         child: DecoratedBox(
           decoration: const BoxDecoration(
             border: Border(top: BorderSide(color: AtColors.line)),
@@ -1216,7 +1309,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               children: [
                 SizedBox(
                   width: 3 * AtType.textMono * 0.6,
-                  child: Text('#${task.id}', style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
+                  child: Text('#$id', style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1240,7 +1333,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      _dot(dot, task: task.state),
+                      _dot(dot, task: state),
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
@@ -1258,7 +1351,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -1289,6 +1381,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   Widget _result(ChannelTask task, String label) {
     final result = task.result;
     if (result == null || result.isEmpty) return const SizedBox.shrink();
+    return _resultLine(label, result);
+  }
+
+  static Widget _resultLine(String label, String result) {
     return Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 9),
       child: Row(
@@ -1309,14 +1405,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// A thread opens at its own divider when it took replies since you last
   /// opened it (decision BK), and its task line's count clears.
-  void _openThread(ChannelTask task) {
+  void _openThread(ChannelTask task, {bool goal = false}) {
     remember();
     switchLog();
     final since = _opened[task.id] ?? widget.readAt?.call(task.id) ?? _left;
     final seen = _seenUntil();
     if (seen != null) _opened[task.id] = seen;
     setState(() {
+      // A task opened from a goal's thread returns to it.
+      _parent = _goalThread && !goal ? _thread : null;
       _thread = task;
+      _goalThread = goal;
       _threadFrom = since;
       _reply = null;
     });

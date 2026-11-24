@@ -777,13 +777,26 @@ sealed class ChannelEntry {
             hold: jsonOptMap(m, 'hold') == null ? null : Hold.fromJson(jsonMap(m, 'hold')),
             result: jsonOptStr(m, 'result'),
             finishedAt: jsonOptInt(m, 'finished_at'),
+            goal: jsonOptStr(m, 'goal'),
           ),
+        'goal' => ChannelGoal.fromJson(m),
         'host' => ChannelHost(
             at: jsonInt(m, 'at'),
             did: HostDid.fromJson(jsonMap(m, 'did')),
           ),
         final other => throw FormatException('unknown channel entry: $other'),
       };
+
+  static const _kinds = {'message', 'task', 'goal', 'host'};
+
+  /// A page of the log. An entry of a kind this build does not know becomes a
+  /// [ChannelUnknown] that draws nothing, so a later kind costs its own line
+  /// and not the whole log, and the host's `from` still indexes the page; a
+  /// known kind that does not decode still fails the page.
+  static List<ChannelEntry> listFromJson(List<Map<String, Object?>> entries) => [
+        for (final m in entries)
+          _kinds.contains(jsonStr(m, 'kind')) ? ChannelEntry.fromJson(m) : ChannelUnknown(m),
+      ];
 
   /// Unix seconds, where the entry sits in the log.
   int get at;
@@ -839,6 +852,7 @@ final class ChannelTask extends ChannelEntry {
     this.hold,
     this.result,
     this.finishedAt,
+    this.goal,
   });
 
   /// The board's number, without the `#`.
@@ -868,6 +882,10 @@ final class ChannelTask extends ChannelEntry {
   /// When it was last done, failed or canceled, for the log's time order.
   final int? finishedAt;
 
+  /// The goal it belongs to (decision BO): it sits inline in that goal's
+  /// thread, not in the channel's own log.
+  final String? goal;
+
   bool get isFinished =>
       state == TaskState.done || state == TaskState.failed || state == TaskState.canceled;
 
@@ -885,7 +903,221 @@ final class ChannelTask extends ChannelEntry {
         if (hold case final hold?) 'hold': hold.toJson(),
         'result': ?result,
         'finished_at': ?finishedAt,
+        'goal': ?goal,
       };
+}
+
+/// A goal (decision BO): the person's top-level message, which the host made
+/// a task with a lead of its own. The app draws the message, then the goal's
+/// line under it; a tap opens its thread (messages whose `thread` is [id],
+/// tasks whose `goal` is [id]).
+final class ChannelGoal extends ChannelEntry {
+  const ChannelGoal({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.text,
+    this.media = const [],
+    required this.state,
+    this.lead,
+    required this.tasks,
+    this.waiting,
+    this.hold,
+    this.result,
+    this.closed,
+    this.finishedAt,
+  });
+
+  factory ChannelGoal.fromJson(Map<String, Object?> m) => ChannelGoal(
+        id: jsonStr(m, 'id'),
+        by: Author.fromJson(jsonMap(m, 'by')),
+        at: jsonInt(m, 'at'),
+        text: jsonStr(m, 'text'),
+        media: jsonOptObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
+        state: TaskState.fromJson(jsonStr(m, 'state')),
+        lead: jsonOptMap(m, 'lead') == null ? null : Author.fromJson(jsonMap(m, 'lead')),
+        tasks: jsonInt(m, 'tasks'),
+        waiting: jsonOptInt(m, 'waiting'),
+        hold: jsonOptMap(m, 'hold') == null ? null : Hold.fromJson(jsonMap(m, 'hold')),
+        result: jsonOptStr(m, 'result'),
+        closed: jsonOptMap(m, 'closed') == null ? null : GoalCloser.fromJson(jsonMap(m, 'closed')),
+        finishedAt: jsonOptInt(m, 'finished_at'),
+      );
+
+  /// The board's number, without the `#`; also the id of the message that opened it.
+  final String id;
+  final Author by;
+
+  @override
+  final int at;
+  final String text;
+  final List<Media> media;
+
+  /// [TaskState.waiting] means waiting for a free lead ([waiting] says how
+  /// many goals run); [TaskState.blocked] means the goal or one of its tasks
+  /// is on hold for the person.
+  final TaskState state;
+
+  /// Its lead while it has one.
+  final Author? lead;
+
+  /// The tasks of this goal, whatever their state.
+  final int tasks;
+
+  /// While waiting: the goals that run in the channel, the cap it waits behind.
+  final int? waiting;
+  final Hold? hold;
+
+  /// The closer's one line, once done.
+  final String? result;
+
+  /// Who closed it, once done or canceled.
+  final GoalCloser? closed;
+  final int? finishedAt;
+
+  bool get isFinished =>
+      state == TaskState.done || state == TaskState.failed || state == TaskState.canceled;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'kind': 'goal',
+        'id': id,
+        'by': by.toJson(),
+        'at': at,
+        'text': text,
+        if (media.isNotEmpty) 'media': [for (final m in media) m.toJson()],
+        'state': state.json,
+        if (lead case final lead?) 'lead': lead.toJson(),
+        'tasks': tasks,
+        'waiting': ?waiting,
+        if (hold case final hold?) 'hold': hold.toJson(),
+        'result': ?result,
+        if (closed case final closed?) 'closed': closed.toJson(),
+        'finished_at': ?finishedAt,
+      };
+}
+
+/// Who closed a goal (decision BO).
+sealed class GoalCloser {
+  const GoalCloser();
+
+  factory GoalCloser.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'by')) {
+        'lead' => GoalClosedByLead(jsonStr(m, 'name')),
+        'you' => const GoalClosedByYou(),
+        'itself' => GoalClosedItself(jsonStr(m, 'commit')),
+        final other => throw FormatException('unknown goal closer: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+/// Its lead. The lead ends with its goal, so [name] is what the strip called
+/// it then (`hermes 03`).
+final class GoalClosedByLead extends GoalCloser {
+  const GoalClosedByLead(this.name);
+
+  final String name;
+
+  @override
+  Map<String, Object?> toJson() => {'by': 'lead', 'name': name};
+}
+
+/// The person, from this phone or any other client: the goal reads `canceled`.
+final class GoalClosedByYou extends GoalCloser {
+  const GoalClosedByYou();
+
+  @override
+  Map<String, Object?> toJson() => {'by': 'you'};
+}
+
+/// The host, once every task of it was done and [commit] was in `main`.
+final class GoalClosedItself extends GoalCloser {
+  const GoalClosedItself(this.commit);
+
+  final String commit;
+
+  @override
+  Map<String, Object?> toJson() => {'by': 'itself', 'commit': commit};
+}
+
+/// A role a channel starts agents for (decision BO).
+enum AgentRole {
+  lead,
+  workers;
+
+  static AgentRole fromJson(String raw) => switch (raw) {
+        'lead' => AgentRole.lead,
+        'workers' => AgentRole.workers,
+        _ => throw FormatException('unknown agent role: $raw'),
+      };
+
+  String get json => name;
+}
+
+/// A model a harness runs: Hermes names a provider with it
+/// (`anthropic · claude-opus-5-5`), the others the id alone.
+final class HarnessModel {
+  const HarnessModel({this.provider, required this.id});
+
+  factory HarnessModel.fromJson(Map<String, Object?> m) =>
+      HarnessModel(provider: jsonOptStr(m, 'provider'), id: jsonStr(m, 'id'));
+
+  final String? provider;
+  final String id;
+
+  @override
+  bool operator ==(Object other) => other is HarnessModel && other.provider == provider && other.id == id;
+
+  @override
+  int get hashCode => Object.hash(provider, id);
+
+  Map<String, Object?> toJson() => {'provider': ?provider, 'id': id};
+}
+
+/// What one role of a channel starts on.
+final class RoleChoice {
+  const RoleChoice({required this.harness, this.model});
+
+  factory RoleChoice.fromJson(Map<String, Object?> m) => RoleChoice(
+        harness: jsonStr(m, 'harness'),
+        model: jsonOptMap(m, 'model') == null ? null : HarnessModel.fromJson(jsonMap(m, 'model')),
+      );
+
+  /// A launcher's kind.
+  final String harness;
+
+  /// Null: the harness's own default model.
+  final HarnessModel? model;
+
+  Map<String, Object?> toJson() => {'harness': harness, if (model case final model?) 'model': model.toJson()};
+}
+
+/// A role as the channel's settings show it: what the next goal starts on,
+/// and whether the channel set it ([own]) or it is the host's default.
+final class RoleSetting {
+  const RoleSetting({required this.choice, this.own = false});
+
+  factory RoleSetting.fromJson(Map<String, Object?> m) =>
+      RoleSetting(choice: RoleChoice.fromJson(jsonMap(m, 'choice')), own: m['own'] == true);
+
+  final RoleChoice choice;
+  final bool own;
+
+  Map<String, Object?> toJson() => {'choice': choice.toJson(), if (own) 'own': true};
+}
+
+/// An entry of a kind a later host sends and this build does not know: it
+/// holds its place in the page and draws nothing.
+final class ChannelUnknown extends ChannelEntry {
+  const ChannelUnknown(this.raw);
+
+  final Map<String, Object?> raw;
+
+  @override
+  int get at => jsonOptInt(raw, 'at') ?? 0;
+
+  @override
+  Map<String, Object?> toJson() => raw;
 }
 
 /// What the host did: the quiet mono lines.
@@ -1180,6 +1412,23 @@ sealed class ClientMsg {
           channel: jsonStr(m, 'channel'),
           task: jsonStr(m, 'task'),
         );
+      case 'close_goal':
+        return CloseGoalMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          goal: jsonStr(m, 'goal'),
+        );
+      case 'read_channel_settings':
+        return ReadChannelSettingsMsg(jsonStr(m, 'channel'));
+      case 'set_channel_settings':
+        return SetChannelSettingsMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          role: AgentRole.fromJson(jsonStr(m, 'role')),
+          choice: jsonOptMap(m, 'choice') == null ? null : RoleChoice.fromJson(jsonMap(m, 'choice')),
+        );
+      case 'read_models':
+        return ReadModelsMsg(jsonStr(m, 'harness'));
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -1378,6 +1627,65 @@ final class ResumeMsg extends ClientMsg {
       {'type': 'resume', 'request': request, 'channel': channel, 'task': task};
 }
 
+/// Close a goal as the person (decision BO): it reads `canceled`.
+final class CloseGoalMsg extends ClientMsg {
+  const CloseGoalMsg({required this.request, required this.channel, required this.goal});
+
+  final int request;
+  final String channel;
+  final String goal;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'close_goal', 'request': request, 'channel': channel, 'goal': goal};
+}
+
+/// Answered by [ChannelSettingsMsg].
+final class ReadChannelSettingsMsg extends ClientMsg {
+  const ReadChannelSettingsMsg(this.channel);
+
+  final String channel;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'read_channel_settings', 'channel': channel};
+}
+
+/// Set what [role] of the channel starts on from its next goal; a null
+/// [choice] goes back to the host default. Answered by [ChannelSettingsSetMsg]
+/// after a [ChannelSettingsMsg], or [SetChannelSettingsFailedMsg].
+final class SetChannelSettingsMsg extends ClientMsg {
+  const SetChannelSettingsMsg({
+    required this.request,
+    required this.channel,
+    required this.role,
+    this.choice,
+  });
+
+  final int request;
+  final String channel;
+  final AgentRole role;
+  final RoleChoice? choice;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'set_channel_settings',
+        'request': request,
+        'channel': channel,
+        'role': role.json,
+        if (choice case final choice?) 'choice': choice.toJson(),
+      };
+}
+
+/// The models a harness offers: answered by [ModelsMsg].
+final class ReadModelsMsg extends ClientMsg {
+  const ReadModelsMsg(this.harness);
+
+  final String harness;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'read_models', 'harness': harness};
+}
+
 final class OpenedMsg extends ClientMsg {
   const OpenedMsg({required this.pane, required this.completionSeq});
 
@@ -1568,14 +1876,14 @@ sealed class ServerMsg {
         return ChannelMsg(
           channel: jsonStr(m, 'channel'),
           from: jsonInt(m, 'from'),
-          entries: jsonOptObjectList(m, 'entries').map(ChannelEntry.fromJson).toList(growable: false),
+          entries: ChannelEntry.listFromJson(jsonOptObjectList(m, 'entries')),
           start: m['start'] == true,
         );
       case 'channel_older':
         return ChannelOlderMsg(
           channel: jsonStr(m, 'channel'),
           before: jsonStr(m, 'before'),
-          entries: jsonOptObjectList(m, 'entries').map(ChannelEntry.fromJson).toList(growable: false),
+          entries: ChannelEntry.listFromJson(jsonOptObjectList(m, 'entries')),
           start: m['start'] == true,
         );
       case 'channel_older_failed':
@@ -1594,6 +1902,26 @@ sealed class ServerMsg {
         return ResumedMsg(jsonInt(m, 'request'));
       case 'resume_failed':
         return ResumeFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'goal_closed':
+        return GoalClosedMsg(jsonInt(m, 'request'));
+      case 'close_goal_failed':
+        return CloseGoalFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'channel_settings':
+        return ChannelSettingsMsg(
+          channel: jsonStr(m, 'channel'),
+          lead: RoleSetting.fromJson(jsonMap(m, 'lead')),
+          workers: RoleSetting.fromJson(jsonMap(m, 'workers')),
+        );
+      case 'channel_settings_set':
+        return ChannelSettingsSetMsg(jsonInt(m, 'request'));
+      case 'set_channel_settings_failed':
+        return SetChannelSettingsFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
+      case 'models':
+        return ModelsMsg(
+          harness: jsonStr(m, 'harness'),
+          models: jsonObjectList(m, 'models').map(HarnessModel.fromJson).toList(growable: false),
+          failed: jsonOptStr(m, 'failed'),
+        );
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -2080,4 +2408,75 @@ final class ResumeFailedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'resume_failed', 'request': request, 'reason': reason};
+}
+
+/// The goal of a `CloseGoal` is canceled; its line in the log follows.
+final class GoalClosedMsg extends ServerMsg {
+  const GoalClosedMsg(this.request);
+
+  final int request;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'goal_closed', 'request': request};
+}
+
+final class CloseGoalFailedMsg extends ServerMsg {
+  const CloseGoalFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'close_goal_failed', 'request': request, 'reason': reason};
+}
+
+/// What each role of [channel] starts on from its next goal.
+final class ChannelSettingsMsg extends ServerMsg {
+  const ChannelSettingsMsg({required this.channel, required this.lead, required this.workers});
+
+  final String channel;
+  final RoleSetting lead;
+  final RoleSetting workers;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'channel_settings', 'channel': channel, 'lead': lead.toJson(), 'workers': workers.toJson()};
+}
+
+final class ChannelSettingsSetMsg extends ServerMsg {
+  const ChannelSettingsSetMsg(this.request);
+
+  final int request;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'channel_settings_set', 'request': request};
+}
+
+final class SetChannelSettingsFailedMsg extends ServerMsg {
+  const SetChannelSettingsFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'set_channel_settings_failed', 'request': request, 'reason': reason};
+}
+
+/// The models [harness] offers. With [failed], the harness's own list could
+/// not be read (the reason), and [models] is the host file's.
+final class ModelsMsg extends ServerMsg {
+  const ModelsMsg({required this.harness, required this.models, this.failed});
+
+  final String harness;
+  final List<HarnessModel> models;
+  final String? failed;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'models',
+        'harness': harness,
+        'models': [for (final m in models) m.toJson()],
+        'failed': ?failed,
+      };
 }

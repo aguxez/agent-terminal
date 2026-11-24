@@ -1,6 +1,7 @@
 /// The workspace menu: the folder, the agents the host can start in it, a new
-/// worktree of a main checkout, the Priority switch, and closing it. Opened by holding a workspace
-/// name on Home or in the pane switcher.
+/// worktree of a main checkout, the Priority switch, its channel's settings,
+/// and closing it. Opened by holding a workspace name on Home or in the pane
+/// switcher.
 library;
 
 import 'dart:async';
@@ -23,6 +24,9 @@ class WorkspaceMenu extends StatefulWidget {
     this.startedPane,
     required this.onClose,
     this.onChannel,
+    this.onReadSettings,
+    this.onReadModels,
+    this.onSetRole,
     this.onCreateWorktree,
     this.worktreeStart = '',
     this.onWorktreeStart,
@@ -38,6 +42,17 @@ class WorkspaceMenu extends StatefulWidget {
 
   /// Opens the workspace's channel; nothing when the host runs no board there.
   final VoidCallback? onChannel;
+
+  /// Asks the host what the channel's roles start on (decision BO); null
+  /// leaves the Channel settings row out.
+  final VoidCallback? onReadSettings;
+
+  /// Asks the host for the models a harness offers.
+  final ValueChanged<String>? onReadModels;
+
+  /// Sets what a role of the channel starts on from its next goal; a choice
+  /// with no model is the harness's own default.
+  final void Function(AgentRole role, RoleChoice choice)? onSetRole;
 
   /// Asks the host to start one of its launchers; does nothing when it cannot.
   final void Function(Launcher) onStart;
@@ -63,7 +78,8 @@ class WorkspaceMenu extends StatefulWidget {
   /// Flips [priority]; null (or no folder to mark) leaves the row out.
   final VoidCallback? onPriority;
 
-  /// 4 opens straight on the New worktree form (tests).
+  /// 4 opens straight on the New worktree form, 5 on Channel settings (tests).
+  /// 6 is a role's model list and 7 its harness list.
   final int startAt;
 
   @override
@@ -93,6 +109,11 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   final _baseFocus = FocusNode();
   late String _start = _offered(widget.worktreeStart);
 
+  /// The role whose harness list (level 7) or model list (level 6) is open,
+  /// and the harness whose models it lists.
+  AgentRole _role = AgentRole.lead;
+  String _listHarness = '';
+
   /// The remembered pick, while the host still offers it; else a shell.
   String _offered(String kind) =>
       widget.state.launchers.any((l) => l.kind == kind) ? kind : '';
@@ -103,6 +124,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     _branch.addListener(_changed);
     _base.addListener(_changed);
     if (_level == 4) _focusBranch();
+    if (_level == 5) widget.onReadSettings?.call();
   }
 
   void _changed() => setState(() {});
@@ -164,10 +186,10 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final height = MediaQuery.sizeOf(context).height;
     return PopScope(
-      // Back on a list or form returns to the menu; on the menu it closes.
+      // Back on a list or form returns to the level above; on the menu it closes.
       canPop: !busy && (_level == 1 || _closure is CloseWorkspaceDone),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _level != 1 && !busy) setState(() => _level = 1);
+        if (!didPop && _level != 1 && !busy) setState(() => _level = _level >= 6 ? 5 : 1);
       },
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboard),
@@ -178,7 +200,17 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             child: _level == 4
                 ? BlurIn(key: const ValueKey(4), child: _worktreeForm())
                 : SingleChildScrollView(
-                    child: BlurIn(key: ValueKey(_level), child: _level == 1 ? _menu() : _level == 2 ? _agents() : _confirmClose()),
+                    child: BlurIn(
+                      key: ValueKey(_level),
+                      child: switch (_level) {
+                        1 => _menu(),
+                        2 => _agents(),
+                        5 => _settings(),
+                        6 => _models(),
+                        7 => _harnesses(),
+                        _ => _confirmClose(),
+                      },
+                    ),
                   ),
           ),
         ),
@@ -204,6 +236,17 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                 trailing: ChannelStatus(onHold: channel.onHold, inPlay: channel.inPlay),
                 semanticsLabel: 'Channel, ${ChannelStatus.word(channel.onHold, channel.inPlay)}',
                 onTap: widget.onChannel,
+              ),
+            if (widget.workspace.channel != null && widget.onChannel != null && widget.onReadSettings != null)
+              MenuRow(
+                name: 'Channel settings',
+                detail: "its lead's and workers' harness and model",
+                action: '›',
+                semanticsLabel: "Channel settings, its lead's and workers' harness and model",
+                onTap: () {
+                  setState(() => _level = 5);
+                  widget.onReadSettings?.call();
+                },
               ),
             MenuRow(
               name: 'New agent',
@@ -258,15 +301,12 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(children: [
-          Semantics(button: true, label: 'Back to options', child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: busy || done ? null : () => setState(() => _level = 1),
-            child: SizedBox(width: AtSizes.hit, height: AtSizes.hit,
-              child: Center(child: Glyph(GlyphShape.back, size: 18, color: busy ? AtColors.mu : AtColors.ink))),
-          )),
-          if (widget.workspace.path != null) Expanded(child: Lbl(shortFolder(widget.workspace.path!), maxLines: 1)),
-        ]),
+        MenuBack(
+          label: 'Back to options',
+          onTap: busy || done ? null : () => setState(() => _level = 1),
+          muted: busy,
+          title: widget.workspace.path == null ? null : shortFolder(widget.workspace.path!),
+        ),
         const SizedBox(height: 16),
         Text('Close ${widget.workspace.label}?', style: AtText.display),
         const SizedBox(height: 6),
@@ -290,6 +330,221 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
           MenuNote('// reconnecting to ${widget.state.host}', ring: true),
       ],
     );
+  }
+
+  /// The back chevron over a level, with the folder beside it.
+  Widget _backRow(int to, {bool enabled = true}) {
+    final path = widget.workspace.path;
+    return Row(
+      children: [
+        Semantics(
+          button: true,
+          label: 'Back to ${widget.workspace.label}',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? () => setState(() => _level = to) : null,
+            child: SizedBox(
+              width: AtSizes.hit,
+              height: AtSizes.hit,
+              child: Center(child: Glyph(GlyphShape.back, size: 18, color: enabled ? AtColors.ink : AtColors.mu)),
+            ),
+          ),
+        ),
+        if (path != null) Expanded(child: Lbl(shortFolder(path), maxLines: 1)),
+      ],
+    );
+  }
+
+  String? get _channelId => widget.workspace.channel?.id;
+
+  ChannelRoles? get _roles {
+    final id = _channelId;
+    return id == null ? null : widget.state.channelRoles[id];
+  }
+
+  /// The launcher of [kind] as New agent lists it, when the host offers it.
+  Launcher? _launcherOf(String kind) {
+    for (final l in widget.state.launchers) {
+      if (l.kind == kind) return l;
+    }
+    return null;
+  }
+
+  static String _harnessName(String kind) => kind == 'agy' ? 'antigravity' : kind;
+
+  /// Decision BP: a role with no model of its own runs its harness's default, named.
+  static String _modelName(HarnessModel? model) => switch (model) {
+        null => 'harness default',
+        HarnessModel(:final provider?, :final id) => '$provider · $id',
+        HarnessModel(:final id) => id,
+      };
+
+  /// Channel settings (decision BO): each role a harness row over its model row.
+  Widget _settings() {
+    final roles = _roles;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _backRow(1),
+        const SizedBox(height: 8),
+        Text('Channel settings', style: AtText.display),
+        if (roles != null) ...[
+          for (final role in AgentRole.values) ..._roleRows(role, roles.of(role)),
+          const SizedBox(height: 14),
+          const Lbl('// a change applies from the next goal; a lead already running keeps its harness and model'),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _roleRows(AgentRole role, RoleSetting setting) {
+    final choice = setting.choice;
+    final launcher = _launcherOf(choice.harness);
+    final name = launcher?.name ?? _harnessName(choice.harness);
+    final model = _modelName(choice.model);
+    return [
+      const SizedBox(height: 18),
+      Lbl('// ${role.json}'),
+      MenuRows(
+        children: [
+          MenuRow(
+            leading: AgentLogo(choice.harness, size: 22, color: AtColors.ink),
+            name: name,
+            detail: launcher?.command ?? choice.harness,
+            action: '›',
+            semanticsLabel: '${role.json} harness, $name',
+            onTap: widget.onSetRole == null ? null : () => setState(() {
+              _role = role;
+              _level = 7;
+            }),
+          ),
+          MenuRow(
+            name: model,
+            detail: setting.own ? 'set for this channel' : 'host default',
+            action: '›',
+            semanticsLabel: '${role.json} model, $model',
+            onTap: widget.onReadModels == null ? null : () => _openModels(role, choice.harness),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  void _openModels(AgentRole role, String harness) {
+    setState(() {
+      _role = role;
+      _listHarness = harness;
+      _level = 6;
+    });
+    widget.onReadModels?.call(harness);
+  }
+
+  /// Choose a model: `harness default` first (decision BP), then what the host
+  /// read, the one in force marked `current`; a failed read says so and shows
+  /// the host file's list.
+  Widget _models() {
+    final harness = _listHarness;
+    final name = _launcherOf(harness)?.name ?? _harnessName(harness);
+    final read = widget.state.harnessModels[harness];
+    final setting = _roles?.of(_role);
+    final inForce = setting != null && setting.choice.harness == harness;
+    bool current(HarnessModel? model) => inForce && setting.choice.model == model;
+    final live = widget.state.connection == Connection.live;
+    final failed = read?.failed;
+    Widget row(HarnessModel? model) {
+      final shown = _modelName(model);
+      final now = current(model);
+      return MenuRow(
+        name: shown,
+        action: now ? 'current' : '›',
+        semanticsLabel: now ? '$shown, current' : shown,
+        onTap: !live || widget.onSetRole == null
+            ? null
+            : () => widget.onSetRole?.call(_role, RoleChoice(harness: harness, model: model)),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _backRow(5),
+        const SizedBox(height: 8),
+        Text('Choose a model', style: AtText.display),
+        const SizedBox(height: 14),
+        Lbl('// ${_role.json} · $name'),
+        if (failed != null) ...[
+          MenuNote("// $name's models couldn't be read, so these come from the host file", alert: true),
+          const SizedBox(height: AtSpace.space2),
+          CodeTile(failed),
+        ],
+        if (read != null) ...[
+          MenuRows(children: [row(null), for (final model in read.models) row(model)]),
+          if (failed == null) ...[
+            const SizedBox(height: 14),
+            Lbl('// read from $name'),
+          ],
+        ],
+        ..._refused(),
+      ],
+    );
+  }
+
+  /// A setting of this role the host refused, under the list it was picked
+  /// from; `current` stays where it was. A placeholder until Open Design
+  /// draws it (decision 65).
+  List<Widget> _refused() {
+    final set = widget.state.roleSet;
+    final failure = set?.failure;
+    if (set == null || failure == null || set.channel != _channelId || set.role != _role) return const [];
+    return [
+      const MenuNote("// the setting wasn't saved", alert: true),
+      const SizedBox(height: AtSpace.space2),
+      CodeTile(failure),
+    ];
+  }
+
+  /// Choose a harness: New agent's rows, the one in force marked `current`. A
+  /// pick sets the role on that harness's own default and opens its model
+  /// list at once (decision BP); backing out of it leaves `harness default`.
+  /// A placeholder until Open Design draws it (decision 65).
+  Widget _harnesses() {
+    final setting = _roles?.of(_role);
+    final live = widget.state.connection == Connection.live;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _backRow(5),
+        const SizedBox(height: 8),
+        Text('Choose a harness', style: AtText.display),
+        const SizedBox(height: 14),
+        Lbl('// ${_role.json}'),
+        MenuRows(
+          children: [
+            for (final launcher in widget.state.launchers)
+              Builder(builder: (context) {
+                final now = setting?.choice.harness == launcher.kind;
+                return MenuRow(
+                  leading: AgentLogo(launcher.kind, size: 22, color: live ? AtColors.ink : AtColors.mu),
+                  name: launcher.name,
+                  detail: launcher.command,
+                  action: now ? 'current' : '›',
+                  semanticsLabel: now ? '${launcher.name}, ${launcher.command}, current' : '${launcher.name}, ${launcher.command}',
+                  onTap: !live ? null : () => _pickHarness(launcher.kind, now),
+                );
+              }),
+          ],
+        ),
+        ..._refused(),
+      ],
+    );
+  }
+
+  void _pickHarness(String kind, bool current) {
+    if (!current) widget.onSetRole?.call(_role, RoleChoice(harness: kind));
+    _openModels(_role, kind);
   }
 
   Widget _agents() {

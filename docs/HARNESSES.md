@@ -142,3 +142,5 @@ What each harness says about the models it can run, and how the host starts it o
 | Claude Code | Not listed yet: no list command. `claude --help` names aliases that follow each family's newest model (`fable`, `opus`, `sonnet`) and takes a full model name. | `--model <id>` |
 | Codex | Not listed yet: `codex debug models` prints the catalog as JSON (the `visibility: "list"` entries are pickable), but it is a debug command whose shape may change between versions. | `--model <id>` |
 | Antigravity | Not listed yet: `agy models` prints `id<TAB>name` lines; reading it waits on Hermes going first (#211). | `--model <id>` |
+
+Only Hermes's models carry a provider, and a Hermes model id alone can name a model on another provider, so it says `model_needs_provider`: the host refuses a Hermes model with no provider in `SetChannelSettings` even when there is no list to hold it to. Claude Code, Codex and Antigravity take a bare id and say no.

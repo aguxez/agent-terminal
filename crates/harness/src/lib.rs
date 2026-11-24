@@ -94,6 +94,11 @@ pub trait Adapter: Sync {
     /// The arguments that start this harness on `model`, after
     /// [`Adapter::launch_args`].
     fn model_args(&self, model: &models::Model) -> Vec<String>;
+    /// Whether a model starts only with its provider named, so a model with
+    /// none is no choice at all.
+    fn model_needs_provider(&self) -> bool {
+        false
+    }
 
     /// The question a waiting pane asks. A masked prompt (a password, a
     /// secret, a code) is `QuestionKind::Secret`, naming what it needs.

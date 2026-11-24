@@ -1,0 +1,274 @@
+import 'dart:typed_data';
+
+import 'package:agent_terminal/app_controller.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/pairing/pair_store.dart';
+import 'package:agent_terminal/pairing/saved_pairing.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/goal_menu.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/derive.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_gateway.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
+
+/// nails: hermes 01 leads goal #23.
+const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":['
+    '{"id":"w17:p38","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working",'
+    '"completion_seq":2,"state_change_seq":4},"title":"Lead","size":{"cols":120,"rows":40},"seen":true,"member":{"lead":true}}'
+    '],"channel":{"id":"nails","on_hold":0,"in_play":1}}]}';
+
+/// `app/channel.html?state=goalmenu`'s two kinds of goal line: #23 running, and
+/// #19 and #20 over (done, canceled), which offer no menu.
+const _channel = '{"type":"channel","channel":"nails","from":0,"entries":['
+    '{"kind":"goal","id":"19","by":{"kind":"you"},"at":1795340000,"text":"Review the deploy notes before Friday.",'
+    '"state":"done","tasks":1,"closed":{"by":"lead","name":"hermes 03"}},'
+    '{"kind":"goal","id":"20","by":{"kind":"you"},"at":1795340010,"text":"Try the reminder at 09:00 instead of 24 h.",'
+    '"state":"canceled","tasks":2,"closed":{"by":"you"}},'
+    '{"kind":"goal","id":"23","by":{"kind":"you"},"at":1795340120,'
+    r'"text":"Reminder email before each booking\nAdd a reminder email 24 hours before each booking starts.",'
+    '"state":"working","tasks":4,"lead":{"kind":"agent","pane":"w17:p38","profile":"hermes"}}'
+    ']}';
+
+AppState _apply(AppState state, String line) => reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(line))));
+
+AppState _state({Connection connection = Connection.live}) {
+  var state = _apply(const AppState(), _welcome);
+  state = _apply(state, _fleet);
+  state = _apply(state, _channel);
+  return reduce(state, ConnectionEvent(connection));
+}
+
+ChannelGoal _goal(AppState state, String id) => goalIn(state, 'nails', id)!;
+
+AppState _sent(AppState state) =>
+    closeGoalSent(state, const GoalClose(request: 4, channel: 'nails', goal: '23'));
+
+void _phone(WidgetTester tester) {
+  tester.view.physicalSize = const Size(412, 915);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+Widget _frame(Widget child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(color: AtColors.bg, child: child),
+    );
+
+Widget _sheet(Widget child) =>
+    _frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
+
+Widget _menu(AppState state, {VoidCallback? onClose, int startAt = 1}) =>
+    _sheet(GoalMenu(state: state, goal: _goal(state, '23'), onClose: onClose ?? () {}, startAt: startAt));
+
+Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => _frame(ChannelScreen(
+      state: state,
+      workspaceId: 'w17',
+      onBack: () {},
+      onOpenAgent: (_) {},
+      onWatch: () {},
+      onUnwatch: () {},
+      onPost: (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+      onResume: (_) => true,
+      onRetryPost: (_) {},
+      onRetry: () {},
+      pickFiles: () async => null,
+      pickMedia: (_, _) async => null,
+      onGoalMenu: onGoalMenu,
+    ));
+
+Finder _knob() => find.bySemanticsLabel('Close #23').last;
+
+SavedPairing _pairing(int port) => SavedPairing(
+      host: 'devbox',
+      addr: '127.0.0.1:7322',
+      serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
+      session: 'pi',
+      gatewayPort: port,
+      deviceKeyPkcs8: Uint8List.fromList(List<int>.filled(32, 7)),
+      devicePublicKey: 'ZmFrZQ==',
+      clientId: 'client',
+      deviceName: 'Pixel',
+      pairedAt: DateTime.now(),
+    );
+
+Future<void> _until(bool Function() done, {int ms = 3000}) async {
+  final end = DateTime.now().add(Duration(milliseconds: ms));
+  while (!done()) {
+    if (DateTime.now().isAfter(end)) throw StateError('condition not met in ${ms}ms');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  group('holding a goal line (decision BP)', () {
+    testWidgets('opens its menu; a tap still opens its thread', (tester) async {
+      _phone(tester);
+      final held = <String>[];
+      await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
+      await tester.pumpAndSettle();
+      final line = find.bySemanticsLabel('goal 23, 4 tasks, working, hermes 01');
+      await tester.longPress(line);
+      await tester.pumpAndSettle();
+      expect(held, ['23']);
+      await tester.tap(line);
+      await tester.pumpAndSettle();
+      expect(held, ['23'], reason: 'a tap is the thread, not the menu');
+      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
+    });
+
+    testWidgets('a finished goal, done or canceled, offers no menu', (tester) async {
+      _phone(tester);
+      final held = <String>[];
+      await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.bySemanticsLabel('goal 19, 1 task, done'));
+      await tester.longPress(find.bySemanticsLabel('goal 20, 2 tasks, canceled'));
+      await tester.pumpAndSettle();
+      expect(held, isEmpty);
+    });
+
+    testWidgets('a screen reader long-presses the line for the menu', (tester) async {
+      _phone(tester);
+      final semantics = tester.ensureSemantics();
+      final held = <String>[];
+      await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
+      await tester.pumpAndSettle();
+      final node = tester.getSemantics(find.bySemanticsLabel('goal 23, 4 tasks, working, hermes 01'));
+      expect(node.getSemanticsData().hasAction(SemanticsAction.longPress), isTrue);
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('goal 19, 1 task, done')).getSemanticsData().hasAction(SemanticsAction.longPress),
+        isFalse,
+      );
+      semantics.dispose();
+    });
+  });
+
+  group('the goal menu (decision BP)', () {
+    testWidgets('the goal at the top and one row, Close goal', (tester) async {
+      await tester.pumpWidget(_menu(_state()));
+      await tester.pumpAndSettle();
+      expect(find.text('#23 · Reminder email before each booking'), findsOneWidget);
+      expect(find.text('Close goal'), findsOneWidget);
+      expect(find.text('its lead stops; the goal reads canceled'), findsOneWidget);
+      expect(find.text('›'), findsOneWidget);
+    });
+
+    testWidgets('closing asks for a slide, as Close workspace does', (tester) async {
+      var commits = 0;
+      await tester.pumpWidget(_menu(_state(), onClose: () => commits++));
+      await tester.tap(find.text('Close goal'));
+      await tester.pumpAndSettle();
+      expect(find.text('Close #23?'), findsOneWidget);
+      expect(find.text("// its lead stops and the goal reads canceled. this can't be undone."), findsOneWidget);
+      expect(find.text('slide to close'), findsOneWidget);
+      expect(find.text('#23 · Reminder email before each booking'), findsOneWidget);
+      await tester.tap(_knob());
+      await tester.pumpAndSettle();
+      expect(commits, 0, reason: 'a tap is not a slide');
+      await tester.drag(_knob(), const Offset(320, 0));
+      await tester.pumpAndSettle();
+      expect(commits, 1);
+
+      await tester.tap(find.bySemanticsLabel('Back to #23'));
+      await tester.pumpAndSettle();
+      expect(find.text('Close goal'), findsOneWidget, reason: 'back returns to the menu');
+    });
+
+    testWidgets("in flight: closing …, and it can't be sent twice or left", (tester) async {
+      var commits = 0;
+      await tester.pumpWidget(_menu(_sent(_state()), onClose: () => commits++, startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('closing …'), findsOneWidget);
+      await tester.drag(_knob(), const Offset(320, 0));
+      await tester.tap(find.bySemanticsLabel('Back to #23'));
+      await tester.pumpAndSettle();
+      expect(commits, 0);
+      expect(find.text('Close #23?'), findsOneWidget);
+    });
+
+    testWidgets("a refusal says the goal wasn't closed and why, and the slide tries again", (tester) async {
+      var commits = 0;
+      final refused = reduce(_sent(_state()), const ServerEvent(CloseGoalFailedMsg(request: 4, reason: 'goal #23 is already done')));
+      await tester.pumpWidget(_menu(refused, onClose: () => commits++, startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text("// #23 wasn't closed"), findsOneWidget);
+      expect(find.text('goal #23 is already done'), findsOneWidget);
+      expect(find.text('slide to close'), findsOneWidget);
+      await tester.drag(_knob(), const Offset(320, 0));
+      await tester.pumpAndSettle();
+      expect(commits, 1);
+    });
+
+    testWidgets('a dropped link reads as a refusal, not as closed', (tester) async {
+      final dropped = reduce(_sent(_state()), const ConnectionEvent(Connection.reconnecting));
+      expect(dropped.closes['23']?.failure, 'the connection dropped');
+      await tester.pumpWidget(_menu(dropped, startAt: 2));
+      await tester.pumpAndSettle();
+      expect(find.text("// #23 wasn't closed"), findsOneWidget);
+      expect(find.text('the connection dropped'), findsOneWidget);
+    });
+
+    testWidgets('closed: the sheet goes, and the log says the rest', (tester) async {
+      final state = ValueNotifier(_sent(_state()));
+      addTearDown(state.dispose);
+      await tester.pumpWidget(_frame(Builder(
+        builder: (context) => TextButton(
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => ValueListenableBuilder(
+              valueListenable: state,
+              builder: (_, now, _) => Material(child: GoalMenu(state: now, goal: _goal(now, '23'), onClose: () {}, startAt: 2)),
+            ),
+          )),
+          child: const Text('open'),
+        ),
+      )));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byType(GoalMenu), findsOneWidget);
+      state.value = reduce(state.value, const ServerEvent(GoalClosedMsg(4)));
+      await tester.pumpAndSettle();
+      expect(find.byType(GoalMenu), findsNothing);
+    });
+  });
+
+  test('a menu opens clean: an earlier refusal is forgotten, a close in flight is not', () {
+    final refused = reduce(_sent(_state()), const ServerEvent(CloseGoalFailedMsg(request: 4, reason: 'no')));
+    expect(goalCloseCleared(refused, '23').closes, isEmpty);
+    final sent = _sent(_state());
+    expect(goalCloseCleared(sent, '23').closes.keys, ['23']);
+  });
+
+  test('the controller sends close_goal for the goal and its channel', () async {
+    final gw = await FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet);
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(
+      native: native,
+      pairStore: MemoryPairStore(_pairing(gw.port)),
+      settingsStore: MemorySettingsStore(),
+    );
+    await controller.boot();
+    await _until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await _until(() => controller.state.connection == Connection.live);
+    expect(controller.closeGoal('nails', '23'), isTrue);
+    await _until(() => gw.received.whereType<CloseGoalMsg>().isNotEmpty);
+    final sent = gw.received.whereType<CloseGoalMsg>().single;
+    expect((sent.channel, sent.goal), ('nails', '23'));
+    expect(controller.state.closes['23']?.request, sent.request);
+    controller.dispose();
+    native.dispose();
+    await gw.stop();
+  });
+}

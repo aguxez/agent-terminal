@@ -123,12 +123,12 @@ fn main() -> serde_json::Result<()> {
                 vec![
                     ChannelEntry::Message { id: "2".into(), by: Author::You, at: 1_795_340_000, text: "@[t2] add a reminder email 24 h before each booking.".into(), thread: None, media: Vec::new() },
                     ChannelEntry::Message { id: "3".into(), by: lead(), at: 1_795_340_040, text: "Planned four tasks.".into(), thread: None, media: Vec::new() },
-                    ChannelEntry::Task { id: TaskId("6".into()), by: lead(), at: 1_795_340_050, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Blocked, holder: Some(codex()), needs: Vec::new(), hold: Some(Hold { by: codex(), text: "Can you commit migrations/0042_reminder_at.sql and tell me the sha?".into(), answered: false }), result: None, finished_at: None },
-                    ChannelEntry::Task { id: TaskId("8".into()), by: lead(), at: 1_795_340_051, title: "Send the reminder 24 h before".into(), detail: "Queues the mail from the existing job runner.".into(), state: TaskState::Working, holder: Some(claude()), needs: Vec::new(), hold: None, result: None, finished_at: None },
-                    ChannelEntry::Task { id: TaskId("10".into()), by: lead(), at: 1_795_340_052, title: "Tests for the reminder job".into(), detail: String::new(), state: TaskState::Waiting, holder: None, needs: vec![TaskId("8".into())], hold: None, result: None, finished_at: None },
+                    ChannelEntry::Task { id: TaskId("6".into()), by: lead(), at: 1_795_340_050, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Blocked, holder: Some(codex()), needs: Vec::new(), hold: Some(Hold { by: codex(), text: "Can you commit migrations/0042_reminder_at.sql and tell me the sha?".into(), answered: false }), result: None, finished_at: None, goal: None },
+                    ChannelEntry::Task { id: TaskId("8".into()), by: lead(), at: 1_795_340_051, title: "Send the reminder 24 h before".into(), detail: "Queues the mail from the existing job runner.".into(), state: TaskState::Working, holder: Some(claude()), needs: Vec::new(), hold: None, result: None, finished_at: None, goal: None },
+                    ChannelEntry::Task { id: TaskId("10".into()), by: lead(), at: 1_795_340_052, title: "Tests for the reminder job".into(), detail: String::new(), state: TaskState::Waiting, holder: None, needs: vec![TaskId("8".into())], hold: None, result: None, finished_at: None, goal: None },
                     ChannelEntry::Host { at: 1_795_340_060, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into()), PaneId("t5".into())] } },
                     ChannelEntry::Message { id: "14".into(), by: claude(), at: 1_795_340_300, text: "Job scheduled; writing the template now.".into(), thread: Some("8".into()), media: Vec::new() },
-                    ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000) },
+                    ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000), goal: None },
                     ChannelEntry::Message { id: "16".into(), by: Author::Someone { handle: "ada".into() }, at: 1_795_341_100, text: "nice".into(), thread: None, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }] },
                     ChannelEntry::Host { at: 1_795_341_200, did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() } },
                 ]
@@ -149,6 +149,51 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::PostFailed { request: 21, reason: "the board is not answering".into() },
         ServerMsg::Resumed { request: 22 },
         ServerMsg::ResumeFailed { request: 23, reason: "task #6 is not on hold".into() },
+        ServerMsg::Channel {
+            channel: ChannelId("nails".into()),
+            from: 0,
+            entries: {
+                let lead = || Author::Agent { pane: Some(PaneId("t2".into())), profile: "hermes-2".into() };
+                let goal = |id: &str, at: i64, text: &str, state: TaskState| ChannelGoal {
+                    id: TaskId(id.into()),
+                    by: Author::You,
+                    at,
+                    text: text.into(),
+                    media: Vec::new(),
+                    state,
+                    lead: None,
+                    tasks: 0,
+                    waiting: None,
+                    hold: None,
+                    result: None,
+                    closed: None,
+                    finished_at: None,
+                };
+                let g = ChannelEntry::Goal;
+                vec![
+                    g(ChannelGoal { closed: Some(GoalCloser::Lead { name: "hermes 03".into() }), tasks: 1, result: Some("notes reviewed".into()), finished_at: Some(1_795_340_500), ..goal("19", 1_795_340_000, "Review the deploy notes before Friday.", TaskState::Done) }),
+                    g(ChannelGoal { closed: Some(GoalCloser::You), tasks: 2, finished_at: Some(1_795_340_600), ..goal("20", 1_795_340_010, "Try the reminder at 09:00 instead of 24 h.", TaskState::Canceled) }),
+                    g(ChannelGoal { closed: Some(GoalCloser::Itself { commit: "0d41b2e".into() }), tasks: 2, finished_at: Some(1_795_340_700), ..goal("21", 1_795_340_020, "Drop the old cron job once the new one is live.", TaskState::Done) }),
+                    g(ChannelGoal { lead: Some(lead()), tasks: 4, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }], ..goal("23", 1_795_340_030, "Add a reminder email 24 h before each booking.", TaskState::Working) }),
+                    g(ChannelGoal { lead: Some(lead()), tasks: 1, hold: Some(Hold { by: lead(), text: "48 h for every booking, or only late ones?".into(), answered: false }), ..goal("22", 1_795_340_035, "Widen the window to 48 h for bookings made late.", TaskState::Blocked) }),
+                    ChannelEntry::Task { id: TaskId("25".into()), by: lead(), at: 1_795_340_040, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Working, holder: None, needs: Vec::new(), hold: None, result: None, finished_at: None, goal: Some(TaskId("23".into())) },
+                    g(ChannelGoal { waiting: Some(3), ..goal("29", 1_795_340_050, "Send a digest of the week's bookings every Monday.", TaskState::Waiting) }),
+                ]
+            },
+            start: false,
+        },
+        ServerMsg::GoalClosed { request: 24 },
+        ServerMsg::CloseGoalFailed { request: 25, reason: "goal #19 is already done".into() },
+        ServerMsg::ChannelSettings {
+            channel: ChannelId("nails".into()),
+            lead: RoleSetting { choice: RoleChoice { harness: "hermes".into(), model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }) }, own: true },
+            workers: RoleSetting { choice: RoleChoice { harness: "codex".into(), model: None }, own: false },
+        },
+        ServerMsg::ChannelSettingsSet { request: 26 },
+        ServerMsg::SetChannelSettingsFailed { request: 27, reason: "`vim` is not a harness this host starts".into() },
+        ServerMsg::Models { harness: "hermes".into(), models: vec![Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }, Model { provider: Some("copilot".into()), id: "gpt-6.2-sol".into() }], failed: None },
+        ServerMsg::Models { harness: "hermes".into(), models: vec![Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }], failed: Some("provider_models_cache.json: no such file".into()) },
+        ServerMsg::Models { harness: "codex".into(), models: vec![Model { provider: None, id: "gpt-6.2-sol".into() }], failed: None },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     let p = || PaneId("w1:p1".into());
@@ -195,6 +240,16 @@ fn main() -> serde_json::Result<()> {
             resume: true,
         },
         ClientMsg::Resume { request: 22, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
+        ClientMsg::CloseGoal { request: 24, channel: ChannelId("nails".into()), goal: TaskId("20".into()) },
+        ClientMsg::ReadChannelSettings { channel: ChannelId("nails".into()) },
+        ClientMsg::SetChannelSettings {
+            request: 26,
+            channel: ChannelId("nails".into()),
+            role: AgentRole::Lead,
+            choice: Some(RoleChoice { harness: "hermes".into(), model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }) }),
+        },
+        ClientMsg::SetChannelSettings { request: 28, channel: ChannelId("nails".into()), role: AgentRole::Workers, choice: None },
+        ClientMsg::ReadModels { harness: "hermes".into() },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

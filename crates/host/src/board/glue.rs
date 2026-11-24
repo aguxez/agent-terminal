@@ -58,14 +58,22 @@ pub struct Glue {
     cli: PathBuf,
     /// What each channel holds, shared with the host the fleet is built for.
     directory: crate::board::channels::Shared,
-    /// The agents config's worker: what every worker starts on, when set.
-    worker: Option<crate::agents::Role>,
-    /// The agents config's lead: what every goal's lead starts on, when set.
-    lead: Option<crate::agents::Role>,
+    /// The agents config: what leads and workers start on with no channel
+    /// setting.
+    agents: Option<Arc<crate::agents::AgentsConfig>>,
+    /// Each channel's own lead and workers choice (decision BO).
+    settings: Arc<crate::channel_settings::Store>,
+    /// Per goal lead's pane, the workers choice it recorded at its start, as
+    /// the last fleet read showed.
+    recorded: Mutex<BTreeMap<String, crate::agents::Role>>,
+    /// The last failure to read the channel settings, said once.
+    unreadable: Mutex<Option<String>>,
     /// Where the feed was left, kept across restarts.
     cursor: Option<crate::board::cursor::Cursor>,
     /// Tasks whose overruled labels were already said on stderr.
     overruled: Mutex<BTreeSet<String>>,
+    /// Tasks of a finished goal already said on stderr.
+    orphaned: Mutex<BTreeSet<String>>,
     goals: Arc<Mutex<GoalRuns>>,
 }
 
@@ -75,41 +83,86 @@ impl Glue {
             client,
             cli,
             directory,
-            worker: None,
-            lead: None,
+            agents: None,
+            settings: Arc::new(crate::channel_settings::Store::in_memory()),
+            recorded: Mutex::new(BTreeMap::new()),
+            unreadable: Mutex::new(None),
             cursor: None,
             overruled: Mutex::new(BTreeSet::new()),
+            orphaned: Mutex::new(BTreeSet::new()),
             goals: Arc::default(),
         }
     }
 
-    /// Start every worker on the agents config's `worker` role.
-    pub fn with_worker(mut self, worker: Option<crate::agents::Role>) -> Self {
-        self.worker = worker;
+    /// Start leads and workers on the agents config's roles where a channel
+    /// chose nothing.
+    pub fn with_agents(mut self, agents: Option<Arc<crate::agents::AgentsConfig>>) -> Self {
+        self.agents = agents;
         self
     }
 
-    /// Start every goal's lead on the agents config's `lead` role.
-    pub fn with_lead(mut self, lead: Option<crate::agents::Role>) -> Self {
-        self.lead = lead;
+    /// Read each channel's own choices from `settings`, the store the
+    /// gateway writes.
+    pub fn with_channel_settings(mut self, settings: Arc<crate::channel_settings::Store>) -> Self {
+        self.settings = settings;
         self
     }
 
-    /// The kind a ready task asks for. Under a configured worker an `agent=`
-    /// or `model=` label that disagrees is ignored, and said once on stderr
+    /// `channel`'s own settings; a store that does not read counts as none,
+    /// said once per failure.
+    fn own(&self, channel: &str) -> crate::channel_settings::Own {
+        match self.settings.own(channel) {
+            Ok(own) => own,
+            Err(error) => {
+                let why = format!("{error:#}");
+                if let Ok(mut said) = self.unreadable.lock() {
+                    if said.as_deref() != Some(why.as_str()) {
+                        eprintln!("board: starting on the host defaults: {why}");
+                        *said = Some(why);
+                    }
+                }
+                crate::channel_settings::Own::default()
+            }
+        }
+    }
+
+    /// What a worker for a task of `goal` in `channel` starts on, when
+    /// something chose it (`channel_settings::worker_for`).
+    fn worker_for(&self, channel: &str, goal: Option<&str>, terminals: &[Terminal]) -> Option<crate::agents::Role> {
+        let recorded = goal
+            .and_then(|goal| workers::lead_for(channel, Some(goal), terminals))
+            .and_then(|lead| self.recorded.lock().ok()?.get(&lead.pane).cloned());
+        let own = if goal.is_some() { crate::channel_settings::Own::default() } else { self.own(channel) };
+        crate::channel_settings::worker_for(goal, recorded.as_ref(), &own, self.agents.as_deref())
+    }
+
+    /// The kind a ready task asks for. Under a chosen worker an `agent=` or
+    /// `model=` label that disagrees is ignored, and said once on stderr
     /// (Decided 4).
-    fn wanted(&self, id: &str, labels: &BTreeMap<String, String>) -> Option<String> {
-        let (kind, overruled) = crate::agents::wanted(labels, self.worker.as_ref());
-        let Some(worker) = &self.worker else { return kind };
+    fn wanted(&self, id: &str, labels: &BTreeMap<String, String>, worker: Option<&crate::agents::Role>) -> Option<String> {
+        let (kind, overruled) = crate::agents::wanted(labels, worker);
+        let Some(worker) = worker else { return kind };
         if !overruled.is_empty() && self.overruled.lock().is_ok_and(|mut said| said.insert(id.to_owned())) {
             let model = worker.model.as_ref().map_or_else(|| "its default model".to_owned(), ToString::to_string);
             eprintln!(
-                "board: task #{id} asks for {}; the agents config starts workers on {} ({model}), so it is ignored",
+                "board: task #{id} asks for {}; its workers start on {} ({model}), so it is ignored",
                 overruled.join(" "),
                 worker.harness
             );
         }
         kind
+    }
+
+    /// Whether task `id` belongs to a goal the cache reads as finished: a
+    /// lead can still make tasks of it after a close, and none may ring or
+    /// start a worker. Said once per task.
+    fn of_finished_goal(&self, id: &str, channel: &str, goal: Option<&str>) -> bool {
+        let Some(goal) = goal else { return false };
+        let Some(state) = self.directory.finished_goal(channel, goal) else { return false };
+        if self.orphaned.lock().is_ok_and(|mut said| said.insert(id.to_owned())) {
+            eprintln!("board: task #{id} is of goal #{goal}, which is {state}, so it rings nobody and starts no worker");
+        }
+        true
     }
 
     pub fn client(&self) -> &Client {
@@ -248,12 +301,17 @@ impl Glue {
                 self.reopen(host, bell, &terminals, goal, &channel).await;
             }
             for task in tasks.iter().filter(|task| !crate::board::goals::is_goal(task)) {
+                let goal = crate::board::goals::goal_of(task, &terminals);
+                if self.of_finished_goal(&task.id, &channel, goal.as_deref()) {
+                    continue;
+                }
+                let worker = self.worker_for(&channel, goal.as_deref(), &terminals);
                 let note = Note::Ready {
                     id: task.id.clone(),
                     channel: channel.clone(),
                     assigned: task.task.as_ref().and_then(|task| task.assigned.clone()),
-                    wanted: self.wanted(&task.id, &task.labels),
-                    goal: crate::board::goals::goal_of(task, &terminals),
+                    wanted: self.wanted(&task.id, &task.labels, worker.as_ref()),
+                    goal,
                 };
                 if let Some(ring) = bell.note(note, &terminals) {
                     self.deliver(host, bell, ring).await;
@@ -367,8 +425,14 @@ impl Glue {
     /// ledger is what stops the tick from starting a second worker for the same
     /// note while the first is booting, or ever again if it failed.
     async fn work(&self, host: &Arc<Host>, terminals: &[Terminal], waiting: Vec<Note>, ledger: &Arc<Mutex<Ledger>>) {
-        let configured = self.worker.as_ref().map(|worker| worker.harness.as_str());
-        let planned = workers::plan_with(&waiting, terminals, &lock(ledger), configured);
+        let waiting: Vec<Note> = waiting
+            .into_iter()
+            .filter(|note| match note {
+                Note::Ready { id, channel, goal, .. } => !self.of_finished_goal(id, channel, goal.as_deref()),
+                _ => true,
+            })
+            .collect();
+        let planned = workers::plan_with(&waiting, terminals, &lock(ledger), &|channel, goal| self.worker_for(channel, goal, terminals));
         for start in planned {
             let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
             let Some(folder) = lead.cwd.clone() else {
@@ -380,10 +444,9 @@ impl Glue {
             lock(ledger).began(&start);
             let host = host.clone();
             let ledger = ledger.clone();
-            let model = self.worker.as_ref().and_then(|worker| worker.model.clone());
             tokio::spawn(async move {
                 match crate::board::worktree::make(&folder, &start.kind, &taken).await {
-                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, model.as_ref(), start.goal.as_deref()).await {
+                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, start.model.as_ref(), start.goal.as_deref()).await {
                         Ok(_) => {}
                         Err(error) => eprintln!(
                             "board: worker for task #{} in {} failed: {error}",
@@ -457,27 +520,22 @@ impl Glue {
         }
     }
 
-    /// One goal's lead: the agents config's `lead`, else the harness of the
-    /// channel's own lead, else Hermes, each on its default model without a
-    /// configured one. Once it is up, the goal is kept for it and its first
-    /// ring is queued.
+    /// One goal's lead, on what `channel_settings::lead` says, carrying the
+    /// workers choice of this moment for its goal's workers. Once it is up,
+    /// the goal is kept for it and its first ring is queued.
     fn start_lead(&self, host: &Arc<Host>, terminals: &[Terminal], channel: &str, goal: String) {
-        let (kind, model) = match &self.lead {
-            Some(role) => (role.harness.clone(), role.model.clone()),
-            None => (
-                workers::lead_of(channel, terminals)
-                    .and_then(|lead| lead.kind.clone())
-                    .unwrap_or_else(|| crate::serve::HERMES.to_owned()),
-                None,
-            ),
-        };
+        let own = self.own(channel);
+        let channel_lead = workers::lead_of(channel, terminals).and_then(|lead| lead.kind.as_deref());
+        let (role, _) = crate::channel_settings::lead(&own, self.agents.as_deref(), channel_lead);
+        let crate::agents::Role { harness: kind, model } = role;
+        let workers = crate::channel_settings::workers(&own, self.agents.as_deref());
         lock(&self.goals).booting.insert(goal.clone());
         let host = host.clone();
         let runs = self.goals.clone();
         let client = self.client.clone();
         let channel = channel.to_owned();
         tokio::spawn(async move {
-            match host.start_goal_lead(&channel, &goal, &kind, model.as_ref()).await {
+            match host.start_goal_lead(&channel, &goal, &kind, model.as_ref(), workers.as_ref()).await {
                 Ok(lead) => {
                     let actor = format!("{}+{}", client.principal(), lead.profile);
                     if let Err(error) = client.assign(&goal, Some(&actor)).await {
@@ -537,6 +595,15 @@ impl Glue {
                 if goal.state != "ready" {
                     continue;
                 }
+                // The mark the log reads back, after a restart too, to say the
+                // goal closed itself; without it the goal is not completed yet.
+                if let Some(commit) = crate::board::goals::settled_commit(&goal.id, &tasks) {
+                    let label = BTreeMap::from([(crate::board::goals::SETTLED_LABEL.to_owned(), commit)]);
+                    if let Err(error) = self.client.label(&goal.id, &label).await {
+                        eprintln!("board: marking goal #{} settled failed: {error:#}", goal.id);
+                        continue;
+                    }
+                }
                 if goal.assigned.is_some() {
                     if let Err(error) = self.client.assign(&goal.id, None).await {
                         eprintln!("board: freeing goal #{} to complete it failed: {error:#}", goal.id);
@@ -572,7 +639,7 @@ impl Glue {
                     continue;
                 }
             }
-            match host.end_goal_lead(&end.pane, end.since).await {
+            match host.end_goal_lead(&end.pane, end.since, &end.channel, &end.goal).await {
                 Ok(false) => {}
                 Ok(true) => {
                     lock(&self.goals).settling.remove(&end.goal);
@@ -651,6 +718,7 @@ impl Glue {
 
     async fn still_wanted(&self, ring: &Ring) -> bool {
         match &ring.note {
+            Note::Ready { id, channel, goal, .. } if self.of_finished_goal(id, channel, goal.as_deref()) => false,
             Note::Ready { id, channel, .. } => match self.client.tasks("ready", Some(channel)).await {
                 Ok(tasks) => tasks.iter().any(|task| &task.id == id),
                 // A board that did not answer is not a reason to drop a ring.
@@ -733,10 +801,14 @@ impl Glue {
                 if kind == "task.created" {
                     self.label_goal(&id, goal.as_deref(), &detail.message.labels).await;
                 }
+                if self.of_finished_goal(&id, &detail.message.channel, goal.as_deref()) {
+                    return Vec::new();
+                }
                 let task = detail.message.task.as_ref().filter(|task| task.state == "ready");
+                let worker = self.worker_for(&detail.message.channel, goal.as_deref(), terminals);
                 match task {
                     Some(task) => vec![Note::Ready {
-                        wanted: self.wanted(&id, &detail.message.labels),
+                        wanted: self.wanted(&id, &detail.message.labels, worker.as_ref()),
                         id,
                         channel: detail.message.channel.clone(),
                         assigned: task.assigned.clone(),
@@ -804,7 +876,12 @@ impl Glue {
             bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url(), None));
         }
         match host.runtime_fleet().await {
-            Ok(fleet) => bound(&fleet, self.client.url(), principal),
+            Ok(fleet) => {
+                if let Ok(mut recorded) = self.recorded.lock() {
+                    *recorded = crate::channel_settings::recorded_in(&fleet);
+                }
+                bound(&fleet, self.client.url(), principal)
+            }
             Err(error) => {
                 eprintln!("board: reading the fleet failed: {error:#}");
                 Vec::new()
@@ -957,7 +1034,7 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The fleet's bound terminals: a binding is read back from the labels, so a
 /// terminal started some other way with the same labels is bound too.
-fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
+pub(crate) fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Terminal> {
     fleet
         .panes
         .iter()
@@ -1448,7 +1525,8 @@ mod tests {
             harness: "hermes".into(),
             model: Some(at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }),
         };
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory).with_lead(Some(lead));
+        let agents = crate::agents::AgentsConfig { lead: Some(lead), ..Default::default() };
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory).with_agents(Some(Arc::new(agents)));
 
         glue.lead_goals(&host, &[]).await;
         until("both leads started", || starts_of_agents(&runtime).len() == 2).await;
@@ -1490,6 +1568,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_goal_starts_on_the_channels_settings_and_its_workers_keep_them_through_a_change() {
+        use crate::agents::{AgentsConfig, Role};
+        use crate::channel_settings::Store;
+        use at_proto::AgentRole;
+
+        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
+        let directory = host.directory();
+        directory.put("agent-terminal", vec![goal_thread("40", "ready")]);
+        let config = AgentsConfig { lead: Some(Role { harness: "hermes".into(), model: None }), worker: Some(Role { harness: "hermes".into(), model: None }), ..Default::default() };
+        let settings = Arc::new(Store::in_memory());
+        let sol = Role { harness: "codex".into(), model: Some(at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() }) };
+        settings.set("agent-terminal", AgentRole::Lead, Some(Role { harness: "claude".into(), model: None })).expect("set");
+        settings.set("agent-terminal", AgentRole::Workers, Some(sol.clone())).expect("set");
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory)
+            .with_agents(Some(Arc::new(config)))
+            .with_channel_settings(settings.clone());
+
+        glue.lead_goals(&host, &[]).await;
+        until("the lead started", || starts_of_agents(&runtime).len() == 1).await;
+        until("none booting", || lock(&glue.goals).booting.is_empty()).await;
+        let kinds: Vec<String> = runtime
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::StartAgent { kind, .. } => Some(kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["claude"], "the channel's lead over the config's");
+        let fleet = runtime.snapshot().await.expect("the fleet");
+        let labels = &fleet.panes.iter().find(|pane| pane.id == "w1:p2").expect("the lead").labels;
+        assert_eq!((labels.get("worker.harness").map(String::as_str), labels.get("worker.model").map(String::as_str)), (Some("codex"), Some("gpt-6.2-sol")));
+
+        let claude = Role { harness: "claude".into(), model: None };
+        settings.set("agent-terminal", AgentRole::Workers, Some(claude.clone())).expect("a change mid-goal");
+        let terminals = glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await;
+        assert_eq!(glue.worker_for("agent-terminal", Some("40"), &terminals), Some(sol), "goal 40 keeps what it started under");
+        assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(claude), "a goal-less task takes the channel's setting now");
+        let ready = Note::Ready { id: "41".into(), channel: "agent-terminal".into(), assigned: None, wanted: Some("hermes".into()), goal: Some("40".into()) };
+        let starts = workers::plan_with(&[ready], &terminals, &Ledger::default(), &|channel, goal| glue.worker_for(channel, goal, &terminals));
+        assert_eq!(starts.iter().map(|start| start.kind.as_str()).collect::<Vec<_>>(), ["codex"], "the goal's choice over the task's label");
+
+        settings.set("agent-terminal", AgentRole::Workers, None).expect("cleared");
+        assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(Role { harness: "hermes".into(), model: None }), "the config once the channel has none");
+    }
+
+    #[tokio::test]
     async fn a_fourth_goal_waits_and_starts_once_a_lead_ends() {
         let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
         let tabs = [("w1:t2", "w1:p2"), ("w1:t3", "w1:p3"), ("w1:t4", "w1:p4"), ("w1:t5", "w1:p5")];
@@ -1510,7 +1636,12 @@ mod tests {
 
         goals[0] = goal_thread("40", "completed");
         directory.put("agent-terminal", goals);
-        assert!(host.end_goal_lead("w1:p2", 1).await.expect("goal 40's lead ends"));
+        assert!(host.end_goal_lead("w1:p2", 1, "agent-terminal", "40").await.expect("goal 40's lead ends"));
+        assert_eq!(
+            host.ended().leads_of("agent-terminal"),
+            BTreeMap::from([("40".to_owned(), "hermes 01".to_owned())]),
+            "the name it closed its goal under outlives it"
+        );
         let fleet = runtime.snapshot().await.expect("the fleet");
         glue.lead_goals(&host, &bound(&fleet, &url, "local:user:ada")).await;
         until("the waiting goal's lead", || starts_of_agents(&runtime).len() == 4).await;
@@ -1619,6 +1750,34 @@ mod tests {
         let done = done_by_worker(&completed, &terminals).expect("a done line");
         assert_eq!(done.goal(), Some("40"));
         assert_eq!(Doorbell::new().note(done, &terminals).map(|ring| ring.pane), Some("t5".to_owned()), "its goal's lead hears it");
+    }
+
+    #[tokio::test]
+    async fn a_task_of_a_finished_goal_rings_nobody_and_starts_no_worker() {
+        let (url, _) = recording_board(vec![
+            (
+                "GET",
+                "/messages/50",
+                200,
+                r#"{"message":{"id":"50","channel":"agent-terminal","text":"part of 40","labels":{"goal":"40"},"task":{"state":"ready","by":"local:user:ada+hermes-2"}},"replies":[]}"#,
+            ),
+            ("GET", "/tasks", 200, r#"{"tasks":[{"id":"50","channel":"agent-terminal","text":"part of 40","labels":{"goal":"40"},"task":{"state":"ready"}}],"cursor":null}"#),
+        ])
+        .await;
+        let (host, runtime) = goal_host(&url, &[("w1:t9", "w1:p9")]).await;
+        let directory = host.directory();
+        directory.put("agent-terminal", vec![goal_thread("40", "canceled")]);
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
+        let terminals = goal_terminals();
+        assert_eq!(glue.notes_of(&event("task.created", "50"), &terminals).await, Vec::new(), "a canceled goal's lead made it");
+
+        let ready = Note::Ready { id: "50".into(), channel: "agent-terminal".into(), assigned: None, wanted: None, goal: Some("40".into()) };
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        glue.work(&host, &terminals, vec![ready.clone()], &ledger).await;
+        assert!(lock(&ledger).inflight.is_empty(), "no worker for it");
+        assert!(starts_of_agents(&runtime).is_empty());
+        let ring = Doorbell::new().note(ready, &terminals).expect("a ring queued before the close");
+        assert!(!glue.still_wanted(&ring).await, "a ring queued before the close is dropped");
     }
 
     #[tokio::test]
@@ -1765,11 +1924,12 @@ mod tests {
         assert_eq!(
             writes,
             [
-                r#"POST /tasks/40/assign {"for":null}"#,
-                "POST /tasks/40/claim {}",
-                r#"POST /tasks/40/complete {"epoch":3,"result":"every task of this goal is completed and in main","token":"tok"}"#,
+                format!(r#"POST /messages/40/labels {{"set":{{"settled":"{}"}}}}"#, &merged[..10]),
+                r#"POST /tasks/40/assign {"for":null}"#.to_owned(),
+                "POST /tasks/40/claim {}".to_owned(),
+                r#"POST /tasks/40/complete {"epoch":3,"result":"every task of this goal is completed and in main","token":"tok"}"#.to_owned(),
             ],
-            "freed from its lead, claimed and completed as the person"
+            "marked with the commit it was checked by, freed from its lead, claimed and completed as the person"
         );
         assert!(lock(&glue.goals).settling.contains("40"), "its lead's claim is no longer kept");
 
@@ -1825,7 +1985,7 @@ mod tests {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready","for":"local:user:ada+codex"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", "codex", None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         let mut bell = Doorbell::new();
         glue.catch_up(&host, "local:user:ada", &mut bell).await;
@@ -1926,7 +2086,7 @@ mod tests {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready), ("*", "", 200, r#"{"ok":true}"#)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", "codex", None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         glue.catch_up(&host, "local:user:ada", &mut Doorbell::new()).await;
         let typed: Vec<String> = runtime

@@ -35,17 +35,37 @@ pub fn is_goal(message: &Message) -> bool {
     message.re.is_none() && goal_label(&message.labels).as_deref() == Some(message.id.as_str())
 }
 
+/// The label a goal the host completed by itself carries: the commit its
+/// settle checked in `main`, so the log can say so after a restart.
+pub const SETTLED_LABEL: &str = "settled";
+
 /// The goal a task belongs to: its `goal` label, else the goal of the terminal
 /// that made it a task. A goal itself belongs to none.
 pub fn goal_of(message: &Message, terminals: &[Terminal]) -> Option<String> {
+    goal_by_maker(message, |actor| terminals.iter().find(|terminal| terminal.actor == actor)?.goal.clone())
+}
+
+/// [`goal_of`], with the goal of the terminal writing as an actor looked up
+/// by `maker`.
+pub fn goal_by_maker(message: &Message, maker: impl Fn(&str) -> Option<String>) -> Option<String> {
     if is_goal(message) {
         return None;
     }
     if let Some(goal) = goal_label(&message.labels) {
         return Some(goal);
     }
-    let by = message.task.as_ref()?.by.as_deref()?;
-    terminals.iter().find(|terminal| terminal.actor == by)?.goal.clone()
+    maker(message.task.as_ref()?.by.as_deref()?)
+}
+
+/// The commit a goal that settled by itself is shown with: the first one its
+/// newest task's result names, which is the one a result leads with.
+pub fn settled_commit(goal: &str, tasks: &[TaskThread]) -> Option<String> {
+    tasks
+        .iter()
+        .map(|thread| &thread.message)
+        .filter(|message| !is_goal(message) && goal_label(&message.labels).as_deref() == Some(goal))
+        .max_by(|left, right| id_rank(&left.id).cmp(&id_rank(&right.id)))
+        .and_then(|newest| shas(newest.task.as_ref()?.result.as_deref()?).into_iter().next())
 }
 
 /// One goal as its channel's task list shows it.
@@ -370,6 +390,17 @@ mod tests {
         assert_eq!(settled("42", &tasks), None, "a goal with no tasks is not done by itself");
         let pr_only = vec![task("70", "43", "completed", Some("merged as PR 146"))];
         assert_eq!(settled("43", &pr_only), None, "a pull request alone names no commit to check");
+    }
+
+    #[test]
+    fn a_settled_goal_shows_the_commit_its_newest_task_leads_with() {
+        let tasks = vec![
+            task("9", "40", "completed", Some("b167312268ded93effcf69d1771a84f83a75a847")),
+            task("50", "40", "completed", Some("Final sha 7c75708 on board/hermes-3, base e10531e")),
+            task("60", "41", "completed", Some("aaa1111")),
+        ];
+        assert_eq!(settled_commit("40", &tasks).as_deref(), Some("7c75708"), "#50 is newer than #9 by number, not by spelling");
+        assert_eq!(settled_commit("42", &tasks), None);
     }
 
     #[test]

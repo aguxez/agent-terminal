@@ -234,7 +234,14 @@ pub enum ChannelEntry {
         /// When it was last done, failed or canceled, for the log's time order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finished_at: Option<i64>,
+        /// The goal it belongs to (decision BO): it sits inline in that goal's
+        /// thread, not in the channel's own log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<TaskId>,
     },
+    /// A goal (decision BO): the person's top-level message, which the host
+    /// made a task with a lead of its own.
+    Goal(ChannelGoal),
     /// What the host did: the quiet mono lines.
     Host { at: i64, did: HostDid },
 }
@@ -247,6 +254,91 @@ pub enum HostDid {
     /// The host ended `worker` once `lead`'s checkout had its work (decision
     /// BM). Its pane is gone, so `name` is what the strip called it then.
     Ended { lead: PaneId, worker: PaneId, name: String },
+}
+
+/// A goal's entry in a channel's log (decision BO). The app draws the
+/// message, then the goal's line under it; a tap opens its thread (`thread` =
+/// `id` on a message, `goal` = `id` on a task).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGoal {
+    pub id: TaskId,
+    pub by: Author,
+    pub at: i64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<Media>,
+    /// `Waiting` here means waiting for a free lead (`waiting` says how
+    /// many goals run); `Blocked` means the goal or one of its tasks is
+    /// on hold for the person.
+    pub state: TaskState,
+    /// Its lead while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Author>,
+    /// The tasks of this goal, whatever their state.
+    pub tasks: u32,
+    /// While `Waiting`: the goals that run in the channel, the cap it waits behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+    /// The closer's one line, once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Who closed it, once done or canceled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<GoalCloser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+}
+
+/// Who closed a goal (decision BO).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "by")]
+pub enum GoalCloser {
+    /// Its lead. The lead ends with its goal, so `name` is what the strip
+    /// called it then (`hermes 03`).
+    Lead { name: String },
+    /// The person, from this phone or any other client: the goal reads `canceled`.
+    You,
+    /// The host, once every task of it was done and `commit` was in `main`.
+    Itself { commit: String },
+}
+
+/// A role a channel starts agents for (decision BO).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    Lead,
+    Workers,
+}
+
+/// A model a harness runs: Hermes names a provider with it
+/// (`anthropic · claude-opus-5-5`), the others the id alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub id: String,
+}
+
+/// What one role of a channel starts on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleChoice {
+    /// A launcher's kind.
+    pub harness: String,
+    /// None: the harness's own default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+}
+
+/// A role as the channel's settings show it: what the next goal starts on,
+/// and whether the channel set it or it is the host's default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleSetting {
+    pub choice: RoleChoice,
+    /// The channel's own setting; false for the host default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 /// An agent the host can start in a workspace, as the workspace menu lists it.
@@ -575,6 +667,22 @@ pub enum ClientMsg {
     },
     /// Lift a task's hold with no words.
     Resume { request: u32, channel: ChannelId, task: TaskId },
+    /// Close a goal as the person (decision BO): it reads `canceled`.
+    CloseGoal { request: u32, channel: ChannelId, goal: TaskId },
+    /// Answered by `ChannelSettings`.
+    ReadChannelSettings { channel: ChannelId },
+    /// Set what a role of the channel starts on from its next goal; None
+    /// goes back to the host default. Answered by `ChannelSettingsSet` after
+    /// a `ChannelSettings`, or `SetChannelSettingsFailed`.
+    SetChannelSettings {
+        request: u32,
+        channel: ChannelId,
+        role: AgentRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<RoleChoice>,
+    },
+    /// The models a harness offers: answered by `Models`.
+    ReadModels { harness: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -679,6 +787,21 @@ pub enum ServerMsg {
     /// The hold of `Resume` is lifted.
     Resumed { request: u32 },
     ResumeFailed { request: u32, reason: String },
+    /// The goal of `CloseGoal` is canceled; its line in the log follows.
+    GoalClosed { request: u32 },
+    CloseGoalFailed { request: u32, reason: String },
+    /// What each role of a channel starts on from its next goal.
+    ChannelSettings { channel: ChannelId, lead: RoleSetting, workers: RoleSetting },
+    ChannelSettingsSet { request: u32 },
+    SetChannelSettingsFailed { request: u32, reason: String },
+    /// The models `harness` offers. With `failed`, the harness's own list
+    /// could not be read (the reason), and `models` is the host file's.
+    Models {
+        harness: String,
+        models: Vec<Model>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
 }
 
 /// One running herdr session, counted the way Home counts its own.
@@ -869,6 +992,7 @@ mod tests {
                     hold: Some(Hold { by: Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }, text: "commit it?".into(), answered: false }),
                     result: None,
                     finished_at: None,
+                    goal: None,
                 },
                 ChannelEntry::Host { at: 3, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into())] } },
                 ChannelEntry::Host {

@@ -372,6 +372,13 @@ impl Client {
         Ok(())
     }
 
+    /// Cancel a task that has not completed, as the person, who may cancel any
+    /// task its profiles made. A finished one is refused (`task_finished`).
+    pub async fn cancel(&self, task: &str, reason: &str) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/tasks/{task}/cancel"), &json!({ "reason": reason })).await?;
+        Ok(())
+    }
+
     /// Lift a task's hold, returning it to ready (or to waiting while a task it
     /// needs has not completed). Its owner does this, or `manage`.
     pub async fn unblock(&self, task: &str) -> Result<()> {

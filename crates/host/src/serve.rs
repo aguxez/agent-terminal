@@ -43,6 +43,11 @@ const TURNS_INTERVAL: Duration = Duration::from_millis(300);
 /// each time it reads to the top (decision BN).
 const CHANNEL_PAGE: u32 = 500;
 
+/// What the board keeps as the reason a goal closed from the phone was
+/// canceled, and each of its open tasks with it.
+const CLOSED_GOAL: &str = "closed from the phone";
+const CLOSED_WITH_GOAL: &str = "its goal was closed from the phone";
+
 /// A page of a channel's log, and whether it begins at the channel's first
 /// message (decision BN).
 #[derive(Debug)]
@@ -208,6 +213,8 @@ pub struct Host {
     agents: Option<Arc<crate::agents::AgentsConfig>>,
     /// The workers the host ended, per channel, for the log's `ended` lines.
     ended: Arc<crate::board::ended::Ended>,
+    /// Each channel's own lead and workers harness and model (decision BO).
+    channel_settings: Arc<crate::channel_settings::Store>,
 }
 
 /// A goal's lead the host started: its terminal, the profile it writes as,
@@ -268,7 +275,42 @@ impl Host {
             introductions: Mutex::new(BTreeSet::new()),
             agents: None,
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
+            channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
         }
+    }
+
+    /// Keep each channel's settings in `store`, which outlives this run.
+    pub(crate) fn with_channel_settings(mut self, store: Arc<crate::channel_settings::Store>) -> Self {
+        self.channel_settings = store;
+        self
+    }
+
+    pub(crate) fn channel_settings(&self) -> &crate::channel_settings::Store {
+        &self.channel_settings
+    }
+
+    pub(crate) fn agents_config(&self) -> Option<&crate::agents::AgentsConfig> {
+        self.agents.as_deref()
+    }
+
+    /// The harness of `channel`'s own lead, the default a goal's lead falls
+    /// back to; None without a board or a lead, or when the fleet won't read.
+    pub(crate) async fn channel_lead_kind(&self, channel: &str) -> Option<String> {
+        let board = self.board.as_ref()?;
+        let fleet = match self.runtime_fleet().await {
+            Ok(fleet) => fleet,
+            Err(error) => {
+                eprintln!("reading the fleet for {channel}'s lead failed: {error:#}");
+                return None;
+            }
+        };
+        let terminals = crate::board::glue::bound(&fleet, board.url(), board.principal());
+        crate::board::workers::lead_of(channel, &terminals).and_then(|lead| lead.kind.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> &crate::board::ended::Ended {
+        &self.ended
     }
 
     /// Keep the ended workers in `ended`, which outlives this run.
@@ -304,6 +346,7 @@ impl Host {
         .sharing(self.directory.clone())
         .with_agents(self.agents.clone())
         .with_ended(self.ended.clone())
+        .with_channel_settings(self.channel_settings.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -499,6 +542,7 @@ impl Host {
     ) -> Result<Vec<ChannelEntry>, String> {
         let tasks = self.channel_tasks(board, channel).await?;
         let faces = self.faces(board);
+        let mut goals = self.goal_facts(board, channel).await;
         let mut asked = BTreeMap::new();
         let mut finished = BTreeMap::new();
         for thread in &tasks {
@@ -509,6 +553,9 @@ impl Host {
             if let Some(at) = history.finished {
                 finished.insert(thread.message.id.clone(), at);
             }
+            if let Some(actor) = history.closer {
+                goals.closers.insert(thread.message.id.clone(), actor);
+            }
         }
         let mut files = BTreeMap::new();
         for file in messages.iter().flat_map(|message| &message.attachments) {
@@ -516,7 +563,31 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        Ok(crate::board::log::entries(messages, &tasks, &asked, &finished, &files, &faces, host))
+        Ok(crate::board::log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host))
+    }
+
+    /// What `channel`'s goals need besides its tasks (decision BO): which wait
+    /// for a lead, what the app calls each goal's lead (a running one from the
+    /// fleet, an ended one from the host's record), and the goal of each bound
+    /// terminal, for a task its maker did not label.
+    async fn goal_facts(&self, board: &crate::board::client::Client, channel: &str) -> crate::board::log::GoalFacts {
+        let bound = {
+            let state = self.state.read().await;
+            crate::board::channels::bound(&state.snapshot, board.url())
+        };
+        let fleet = self.fleet().await;
+        let mut leads = self.ended.leads_of(channel);
+        let mut makers = BTreeMap::new();
+        for terminal in bound {
+            let Some(goal) = terminal.goal else { continue };
+            if terminal.parent.is_none() && terminal.channel == channel {
+                if let Some(name) = crate::fleet::agent_name(&fleet, &terminal.pane) {
+                    leads.insert(goal.clone(), name);
+                }
+            }
+            makers.insert(format!("{}+{}", board.principal(), terminal.profile), goal);
+        }
+        crate::board::log::GoalFacts { waiting: self.directory.waiting(channel), closers: BTreeMap::new(), leads, makers }
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
@@ -563,7 +634,7 @@ impl Host {
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
         // The glue sees the hold's own event first; the history can lag it.
         if let (Some(text), Some(actor)) = (&held, self.directory.blocked_by(id)) {
-            return History { ask: Some((actor, text.clone())), finished: None };
+            return History { ask: Some((actor, text.clone())), finished: None, closer: None };
         }
         if task.epoch == 0 && held.is_none() && !crate::board::channels::finished(&task.state) {
             return History::default();
@@ -588,7 +659,7 @@ impl Host {
             (Some((actor, _)), Some(text)) => Some((actor, text)),
             (ask, _) => ask,
         };
-        History { ask, finished: read.finished }
+        History { ask, finished: read.finished, closer: read.closer }
     }
 
     /// The tasks of one channel: the glue's read when it is fresh, else one
@@ -658,6 +729,57 @@ impl Host {
             }
         }
         Ok(id)
+    }
+
+    /// Close a goal as the person (decision BO): cancel it, then every task of
+    /// it that has not finished. Its lead ends the way any canceled goal's
+    /// does. Once the goal's own cancel went through it is closed: a task that
+    /// will not cancel goes to the log, and the glue starts no worker on a
+    /// task of a finished goal anyway.
+    pub(crate) async fn close_goal(&self, channel: &ChannelId, goal: &TaskId) -> Result<(), String> {
+        let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        let root = board
+            .thread(&goal.0)
+            .await
+            .map_err(|error| format!("reading #{} failed: {error}", goal.0))?
+            .message;
+        if root.channel != channel.0 || !crate::board::goals::is_goal(&root) {
+            return Err(format!("#{} is not a goal of {}", goal.0, channel.0));
+        }
+        if let Some(task) = root.task.as_ref().filter(|task| crate::board::channels::finished(&task.state)) {
+            return Err(format!("goal #{} is already {}", goal.0, task.state));
+        }
+        match board.cancel(&goal.0, CLOSED_GOAL).await {
+            Ok(()) => {}
+            Err(error) if crate::board::client::refused(&error, "task_finished") => {
+                return Err(format!("goal #{} is already finished", goal.0));
+            }
+            Err(error) => return Err(format!("closing goal #{} failed: {error}", goal.0)),
+        }
+        let tasks = match board.task_threads("all", Some(&channel.0)).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("goal #{} is closed, but reading its tasks failed: {error:#}", goal.0);
+                return Ok(());
+            }
+        };
+        let facts = self.goal_facts(board, &channel.0).await;
+        let open = tasks.iter().map(|thread| &thread.message).filter(|message| {
+            message.task.as_ref().is_some_and(|task| !crate::board::channels::finished(&task.state))
+                && crate::board::goals::goal_by_maker(message, |actor| facts.makers.get(actor).cloned()).as_deref() == Some(goal.0.as_str())
+        });
+        let mut failed = Vec::new();
+        for message in open {
+            match board.cancel(&message.id, CLOSED_WITH_GOAL).await {
+                Ok(()) => {}
+                Err(error) if crate::board::client::refused(&error, "task_finished") => {}
+                Err(error) => failed.push(format!("#{}: {error}", message.id)),
+            }
+        }
+        if !failed.is_empty() {
+            eprintln!("goal #{} is closed, but canceling its tasks failed: {}", goal.0, failed.join("; "));
+        }
+        Ok(())
     }
 
     /// Lift a task's hold with no words.
@@ -1238,12 +1360,29 @@ impl Host {
 
     /// Close a goal's lead the glue ended: its goal is over and its checkout
     /// clean. Its workers ended before it. `Ok(false)` when it took a turn
-    /// since the glue read it idle in episode `since`.
-    pub(crate) async fn end_goal_lead(&self, pane: &str, since: u64) -> Result<bool, String> {
+    /// since the glue read it idle in episode `since`. The name the app gave
+    /// it is kept, so the goal it closed still says who did.
+    pub(crate) async fn end_goal_lead(&self, pane: &str, since: u64, channel: &str, goal: &str) -> Result<bool, String> {
+        let name = crate::fleet::agent_name(&self.fleet().await, &PaneId(pane.to_owned()));
         if !self.still_idle(pane, since).await {
             return Ok(false);
         }
         self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
+        match name {
+            Some(name) => {
+                let end = crate::board::ended::LeadEnd {
+                    at: crate::board::glue::unix_now(),
+                    channel: channel.to_owned(),
+                    goal: goal.to_owned(),
+                    lead: PaneId(pane.to_owned()),
+                    name,
+                };
+                if let Err(error) = self.ended.record_lead(end) {
+                    eprintln!("board: keeping that {pane}, lead of goal #{goal}, ended failed: {error:#}");
+                }
+            }
+            None => eprintln!("board: {pane} had no agent name in the fleet, so goal #{goal} is drawn with its profile"),
+        }
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a goal's lead ended failed: {error:#}");
         }
@@ -1478,13 +1617,16 @@ impl Host {
         goal: &str,
         kind: &str,
         model: Option<&at_harness::models::Model>,
+        workers: Option<&crate::agents::Role>,
     ) -> Result<GoalLead, String> {
         let (workspace, folder) = self
             .checkout_of(channel)
             .await
             .ok_or_else(|| format!("no workspace in this session serves {channel}"))?;
         let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
-        let labels = [(crate::board::goals::GOAL_LABEL, goal)];
+        let recorded = workers.map(crate::channel_settings::labels).unwrap_or_default();
+        let mut labels = vec![(crate::board::goals::GOAL_LABEL, goal)];
+        labels.extend(recorded.iter().map(|(key, value)| (*key, value.as_str())));
         let launched = self
             .open_agent(&launcher, &workspace, Some(&folder), Some(channel), None, None, &labels)
             .await?;
@@ -2079,6 +2221,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
+    let channel_settings = Arc::new(crate::channel_settings::Store::at(crate::channel_settings::Store::default_path()?));
     let named = runtime.named_sessions();
     let host = Arc::new(Host::new(
         runtime,
@@ -2089,7 +2232,8 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         board.clone(),
     )
     .with_agents(agents.clone())
-    .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?))));
+    .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?)))
+    .with_channel_settings(channel_settings.clone()));
     for (kind, offer) in host.model_offers() {
         eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
     }
@@ -2100,8 +2244,8 @@ pub async fn run(options: ServeOptions) -> Result<()> {
                 options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
                 host.directory(),
             )
-            .with_worker(agents.as_ref().and_then(|agents| agents.worker.clone()))
-            .with_lead(agents.as_ref().and_then(|agents| agents.lead.clone()))
+            .with_agents(agents.clone())
+            .with_channel_settings(channel_settings.clone())
             .with_cursor(crate::board::cursor::Cursor::default_path().ok().map(crate::board::cursor::Cursor::at)),
         )
     });
@@ -2371,7 +2515,7 @@ fn keepalive(stream: &TcpStream) {
     }
 }
 
-async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()> {
+pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()> {
     stream.set_nodelay(true).ok();
     keepalive(&stream);
     let (read, mut write) = stream.into_split();
@@ -2524,6 +2668,21 @@ async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) -> Result<()>
                         Ok(()) => write_message(&mut write, &ServerMsg::Resumed { request }).await?,
                         Err(reason) => write_message(&mut write, &ServerMsg::ResumeFailed { request, reason }).await?,
                     },
+                    ClientMsg::CloseGoal { request, channel, goal } => match host.close_goal(&channel, &goal).await {
+                        Ok(()) => write_message(&mut write, &ServerMsg::GoalClosed { request }).await?,
+                        Err(reason) => write_message(&mut write, &ServerMsg::CloseGoalFailed { request, reason }).await?,
+                    },
+                    ClientMsg::SetChannelSettings { request, channel, role, choice } => {
+                        for answer in crate::channel_settings::set(&host, request, channel, role, choice).await {
+                            write_message(&mut write, &answer).await?;
+                        }
+                    }
+                    ClientMsg::ReadChannelSettings { channel } => {
+                        write_message(&mut write, &crate::channel_settings::read(&host, channel).await).await?;
+                    }
+                    ClientMsg::ReadModels { harness } => {
+                        write_message(&mut write, &crate::channel_settings::read_models(&host, harness)).await?;
+                    }
                     ClientMsg::ListSessions => {
                         write_message(&mut write, &ServerMsg::Sessions { sessions: sessions.list().await }).await?;
                     }
@@ -3220,6 +3379,7 @@ mod tests {
             hold: None,
             result: None,
             finished_at: None,
+            goal: None,
         };
         let previous = [channel_message("1"), task(at_proto::TaskState::Waiting), channel_message("3")];
         let current = [channel_message("1"), task(at_proto::TaskState::Ready), channel_message("3")];
@@ -3303,6 +3463,7 @@ mod tests {
                     .filter_map(|entry| match entry {
                         ChannelEntry::Message { id, .. } => Some(id.as_str()),
                         ChannelEntry::Task { id, .. } => Some(id.0.as_str()),
+                        ChannelEntry::Goal(goal) => Some(goal.id.0.as_str()),
                         ChannelEntry::Host { .. } => None,
                     })
                     .collect();
@@ -3477,6 +3638,210 @@ mod tests {
             }
             other => panic!("expected a failed resume, got {other:?}"),
         }
+    }
+
+    const GOAL_40: &str = r#"{"message":{"id":"40","channel":"nails","text":"ship it","labels":{"goal":"40"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+hermes-2","until":"x"}}},"replies":[]}"#;
+    const GOAL_40_TASKS: &str = r#"{"tasks":[
+        {"message":{"id":"40","channel":"nails","text":"ship it","labels":{"goal":"40"},"task":{"state":"canceled"}},"replies":0,"last":null},
+        {"message":{"id":"50","channel":"nails","text":"part one","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":0,"last":null},
+        {"message":{"id":"51","channel":"nails","text":"part two","labels":{"goal":"40"},"task":{"state":"completed"}},"replies":0,"last":null},
+        {"message":{"id":"52","channel":"nails","text":"part three","labels":{"goal":"40"},"task":{"state":"blocked","blocked":{"kind":null,"reason":"commit?"}}},"replies":0,"last":null},
+        {"message":{"id":"60","channel":"nails","text":"another goal's","labels":{"goal":"41"},"task":{"state":"ready"}},"replies":0,"last":null}
+    ],"cursor":null}"#;
+
+    async fn close_goal(url: &str, request: u32, channel: &str, goal: &str) -> ServerMsg {
+        let mut phone = phone(host_on(url, false).await).await;
+        phone
+            .say(&ClientMsg::CloseGoal { request, channel: ChannelId(channel.into()), goal: TaskId(goal.into()) })
+            .await;
+        let answer = phone.until(|message| matches!(message, ServerMsg::GoalClosed { .. } | ServerMsg::CloseGoalFailed { .. })).await;
+        match &answer {
+            ServerMsg::GoalClosed { request: answered } | ServerMsg::CloseGoalFailed { request: answered, .. } => {
+                assert_eq!(*answered, request);
+            }
+            other => panic!("expected a close goal answer, got {other:?}"),
+        }
+        answer
+    }
+
+    fn writes(seen: &Arc<Mutex<Vec<Saw>>>) -> Vec<String> {
+        seen.lock()
+            .expect("the request log")
+            .iter()
+            .filter(|request| request.method == "POST")
+            .map(|request| format!("{} {} {}", request.method, request.path, request.body))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn closing_a_goal_cancels_it_then_every_open_task_of_it() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages/40", GOAL_40),
+            Page::ok("POST", "/api/board/tasks/40/cancel", r#"{"task":{"id":"40"}}"#),
+            Page::ok("GET", "/api/board/tasks", GOAL_40_TASKS),
+            Page::ok("POST", "/api/board/tasks/50/cancel", r#"{"task":{"id":"50"}}"#),
+            Page::ok("POST", "/api/board/tasks/52/cancel", r#"{"task":{"id":"52"}}"#),
+        ])
+        .await;
+        assert_eq!(close_goal(&url, 20, "nails", "40").await, ServerMsg::GoalClosed { request: 20 });
+        assert_eq!(
+            writes(&seen),
+            [
+                r#"POST /api/board/tasks/40/cancel {"reason":"closed from the phone"}"#,
+                r#"POST /api/board/tasks/50/cancel {"reason":"its goal was closed from the phone"}"#,
+                r#"POST /api/board/tasks/52/cancel {"reason":"its goal was closed from the phone"}"#,
+            ],
+            "the goal first, then its open tasks; a finished task and another goal's are left"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_goal_whose_cancel_went_through_is_closed_whatever_its_tasks_do() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages/40", GOAL_40),
+            Page::ok("POST", "/api/board/tasks/40/cancel", r#"{"task":{"id":"40"}}"#),
+            Page::ok("GET", "/api/board/tasks", GOAL_40_TASKS),
+            Page {
+                method: "POST",
+                path: "/api/board/tasks/50/cancel",
+                status: 404,
+                body: r#"{"error":{"code":"not_found","message":"no task 50"}}"#,
+            },
+            Page::ok("POST", "/api/board/tasks/52/cancel", r#"{"task":{"id":"52"}}"#),
+        ])
+        .await;
+        assert_eq!(close_goal(&url, 25, "nails", "40").await, ServerMsg::GoalClosed { request: 25 }, "a task that would not cancel is the host log's");
+        assert_eq!(writes(&seen).len(), 3, "the goal, then both open tasks");
+
+        let (unread, _) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages/40", GOAL_40),
+            Page::ok("POST", "/api/board/tasks/40/cancel", r#"{"task":{"id":"40"}}"#),
+        ])
+        .await;
+        assert_eq!(close_goal(&unread, 26, "nails", "40").await, ServerMsg::GoalClosed { request: 26 }, "tasks that would not read are the host log's");
+    }
+
+    #[tokio::test]
+    async fn a_goal_that_is_not_this_channels_or_is_over_is_not_closed() {
+        let (url, seen) = board_pages(vec![Page::ok("GET", "/api/board/messages/40", GOAL_40)]).await;
+        match close_goal(&url, 21, "agent-terminal", "40").await {
+            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "#40 is not a goal of agent-terminal"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let task = r#"{"message":{"id":"7","channel":"nails","text":"a task","task":{"state":"ready"}},"replies":[]}"#;
+        let done = r#"{"message":{"id":"41","channel":"nails","text":"done","labels":{"goal":"41"},"task":{"state":"completed"}},"replies":[]}"#;
+        let (other, _) = board_pages(vec![Page::ok("GET", "/api/board/messages/7", task), Page::ok("GET", "/api/board/messages/41", done)]).await;
+        match close_goal(&other, 22, "nails", "7").await {
+            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "#7 is not a goal of nails", "a plain task is no goal"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        match close_goal(&other, 23, "nails", "41").await {
+            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "goal #41 is already completed"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(writes(&seen).is_empty(), "nothing was canceled");
+    }
+
+    #[tokio::test]
+    async fn a_goal_the_board_finished_first_is_refused_with_why() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages/40", GOAL_40),
+            Page {
+                method: "POST",
+                path: "/api/board/tasks/40/cancel",
+                status: 409,
+                body: r##"{"error":{"code":"task_finished","message":"#40 is completed"}}"##,
+            },
+        ])
+        .await;
+        match close_goal(&url, 24, "nails", "40").await {
+            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "goal #40 is already finished"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(writes(&seen).len(), 1, "its tasks are not touched");
+    }
+
+    /// Closing a goal on a real board: the person cancels the goal and the
+    /// open task its lead made, a finished task stays, a second close is
+    /// refused, and the log reads the goal as closed by the person.
+    ///
+    /// ```sh
+    /// AT_TEST_VB=/path/to/node_modules/.bin/vb cargo test -p redil -- --ignored board
+    /// ```
+    #[tokio::test]
+    #[ignore = "starts a real vb serve: name its binary in AT_TEST_VB"]
+    async fn a_real_board_closes_a_goal_and_its_open_tasks() {
+        let Some(vb) = std::env::var_os("AT_TEST_VB").map(std::path::PathBuf::from) else {
+            eprintln!("AT_TEST_VB is not set: name the vb binary of a local @vercel/board 0.54.0");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("at-board-close-goal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        let board = crate::board::served::Served::start(&vb, &dir);
+        board.wait_ready().await;
+        // The board writes the token the host reads a moment after it answers.
+        let mut opened = None;
+        for _ in 0..50 {
+            if let Ok(ready) = crate::board::client::Client::open(&board.url, None).await {
+                opened = Some(ready.client);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let client = opened.expect("the host reaches the board");
+
+        // A goal as the host opens one, led by hermes-1, with two tasks of it.
+        let goal = client.post_message("work", "ship it", None, &[]).await.expect("posted");
+        client.label(&goal, &BTreeMap::from([("goal".to_owned(), goal.clone())])).await.expect("labelled");
+        assert!(client.make_task(&goal).await.expect("a task"));
+        board.cli(&vb, &["tasks", "claim", &goal, "--as", "hermes-1"]);
+        let label = format!("goal={goal}");
+        let open = board.cli(&vb, &["tasks", "create", "work", "part one", "--label", &label, "--as", "hermes-1"]).trim().to_owned();
+        let done = board.cli(&vb, &["tasks", "create", "work", "part two", "--label", &label, "--as", "hermes-1"]).trim().to_owned();
+        board.cli(&vb, &["tasks", "claim", &done, "--as", "hermes-2"]);
+        board.cli(&vb, &["tasks", "complete", &done, "a1c9e30", "--as", "hermes-2"]);
+
+        let runtime = Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new())));
+        let host = Host::new(
+            runtime,
+            "at-hh".into(),
+            "devbox".into(),
+            Uploads::new(dir.join("uploads")),
+            Arc::default(),
+            Some(client.clone()),
+        );
+        let channel = ChannelId("work".into());
+        host.close_goal(&channel, &TaskId(goal.clone())).await.expect("the goal closes");
+
+        let states: BTreeMap<String, String> = client
+            .task_threads("all", Some("work"))
+            .await
+            .expect("the tasks")
+            .into_iter()
+            .filter_map(|thread| Some((thread.message.id, thread.message.task?.state)))
+            .collect();
+        assert_eq!(states.get(&goal).map(String::as_str), Some("canceled"));
+        assert_eq!(states.get(&open).map(String::as_str), Some("canceled"), "the person may cancel what a profile made");
+        assert_eq!(states.get(&done).map(String::as_str), Some("completed"));
+        assert_eq!(
+            host.close_goal(&channel, &TaskId(goal.clone())).await,
+            Err(format!("goal #{goal} is already canceled"))
+        );
+
+        let page = host.channel_log("work").await.expect("the log");
+        let line = page
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                ChannelEntry::Goal(line) if line.id.0 == goal => Some(line.clone()),
+                _ => None,
+            })
+            .expect("the goal's line");
+        assert_eq!(line.state, at_proto::TaskState::Canceled);
+        assert_eq!(line.closed, Some(at_proto::GoalCloser::You));
+        assert_eq!(line.tasks, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

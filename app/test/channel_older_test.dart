@@ -76,7 +76,8 @@ List<String> _ids(AppState state) => [
         switch (entry) {
           ChannelMessage(:final id) => id,
           ChannelTask(:final id) => id,
-          ChannelHost() => 'host',
+          ChannelGoal(:final id) => id,
+          ChannelHost() || ChannelUnknown() => 'host',
         },
     ];
 

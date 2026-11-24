@@ -37,8 +37,8 @@ use crate::runtime::Status;
 /// on one repo at once, each in its own tree.
 pub const MAX_WORKERS: usize = 3;
 
-/// One worker to start: its channel, harness, the lead it hangs under, the
-/// task whose note it will take, and the goal it works for.
+/// One worker to start: its channel, harness and model, the lead it hangs
+/// under, the task whose note it will take, and the goal it works for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     pub channel: String,
@@ -46,6 +46,8 @@ pub struct Start {
     pub lead: String,
     pub task: String,
     pub goal: Option<String>,
+    /// The model chosen with `kind`, in the same read of the settings.
+    pub model: Option<at_harness::models::Model>,
 }
 
 /// The starts this run already made. A boot takes 10-60 s, so `inflight` is
@@ -90,12 +92,18 @@ impl Ledger {
 /// One start per waiting unassigned ready task, as far as the channel's lead
 /// and the cap allow, in the order the notes came.
 pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<Start> {
-    plan_with(waiting, terminals, ledger, None)
+    plan_with(waiting, terminals, ledger, &|_, _| None)
 }
 
-/// [`plan`] under the agents config's worker harness: with one, every worker
-/// runs it, whatever the task's label or the lead's kind (Decided 4).
-pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, configured: Option<&str>) -> Vec<Start> {
+/// [`plan`] under a chosen worker harness per channel and goal: with one,
+/// every worker of that goal runs it, whatever the task's label or the
+/// lead's kind (Decided 4).
+pub fn plan_with(
+    waiting: &[Note],
+    terminals: &[Terminal],
+    ledger: &Ledger,
+    configured: &dyn Fn(&str, Option<&str>) -> Option<crate::agents::Role>,
+) -> Vec<Start> {
     let mut starts: Vec<Start> = Vec::new();
     for note in waiting {
         let Note::Ready { id, channel, assigned: None, wanted, goal } = note else { continue };
@@ -103,18 +111,19 @@ pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, conf
             continue;
         }
         let Some(lead) = lead_for(channel, goal.as_deref(), terminals) else { continue };
-        let Some(lead_kind) = configured.map(str::to_owned).or_else(|| lead.kind.clone()) else { continue };
+        let configured = configured(channel, goal.as_deref());
+        let Some(lead_kind) = configured.as_ref().map(|role| role.harness.clone()).or_else(|| lead.kind.clone()) else { continue };
         let taken = workers_in(channel, terminals)
             + starts_in(channel, ledger)
             + starts.iter().filter(|start| &start.channel == channel).count();
         if taken >= MAX_WORKERS {
             continue;
         }
-        let kind = match configured {
-            Some(_) => lead_kind,
-            None => wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind),
+        let (kind, model) = match configured {
+            Some(role) => (role.harness, role.model),
+            None => (wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind), None),
         };
-        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone(), goal: goal.clone() });
+        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone(), goal: goal.clone(), model });
     }
     starts
 }
@@ -295,7 +304,7 @@ mod tests {
         let starts = plan(&[ready("12", None)], &terminals, &Ledger::default());
         assert_eq!(
             starts,
-            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None }]
+            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None }]
         );
     }
 
@@ -375,7 +384,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "11".into(),
-            goal: None,
+            goal: None, model: None,
         });
         assert_eq!(
             plan(&[ready("12", None)], &terminals, &ledger),
@@ -389,7 +398,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "11".into(),
-            goal: None,
+            goal: None, model: None,
         });
         let one_live = vec![lead(), terminal("t3", "codex", Some("t2"))];
         assert_eq!(plan(&[ready("12", None)], &one_live, &free).len(), 1, "one live and one booting leaves room");
@@ -414,7 +423,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "12".into(),
-            goal: None,
+            goal: None, model: None,
         });
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "still booting");
 
@@ -423,7 +432,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "12".into(),
-            goal: None,
+            goal: None, model: None,
         });
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "booted, and its note still waits");
         ledger.gave_up(&Start {
@@ -431,7 +440,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "13".into(),
-            goal: None,
+            goal: None, model: None,
         });
         assert_eq!(plan(&[ready("13", None)], &terminals, &ledger), Vec::new(), "a start that failed is not retried");
     }
@@ -500,7 +509,7 @@ mod tests {
                 kind: "codex".into(),
                 lead: "t9".into(),
                 task: task.into(),
-                goal: None,
+                goal: None, model: None,
             });
         }
         assert_eq!(plan(&[ready("14", None)], &[lead()], &ledger).len(), 1, "another channel's starts are not this one's");
@@ -570,12 +579,33 @@ mod tests {
     fn a_configured_worker_harness_wins_over_the_label_and_the_leads_kind() {
         let mut unknown = lead();
         unknown.kind = None;
-        let starts = plan_with(&[ready("12", Some("codex")), ready("14", None)], &[unknown], &Ledger::default(), Some("hermes"));
+        let starts = plan_with(&[ready("12", Some("codex")), ready("14", None)], &[unknown], &Ledger::default(), &|_, _| Some(crate::agents::Role { harness: "hermes".into(), model: None }));
         assert_eq!(starts.iter().map(|start| (&start.task[..], &start.kind[..])).collect::<Vec<_>>(), [("12", "hermes"), ("14", "hermes")]);
         assert_eq!(
             plan(&[ready("12", Some("claude"))], &[lead()], &Ledger::default())[0].kind,
             "claude",
             "without a config the label still picks"
         );
+    }
+    #[test]
+    fn a_start_carries_the_harness_and_model_of_one_read() {
+        use at_harness::models::Model;
+        use crate::agents::Role;
+
+        let reads = std::cell::Cell::new(0_u32);
+        let configured = |_: &str, _: Option<&str>| {
+            reads.set(reads.get() + 1);
+            let model = |id: &str| Some(Model { provider: None, id: id.into() });
+            Some(if reads.get() % 2 == 1 {
+                Role { harness: "codex".into(), model: model("gpt-6.2-sol") }
+            } else {
+                Role { harness: "claude".into(), model: model("opus") }
+            })
+        };
+        let starts = plan_with(&[ready("12", None), ready("14", None)], &[lead()], &Ledger::default(), &configured);
+        let pairs: Vec<(&str, Option<&str>)> =
+            starts.iter().map(|start| (start.kind.as_str(), start.model.as_ref().map(|model| model.id.as_str()))).collect();
+        assert_eq!(pairs, [("codex", Some("gpt-6.2-sol")), ("claude", Some("opus"))], "never one setting's harness with another's model");
+        assert_eq!(reads.get(), 2, "one read per start");
     }
 }

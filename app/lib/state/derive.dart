@@ -253,6 +253,117 @@ String taskHolder(AppState state, ChannelTask task) {
   return holder == null ? '' : authorName(state, holder);
 }
 
+/// A goal's line's state column (decision BO): its word, and its lead while
+/// it works or needs you. A waiting goal has no lead yet; a finished one's
+/// lead has ended with it.
+String goalHolder(AppState state, ChannelGoal goal) {
+  if (goal.state != TaskState.working && goal.state != TaskState.blocked) return '';
+  final lead = goal.lead;
+  return lead == null ? '' : authorName(state, lead);
+}
+
+/// `4 tasks`, `1 task`, and nothing for none: the goal line's middle column.
+String goalTasks(int tasks) => switch (tasks) {
+      0 => '',
+      1 => '1 task',
+      _ => '$tasks tasks',
+    };
+
+/// The quiet host line under a goal (decision BO): what it waits for, or who
+/// closed it. Null when it says nothing.
+String? goalSaid(ChannelGoal goal) {
+  if (goal.closed case final closed?) {
+    return switch (closed) {
+      GoalClosedByLead(:final name) => '$name closed #${goal.id}',
+      GoalClosedByYou() => 'you closed #${goal.id}',
+      GoalClosedItself() => '#${goal.id} closed itself',
+    };
+  }
+  if (goal.state == TaskState.waiting) {
+    if (goal.waiting case final running?) return '#${goal.id} waits for a free lead; $running goals run';
+  }
+  return null;
+}
+
+/// What a finished goal left, on the result line: the merge that closed it,
+/// or its closer's own line.
+String? goalResult(ChannelGoal goal) => switch (goal.closed) {
+      GoalClosedItself(:final commit) =>
+        '${commit.length > 7 ? commit.substring(0, 7) : commit} · merged into main',
+      GoalClosedByYou() => null,
+      _ => goal.state == TaskState.done ? goal.result : null,
+    };
+
+/// A goal as its thread's head draws it: your first line as the title, the
+/// rest as its detail, its state, and its lead as holder.
+/// Goal [id] of [channel] as the log holds it now, on any page.
+ChannelGoal? goalIn(AppState state, String channel, String id) {
+  for (final entry in state.channelById(channel)?.held ?? const <ChannelEntry>[]) {
+    if (entry is ChannelGoal && entry.id == id) return entry;
+  }
+  return null;
+}
+
+ChannelTask goalHead(AppState state, ChannelGoal goal) {
+  final text = channelText(state, goal.text).trim();
+  final cut = text.indexOf('\n');
+  return ChannelTask(
+    id: goal.id,
+    by: goal.by,
+    at: goal.at,
+    title: cut < 0 ? text : text.substring(0, cut).trim(),
+    detail: cut < 0 ? '' : text.substring(cut + 1).trim(),
+    state: goal.state,
+    holder: goalHolder(state, goal).isEmpty ? null : goal.lead,
+    hold: goal.hold,
+    result: goal.result,
+    finishedAt: goal.finishedAt,
+  );
+}
+
+/// The ids of the threads that belong to goals the log holds: each goal's
+/// own and its tasks'. Their replies sit in the goal's thread, not the
+/// channel's log. A task whose goal is older than the page belongs to none.
+Map<String, String> _goalThreads(List<ChannelEntry> log) {
+  final held = {for (final entry in log) if (entry is ChannelGoal) entry.id};
+  return {
+    for (final goal in held) goal: goal,
+    for (final entry in log)
+      if (entry case ChannelTask(:final id, goal: final goal?) when held.contains(goal)) id: goal,
+  };
+}
+
+/// What a channel's own log draws (decision BO): your goals, the tasks and
+/// replies that belong to no goal it holds, and the host's lines.
+List<ChannelEntry> channelEntries(List<ChannelEntry> log) {
+  final goals = _goalThreads(log);
+  return [
+    for (final entry in log)
+      if (switch (entry) {
+        ChannelTask(:final goal) => goal == null || !goals.containsKey(goal),
+        ChannelMessage(:final thread) => thread == null || !goals.containsKey(thread),
+        ChannelGoal() || ChannelHost() => true,
+        ChannelUnknown() => false,
+      })
+        entry,
+  ];
+}
+
+/// What a goal's thread draws: the replies in it, its tasks inline where
+/// they were posted, and the replies in those tasks' threads.
+List<ChannelEntry> goalEntries(List<ChannelEntry> log, String goal) {
+  final goals = _goalThreads(log);
+  return [
+    for (final entry in log)
+      if (switch (entry) {
+        ChannelTask(goal: final of) => of == goal,
+        ChannelMessage(:final thread) => thread != null && goals[thread] == goal,
+        ChannelGoal() || ChannelHost() || ChannelUnknown() => false,
+      })
+        entry,
+  ];
+}
+
 /// The mention token of a member the fleet holds: `@[<pane id>]`.
 String mentionToken(String pane) => '@[$pane]';
 

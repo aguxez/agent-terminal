@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/proto/pair.dart';
+import 'package:agent_terminal/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Every shape the Rust side puts on the wire, exactly as it emits it.
@@ -31,6 +32,8 @@ void main() {
       'create_workspace', 'close_workspace', 'list_sessions', 'sessions',
       'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'read_older', 'posted', 'post_failed', 'resumed', 'resume_failed',
       'watch_channel', 'unwatch_channel', 'post', 'resume',
+      'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
+      'close_goal', 'read_channel_settings', 'set_channel_settings', 'read_models',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -153,6 +156,33 @@ void main() {
     expect(bySomeone.media.single.kind, MediaKind.photo);
   });
 
+  test('an entry of a kind this build does not know costs its own line, not the log', () {
+    Map<String, Object?> page(String type, List<Map<String, Object?>> entries) => {
+          'type': type,
+          'channel': 'nails',
+          if (type == 'channel') 'from': 0 else 'before': '9',
+          'entries': entries,
+        };
+    final message = <String, Object?>{
+      'kind': 'message',
+      'id': '3',
+      'by': {'kind': 'you'},
+      'at': 1795340000,
+      'text': 'hello',
+    };
+    final later = <String, Object?>{'kind': 'poll', 'id': '4', 'at': 1795340001};
+    final channel = ServerMsg.fromJson(page('channel', [message, later, message])) as ChannelMsg;
+    // It keeps its place, so the host's `from` still indexes the page.
+    expect(channel.entries.map((e) => e.runtimeType), [ChannelMessage, ChannelUnknown, ChannelMessage]);
+    final older = ServerMsg.fromJson(page('channel_older', [later, message])) as ChannelOlderMsg;
+    expect(older.entries.map((e) => e.runtimeType), [ChannelUnknown, ChannelMessage]);
+    expect(channelEntries(channel.entries).whereType<ChannelUnknown>(), isEmpty, reason: 'it draws nothing');
+
+    final broken = <String, Object?>{...message}..remove('text');
+    expect(() => ServerMsg.fromJson(page('channel', [message, broken])), throwsFormatException,
+        reason: 'a kind this build knows still has to decode');
+  });
+
   test('a worker and its hold decode off the pane, and a fleet member leads', () {
     final fleet = (ServerMsg.fromJson(
       lines.firstWhere((l) => l['type'] == 'fleet' && l['workspaces'] != null &&
@@ -263,6 +293,7 @@ const _serverTypes = {
   'received', 'upload_failed', 'send_failed', 'workspace_created', 'create_workspace_failed',
   'worktree_created', 'create_worktree_failed', 'sessions',
   'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
+  'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

@@ -735,6 +735,54 @@ final class AppController extends ChangeNotifier {
     return sent;
   }
 
+  int _closeRequest = 0;
+  int _settingRequest = 0;
+
+  /// Asks the host what [channel]'s roles start on (decision BO).
+  void readChannelSettings(String channel) => _gateway?.send(ReadChannelSettingsMsg(channel));
+
+  /// Asks the host for the models [harness] offers.
+  void readModels(String harness) => _gateway?.send(ReadModelsMsg(harness));
+
+  /// Sets what [role] of [channel] starts on from its next goal; a null
+  /// [choice] goes back to the host default. False when the link cannot carry it.
+  bool setChannelRole(String channel, AgentRole role, RoleChoice? choice) {
+    if (_gateway == null || _state.connection != Connection.live) return false;
+    final request = ++_settingRequest;
+    final sent =
+        _gateway?.send(SetChannelSettingsMsg(request: request, channel: channel, role: role, choice: choice)) ?? false;
+    _update(roleSetSent(
+      _state,
+      RoleSet(
+        request: request,
+        channel: channel,
+        role: role,
+        failure: sent ? null : 'the link to ${_state.host} is not open',
+      ),
+    ));
+    return sent;
+  }
+
+  /// A goal menu opens clean: a refusal from before is not this close's.
+  void clearGoalClose(String goal) => _update(goalCloseCleared(_state, goal));
+
+  /// Closes [goal] as the person (decision BO). False when the link cannot carry it.
+  bool closeGoal(String channel, String goal) {
+    if (_gateway == null || _state.connection != Connection.live) return false;
+    final request = ++_closeRequest;
+    final sent = _gateway?.send(CloseGoalMsg(request: request, channel: channel, goal: goal)) ?? false;
+    _update(closeGoalSent(
+      _state,
+      GoalClose(
+        request: request,
+        channel: channel,
+        goal: goal,
+        failure: sent ? null : 'the link to ${_state.host} is not open',
+      ),
+    ));
+    return sent;
+  }
+
   void answer(String paneId, Answer answer) {
     final msg = answerMessage(_state, paneId, answer);
     if (msg == null) return;

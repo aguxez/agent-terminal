@@ -1,0 +1,303 @@
+import 'package:agent_terminal/design/style.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/menu_parts.dart';
+import 'package:agent_terminal/screens/workspace_menu.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _welcome = '{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"],'
+    '"launchers":[{"kind":"hermes","args":["--tui"]},{"kind":"claude","args":[]},'
+    '{"kind":"codex","args":[]},{"kind":"agy","args":[]}]}';
+
+const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails-development","panes":[],'
+    '"channel":{"id":"nails","on_hold":0,"in_play":4}}]}';
+
+/// The frame's settings: the lead set for this channel, the workers on the host default.
+const _settings = '{"type":"channel_settings","channel":"nails",'
+    '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"}},"own":true},'
+    '"workers":{"choice":{"harness":"codex","model":{"id":"gpt-6.2-sol"}}}}';
+
+/// decision BP: the workers set for this channel with no model of their own.
+const _settingsNoModel = '{"type":"channel_settings","channel":"nails",'
+    '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"}},"own":true},'
+    '"workers":{"choice":{"harness":"codex"},"own":true}}';
+
+const _hermesModels = '{"type":"models","harness":"hermes","models":['
+    '{"provider":"anthropic","id":"claude-opus-5-5"},{"provider":"anthropic","id":"claude-sonnet-4-5"},'
+    '{"provider":"anthropic","id":"claude-haiku-4-5"},{"provider":"opencode-go","id":"deepseek-v4.1-flash"},'
+    '{"provider":"copilot","id":"gpt-6.2-sol"}]}';
+
+const _hermesFailed = '{"type":"models","harness":"hermes","models":['
+    '{"provider":"anthropic","id":"claude-opus-5-5"},{"provider":"anthropic","id":"claude-sonnet-4-5"},'
+    '{"provider":"anthropic","id":"claude-haiku-4-5"}],'
+    '"failed":"hermes models failed: provider_models_cache.json: no such file"}';
+
+const _codexModels = '{"type":"models","harness":"codex","models":[{"id":"gpt-6.2-sol"}]}';
+
+AppState _say(AppState state, String json) => reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(json))));
+
+AppState _state({List<String> more = const [_settings]}) {
+  var state = _say(const AppState(), _welcome);
+  state = _say(state, _fleet);
+  for (final json in more) {
+    state = _say(state, json);
+  }
+  return reduce(state, const ConnectionEvent(Connection.live));
+}
+
+void _phone(WidgetTester tester) {
+  tester.view.physicalSize = const Size(412, 915);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+/// The menu over [state], kept in a holder so a test can feed it the host's answers.
+class _Holder {
+  _Holder(this.state);
+  AppState state;
+  final reads = <String>[];
+  final models = <String>[];
+  final sets = <(AgentRole, RoleChoice)>[];
+}
+
+Widget _menu(_Holder holder, {int startAt = 1}) => MaterialApp(
+      theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
+      home: Material(
+        color: AtColors.bg,
+        child: StatefulBuilder(
+          builder: (context, setState) => WorkspaceMenu(
+            state: holder.state,
+            workspace: holder.state.workspaceById('w17')!,
+            startAt: startAt,
+            onClose: () {},
+            onChannel: () {},
+            onReadSettings: () => holder.reads.add('nails'),
+            onReadModels: holder.models.add,
+            onSetRole: (role, choice) => holder.sets.add((role, choice)),
+            onStart: (_) {},
+          ),
+        ),
+      ),
+    );
+
+Finder _row(String label) => find.bySemanticsLabel(label);
+
+void main() {
+  testWidgets('the menu has Channel settings under Channel, and it reads the settings as it opens', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const []));
+    await tester.pumpWidget(_menu(holder));
+
+    final channel = tester.getTopLeft(find.text('Channel')).dy;
+    final settings = tester.getTopLeft(find.text('Channel settings')).dy;
+    final agent = tester.getTopLeft(find.text('New agent')).dy;
+    expect(channel < settings && settings < agent, isTrue, reason: 'right under Channel');
+    expect(find.text("its lead's and workers' harness and model"), findsOneWidget);
+
+    await tester.tap(find.text('Channel settings'));
+    await tester.pumpAndSettle();
+    expect(holder.reads, ['nails']);
+    expect(find.text('Channel settings'), findsOneWidget, reason: 'the level, empty until the host answers');
+    expect(find.text('// lead'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('no channel, no Channel settings row', (tester) async {
+    _phone(tester);
+    final holder = _Holder(_state(more: const []));
+    await tester.pumpWidget(MaterialApp(
+      home: Material(
+        child: WorkspaceMenu(
+          state: holder.state,
+          workspace: holder.state.workspaceById('w17')!,
+          onClose: () {},
+          onStart: (_) {},
+          onReadSettings: () {},
+        ),
+      ),
+    ));
+    expect(find.text('Channel settings'), findsNothing);
+  });
+
+  testWidgets('settings: each role a harness row over its model row, and the note', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_menu(_Holder(_state()), startAt: 5));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Channel settings'), findsOneWidget);
+    expect(find.text('// lead'), findsOneWidget);
+    expect(find.text('// workers'), findsOneWidget);
+    expect(find.text('hermes --tui'), findsOneWidget);
+    expect(find.text('anthropic · claude-opus-5-5'), findsOneWidget);
+    expect(find.text('set for this channel'), findsOneWidget);
+    expect(find.text('codex'), findsNWidgets(2), reason: 'the harness name and its command');
+    expect(find.text('gpt-6.2-sol'), findsOneWidget);
+    expect(find.text('host default'), findsOneWidget);
+    expect(find.text('// a change applies from the next goal; a lead already running keeps its harness and model'),
+        findsOneWidget);
+    final lead = tester.getTopLeft(find.text('// lead')).dy;
+    final workers = tester.getTopLeft(find.text('// workers')).dy;
+    expect(tester.getTopLeft(find.text('hermes --tui')).dy, inInclusiveRange(lead, workers));
+    semantics.dispose();
+  });
+
+  testWidgets('a role with no model reads harness default, first and current in its list (BP)', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const [_settingsNoModel, _codexModels]));
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('harness default'), findsOneWidget);
+    expect(find.text('set for this channel'), findsNWidgets(2));
+
+    await tester.tap(_row('workers model, harness default'));
+    await tester.pumpAndSettle();
+    expect(holder.models, ['codex']);
+    expect(find.text('// workers · codex'), findsOneWidget);
+    expect(_row('harness default, current'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('harness default')).dy, lessThan(tester.getTopLeft(find.text('gpt-6.2-sol')).dy));
+
+    await tester.tap(find.text('gpt-6.2-sol'));
+    expect(holder.sets.single.$1, AgentRole.workers);
+    expect(holder.sets.single.$2.harness, 'codex');
+    expect(holder.sets.single.$2.model, const HarnessModel(id: 'gpt-6.2-sol'));
+    semantics.dispose();
+  });
+
+  testWidgets('choose a model: the list read from hermes, the current one marked', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state());
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead model, anthropic · claude-opus-5-5'));
+    await tester.pumpAndSettle();
+    expect(holder.models, ['hermes']);
+    expect(find.text('Choose a model'), findsOneWidget);
+    expect(find.text('// lead · hermes'), findsOneWidget);
+    expect(find.text('current'), findsNothing, reason: 'nothing listed until the host answers');
+
+    holder.state = _say(holder.state, _hermesModels);
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(_row('anthropic · claude-opus-5-5, current'), findsOneWidget);
+    expect(find.text('current'), findsOneWidget);
+    expect(find.text('copilot · gpt-6.2-sol'), findsOneWidget);
+    expect(find.text('// read from hermes'), findsOneWidget);
+    expect(find.textContaining("couldn't be read"), findsNothing);
+
+    await tester.tap(find.text('harness default'));
+    expect(holder.sets.single.$2.model, isNull, reason: 'harness default is a choice with no model');
+    await tester.tap(find.text('anthropic · claude-sonnet-4-5'));
+    expect(holder.sets.last.$2.model, const HarnessModel(provider: 'anthropic', id: 'claude-sonnet-4-5'));
+
+    await tester.tap(find.bySemanticsLabel('Back to nails'));
+    await tester.pumpAndSettle();
+    expect(find.text('Channel settings'), findsOneWidget, reason: 'back to the settings level');
+    semantics.dispose();
+  });
+
+  testWidgets("a failed read says so, shows the host's reason and the host file's list", (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const [_settings, _hermesFailed]));
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead model, anthropic · claude-opus-5-5'));
+    await tester.pumpAndSettle();
+    expect(find.text("// hermes's models couldn't be read, so these come from the host file"), findsOneWidget);
+    expect(tester.widget<MenuNote>(find.byType(MenuNote)).alert, isTrue);
+    expect(find.widgetWithText(CodeTile, 'hermes models failed: provider_models_cache.json: no such file'), findsOneWidget);
+    expect(find.text('anthropic · claude-haiku-4-5'), findsOneWidget);
+    expect(find.text('// read from hermes'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('choose a harness: New agent\'s rows, the current one marked; a pick opens its models (BP)',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state());
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead harness, hermes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a harness'), findsOneWidget);
+    expect(find.text('// lead'), findsOneWidget);
+    expect(_row('hermes, hermes --tui, current'), findsOneWidget);
+    expect(find.text('agy'), findsOneWidget, reason: 'its command; the row is named antigravity');
+    expect(find.text('antigravity'), findsOneWidget);
+
+    // The harness in force opens its list and changes nothing.
+    await tester.tap(_row('hermes, hermes --tui, current'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a model'), findsOneWidget);
+    expect(holder.models, ['hermes']);
+    expect(holder.sets, isEmpty);
+
+    await tester.tap(find.bySemanticsLabel('Back to nails'));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead harness, hermes'));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('claude, claude'));
+    await tester.pumpAndSettle();
+    expect(holder.sets.single.$1, AgentRole.lead);
+    expect(holder.sets.single.$2.harness, 'claude');
+    expect(holder.sets.single.$2.model, isNull, reason: 'its own default until a model is picked');
+    expect(holder.models, ['hermes', 'claude']);
+    expect(find.text('// lead · claude'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets("a refused setting says so under its list, with the host's reason", (tester) async {
+    _phone(tester);
+    final holder = _Holder(_state(more: const [_settings, _hermesModels]));
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead model, anthropic · claude-opus-5-5'));
+    await tester.pumpAndSettle();
+    expect(find.text("// the setting wasn't saved"), findsNothing);
+
+    holder.state = roleSetSent(holder.state, const RoleSet(request: 3, channel: 'nails', role: AgentRole.lead));
+    holder.state = _say(holder.state, '{"type":"set_channel_settings_failed","request":3,"reason":"hermes does not offer x"}');
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(find.text("// the setting wasn't saved"), findsOneWidget);
+    expect(find.widgetWithText(CodeTile, 'hermes does not offer x'), findsOneWidget);
+    expect(find.text('current'), findsOneWidget, reason: 'current stays where it was');
+  });
+
+  group('the settings state', () {
+    test('keeps what the host says per channel and per harness', () {
+      final state = _state(more: const [_settings, _hermesFailed]);
+      expect(state.channelRoles['nails']?.lead.own, isTrue);
+      expect(state.channelRoles['nails']?.of(AgentRole.workers).choice.harness, 'codex');
+      expect(state.harnessModels['hermes']?.models, hasLength(3));
+      expect(state.harnessModels['hermes']?.failed, startsWith('hermes models failed'));
+    });
+
+    AppState sent() => roleSetSent(_state(), const RoleSet(request: 3, channel: 'nails', role: AgentRole.lead));
+
+    test('a set clears once the host takes it, and the fresh settings replace the old', () {
+      var state = _say(sent(), '{"type":"channel_settings_set","request":3}');
+      expect(state.roleSet, isNull);
+      state = _say(state, _settingsNoModel);
+      expect(state.channelRoles['nails']?.workers.choice.model, isNull);
+    });
+
+    test('a refused set keeps why', () {
+      final state = _say(sent(), '{"type":"set_channel_settings_failed","request":3,"reason":"codex does not offer gpt-5"}');
+      expect(state.roleSet?.failure, 'codex does not offer gpt-5');
+    });
+
+    test("another request's answer changes nothing", () {
+      expect(_say(sent(), '{"type":"channel_settings_set","request":9}').roleSet?.request, 3);
+    });
+  });
+}

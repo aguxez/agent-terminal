@@ -138,8 +138,10 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
 
 ## Open questions
 
-1. Where per-channel settings are stored: host state or the board (a
-   channel's own metadata). To measure what Board 0.54.0 can hold.
+1. Settled in phase 4 (decision 63): per-channel settings are host state,
+   `$XDG_STATE_HOME/redil/channel-settings.json`. Board 0.54.0 keeps nothing
+   per channel but its path (`GET /channels`, `POST /channels` in its
+   `03-http.md`).
 2. Settled by BO: the person can close a goal from the phone (hold the goal
    line, `Close goal`; it reads `canceled`).
 3. Settled in phase 3 (decision 61): a goal is done by itself once every task
@@ -207,6 +209,42 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   a new lead's first ring, and a lost lead's workers and done lines, wait
   instead of being dropped; the goal cap counts only its own channel; the
   ended record keeps 500 per channel.
+- 2026-11-24: phase 4 host side, goals in the feed, built on branch
+  `board/hermes-8` (task #379, decision 62), not merged: a goal's root is
+  served as `ChannelEntry::Goal` (lead, tasks, waiting, on hold, who closed
+  it), every task carries its goal, the settle marks a goal
+  `settled=<commit>`, an ended goal lead's name is kept beside the ended
+  workers, and `CloseGoal` cancels a goal and its open tasks. Ships only with
+  the app task of goal #362 (the app on main drops a goal entry).
+- 2026-11-24: phase 4, host side of channel settings (task #382, decision
+  63), on the phase 4 proto (`2e79091`): the store, `ReadChannelSettings`,
+  `SetChannelSettings` and `ReadModels` on the gateway, and configured
+  starts per channel (a goal's lead on the channel's lead setting; its
+  workers on the choice its lead recorded at start as `worker.*` labels;
+  goal-less workers on the channel's current setting). Open question 1
+  settled as host state.
+- 2026-11-24: phase 4, the app's channel side (task #385, decision 64):
+  goal lines under your block, the waiting and closed host lines, a goal's
+  thread with its tasks inline, the channel's log without a goal's tasks
+  and replies, and close-goal request tracking. The goal menu (hold, `Close
+  goal`) waits for its drawing (task #412).
+- 2026-11-24: phase 4, Close goal from the channel (task #481, decision 64,
+  Open Design BP): holding a goal line that is not over opens its menu, which
+  confirms with Close workspace's slide; a refusal shows the host's reason,
+  and a dropped link reads as one.
+- 2026-11-24: phase 4, Channel settings in the workspace menu (task #392,
+  decision 65, BP): the settings level, the model list and its failed read,
+  `harness default`, the harness list and a refused set (drawn after the
+  build and accepted as Open Design decision BQ, #581).
+- 2026-11-24: phase 4 review fixes (task #613, decisions 62-64): an entry of
+  a kind the app does not know costs its own line, not the channel's log; a
+  task whose goal is older than the page stays in the channel; the host
+  rings no task and starts no worker for a finished goal; a goal whose
+  cancel went through answers `GoalClosed` whatever its tasks do; a worker
+  starts on the harness and model of one settings read; a Hermes model with
+  no provider is refused. Left: a corrupt settings file's `Refused` is not
+  drawn, no `N new` on a goal line, a failed goal has no closer, and a goal
+  whose lead failed to start counts as running in `waiting`.
 
 ## Decision Log
 

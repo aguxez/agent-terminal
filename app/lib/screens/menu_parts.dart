@@ -184,6 +184,39 @@ class MenuNote extends StatelessWidget {
       );
 }
 
+/// A confirm level's way back: the chevron, then what the level is about.
+class MenuBack extends StatelessWidget {
+  const MenuBack({required this.label, required this.onTap, this.title, this.muted = false, super.key});
+
+  /// What a screen reader calls the chevron.
+  final String label;
+
+  /// Null while the level must stay: the chevron does nothing.
+  final VoidCallback? onTap;
+  final String? title;
+
+  /// Drawn in the muted ink while the action it confirms is in flight.
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Semantics(
+          button: true,
+          label: label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: SizedBox(
+              width: AtSizes.hit,
+              height: AtSizes.hit,
+              child: Center(child: Glyph(GlyphShape.back, size: 18, color: muted ? AtColors.mu : AtColors.ink)),
+            ),
+          ),
+        ),
+        if (title case final title?) Expanded(child: Lbl(title, maxLines: 1)),
+      ]);
+}
+
 /// A state change in place: the other level arrives out of a 2px blur.
 class BlurIn extends StatelessWidget {
   const BlurIn({required this.child, super.key});

@@ -13,9 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use at_proto::{Author, ChannelEntry, FileInfo, Hold, Media, MediaKind, PaneId, TaskId, TaskState};
+use at_proto::{Author, ChannelEntry, ChannelGoal, FileInfo, GoalCloser, Hold, Media, MediaKind, PaneId, TaskId, TaskState};
 
 use crate::board::client::{Attachment, By, Event, Message, Task, TaskThread};
+use crate::board::goals;
 use crate::board::leases::at_seconds;
 
 /// Who the host writes as, and where each board profile sits on this host.
@@ -255,8 +256,42 @@ pub fn finished_at(events: &[Event], task: &str) -> Option<i64> {
         .find_map(|event| event.created_at.as_deref().and_then(at_seconds))
 }
 
-/// The whole log: the channel's messages and tasks in the board's order, with
-/// what the host did merged in by time.
+/// Who finished `task`: the actor of its newest `task.completed`,
+/// `task.failed` or `task.canceled` in a thread's events. No view of a task
+/// says, and a completed goal's claim is gone with its lead's name in it.
+pub fn closer(events: &[Event], task: &str) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| matches!(event.kind.as_str(), "task.completed" | "task.failed" | "task.canceled"))
+        .filter(|event| event.payload.id.as_deref() == Some(task))
+        .find_map(|event| Some(event.payload.by.as_ref()?.actor.clone()))
+}
+
+/// What a channel's goals need besides its task list (decision BO).
+#[derive(Debug, Clone, Default)]
+pub struct GoalFacts {
+    /// The goals waiting for a free lead, as the glue's last pass left them.
+    pub waiting: Vec<String>,
+    /// Who finished each finished task, by task, from its history.
+    pub closers: BTreeMap<String, String>,
+    /// The name the app gave each goal's lead, by goal: while it runs from
+    /// the fleet, once it ended from the host's record.
+    pub leads: BTreeMap<String, String>,
+    /// The goal of each bound terminal, by the actor it writes as: a task with
+    /// no `goal` label belongs to its maker's goal.
+    pub makers: BTreeMap<String, String>,
+}
+
+impl GoalFacts {
+    fn goal_of(&self, message: &Message) -> Option<String> {
+        goals::goal_by_maker(message, |actor| self.makers.get(actor).cloned())
+    }
+}
+
+/// The whole log: the channel's messages, tasks and goals in the board's
+/// order, with what the host did merged in by time.
+#[allow(clippy::too_many_arguments)]
 pub fn entries(
     messages: &[Message],
     tasks: &[TaskThread],
@@ -264,6 +299,7 @@ pub fn entries(
     finished: &BTreeMap<String, i64>,
     files: &BTreeMap<String, Media>,
     faces: &Faces,
+    goals: &GoalFacts,
     host: &[ChannelEntry],
 ) -> Vec<ChannelEntry> {
     let roots: BTreeMap<&str, &TaskThread> = tasks.iter().map(|thread| (thread.message.id.as_str(), thread)).collect();
@@ -271,7 +307,10 @@ pub fn entries(
     for message in messages {
         let at = message_at(message);
         match roots.get(message.id.as_str()) {
-            Some(thread) => timed.push((at, task_entry(thread, asked, finished, faces))),
+            Some(thread) if goals::is_goal(&thread.message) => {
+                timed.push((at, goal_entry(thread, tasks, asked, finished, files, faces, goals)));
+            }
+            Some(thread) => timed.push((at, task_entry(thread, asked, finished, faces, goals))),
             None => timed.push((
                 at,
                 ChannelEntry::Message {
@@ -280,7 +319,7 @@ pub fn entries(
                     at,
                     text: mentions_to_app(&message.text, faces),
                     thread: message.re.clone(),
-                    media: message.attachments.iter().filter_map(|file| files.get(&file.id).cloned()).collect(),
+                    media: media_of_message(message, files),
                 },
             )),
         }
@@ -295,6 +334,7 @@ pub fn entries(
 fn entry_at(entry: &ChannelEntry) -> i64 {
     match entry {
         ChannelEntry::Message { at, .. } | ChannelEntry::Task { at, .. } | ChannelEntry::Host { at, .. } => *at,
+        ChannelEntry::Goal(goal) => goal.at,
     }
 }
 
@@ -302,20 +342,14 @@ fn message_at(message: &Message) -> i64 {
     message.created_at.as_deref().and_then(at_seconds).unwrap_or_default()
 }
 
-fn task_entry(
-    thread: &TaskThread,
-    asked: &BTreeMap<String, Held>,
-    finished: &BTreeMap<String, i64>,
-    faces: &Faces,
-) -> ChannelEntry {
-    let message = &thread.message;
-    let id = message.id.clone();
-    let at = message_at(message);
+fn media_of_message(message: &Message, files: &BTreeMap<String, Media>) -> Vec<Media> {
+    message.attachments.iter().filter_map(|file| files.get(&file.id).cloned()).collect()
+}
+
+/// Who holds a task and the question it is held on, if any.
+fn holder_and_hold(message: &Message, asked: &BTreeMap<String, Held>, faces: &Faces) -> (Option<Author>, Option<Hold>) {
     let task = message.task.as_ref();
-    let state = task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting);
-    let (title, detail) = title_and_detail(&message.text);
-    let by = faces.message_author(message);
-    let question = asked.get(&id);
+    let question = asked.get(&message.id);
     let holder = task
         .and_then(|task| task.claim.as_ref().map(|claim| faces.author(&claim.actor)))
         .or_else(|| task.filter(|task| task.blocked.is_some()).and(question).map(|held| held.by.clone()));
@@ -323,28 +357,131 @@ fn task_entry(
         // The board's own word for what is asked now; who asked comes from its
         // history, else the claim's holder, the one a hold comes from.
         Some(blocked_note) => Some(Hold {
-            by: question.map(|held| held.by.clone()).or_else(|| holder.clone()).unwrap_or_else(|| by.clone()),
+            by: question
+                .map(|held| held.by.clone())
+                .or_else(|| holder.clone())
+                .unwrap_or_else(|| faces.message_author(message)),
             text: blocked_note.reason.clone(),
             answered: false,
         }),
         None => question.map(|held| Hold { by: held.by.clone(), text: held.text.clone(), answered: true }),
     };
+    (holder, hold)
+}
+
+fn result_of(task: Option<&Task>) -> Option<String> {
+    task.and_then(|task| match task.state.as_str() {
+        "completed" => task.result.clone(),
+        "failed" | "canceled" => task.result.clone().or_else(|| task.reason.clone()),
+        _ => None,
+    })
+}
+
+fn task_entry(
+    thread: &TaskThread,
+    asked: &BTreeMap<String, Held>,
+    finished: &BTreeMap<String, i64>,
+    faces: &Faces,
+    goals: &GoalFacts,
+) -> ChannelEntry {
+    let message = &thread.message;
+    let task = message.task.as_ref();
+    let (title, detail) = title_and_detail(&message.text);
+    let (holder, hold) = holder_and_hold(message, asked, faces);
     ChannelEntry::Task {
-        id: TaskId(id),
-        by,
-        at,
+        id: TaskId(message.id.clone()),
+        by: faces.message_author(message),
+        at: message_at(message),
         title,
         detail,
-        state,
+        state: task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting),
         holder,
         needs: task.map(|task| task.needs.iter().cloned().map(TaskId).collect()).unwrap_or_default(),
         hold,
-        result: task.and_then(|task| match task.state.as_str() {
-            "completed" => task.result.clone(),
-            "failed" | "canceled" => task.result.clone().or_else(|| task.reason.clone()),
-            _ => None,
-        }),
-        finished_at: finished_time(task, thread, finished.get(&thread.message.id).copied()),
+        result: result_of(task),
+        finished_at: finished_time(task, thread, finished.get(&message.id).copied()),
+        goal: goals.goal_of(message).map(TaskId),
+    }
+}
+
+/// A goal's line (decision BO): the person's message with its lead, how many
+/// tasks it holds, and who closed it once it is over.
+fn goal_entry(
+    thread: &TaskThread,
+    tasks: &[TaskThread],
+    asked: &BTreeMap<String, Held>,
+    finished: &BTreeMap<String, i64>,
+    files: &BTreeMap<String, Media>,
+    faces: &Faces,
+    facts: &GoalFacts,
+) -> ChannelEntry {
+    let message = &thread.message;
+    let id = message.id.as_str();
+    let task = message.task.as_ref();
+    let open = task.is_some_and(|task| !crate::board::channels::finished(&task.state));
+    let members: Vec<&Message> = tasks
+        .iter()
+        .map(|thread| &thread.message)
+        .filter(|member| facts.goal_of(member).as_deref() == Some(id))
+        .collect();
+    let held = |message: &Message| message.task.as_ref().is_some_and(|task| task.blocked.is_some());
+    let waits = open && facts.waiting.iter().any(|waiting| waiting == id);
+    let state = if waits {
+        TaskState::Waiting
+    } else if open && (held(message) || members.iter().any(|member| held(member))) {
+        TaskState::Blocked
+    } else {
+        task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting)
+    };
+    let running = goals::goals_in(tasks)
+        .iter()
+        .filter(|goal| goal.open() && !facts.waiting.contains(&goal.id))
+        .count();
+    let (holder, hold) = holder_and_hold(message, asked, faces);
+    let closer = facts.closers.get(id).filter(|actor| *actor != &faces.principal);
+    let lead = holder
+        .or_else(|| task.and_then(|task| task.assigned.as_deref()).map(|actor| faces.author(actor)))
+        .or_else(|| closer.map(|actor| faces.author(actor)));
+    ChannelEntry::Goal(ChannelGoal {
+        id: TaskId(id.to_owned()),
+        by: faces.message_author(message),
+        at: message_at(message),
+        text: mentions_to_app(&message.text, faces),
+        media: media_of_message(message, files),
+        state,
+        lead,
+        tasks: u32::try_from(members.len()).unwrap_or(u32::MAX),
+        waiting: waits.then(|| u32::try_from(running).unwrap_or(u32::MAX)),
+        hold,
+        result: result_of(task),
+        closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
+        finished_at: finished_time(task, thread, finished.get(id).copied()),
+    })
+}
+
+/// Who closed a goal: the host when it settled it (its `settled` label), the
+/// person when it reads canceled, else the agent that completed or canceled it,
+/// its lead, named as the app named it.
+fn closed_by(message: &Message, state: &str, closer: Option<&String>, faces: &Faces, facts: &GoalFacts) -> Option<GoalCloser> {
+    let lead = |actor: &str| match faces.author(actor) {
+        Author::Agent { profile, .. } => {
+            Some(GoalCloser::Lead { name: facts.leads.get(&message.id).cloned().unwrap_or(profile) })
+        }
+        Author::You | Author::Someone { .. } => None,
+    };
+    match state {
+        "completed" => {
+            let settled = message.labels.get(goals::SETTLED_LABEL).map(|commit| commit.trim()).filter(|commit| !commit.is_empty());
+            match settled {
+                Some(commit) => Some(GoalCloser::Itself { commit: commit.to_owned() }),
+                None => closer.and_then(|actor| lead(actor)),
+            }
+        }
+        "canceled" => match closer {
+            Some(actor) if *actor != faces.principal => lead(actor),
+            _ => Some(GoalCloser::You),
+        },
+        _ => None,
     }
 }
 
@@ -405,13 +542,14 @@ mod tests {
         match entry {
             ChannelEntry::Message { id, .. } => id.clone(),
             ChannelEntry::Task { id, .. } => id.0.clone(),
+            ChannelEntry::Goal(goal) => goal.id.0.clone(),
             ChannelEntry::Host { .. } => "host".into(),
         }
     }
 
     #[test]
     fn a_channel_reads_oldest_first_and_every_message_is_one_entry() {
-        let entries = entries(&channel(), &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&channel(), &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &[]);
         assert_eq!(
             entries.iter().map(id_of).collect::<Vec<_>>(),
             vec!["2", "4", "5", "7", "9", "14", "18", "22", "25"]
@@ -428,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_task_line_follows_its_state_needs_holder_and_result() {
-        let entries = entries(&channel(), &tasks(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&channel(), &tasks(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &[]);
         let line = |id: &str| entries.iter().find(|entry| id_of(entry) == id).cloned().expect("a task");
         match line("7") {
             ChannelEntry::Task { state, needs, holder, .. } => {
@@ -476,7 +614,7 @@ mod tests {
         let detail = blocked_thread();
         let messages = vec![detail.message.clone()];
         let threads = vec![TaskThread { message: detail.message, replies: 0, last: None }];
-        let entries = entries(&messages, &threads, &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&messages, &threads, &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &[]);
         match entries.first().expect("the task") {
             ChannelEntry::Task { state, holder, hold, .. } => {
                 assert_eq!(*state, TaskState::Blocked);
@@ -495,7 +633,7 @@ mod tests {
         // A fresh read, as after a reconnect or a host restart: nothing was
         // shown before, and the board's history still names the question.
         let ready = channel().into_iter().find(|message| message.id == "5").expect("the task, now ready");
-        let entries = entries(&[ready], &tasks(), &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &[]);
+        let entries = entries(&[ready], &tasks(), &asked("local:user:aguxez+codex"), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &[]);
         match entries.first().expect("the task") {
             ChannelEntry::Task { hold, state, .. } => {
                 assert_eq!(*state, TaskState::Ready);
@@ -537,7 +675,7 @@ mod tests {
 
         let finished = BTreeMap::from([("100".to_owned(), completed.expect("a time"))]);
         let roots = [thread.message.clone()];
-        let at = |finished: &BTreeMap<String, i64>| match &entries(&roots, &[thread.clone()], &BTreeMap::new(), finished, &BTreeMap::new(), &faces(&[]), &[])[..] {
+        let at = |finished: &BTreeMap<String, i64>| match &entries(&roots, &[thread.clone()], &BTreeMap::new(), finished, &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &[])[..] {
             [ChannelEntry::Task { finished_at, .. }] => *finished_at,
             other => panic!("one task line, got {other:?}"),
         };
@@ -654,6 +792,151 @@ mod tests {
         assert_eq!(state_of("something new"), TaskState::Waiting);
     }
 
+    // Captured from a scratch `vb serve` 0.54.0 (2026-11-24) driven the way the
+    // host and its agents drive the deployed one: goal #2 claimed by its lead
+    // hermes-1 with task #8 on hold and #10 ready; #15 completed by its lead
+    // hermes-3; #21 waiting for a lead; #24 labelled `settled=0d41b2e` and
+    // completed as the person; #29 canceled by the person, with its task #34.
+    fn goal_channel() -> (Vec<Message>, Vec<TaskThread>) {
+        let messages = serde_json::from_str::<Page>(include_str!("../../tests/fixtures/board/goal-messages.json")).expect("the captured channel").messages;
+        let tasks = serde_json::from_str::<Tasks>(include_str!("../../tests/fixtures/board/goal-tasks.json")).expect("the captured tasks").tasks;
+        (messages, tasks)
+    }
+
+    fn goal_events(file: &str) -> Vec<Event> {
+        #[derive(Deserialize)]
+        struct Events {
+            events: Vec<Event>,
+        }
+        let text = match file {
+            "lead" => include_str!("../../tests/fixtures/board/events-goal-lead-closed.json"),
+            "canceled" => include_str!("../../tests/fixtures/board/events-goal-canceled.json"),
+            _ => include_str!("../../tests/fixtures/board/events-goal-settled.json"),
+        };
+        serde_json::from_str::<Events>(text).expect("the captured history").events
+    }
+
+    fn goal_facts() -> GoalFacts {
+        let mut closers = BTreeMap::new();
+        for (file, goal) in [("lead", "15"), ("canceled", "29"), ("settled", "24")] {
+            if let Some(actor) = closer(&goal_events(file), goal) {
+                closers.insert(goal.to_owned(), actor);
+            }
+        }
+        GoalFacts { waiting: vec!["21".into()], closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
+    }
+
+    fn goal_line(entries: &[ChannelEntry], id: &str) -> ChannelGoal {
+        entries
+            .iter()
+            .find_map(|entry| match entry {
+                ChannelEntry::Goal(goal) if goal.id.0 == id => Some(goal.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("goal #{id} in {entries:?}"))
+    }
+
+    #[test]
+    fn the_last_actor_to_finish_a_task_closed_it() {
+        assert_eq!(closer(&goal_events("lead"), "15").as_deref(), Some("local:user:aguxez+hermes-3"));
+        assert_eq!(closer(&goal_events("canceled"), "29").as_deref(), Some("local:user:aguxez"));
+        assert_eq!(closer(&goal_events("settled"), "24").as_deref(), Some("local:user:aguxez"), "the host settles as the person");
+        assert_eq!(closer(&goal_events("lead"), "29"), None, "another task's history says nothing of it");
+    }
+
+    #[test]
+    fn a_goal_is_a_goal_line_with_its_lead_its_tasks_and_its_state() {
+        let (messages, tasks) = goal_channel();
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[("hermes-1", "t5")]), &goal_facts(), &[]);
+        let running = goal_line(&entries, "2");
+        assert_eq!(running.state, TaskState::Blocked, "task #8 of it is on hold for the person");
+        assert_eq!(running.lead, Some(Author::Agent { pane: Some(PaneId("t5".into())), profile: "hermes-1".into() }));
+        assert_eq!(running.tasks, 2);
+        assert_eq!(running.text, "ship the thing @[t5]", "a mention reads as the phone's");
+        assert_eq!(running.by, Author::You);
+        assert_eq!((running.waiting, running.closed, running.result), (None, None, None));
+
+        let waiting = goal_line(&entries, "21");
+        assert_eq!(waiting.state, TaskState::Waiting);
+        assert_eq!(waiting.waiting, Some(1), "#2 is the one goal running: the rest are over or waiting");
+        assert_eq!((waiting.lead, waiting.tasks), (None, 0));
+
+        let task = entries.iter().find(|entry| id_of(entry) == "8").expect("task #8");
+        assert!(matches!(task, ChannelEntry::Task { goal: Some(goal), state: TaskState::Blocked, .. } if goal.0 == "2"), "{task:?}");
+        let ready = entries.iter().find(|entry| id_of(entry) == "10").expect("task #10");
+        assert!(matches!(ready, ChannelEntry::Task { goal: Some(goal), .. } if goal.0 == "2"), "{ready:?}");
+    }
+
+    #[test]
+    fn a_goal_with_nothing_on_hold_and_room_to_run_reads_its_own_state() {
+        let (messages, mut tasks) = goal_channel();
+        for thread in &mut tasks {
+            if let Some(task) = thread.message.task.as_mut() {
+                task.blocked = None;
+            }
+        }
+        let facts = GoalFacts { waiting: Vec::new(), ..goal_facts() };
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
+        assert_eq!(goal_line(&entries, "2").state, TaskState::Working);
+        assert_eq!(goal_line(&entries, "21").state, TaskState::Ready, "not waiting once the glue says a lead is free");
+        assert_eq!(goal_line(&entries, "21").waiting, None);
+    }
+
+    #[test]
+    fn a_goal_on_hold_itself_carries_its_question() {
+        let (messages, mut tasks) = goal_channel();
+        let goal = tasks.iter_mut().find(|thread| thread.message.id == "2").and_then(|thread| thread.message.task.as_mut()).expect("goal #2");
+        goal.state = "blocked".into();
+        goal.claim = None;
+        goal.blocked = Some(crate::board::client::Blocked { kind: None, reason: "which branch?".into() });
+        let asked = BTreeMap::from([("2".to_owned(), Held { by: faces(&[]).author("local:user:aguxez+hermes-1"), text: "which branch?".into() })]);
+        let entries = entries(&messages, &tasks, &asked, &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]);
+        let line = goal_line(&entries, "2");
+        assert_eq!(line.state, TaskState::Blocked);
+        let hold = line.hold.expect("its hold");
+        assert_eq!((hold.text.as_str(), hold.answered), ("which branch?", false));
+        assert_eq!(hold.by, Author::Agent { pane: None, profile: "hermes-1".into() });
+        assert_eq!(line.lead, Some(Author::Agent { pane: None, profile: "hermes-1".into() }), "kept for its lead while held");
+    }
+
+    #[test]
+    fn a_closed_goal_says_who_closed_it() {
+        let (messages, tasks) = goal_channel();
+        let finished = BTreeMap::from([("15".to_owned(), 1_795_340_000_i64)]);
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &finished, &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]);
+
+        let by_lead = goal_line(&entries, "15");
+        assert_eq!(by_lead.state, TaskState::Done);
+        assert_eq!(by_lead.closed, Some(GoalCloser::Lead { name: "hermes 03".into() }));
+        assert_eq!(by_lead.lead, Some(Author::Agent { pane: None, profile: "hermes-3".into() }), "its claim is gone; its closer led it");
+        assert_eq!(by_lead.result.as_deref(), Some("done in 0d41b2e"));
+        assert_eq!(by_lead.finished_at, Some(1_795_340_000));
+
+        let by_itself = goal_line(&entries, "24");
+        assert_eq!(by_itself.closed, Some(GoalCloser::Itself { commit: "0d41b2e".into() }), "the settle's label, not the person who completed it");
+        assert_eq!(by_itself.lead, None);
+
+        let by_you = goal_line(&entries, "29");
+        assert_eq!(by_you.state, TaskState::Canceled);
+        assert_eq!(by_you.closed, Some(GoalCloser::You));
+        assert_eq!(by_you.tasks, 1);
+
+        let unnamed = GoalFacts { leads: BTreeMap::new(), ..goal_facts() };
+        let entries = super::entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &unnamed, &[]);
+        assert_eq!(goal_line(&entries, "15").closed, Some(GoalCloser::Lead { name: "hermes-3".into() }), "no record of its name: its profile");
+    }
+
+    #[test]
+    fn a_task_with_no_goal_label_belongs_to_its_makers_goal() {
+        let (messages, mut tasks) = goal_channel();
+        let ten = tasks.iter_mut().find(|thread| thread.message.id == "10").expect("task #10");
+        ten.message.labels.remove("goal");
+        let facts = GoalFacts { makers: BTreeMap::from([("local:user:aguxez+hermes-1".to_owned(), "2".to_owned())]), ..goal_facts() };
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
+        assert!(matches!(entries.iter().find(|entry| id_of(entry) == "10"), Some(ChannelEntry::Task { goal: Some(goal), .. }) if goal.0 == "2"));
+        assert_eq!(goal_line(&entries, "2").tasks, 2);
+    }
+
     #[test]
     fn what_the_host_did_is_merged_into_the_log_by_time() {
         let starts = vec![crate::board::channels::Start {
@@ -663,7 +946,7 @@ mod tests {
             worker: PaneId("t4".into()),
         }];
         let host = crate::board::channels::host_entries(&starts, &[], "nails");
-        let entries = entries(&[], &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &host);
+        let entries = entries(&[], &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &GoalFacts::default(), &host);
         assert!(matches!(&entries[0], ChannelEntry::Host { at: 1_760_000_000, .. }));
     }
 

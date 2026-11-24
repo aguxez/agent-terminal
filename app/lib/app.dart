@@ -23,6 +23,7 @@ import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
 import 'screens/channel.dart';
 import 'screens/connect.dart';
+import 'screens/goal_menu.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
 import 'screens/menu_parts.dart';
@@ -400,6 +401,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     channel = true;
                     Navigator.of(sheet).pop();
                   },
+            onReadSettings: switch (shown.channel) {
+              final channel? => () => _controller.readChannelSettings(channel.id),
+              null => null,
+            },
+            onReadModels: _controller.readModels,
+            onSetRole: switch (shown.channel) {
+              final channel? => (role, choice) => _controller.setChannelRole(channel.id, role, choice),
+              null => null,
+            },
             onStart: (launcher) => _controller.startAgent(shown.id, launcher),
             startedPane: _controller.state.startedPane,
             onCreateWorktree: (branch, base, start) =>
@@ -483,10 +493,32 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onRead: (thread, at) => unawaited(_controller.markChannelRead(place, thread: thread, at: at)),
           onReadOlder: () => _controller.readOlder(id),
           onRetryOlder: () => _controller.retryOlder(id),
+          onGoalMenu: (goal) => _openGoalMenu(id, goal),
         ),
       ),
     );
     unawaited(route.popped.then((_) => _channelRoutes.remove(id)));
+  }
+
+  /// Holding a goal line (decision BP): the goal, and closing it.
+  Future<void> _openGoalMenu(String channel, ChannelGoal goal) async {
+    _controller.clearGoalClose(goal.id);
+    await atSheet<void>(
+      context: _navigator.currentContext!,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
+      builder: (_) => ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => GoalMenu(
+          state: _controller.state,
+          goal: goalIn(_controller.state, channel, goal.id) ?? goal,
+          onClose: () => _controller.closeGoal(channel, goal.id),
+        ),
+      ),
+    );
+    _controller.clearGoalClose(goal.id);
   }
 
   /// The workspace a menu just made, until its row's light has settled.

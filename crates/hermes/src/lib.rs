@@ -89,6 +89,10 @@ impl Adapter for Hermes {
         models::args(model)
     }
 
+    fn model_needs_provider(&self) -> bool {
+        true
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = asked(view.screen)?;
         let kind = asked.kind();
