@@ -362,10 +362,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// How many replies [task]'s thread took since you last opened it, or, never
   /// opened, since you last had the channel open.
-  int _newIn(List<ChannelEntry> log, ChannelTask task) {
-    final since = _opened[task.id] ?? widget.readAt?.call(task.id) ?? _left;
+  int _newIn(List<ChannelEntry> log, String thread) {
+    final since = _opened[thread] ?? widget.readAt?.call(thread) ?? _left;
     if (since == null) return 0;
-    return newReplies(log, task.id, since.millisecondsSinceEpoch ~/ 1000);
+    return newReplies(log, thread, since.millisecondsSinceEpoch ~/ 1000);
   }
 
   @override
@@ -1055,7 +1055,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           flush();
           out.add(_youGoal(entry));
           out.add(_goalLine(entry));
-          if (goalResult(entry) case final result?) out.add(_resultLine('result', result));
+          if (goalResult(entry) case final result?) {
+            out.add(_resultLine(entry.state == TaskState.failed ? 'reason' : 'result', result));
+          }
           if (goalSaid(entry) case final said?) out.add(_hostLine(said));
         case ChannelUnknown():
           break;
@@ -1236,7 +1238,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   Widget _task(ChannelTask task, List<ChannelEntry> log) {
     final holder = taskHolder(widget.state, task);
     final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
-    final fresh = _thread == null ? _newIn(log, task) : 0;
+    final fresh = _thread == null ? _newIn(log, task.id) : 0;
     return _row(
       id: task.id,
       middle: task.title,
@@ -1255,12 +1257,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final holder = goalHolder(widget.state, goal);
     final word = taskWord(goal.state);
     final tasks = goalTasks(goal.tasks);
+    // The goal's own thread, never its tasks' (decision BR): the channel's
+    // entries leave its replies out, so the whole log is counted.
+    final fresh = _thread == null ? _newIn(_log(widget.state), goal.id) : 0;
     return _row(
       id: goal.id,
       middle: tasks,
+      fresh: fresh,
       state: goal.state,
       line: '$word${holder.isEmpty ? '' : ' · $holder'}',
-      label: 'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}',
+      label: 'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}'
+          '${fresh > 0 ? ', $fresh new replies' : ''}',
       onTap: () => _openThread(goalHead(widget.state, goal), goal: true),
       onHold: switch (widget.onGoalMenu) {
         final open? when !goalFinished(goal) => () => open(goal),

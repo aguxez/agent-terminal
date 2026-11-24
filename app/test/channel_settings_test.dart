@@ -273,7 +273,48 @@ void main() {
     expect(find.text('current'), findsOneWidget, reason: 'current stays where it was');
   });
 
+  testWidgets("settings the host can't read say so with its reason and show no rows (BR)", (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state());
+    holder.state = settingsReadSent(holder.state, 'nails');
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('// lead'), findsOneWidget, reason: 'the last answer, until the host says it cannot read');
+
+    holder.state = _say(holder.state, '{"type":"refused","reason":"channel-settings.json: expected value at line 1 column 1"}');
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Channel settings'), findsOneWidget, reason: 'the title stays');
+    expect(find.text("// the settings didn't load"), findsOneWidget);
+    expect(find.widgetWithText(CodeTile, 'channel-settings.json: expected value at line 1 column 1'), findsOneWidget);
+    expect(find.text('// lead'), findsNothing);
+    expect(find.text('// workers'), findsNothing);
+    expect(find.textContaining('a change applies'), findsNothing);
+    expect(_row('lead harness, hermes'), findsNothing);
+    semantics.dispose();
+  });
+
   group('the settings state', () {
+    test("a refusal answers the read that is open, and asking again forgets it", () {
+      var state = settingsReadSent(_state(more: const []), 'nails');
+      state = _say(state, '{"type":"refused","reason":"the channel settings do not read"}');
+      expect(state.settingsRead?.failure, 'the channel settings do not read');
+      state = settingsReadSent(state, 'nails');
+      expect(state.settingsRead?.failure, isNull);
+      expect(_say(state, _settings).settingsRead, isNull, reason: 'the host answered');
+    });
+
+    test('a refusal with no read open is nobody\'s settings', () {
+      expect(_say(_state(more: const []), '{"type":"refused","reason":"t9 is not in this session"}').settingsRead, isNull);
+    });
+
+    test('a read the link dropped on is not answered by the next refusal', () {
+      var state = settingsReadSent(_state(more: const []), 'nails');
+      state = reduce(state, const ConnectionEvent(Connection.reconnecting));
+      expect(state.settingsRead, isNull);
+    });
+
     test('keeps what the host says per channel and per harness', () {
       final state = _state(more: const [_settings, _hermesFailed]);
       expect(state.channelRoles['nails']?.lead.own, isTrue);

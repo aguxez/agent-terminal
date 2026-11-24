@@ -79,6 +79,8 @@ pub struct Directory {
     files: BTreeMap<String, at_proto::Media>,
     /// Per channel, the goals past the cap that wait for a lead (decision 61).
     waiting: BTreeMap<String, Queue>,
+    /// The goals whose lead failed to start this run, with why (decision BR).
+    unstarted: BTreeMap<String, String>,
 }
 
 /// The goals of a channel that wait for a lead, oldest first, and how many
@@ -264,6 +266,27 @@ impl Shared {
         if changed {
             self.bump();
         }
+    }
+
+    /// The goals whose lead failed to start, by goal, with the reason.
+    pub fn unstarted(&self) -> BTreeMap<String, String> {
+        self.read().unstarted.clone()
+    }
+
+    /// `goal`'s lead failed to start, `reason` being what the host said.
+    pub fn set_unstarted(&self, goal: &str, reason: &str) {
+        self.write().unstarted.insert(goal.to_owned(), reason.to_owned());
+        self.bump();
+    }
+
+    /// Forget that `goal`'s lead failed, so the next pass tries it again.
+    /// Answers whether it was remembered.
+    pub fn clear_unstarted(&self, goal: &str) -> bool {
+        let known = self.write().unstarted.remove(goal).is_some();
+        if known {
+            self.bump();
+        }
+        known
     }
 
     /// Something in the board's log moved, so a watching channel reads again.
@@ -623,6 +646,21 @@ mod tests {
         let view = view(&Directory::default(), "local:user:ada", &bound);
         let leads: Vec<&str> = view.members.iter().filter(|(_, member)| member.lead).map(|(pane, _)| pane.0.as_str()).collect();
         assert_eq!(leads, ["t1", "t2"], "the worker under the goal's lead is a worker");
+    }
+
+    #[test]
+    fn a_goal_whose_lead_failed_is_kept_until_it_is_cleared_and_each_change_is_news() {
+        let shared = Shared::new();
+        let mut feed = shared.subscribe();
+        shared.set_unstarted("30", "no workspace serves nails");
+        assert_eq!(shared.unstarted().get("30").map(String::as_str), Some("no workspace serves nails"));
+        assert!(feed.has_changed().expect("the feed"));
+        feed.mark_unchanged();
+        assert!(!shared.clear_unstarted("31"), "nothing to clear");
+        assert!(!feed.has_changed().expect("the feed"));
+        assert!(shared.clear_unstarted("30"));
+        assert!(shared.unstarted().is_empty());
+        assert!(feed.has_changed().expect("the feed"));
     }
 
     #[test]

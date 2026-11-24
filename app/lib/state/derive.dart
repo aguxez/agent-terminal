@@ -274,6 +274,7 @@ String goalTasks(int tasks) => switch (tasks) {
 String? goalSaid(ChannelGoal goal) {
   if (goal.closed case final closed?) {
     return switch (closed) {
+      GoalClosedByLead(:final name) when goal.state == TaskState.failed => '$name gave up on #${goal.id}',
       GoalClosedByLead(:final name) => '$name closed #${goal.id}',
       GoalClosedByYou() => 'you closed #${goal.id}',
       GoalClosedItself() => '#${goal.id} closed itself',
@@ -286,12 +287,14 @@ String? goalSaid(ChannelGoal goal) {
 }
 
 /// What a finished goal left, on the result line: the merge that closed it,
-/// or its closer's own line.
+/// its closer's own line, or, failed, the board's reason (`reason` in the
+/// log, decision BR). A goal whose lead never started reads failed with the
+/// host's reason.
 String? goalResult(ChannelGoal goal) => switch (goal.closed) {
       GoalClosedItself(:final commit) =>
         '${commit.length > 7 ? commit.substring(0, 7) : commit} · merged into main',
       GoalClosedByYou() => null,
-      _ => goal.state == TaskState.done ? goal.result : null,
+      _ => goal.state == TaskState.done || goal.state == TaskState.failed ? goal.result : null,
     };
 
 /// A goal as its thread's head draws it: your first line as the title, the

@@ -277,6 +277,9 @@ pub struct GoalFacts {
     /// waits behind: not every open goal that is not waiting, since one whose
     /// lead failed to start is neither.
     pub running: usize,
+    /// The goals whose lead failed to start, with why (decision BR): they read
+    /// `failed` while the board's task stays as it is.
+    pub unstarted: BTreeMap<String, String>,
     /// Who finished each finished task, by task, from its history.
     pub closers: BTreeMap<String, String>,
     /// The name the app gave each goal's lead, by goal: while it runs from
@@ -430,7 +433,10 @@ fn goal_entry(
         .collect();
     let held = |message: &Message| message.task.as_ref().is_some_and(|task| task.blocked.is_some());
     let waits = open && facts.waiting.iter().any(|waiting| waiting == id);
-    let state = if waits {
+    let unstarted = facts.unstarted.get(id).filter(|_| open && !waits);
+    let state = if unstarted.is_some() {
+        TaskState::Failed
+    } else if waits {
         TaskState::Waiting
     } else if open && (held(message) || members.iter().any(|member| held(member))) {
         TaskState::Blocked
@@ -453,15 +459,15 @@ fn goal_entry(
         tasks: u32::try_from(members.len()).unwrap_or(u32::MAX),
         waiting: waits.then(|| u32::try_from(facts.running).unwrap_or(u32::MAX)),
         hold,
-        result: result_of(task),
+        result: unstarted.map(|why| format!("its lead didn't start · {why}")).or_else(|| result_of(task)),
         closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
         finished_at: finished_time(task, thread, finished.get(id).copied()),
     })
 }
 
 /// Who closed a goal: the host when it settled it (its `settled` label), the
-/// person when it reads canceled, else the agent that completed or canceled it,
-/// its lead, named as the app named it.
+/// person when it reads canceled, else the agent that completed, failed or
+/// canceled it, its lead, named as the app named it.
 fn closed_by(message: &Message, state: &str, closer: Option<&String>, faces: &Faces, facts: &GoalFacts) -> Option<GoalCloser> {
     let lead = |actor: &str| match faces.author(actor) {
         Author::Agent { profile, .. } => {
@@ -481,6 +487,9 @@ fn closed_by(message: &Message, state: &str, closer: Option<&String>, faces: &Fa
             Some(actor) if *actor != faces.principal => lead(actor),
             _ => Some(GoalCloser::You),
         },
+        // The lead that failed it gave up on it; the app words a failed goal's
+        // lead that way (decision BR).
+        "failed" => closer.and_then(|actor| lead(actor)),
         _ => None,
     }
 }
@@ -823,7 +832,7 @@ mod tests {
                 closers.insert(goal.to_owned(), actor);
             }
         }
-        GoalFacts { waiting: vec!["21".into()], running: 1, closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
+        GoalFacts { waiting: vec!["21".into()], running: 1, unstarted: BTreeMap::new(), closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
     }
 
     fn goal_line(entries: &[ChannelEntry], id: &str) -> ChannelGoal {
@@ -940,6 +949,36 @@ mod tests {
         let unnamed = GoalFacts { leads: BTreeMap::new(), ..goal_facts() };
         let entries = super::entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &unnamed, &[]);
         assert_eq!(goal_line(&entries, "15").closed, Some(GoalCloser::Lead { name: "hermes-3".into() }), "no record of its name: its profile");
+    }
+
+    #[test]
+    fn a_goal_its_lead_failed_names_that_lead_and_the_boards_reason() {
+        let (messages, mut tasks) = goal_channel();
+        let goal = tasks.iter_mut().find(|thread| thread.message.id == "15").and_then(|thread| thread.message.task.as_mut()).expect("goal #15");
+        goal.state = "failed".into();
+        goal.result = None;
+        goal.reason = Some("no way to build it".into());
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]);
+        let line = goal_line(&entries, "15");
+        assert_eq!(line.state, TaskState::Failed);
+        assert_eq!(line.closed, Some(GoalCloser::Lead { name: "hermes 03".into() }), "who gave up on it");
+        assert_eq!(line.result.as_deref(), Some("no way to build it"));
+    }
+
+    #[test]
+    fn a_goal_whose_lead_never_started_reads_failed_while_its_task_stays_open() {
+        let (messages, tasks) = goal_channel();
+        let facts = GoalFacts {
+            waiting: Vec::new(),
+            unstarted: BTreeMap::from([("21".to_owned(), "no workspace serves agent-terminal".to_owned()), ("15".to_owned(), "stale".to_owned())]),
+            ..goal_facts()
+        };
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
+        let line = goal_line(&entries, "21");
+        assert_eq!(line.state, TaskState::Failed);
+        assert_eq!(line.result.as_deref(), Some("its lead didn't start · no workspace serves agent-terminal"));
+        assert_eq!((line.lead, line.closed, line.waiting), (None, None, None));
+        assert_eq!(goal_line(&entries, "15").state, TaskState::Done, "a finished goal keeps the board's state whatever the host remembers");
     }
 
     #[test]

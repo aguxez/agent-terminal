@@ -92,7 +92,7 @@ void _phone(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
-Widget _screen(AppState state, {ChannelPost? onPost}) => MaterialApp(
+Widget _screen(AppState state, {ChannelPost? onPost, Map<String?, DateTime> reads = const {}}) => MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
         color: AtColors.bg,
@@ -109,6 +109,7 @@ Widget _screen(AppState state, {ChannelPost? onPost}) => MaterialApp(
           onRetry: () {},
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,
+          readAt: (thread) => reads[thread],
         ),
       ),
     );
@@ -205,6 +206,68 @@ void main() {
     expect(find.text('#21 closed itself'), findsOneWidget);
     expect(find.text('0d41b2e · merged into main'), findsOneWidget);
     expect(find.text('result'), findsOneWidget, reason: 'only the merge leaves a result line');
+    semantics.dispose();
+  });
+
+  testWidgets("a goal counts the replies in its own thread since you opened it, not its tasks' (BR)", (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final goals = [
+      ..._goals,
+      _said('32', 1795340145, 'w17:p3G', 'hermes-2', '23', _update),
+    ];
+    final opened = DateTime.fromMillisecondsSinceEpoch(1795340135 * 1000);
+    await tester.pumpWidget(_screen(_state(goals), reads: {null: opened, '23': opened, '24': opened}));
+    await tester.pumpAndSettle();
+
+    // #30 and #32 are in #23's thread after you looked; #31 is in task #26's.
+    expect(find.text('2 new'), findsOneWidget);
+    expect(_line('goal 23, 4 tasks, working, hermes 02, 2 new replies'), findsOneWidget);
+    expect(find.text('4 tasks'), findsOneWidget, reason: 'the count follows the task count');
+    expect(_line('goal 24, 2 tasks, working, hermes 01'), findsOneWidget, reason: 'no news, no count');
+
+    await tester.tap(_line('goal 23, 4 tasks, working, hermes 02, 2 new replies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Back to the channel'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 new'), findsNothing, reason: 'opening the goal clears it');
+    expect(_line('goal 23, 4 tasks, working, hermes 02'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a failed goal: red failed, the board\'s reason, and who gave up on it (BR)', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final failed = _goal('30', 1795340500, 'Move reminders to SMS for clients without email.', 'failed',
+        tasks: 1,
+        closed: '{"by":"lead","name":"hermes 03"}',
+        result: 'no SMS provider is configured for this workspace');
+    await tester.pumpWidget(_screen(_state([failed])));
+    await tester.pumpAndSettle();
+
+    expect(_line('goal 30, 1 task, failed'), findsOneWidget);
+    expect(find.text('failed'), findsOneWidget);
+    expect(find.text('hermes 03 gave up on #30'), findsOneWidget);
+    expect(find.text('hermes 03 closed #30'), findsNothing);
+    expect(find.text('reason'), findsOneWidget);
+    expect(find.text('result'), findsNothing);
+    expect(find.text('no SMS provider is configured for this workspace'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets("a goal whose lead never started reads failed with the host's reason and no closer (BR)", (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final unstarted = _goal('31', 1795340800, "Add the booking's address to the reminder.", 'failed',
+        result: "its lead didn't start · hermes exited before its first prompt");
+    await tester.pumpWidget(_screen(_state([unstarted])));
+    await tester.pumpAndSettle();
+
+    expect(_line('goal 31, 0 tasks, failed'), findsOneWidget);
+    expect(find.text('reason'), findsOneWidget);
+    expect(find.text("its lead didn't start · hermes exited before its first prompt"), findsOneWidget);
+    expect(find.textContaining('gave up'), findsNothing);
+    expect(find.textContaining('closed'), findsNothing);
     semantics.dispose();
   });
 

@@ -382,6 +382,8 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   /// Channel settings (decision BO): each role a harness row over its model row.
   Widget _settings() {
     final roles = _roles;
+    final read = widget.state.settingsRead;
+    final unread = read != null && read.channel == _channelId ? read.failure : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -389,7 +391,11 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         _backRow(1),
         const SizedBox(height: 8),
         Text('Channel settings', style: AtText.display),
-        if (roles != null) ...[
+        if (unread != null) ...[
+          const MenuNote("// the settings didn't load", alert: true),
+          const SizedBox(height: AtSpace.space2),
+          CodeTile(unread),
+        ] else if (roles != null) ...[
           for (final role in AgentRole.values) ..._roleRows(role, roles.of(role)),
           const SizedBox(height: 14),
           const Lbl('// a change applies from the next goal; a lead already running keeps its harness and model'),

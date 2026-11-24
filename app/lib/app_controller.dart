@@ -739,7 +739,9 @@ final class AppController extends ChangeNotifier {
   int _settingRequest = 0;
 
   /// Asks the host what [channel]'s roles start on (decision BO).
-  void readChannelSettings(String channel) => _gateway?.send(ReadChannelSettingsMsg(channel));
+  void readChannelSettings(String channel) {
+    if (_gateway?.send(ReadChannelSettingsMsg(channel)) ?? false) _update(settingsReadSent(_state, channel));
+  }
 
   /// Asks the host for the models [harness] offers.
   void readModels(String harness) => _gateway?.send(ReadModelsMsg(harness));

@@ -533,6 +533,7 @@ impl Glue {
         let host = host.clone();
         let runs = self.goals.clone();
         let client = self.client.clone();
+        let directory = self.directory.clone();
         let channel = channel.to_owned();
         tokio::spawn(async move {
             match host.start_goal_lead(&channel, &goal, &kind, model.as_ref(), workers.as_ref()).await {
@@ -548,6 +549,7 @@ impl Glue {
                 Err(error) => {
                     eprintln!("board: no lead for goal #{goal} in {channel}: {error}");
                     lock(&runs).gave_up.insert(goal.clone());
+                    directory.set_unstarted(&goal, error.lines().next().unwrap_or_default().trim());
                 }
             }
             lock(&runs).booting.remove(&goal);
@@ -830,6 +832,9 @@ impl Glue {
                     .map(|actor| Note::Mention { id: id.clone(), root: root.clone(), channel: channel.clone(), actor })
                     .collect();
                 let by = message.actor().or_else(|| event.payload.by.as_ref().map(|by| by.actor.as_str()));
+                if let Some(re) = message.re.as_deref().filter(|_| by == Some(self.client.principal())) {
+                    self.retry_goal(re);
+                }
                 if !mentioned.is_empty() || by != Some(self.client.principal()) {
                     return mentioned;
                 }
@@ -851,6 +856,14 @@ impl Glue {
                 }
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// A reply from the person in a goal's thread asks for its lead again: a
+    /// goal the host gave up on starts one on the next pass (decision BR).
+    fn retry_goal(&self, goal: &str) {
+        if lock(&self.goals).gave_up.remove(goal) {
+            self.directory.clear_unstarted(goal);
         }
     }
 
@@ -1698,6 +1711,27 @@ mod tests {
         let mut bell = Doorbell::new();
         let rings: Vec<String> = notes.into_iter().filter_map(|note| bell.note(note, &terminals)).map(|ring| ring.pane).collect();
         assert_eq!(rings, ["t5"], "goal 40's lead, not 41's and not the channel's");
+    }
+
+    #[tokio::test]
+    async fn the_persons_reply_in_a_goal_the_host_gave_up_on_lets_the_next_pass_start_its_lead() {
+        let (url, _) = recording_board(vec![(
+            "GET",
+            "/messages/40",
+            200,
+            r#"{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#,
+        )])
+        .await;
+        let directory = crate::board::channels::Shared::new();
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory.clone());
+        for goal in ["40", "41"] {
+            lock(&glue.goals).gave_up.insert(goal.into());
+            directory.set_unstarted(goal, "no workspace serves agent-terminal");
+        }
+        glue.notes_of(&posted_reply("44", "40"), &goal_terminals()).await;
+        assert!(!lock(&glue.goals).gave_up.contains("40"), "the plan may start it again");
+        assert!(!directory.unstarted().contains_key("40"));
+        assert!(lock(&glue.goals).gave_up.contains("41") && directory.unstarted().contains_key("41"), "another goal's is left");
     }
 
     #[tokio::test]

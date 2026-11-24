@@ -468,6 +468,18 @@ final class HarnessModels {
   final String? failed;
 }
 
+/// A channel's settings this phone asked for, until the host answers. The
+/// host answers a file it cannot read with a bare `Refused`, so a refusal
+/// while this is open is its answer (decision BR).
+final class SettingsRead {
+  const SettingsRead({required this.channel, this.failure});
+
+  final String channel;
+
+  /// Why the host could not read its settings file.
+  final String? failure;
+}
+
 /// A channel setting this phone sent, until the host answers.
 final class RoleSet {
   const RoleSet({required this.request, required this.channel, required this.role, this.failure});
@@ -533,6 +545,7 @@ final class AppState {
     this.channelRoles = const {},
     this.harnessModels = const {},
     this.roleSet,
+    this.settingsRead,
     this.joined = const {},
   });
 
@@ -627,6 +640,9 @@ final class AppState {
 
   /// The channel setting on its way, or the one the host refused.
   final RoleSet? roleSet;
+
+  /// The settings read on its way, or the one the host could not answer.
+  final SettingsRead? settingsRead;
 
   /// The workers a lead started that joined the fleet while it was known
   /// (decision BG), pane id to the moment each joined: their row takes decision
@@ -739,6 +755,8 @@ final class AppState {
     Map<String, HarnessModels>? harnessModels,
     RoleSet? roleSet,
     bool clearRoleSet = false,
+    SettingsRead? settingsRead,
+    bool clearSettingsRead = false,
     Map<String, DateTime>? joined,
   }) =>
       AppState(
@@ -778,6 +796,7 @@ final class AppState {
         channelRoles: channelRoles ?? this.channelRoles,
         harnessModels: harnessModels ?? this.harnessModels,
         roleSet: clearRoleSet ? null : roleSet ?? this.roleSet,
+        settingsRead: clearSettingsRead ? null : settingsRead ?? this.settingsRead,
         joined: joined ?? this.joined,
       );
 }
@@ -897,13 +916,16 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
   if (state.roleSet case final set? when set.failure == null) {
     next = next.copyWith(clearRoleSet: true);
   }
+  if (state.settingsRead case final read? when read.failure == null) {
+    next = next.copyWith(clearSettingsRead: true);
+  }
   return next;
 }
 
 AppState _reduceMsg(AppState state, ServerMsg msg) {
   switch (msg) {
     case ChannelSettingsMsg():
-      return state.copyWith(channelRoles: {
+      return state.copyWith(clearSettingsRead: state.settingsRead?.channel == msg.channel, channelRoles: {
         ...state.channelRoles,
         msg.channel: ChannelRoles(lead: msg.lead, workers: msg.workers),
       });
@@ -1042,7 +1064,11 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
             : {...state.processes, msg.pane: msg.processes},
       );
     case RefusedMsg():
-      return state.copyWith(refused: msg.reason);
+      final read = state.settingsRead;
+      return state.copyWith(
+        refused: msg.reason,
+        settingsRead: read == null || read.failure != null ? null : SettingsRead(channel: read.channel, failure: msg.reason),
+      );
     // The controller paces uploads on these; the screens only see the progress it records.
     case ReceivedMsg():
     case UploadFailedMsg():
@@ -1221,6 +1247,10 @@ AppState postSent(AppState state, PendingPost post) =>
 
 /// Records a channel setting on its way, until the host answers.
 AppState roleSetSent(AppState state, RoleSet set) => state.copyWith(roleSet: set);
+
+/// Asking for [channel]'s settings forgets an earlier refusal, so opening the
+/// level again is a retry.
+AppState settingsReadSent(AppState state, String channel) => state.copyWith(settingsRead: SettingsRead(channel: channel));
 
 /// Records a goal being closed, until the host answers.
 AppState closeGoalSent(AppState state, GoalClose close) =>

@@ -242,9 +242,7 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   rings no task and starts no worker for a finished goal; a goal whose
   cancel went through answers `GoalClosed` whatever its tasks do; a worker
   starts on the harness and model of one settings read; a Hermes model with
-  no provider is refused. Left: a corrupt settings file's `Refused` is not
-  drawn, no `N new` on a goal line, a failed goal has no closer, and a goal
-  whose lead failed to start counts as running in `waiting`.
+  no provider is refused. The four things it left are goal #745.
 - 2026-11-24: phase 4 shipped (goal #642): agent-terminal #150 `a718f33`,
   devbox-remote-infra #128 `1b130e8`, decisions 62-65, Open Design BO/BP/BQ.
   The four leftovers of its review are goal #745.
@@ -252,6 +250,11 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   start no longer counts as running in another goal's waiting line; the plan
   counts the goals with a lead or booting one and the directory hands that
   count to the log. How a not-started goal reads itself is task #754, held.
+- 2026-11-24: the four goal states drawn as Open Design decision BR (#754,
+  #820) and built (task #762, decisions 62, 64, 65): the settings file that
+  did not load, `N new` on a goal line, a failed goal's `gave up on` line and
+  reason, and a goal whose lead never started reading failed until a reply in
+  its thread tries again.
 - 2026-11-24: acceptance read from the live host on a718f33 (task #760,
   read-only). Met: two goals in a row get their own leads in parallel
   (nails-development #716, #738); a lead and its workers start on the
