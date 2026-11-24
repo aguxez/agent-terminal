@@ -207,12 +207,32 @@ impl Client {
     /// replies it has, and the latest one, which is where a finished task's
     /// time is read from.
     pub async fn task_threads(&self, state: &str, channel: Option<&str>) -> Result<Vec<TaskThread>> {
-        let mut query = vec![("state", state.to_owned())];
-        if let Some(channel) = channel {
-            query.push(("channel", channel.to_owned()));
+        self.read_tasks(state, channel, TASK_PAGE).await
+    }
+
+    /// Every page of `GET /tasks`, oldest first. One page is 50 tasks unless
+    /// `limit` says more, so a channel past its first page would lose its
+    /// newest tasks, and with them every goal posted since.
+    async fn read_tasks(&self, state: &str, channel: Option<&str>, page_size: u32) -> Result<Vec<TaskThread>> {
+        let mut tasks = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..TASK_PAGES {
+            let mut query = vec![("state", state.to_owned()), ("limit", page_size.to_string())];
+            if let Some(channel) = channel {
+                query.push(("channel", channel.to_owned()));
+            }
+            if let Some(after) = &after {
+                query.push(("after", after.clone()));
+            }
+            let page: TaskPage = self.get("/tasks", &query).await?;
+            let last = page.tasks.len() < page_size as usize;
+            tasks.extend(page.tasks);
+            match page.cursor {
+                Some(cursor) if !last && after.as_deref() != Some(cursor.as_str()) => after = Some(cursor),
+                _ => break,
+            }
         }
-        let page: TaskPage = self.get("/tasks", &query).await?;
-        Ok(page.tasks)
+        Ok(tasks)
     }
 
     /// One thread: its root and every reply.
@@ -741,7 +761,15 @@ pub struct Record {
 #[derive(Deserialize)]
 struct TaskPage {
     tasks: Vec<TaskThread>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
+
+/// A page of `GET /tasks`: the most vb serve 0.54.0 takes (501 is refused).
+const TASK_PAGE: u32 = 500;
+
+/// How far a task read goes: 100,000 tasks.
+const TASK_PAGES: usize = 200;
 
 /// A task as its channel's list shows it: its root, its reply count, and the
 /// latest reply.
@@ -1111,6 +1139,60 @@ mod tests {
         assert_eq!(event.kind, "task.ready");
         assert_eq!(event.payload.id.as_deref(), Some("12"));
         assert_eq!(event.message.as_ref().map(|message| message.id.as_str()), Some("12"));
+    }
+
+    #[tokio::test]
+    async fn a_channel_past_one_page_of_tasks_reads_every_page() {
+        use std::sync::Mutex;
+        let task = |id: u32| format!(r#"{{"message":{{"id":"{id}","channel":"work","text":"t{id}","task":{{"state":"ready","epoch":0}}}},"replies":0,"last":null}}"#);
+        let page = |ids: std::ops::RangeInclusive<u32>, cursor: &str| {
+            let tasks: Vec<String> = ids.map(task).collect();
+            format!(r#"{{"tasks":[{}],"cursor":"{cursor}"}}"#, tasks.join(","))
+        };
+        let first = page(1..=2, "c2");
+        let second = page(3..=4, "c4");
+        let third = page(5..=5, "head");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("the port it took").port();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut buffer = vec![0_u8; 8192];
+                let Ok(read) = socket.read(&mut buffer).await else { continue };
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let body = match target.split('?').next().unwrap_or("/") {
+                    "/api/board" => discovery(WRITTEN_FOR).to_owned(),
+                    "/api/board/me" => ME.to_owned(),
+                    _ => {
+                        seen.lock().expect("the log").push(target.clone());
+                        if target.contains("after=c4") {
+                            third.clone()
+                        } else if target.contains("after=c2") {
+                            second.clone()
+                        } else {
+                            first.clone()
+                        }
+                    }
+                };
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/api/board");
+        let client = Client::open(&url, Some("token".into())).await.expect("a board").client;
+
+        let tasks = client.read_tasks("all", Some("work"), 2).await.expect("every page");
+        let ids: Vec<&str> = tasks.iter().map(|thread| thread.message.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "4", "5"], "the newest tasks are past the first page");
+        let asked = asked.lock().expect("the log").clone();
+        assert_eq!(asked.len(), 3, "a short page is the last: {asked:?}");
+        assert!(asked.iter().all(|target| target.contains("limit=2") && target.contains("channel=work")), "{asked:?}");
     }
 
     /// A board that answers discovery and `/me` always, and a thread only to
