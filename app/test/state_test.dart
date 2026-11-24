@@ -723,4 +723,46 @@ void main() {
       expect(state.processes, isEmpty);
     });
   });
+
+  group('a channel post that landed', () {
+    // A post the host took as message 13, still drawn as `sending` until the
+    // log holds it.
+    AppState sent() => postSent(
+          const AppState(),
+          const PendingPost(request: 7, channel: 'nails', text: 'add a reminder email').posted('13'),
+        );
+
+    AppState logged(AppState state, Map<String, Object?> entry) => reduce(
+          state,
+          ServerEvent(ServerMsg.fromJson({'type': 'channel', 'channel': 'nails', 'from': 0, 'entries': [entry]})),
+        );
+
+    Map<String, Object?> task(String id) => {
+          'kind': 'task',
+          'id': id,
+          'by': {'kind': 'you'},
+          'at': 1795340000,
+          'title': 'add a reminder email',
+          'state': 'working',
+        };
+
+    test('clears once the log holds it as a goal task', () {
+      expect(logged(sent(), task('13')).posts, isEmpty);
+    });
+
+    test('clears once the log holds it as a message', () {
+      final message = {
+        'kind': 'message',
+        'id': '13',
+        'by': {'kind': 'you'},
+        'at': 1795340000,
+        'text': 'add a reminder email',
+      };
+      expect(logged(sent(), message).posts, isEmpty);
+    });
+
+    test('stays sending while the log holds only another task', () {
+      expect(logged(sent(), task('15')).posts.keys, [7]);
+    });
+  });
 }

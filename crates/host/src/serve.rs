@@ -55,12 +55,6 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Hermes usually reads input within a few seconds; herdr's own launch timeout is 30s.
 const START_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const START_READY_POLL: Duration = Duration::from_millis(300);
-/// How long a harness's new-conversation command gets before the host reads
-/// whether it is ready again.
-const FRESH_SETTLE: Duration = Duration::from_secs(3);
-/// How long after that the host looks for the new conversation, while the
-/// board's loop waits on it.
-const FRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a sent message may sit in the composer before Enter is pressed
 /// again, and how often the composer is read meanwhile.
 const SUBMIT_PATIENCE: Duration = Duration::from_millis(1500);
@@ -102,7 +96,7 @@ const NAME_ATTEMPTS: usize = 8;
 
 /// The harness whose tools run in its own gateway process, so it never sees the
 /// folder or the environment the runtime started its terminal with.
-const HERMES: &str = "hermes";
+pub(crate) const HERMES: &str = "hermes";
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -212,6 +206,17 @@ pub struct Host {
     introductions: Mutex<BTreeSet<String>>,
     /// The agents config (`--agents-config`), when the host was given one.
     agents: Option<Arc<crate::agents::AgentsConfig>>,
+    /// The workers the host ended, per channel, for the log's `ended` lines.
+    ended: Arc<crate::board::ended::Ended>,
+}
+
+/// A goal's lead the host started: its terminal, the profile it writes as,
+/// and the checkout it works in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GoalLead {
+    pub pane: String,
+    pub profile: String,
+    pub folder: String,
 }
 
 
@@ -262,7 +267,14 @@ impl Host {
             started: Mutex::new(Vec::new()),
             introductions: Mutex::new(BTreeSet::new()),
             agents: None,
+            ended: Arc::new(crate::board::ended::Ended::in_memory()),
         }
+    }
+
+    /// Keep the ended workers in `ended`, which outlives this run.
+    pub(crate) fn with_ended(mut self, ended: Arc<crate::board::ended::Ended>) -> Self {
+        self.ended = ended;
+        self
     }
 
     /// Start agents on the agents config's roles and offer its model lists.
@@ -291,6 +303,7 @@ impl Host {
         )
         .sharing(self.directory.clone())
         .with_agents(self.agents.clone())
+        .with_ended(self.ended.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -444,14 +457,15 @@ impl Host {
         let start = messages.len() < CHANNEL_PAGE as usize;
         let (carried, ends) = match self.runtime_fleet().await {
             Ok(fleet) => {
-                let ends = crate::board::channels::ends_of(&fleet);
+                let ends = crate::board::ended::merged(self.ended.of(channel), crate::board::channels::ends_of(&fleet));
                 let mut carried = crate::board::channels::starts_of(&fleet);
                 carried.extend(crate::board::channels::starts_of_ends(&ends));
                 (carried, ends)
             }
             Err(error) => {
                 eprintln!("board: reading the fleet for {channel}'s started and ended lines failed: {error:#}");
-                (Vec::new(), Vec::new())
+                let ends = self.ended.of(channel);
+                (crate::board::channels::starts_of_ends(&ends), ends)
             }
         };
         let starts = crate::board::channels::all_starts(self.lock_started(), carried);
@@ -1175,77 +1189,81 @@ impl Host {
         Ok(())
     }
 
-    /// Start a new conversation in an agent's own program (its harness's
-    /// `/new` or `/clear`), and wait until it takes a line again: a lead's
-    /// next goal starts clean (channels plan, phase 5). `Ok(true)` once the
-    /// zen transcript shows fewer turns than before; `Ok(false)` when the
-    /// command was typed but that was not seen in time, which an idle agent
-    /// alone cannot prove.
-    pub(crate) async fn fresh_conversation(&self, pane: &str, kind: &str) -> Result<bool, String> {
-        let adapter = crate::adapters::by_agent(kind).ok_or_else(|| format!("no adapter for {kind}"))?;
-        let pane_id = PaneId(pane.to_owned());
-        let before = self.read_zen(&pane_id).await.map(|(turns, _, _)| turns.len());
-        self.send(&pane_id, adapter.fresh_command(), &[], &[])
-            .await
-            .map_err(|error| format!("typing {} into {pane} failed: {error:#}", adapter.fresh_command()))?;
-        // The command takes a moment to clear the screen; a read right away
-        // would see the old, idle conversation.
-        tokio::time::sleep(FRESH_SETTLE).await;
-        let deadline = Instant::now() + FRESH_TIMEOUT;
-        loop {
-            let up = self.runtime.snapshot().await.ok().is_some_and(|snapshot| {
-                snapshot
-                    .agents
-                    .iter()
-                    .any(|agent| agent.pane_id == pane && agent.interactive_ready && agent.status != Status::Working)
-            });
-            let emptied = match (before, self.read_zen(&pane_id).await) {
-                (Some(before), Some((turns, _, _))) => turns.len() < before,
-                _ => false,
-            };
-            if up && emptied {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            tokio::time::sleep(START_READY_POLL).await;
-        }
-    }
-
     /// Close a worker the board glue ended: its work is in its lead's
-    /// checkout, so its tree and branch go next. The lead's terminal keeps the
-    /// record the channel's `ended` line is drawn from (decision BM), with the
-    /// worker's name and start read before its pane leaves the fleet.
-    pub(crate) async fn retire_worker(&self, pane: &str, lead: &str) -> Result<(), String> {
+    /// checkout, so its tree and branch go next. The host's ended record
+    /// keeps what the channel's `ended` line is drawn from (decision BM), with
+    /// the worker's name, channel and start read before its pane leaves the
+    /// fleet.
+    pub(crate) async fn retire_worker(&self, pane: &str, lead: &str, since: u64) -> Result<bool, String> {
         let name = crate::fleet::agent_name(&self.fleet().await, &PaneId(pane.to_owned()));
-        let started = match self.runtime_fleet().await {
-            Ok(fleet) => fleet
-                .panes
-                .iter()
-                .find(|candidate| candidate.id == pane)
-                .and_then(|found| found.labels.get(crate::board::STARTED_LABEL)?.parse().ok()),
+        let (started, channel) = match self.runtime_fleet().await {
+            Ok(fleet) => {
+                let found = fleet.panes.iter().find(|candidate| candidate.id == pane);
+                (
+                    found.and_then(|found| found.labels.get(crate::board::STARTED_LABEL)?.parse().ok()),
+                    found.and_then(|found| found.labels.get(crate::board::CHANNEL_LABEL).cloned()),
+                )
+            }
             Err(error) => {
                 eprintln!("board: reading when {pane} started failed: {error:#}");
-                None
+                (None, None)
             }
         };
+        if !self.still_idle(pane, since).await {
+            return Ok(false);
+        }
         self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
-        match name {
-            Some(name) => {
-                let label = crate::board::channels::ended_label(pane);
-                let value = crate::board::channels::ended_value(started, crate::board::glue::unix_now(), &name);
-                if let Err(error) = self.runtime.label(lead, &[(&label, &value)]).await {
-                    eprintln!("board: marking on {lead} that {pane} ended failed: {error:#}");
+        match (name, channel) {
+            (Some(name), Some(channel)) => {
+                let end = crate::board::channels::End {
+                    at: crate::board::glue::unix_now(),
+                    channel,
+                    lead: PaneId(lead.to_owned()),
+                    worker: PaneId(pane.to_owned()),
+                    name,
+                    started,
+                };
+                if let Err(error) = self.ended.record(end) {
+                    eprintln!("board: keeping that {pane} ended failed: {error:#}");
                 }
             }
-            None => eprintln!("board: {pane} had no agent name in the fleet, so its channel gets no ended line"),
+            _ => eprintln!("board: {pane} had no agent name or channel in the fleet, so its channel gets no ended line"),
         }
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a worker ended failed: {error:#}");
         }
         self.directory.bump();
-        Ok(())
+        Ok(true)
+    }
+
+    /// Close a goal's lead the glue ended: its goal is over and its checkout
+    /// clean. Its workers ended before it. `Ok(false)` when it took a turn
+    /// since the glue read it idle in episode `since`.
+    pub(crate) async fn end_goal_lead(&self, pane: &str, since: u64) -> Result<bool, String> {
+        if !self.still_idle(pane, since).await {
+            return Ok(false);
+        }
+        self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a goal's lead ended failed: {error:#}");
+        }
+        self.directory.bump();
+        Ok(true)
+    }
+
+    /// Whether `pane`'s agent is still idle or done in the episode it was read
+    /// in: the glue decides to close an agent at the top of a pass, and a turn
+    /// the person or a ring starts before the close must not be closed under
+    /// it. An agent the runtime cannot read is not closed.
+    async fn still_idle(&self, pane: &str, since: u64) -> bool {
+        match self.runtime.agent(pane).await {
+            Ok(Some(agent)) => matches!(agent.status, Status::Idle | Status::Done) && agent.episode.0 == since,
+            Ok(None) => false,
+            Err(error) => {
+                eprintln!("board: reading {pane} before closing it failed: {error:#}");
+                false
+            }
+        }
     }
 
     async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), String> {
@@ -1378,7 +1396,7 @@ impl Host {
         };
         let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let launched = self
-            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None)
+            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None, &[])
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
@@ -1410,14 +1428,16 @@ impl Host {
         channel: &str,
         tree: &crate::board::worktree::Made,
         model: Option<&at_harness::models::Model>,
+        goal: Option<&str>,
     ) -> Result<PaneId, String> {
         let workspace = self
             .workspace_of(lead)
             .await
             .ok_or_else(|| format!("{lead} is not in this session"))?;
         let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let labels: Vec<(&str, &str)> = goal.map(|goal| (crate::board::goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
-            .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile))
+            .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile), &labels)
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // A boot the host stopped watching is not a boot that failed: the
@@ -1447,10 +1467,56 @@ impl Host {
         Ok(PaneId(launched.pane))
     }
 
+    /// Start a goal's lead (decision 61): no parent, in the channel's own
+    /// workspace and repo checkout, labelled `goal=<root id>` before its agent
+    /// starts, so it is never once read as the channel's lead. It is not
+    /// greeted: the glue's first ring tells it who it is and which goal it
+    /// leads, in one prompt.
+    pub(crate) async fn start_goal_lead(
+        &self,
+        channel: &str,
+        goal: &str,
+        kind: &str,
+        model: Option<&at_harness::models::Model>,
+    ) -> Result<GoalLead, String> {
+        let (workspace, folder) = self
+            .checkout_of(channel)
+            .await
+            .ok_or_else(|| format!("no workspace in this session serves {channel}"))?;
+        let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let labels = [(crate::board::goals::GOAL_LABEL, goal)];
+        let launched = self
+            .open_agent(&launcher, &workspace, Some(&folder), Some(channel), None, None, &labels)
+            .await?;
+        let ready = self.wait_ready(&launched.pane, kind).await;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a goal's lead started failed: {error:#}");
+        }
+        ready?;
+        self.directory.bump();
+        Ok(GoalLead { pane: launched.pane, profile: launched.name, folder })
+    }
+
+    /// The workspace that serves `channel` and its folder: the project's main
+    /// checkout over a linked worktree of it.
+    async fn checkout_of(&self, channel: &str) -> Option<(String, String)> {
+        let state = self.state.read().await;
+        state
+            .fleet
+            .workspaces
+            .iter()
+            .filter(|workspace| crate::board::channel::of(workspace.repo.as_deref(), &workspace.label, workspace.path.as_deref()) == channel)
+            .filter_map(|workspace| Some((workspace.linked_worktree, workspace.id.0.clone(), workspace.path.clone()?)))
+            .min_by_key(|(linked, _, _)| *linked)
+            .map(|(_, workspace, folder)| (workspace, folder))
+    }
+
     /// Open a tab at `cwd` in `workspace` and start `kind` in it, under the
     /// `starting` serial. `profile` fixes the agent's name: a worker's branch
     /// already carries it, so a name the runtime has taken is an error there
-    /// rather than a rename.
+    /// rather than a rename. `labels` land on the tab's pane before the agent
+    /// starts, so the binding the start adds never shows without them.
+    #[allow(clippy::too_many_arguments)]
     async fn open_agent(
         &self,
         launcher: &at_proto::Launcher,
@@ -1459,6 +1525,7 @@ impl Host {
         channel: Option<&str>,
         parent: Option<&str>,
         profile: Option<&str>,
+        labels: &[(&str, &str)],
     ) -> Result<Launched, String> {
         let kind = launcher.kind.as_str();
         // Agent names are unique per session and two phones can start at once:
@@ -1472,6 +1539,14 @@ impl Host {
             .create_tab(workspace, cwd, kind, parent)
             .await
             .map_err(|error| format!("could not open a tab: {error:#}"))?;
+        if !labels.is_empty() {
+            if let Err(error) = self.runtime.label(&pane, labels).await {
+                if let Err(close) = self.runtime.close_tab(&tab).await {
+                    eprintln!("closing tab {tab} after a failed label failed: {close:#}");
+                }
+                return Err(format!("could not label {pane}: {error:#}"));
+            }
+        }
         match self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel, profile).await {
             Ok(name) => Ok(Launched { pane, name }),
             Err(error) => {
@@ -2012,7 +2087,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         uploads,
         Arc::default(),
         board.clone(),
-    ).with_agents(agents.clone()));
+    )
+    .with_agents(agents.clone())
+    .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?))));
     for (kind, offer) in host.model_offers() {
         eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
     }
@@ -2023,7 +2100,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
                 options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
                 host.directory(),
             )
-            .with_worker(agents.as_ref().and_then(|agents| agents.worker.clone())),
+            .with_worker(agents.as_ref().and_then(|agents| agents.worker.clone()))
+            .with_lead(agents.as_ref().and_then(|agents| agents.lead.clone()))
+            .with_cursor(crate::board::cursor::Cursor::default_path().ok().map(crate::board::cursor::Cursor::at)),
         )
     });
     let sessions = Arc::new(Sessions::new(host.clone(), named));
@@ -3088,6 +3167,7 @@ mod tests {
                 status: Status::Idle,
                 ready: true,
                 since: 1,
+                goal: None,
             },
             Terminal {
                 pane: "t5".into(),
@@ -3101,6 +3181,7 @@ mod tests {
                 status: Status::Idle,
                 ready: true,
                 since: 2,
+                goal: None,
             },
         ];
         let lead = crate::board::workers::lead_of("agent-terminal", &workers).expect("a lead");
@@ -3476,7 +3557,7 @@ mod tests {
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
         let pane = host
-            .start_worker("w1:p1", "codex", "agent-terminal", &tree, None)
+            .start_worker("w1:p1", "codex", "agent-terminal", &tree, None, None)
             .await
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
@@ -3514,39 +3595,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_ended_worker_leaves_its_name_and_start_on_its_lead() {
+    async fn a_worker_that_took_a_turn_since_the_pass_read_it_is_not_retired() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let tree = crate::board::worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
-        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None).await.expect("the worker starts");
-        runtime
-            .label("w1:p1", &[(crate::board::PROFILE_LABEL, "hermes"), (crate::board::CHANNEL_LABEL, "agent-terminal")])
-            .await
-            .expect("the lead is bound");
-        let started = crate::board::channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
-
-        host.retire_worker("w1:p2", "w1:p1").await.expect("the worker ends");
-
-        let calls = runtime.calls();
-        let closed = calls.iter().position(|call| matches!(call, Call::ClosePane(pane) if pane == "w1:p2"));
-        let marked = calls.iter().position(|call| matches!(call, Call::Label { pane, .. } if pane == "w1:p1" && call_has_ended(call)));
-        assert!(closed.is_some() && closed < marked, "the lead is marked once the worker's terminal is closed: {calls:?}");
-        let ends = crate::board::channels::ends_of(&runtime.snapshot().await.expect("the fleet"));
-        assert_eq!(ends.len(), 1, "{ends:?}");
-        assert_eq!((&ends[0].lead.0[..], &ends[0].worker.0[..], &ends[0].name[..]), ("w1:p1", "w1:p2", "codex 01"));
-        assert_eq!(ends[0].started, started.first().map(|start| start.at), "the start outlives the worker's own label");
-        assert_eq!(
-            crate::board::channels::starts_of_ends(&ends).len(),
-            1,
-            "a restarted host still draws the started line from the lead's record"
-        );
+        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, None).await.expect("the worker starts");
+        let mut turned = runtime_agent("w1:p2", "codex", Some("codex-2"));
+        turned.status = Status::Working;
+        turned.episode = Episode(2);
+        runtime.set_agent(turned);
+        assert!(!host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the host answers"), "a turn started between the read and the close");
+        assert!(!runtime.calls().iter().any(|call| matches!(call, Call::ClosePane(_))), "{:?}", runtime.calls());
     }
 
-    fn call_has_ended(call: &Call) -> bool {
-        matches!(call, Call::Label { labels, .. } if labels.keys().any(|key| key.starts_with("ended.")))
+    #[tokio::test]
+    async fn an_ended_workers_record_outlives_its_goals_lead_and_a_restart() {
+        let dir = std::env::temp_dir().join(format!("at-hh-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("board-ended.jsonl");
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let host = host.with_ended(Arc::new(crate::board::ended::Ended::open(path.clone())));
+        let tree = crate::board::worktree::Made {
+            profile: "codex-2".into(),
+            branch: "board/codex-2".into(),
+            path: "/home/u/src/agent-terminal-codex-2".into(),
+        };
+        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, Some("40")).await.expect("the worker starts");
+        let started = crate::board::channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
+
+        assert!(host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the worker ends"));
+        // The goal ends, and its lead with it.
+        runtime.close_pane("w1:p1").await.expect("the lead ends");
+
+        let calls = runtime.calls();
+        assert!(
+            !calls.iter().any(|call| matches!(call, Call::Label { labels, .. } if labels.keys().any(|key| key.starts_with("ended.")))),
+            "the record is no longer kept on the lead's terminal: {calls:?}"
+        );
+        let restarted = crate::board::ended::Ended::open(path);
+        let ends = restarted.all();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(
+            (&ends[0].channel[..], &ends[0].lead.0[..], &ends[0].worker.0[..], &ends[0].name[..]),
+            ("agent-terminal", "w1:p1", "w1:p2", "codex 01")
+        );
+        assert_eq!(ends[0].started, started.first().map(|start| start.at), "the start outlives the worker's own label");
+        assert_eq!(crate::board::channels::starts_of_ends(&ends).len(), 1, "and draws the started line after a restart");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3569,11 +3667,11 @@ mod tests {
         let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), Some(&model)).await.expect("the worker starts");
+        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), Some(&model), None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5"]);
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
+        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), None, None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui"], "no config, the argv it always had");
     }
 
@@ -3673,6 +3771,7 @@ mod tests {
             channel: "agent-terminal".into(),
             assigned: None,
             wanted: None,
+            goal: None,
         }
         .line();
         host.ring("t1", &line).await.expect("the agent takes the line");

@@ -1008,7 +1008,12 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final current = log.entries;
       final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
       final next = [...kept, ...msg.entries];
-      final ids = {for (final e in next) if (e is ChannelMessage) e.id};
+      // A top-level post the host made a goal comes back as a task with the
+      // post's id, not a message (goal-threads plan); either one lands it.
+      final ids = {
+        for (final e in next)
+          if (e is ChannelMessage) e.id else if (e is ChannelTask) e.id,
+      };
       return state.copyWith(
         channels: {
           ...state.channels,

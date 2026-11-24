@@ -8,18 +8,23 @@
 //!
 //! The rules:
 //!
-//! - a channel's lead is its bound terminal without a parent; a worker hangs
-//!   under its lead as a child, so a child never leads;
-//! - a channel starts no worker when it has no lead, or when its lead's kind
-//!   is unknown (nothing says what harness to start);
+//! - a task's lead is its goal's lead (the bound terminal without a parent
+//!   whose `goal` label names that goal), or for a task of no goal the
+//!   channel's lead (one without a parent or a goal); a worker hangs under its
+//!   lead as a child, so a child never leads, and carries its lead's goal;
+//! - no worker starts for a task with no lead, or whose lead's kind is
+//!   unknown (nothing says what harness to start);
 //! - the kind is the task's `agent=` label when `launch` knows that harness,
 //!   else the lead's;
-//! - at most three workers per channel, the ones still booting included;
+//! - at most three workers per channel, the ones still booting included,
+//!   whatever goal each works for (Decided 10);
 //! - one start per waiting task, ever: a task claimed meanwhile cancels no
 //!   start already made and starts no second one.
 //!
 //! And when a worker ends ([`retirable`]): it is idle, holds no task, is owed
-//! no ring, and its channel still has a lead to have taken its work. Whether it
+//! no ring, and a lead is there to have taken its work: the one that started
+//! it, else its goal's lead, else the channel's (every lead works in the
+//! channel's checkout, so its work lands in the same place). Whether it
 //! committed anything and whether the lead's checkout has all of it is git's to
 //! say (`worktree::absorbed`), so it is not decided here.
 
@@ -32,14 +37,15 @@ use crate::runtime::Status;
 /// on one repo at once, each in its own tree.
 pub const MAX_WORKERS: usize = 3;
 
-/// One worker to start: its channel, harness, the lead it hangs under, and the
-/// task whose note it will take.
+/// One worker to start: its channel, harness, the lead it hangs under, the
+/// task whose note it will take, and the goal it works for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     pub channel: String,
     pub kind: String,
     pub lead: String,
     pub task: String,
+    pub goal: Option<String>,
 }
 
 /// The starts this run already made. A boot takes 10-60 s, so `inflight` is
@@ -92,11 +98,11 @@ pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<St
 pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, configured: Option<&str>) -> Vec<Start> {
     let mut starts: Vec<Start> = Vec::new();
     for note in waiting {
-        let Note::Ready { id, channel, assigned: None, wanted } = note else { continue };
+        let Note::Ready { id, channel, assigned: None, wanted, goal } = note else { continue };
         if ledger.knew(channel, id) || starts.iter().any(|start| &start.channel == channel && &start.task == id) {
             continue;
         }
-        let Some(lead) = lead_of(channel, terminals) else { continue };
+        let Some(lead) = lead_for(channel, goal.as_deref(), terminals) else { continue };
         let Some(lead_kind) = configured.map(str::to_owned).or_else(|| lead.kind.clone()) else { continue };
         let taken = workers_in(channel, terminals)
             + starts_in(channel, ledger)
@@ -108,7 +114,7 @@ pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, conf
             Some(_) => lead_kind,
             None => wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind),
         };
-        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone() });
+        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone(), goal: goal.clone() });
     }
     starts
 }
@@ -118,6 +124,8 @@ pub fn plan_with(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger, conf
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retire {
     pub pane: String,
+    /// The episode it was idle in when this was decided.
+    pub since: u64,
     pub profile: String,
     pub channel: String,
     pub tree: String,
@@ -136,9 +144,15 @@ pub fn retirable(terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTre
         .filter(|terminal| terminal.ready && matches!(terminal.status, Status::Idle | Status::Done))
         .filter(|terminal| !holding.contains(&terminal.actor) && !owed.contains(&terminal.profile))
         .filter_map(|terminal| {
-            let lead = lead_of(&terminal.channel, terminals)?;
+            let parent = terminal.parent.as_deref()?;
+            let lead = terminals
+                .iter()
+                .find(|candidate| candidate.pane == parent)
+                .or_else(|| lead_for(&terminal.channel, terminal.goal.as_deref(), terminals))
+                .or_else(|| lead_of(&terminal.channel, terminals))?;
             Some(Retire {
                 pane: terminal.pane.clone(),
+                since: terminal.since,
                 profile: terminal.profile.clone(),
                 channel: terminal.channel.clone(),
                 tree: terminal.cwd.clone()?,
@@ -149,15 +163,32 @@ pub fn retirable(terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTre
         .collect()
 }
 
-/// The channel's lead: its bound terminal that no other terminal started and
-/// that a join did not mark as not the lead, lowest pane so two hosts reading
-/// one board pick the same one.
+/// The channel's lead for threads of no goal: its bound terminal that no
+/// other terminal started, that leads no goal, and that a join did not mark as
+/// not the lead, lowest pane so two hosts reading one board pick the same one.
 pub(crate) fn lead_of<'a>(channel: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
     terminals
         .iter()
-        .filter(|terminal| terminal.channel == channel && terminal.parent.as_deref().is_none_or(str::is_empty))
+        .filter(|terminal| terminal.channel == channel && is_lead(terminal) && terminal.goal.is_none())
         .filter(|terminal| terminal.lead != Some(false))
         .min_by_key(|terminal| pane_rank(&terminal.pane))
+}
+
+/// The lead a note of `goal` goes to: the goal's own lead, or with no goal
+/// the channel's (decision 61).
+pub(crate) fn lead_for<'a>(channel: &str, goal: Option<&str>, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+    match goal {
+        Some(goal) => terminals
+            .iter()
+            .filter(|terminal| terminal.channel == channel && is_lead(terminal) && terminal.goal.as_deref() == Some(goal))
+            .min_by_key(|terminal| pane_rank(&terminal.pane)),
+        None => lead_of(channel, terminals),
+    }
+}
+
+/// A bound terminal no other terminal started.
+pub(crate) fn is_lead(terminal: &Terminal) -> bool {
+    terminal.parent.as_deref().is_none_or(str::is_empty)
 }
 
 /// Workers already in the channel: a terminal another terminal started there.
@@ -196,6 +227,7 @@ mod tests {
             status: Status::Idle,
             ready: true,
             since: 1,
+            goal: None,
         }
     }
 
@@ -204,7 +236,57 @@ mod tests {
     }
 
     fn ready(id: &str, wanted: Option<&str>) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: wanted.map(str::to_owned) }
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: wanted.map(str::to_owned), goal: None }
+    }
+
+    fn ready_in(id: &str, goal: &str) -> Note {
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: None, goal: Some(goal.into()) }
+    }
+
+    fn goal_lead(pane: &str, goal: &str) -> Terminal {
+        Terminal { goal: Some(goal.into()), ..terminal(pane, "hermes", None) }
+    }
+
+    #[test]
+    fn a_goals_task_starts_its_worker_under_that_goals_lead() {
+        let terminals = vec![lead(), goal_lead("t5", "40"), goal_lead("t6", "41")];
+        let starts = plan(&[ready_in("50", "41"), ready_in("51", "40"), ready("52", None)], &terminals, &Ledger::default());
+        assert_eq!(
+            starts.iter().map(|start| (&start.task[..], &start.lead[..], start.goal.as_deref())).collect::<Vec<_>>(),
+            [("50", "t6", Some("41")), ("51", "t5", Some("40")), ("52", "t2", None)],
+            "each under its own goal's lead, and a task of no goal under the channel's"
+        );
+        assert_eq!(plan(&[ready_in("53", "42")], &terminals, &Ledger::default()), Vec::new(), "a goal with no lead here starts nobody");
+    }
+
+    #[test]
+    fn the_worker_cap_is_the_channels_across_goals() {
+        let terminals = vec![
+            goal_lead("t5", "40"),
+            goal_lead("t6", "41"),
+            terminal("t7", "hermes", Some("t5")),
+            terminal("t8", "hermes", Some("t6")),
+            terminal("t9", "hermes", Some("t6")),
+        ];
+        assert_eq!(plan(&[ready_in("50", "40")], &terminals, &Ledger::default()), Vec::new(), "three workers, two goals: full");
+    }
+
+    #[test]
+    fn a_goal_lead_is_never_the_channels_lead() {
+        let terminals = vec![goal_lead("t1", "40"), terminal("t9", "codex", None)];
+        assert_eq!(lead_of("agent-terminal", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
+        assert_eq!(lead_for("agent-terminal", Some("40"), &terminals).map(|lead| lead.pane.as_str()), Some("t1"));
+        assert_eq!(lead_of("agent-terminal", &terminals[..1]), None, "a channel of goal leads has no lead for old threads");
+    }
+
+    #[test]
+    fn a_worker_retires_under_the_lead_that_started_it() {
+        let mut worker = finished_worker("t7");
+        worker.parent = Some("t5".into());
+        let mut goal = goal_lead("t5", "40");
+        goal.cwd = Some("/home/u/src/agent-terminal".into());
+        let retired = retirable(&[lead(), goal, worker], &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(retired.iter().map(|retire| &retire.lead[..]).collect::<Vec<_>>(), ["t5"], "its goal's lead, not the channel's");
     }
 
     #[test]
@@ -213,7 +295,7 @@ mod tests {
         let starts = plan(&[ready("12", None)], &terminals, &Ledger::default());
         assert_eq!(
             starts,
-            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into() }]
+            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None }]
         );
     }
 
@@ -267,6 +349,7 @@ mod tests {
             channel: "agent-terminal".into(),
             assigned: Some("local:user:ada+claude-2".into()),
             wanted: None,
+            goal: None,
         };
         assert_eq!(plan(&[assigned], &terminals, &Ledger::default()), Vec::new());
     }
@@ -292,6 +375,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "11".into(),
+            goal: None,
         });
         assert_eq!(
             plan(&[ready("12", None)], &terminals, &ledger),
@@ -305,6 +389,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "11".into(),
+            goal: None,
         });
         let one_live = vec![lead(), terminal("t3", "codex", Some("t2"))];
         assert_eq!(plan(&[ready("12", None)], &one_live, &free).len(), 1, "one live and one booting leaves room");
@@ -329,6 +414,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "12".into(),
+            goal: None,
         });
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "still booting");
 
@@ -337,6 +423,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "12".into(),
+            goal: None,
         });
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "booted, and its note still waits");
         ledger.gave_up(&Start {
@@ -344,6 +431,7 @@ mod tests {
             kind: "codex".into(),
             lead: "t2".into(),
             task: "13".into(),
+            goal: None,
         });
         assert_eq!(plan(&[ready("13", None)], &terminals, &ledger), Vec::new(), "a start that failed is not retried");
     }
@@ -412,6 +500,7 @@ mod tests {
                 kind: "codex".into(),
                 lead: "t9".into(),
                 task: task.into(),
+                goal: None,
             });
         }
         assert_eq!(plan(&[ready("14", None)], &[lead()], &ledger).len(), 1, "another channel's starts are not this one's");
@@ -438,6 +527,7 @@ mod tests {
             retirable(&terminals, &BTreeSet::new(), &BTreeSet::new()),
             vec![Retire {
                 pane: "t3".into(),
+                since: 1,
                 profile: "t3".into(),
                 channel: "agent-terminal".into(),
                 tree: "/home/u/src/agent-terminal-t3".into(),
@@ -466,6 +556,14 @@ mod tests {
         let lone = vec![finished_worker("t3")];
         assert_eq!(retirable(&lone, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "no lead to have its work");
         assert_eq!(retirable(&[lead()], &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "a lead is not a worker");
+    }
+
+    #[test]
+    fn a_worker_whose_lead_is_gone_retires_under_the_channels_lead() {
+        let mut orphan = finished_worker("t7");
+        orphan.parent = Some("t9".into());
+        let retired = retirable(&[lead(), orphan], &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(retired.iter().map(|retire| (&retire.pane[..], &retire.lead[..])).collect::<Vec<_>>(), [("t7", "t2")]);
     }
 
     #[test]

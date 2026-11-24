@@ -77,6 +77,9 @@ pub struct Directory {
     blocks: BTreeMap<String, String>,
     histories: BTreeMap<String, (Seen, History)>,
     files: BTreeMap<String, at_proto::Media>,
+    /// Per channel, the goals past the cap that wait for a lead, oldest first
+    /// (decision 61). Phase 4 of the goal-threads plan draws them.
+    waiting: BTreeMap<String, Vec<String>>,
 }
 
 /// What a task's history says that no view of it does: the newest question
@@ -213,6 +216,26 @@ impl Shared {
         self.bump();
     }
 
+    /// The goals of `channel` that wait for a lead, oldest first.
+    pub fn waiting(&self, channel: &str) -> Vec<String> {
+        self.read().waiting.get(channel).cloned().unwrap_or_default()
+    }
+
+    /// What the glue's last pass over `channel`'s goals left waiting.
+    pub fn set_waiting(&self, channel: &str, goals: Vec<String>) {
+        let mut directory = self.write();
+        let changed = directory.waiting.get(channel).map_or(!goals.is_empty(), |known| *known != goals);
+        if goals.is_empty() {
+            directory.waiting.remove(channel);
+        } else {
+            directory.waiting.insert(channel.to_owned(), goals);
+        }
+        drop(directory);
+        if changed {
+            self.bump();
+        }
+    }
+
     /// Something in the board's log moved, so a watching channel reads again.
     pub fn bump(&self) {
         self.feed.send_modify(|generation| *generation = generation.wrapping_add(1));
@@ -239,6 +262,8 @@ pub struct Bound {
     /// The join's own lead mark (`Some(false)` for an agent that joined after
     /// the channel had a lead), read from the terminal's labels.
     pub lead: Option<bool>,
+    /// The goal it works for, from its `goal` label.
+    pub goal: Option<String>,
 }
 
 /// The bound terminals of a runtime fleet, read back from their labels.
@@ -255,19 +280,21 @@ pub fn bound(runtime: &RuntimeFleet, url: &str) -> Vec<Bound> {
                 channel: binding.channel,
                 parent: pane.parent.clone().filter(|parent| !parent.is_empty()).map(PaneId),
                 lead: crate::board::lead_of_labels(&pane.labels),
+                goal: crate::board::goals::goal_label(&pane.labels),
             })
         })
         .collect()
 }
 
-/// The channel's lead among bound terminals: one no other terminal started
-/// and that a join did not mark as not the lead, lowest pane so two hosts
-/// reading one board agree. A joined agent that arrived after a lead existed
-/// carries `lead=0`, so it never displaces it.
+/// The channel's lead for threads of no goal among bound terminals: one no
+/// other terminal started, that leads no goal, and that a join did not mark
+/// as not the lead, lowest pane so two hosts reading one board agree. A
+/// joined agent that arrived after a lead existed carries `lead=0`, so it
+/// never displaces it.
 pub fn lead_of<'a>(channel: &str, terminals: &'a [Bound]) -> Option<&'a Bound> {
     terminals
         .iter()
-        .filter(|terminal| terminal.channel == channel && terminal.parent.is_none())
+        .filter(|terminal| terminal.channel == channel && terminal.parent.is_none() && terminal.goal.is_none())
         .filter(|terminal| terminal.lead != Some(false))
         .min_by_key(|terminal| crate::board::workers::pane_rank(&terminal.pane.0))
 }
@@ -303,7 +330,12 @@ pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
             .map(|thread| TaskId(thread.message.id.clone()));
         view.members.insert(
             terminal.pane.clone(),
-            Member { lead: leader == Some(&terminal.pane), worker_of: terminal.parent.clone(), hold: held },
+            Member {
+                // Every goal's lead leads, beside the channel's own lead.
+                lead: leader == Some(&terminal.pane) || (terminal.parent.is_none() && terminal.goal.is_some()),
+                worker_of: terminal.parent.clone(),
+                hold: held,
+            },
         );
     }
     view
@@ -530,16 +562,52 @@ mod tests {
         assert_eq!(
             bound,
             vec![
-                Bound { pane: PaneId("t2".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: None },
+                Bound { pane: PaneId("t2".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
                 Bound {
                     pane: PaneId("t4".into()),
                     profile: "codex-2".into(),
                     channel: "nails".into(),
                     parent: Some(PaneId("t2".into())),
                     lead: None,
+                    goal: None,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn every_goals_lead_leads_beside_the_channels_own() {
+        let bound = vec![
+            Bound { pane: PaneId("t2".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
+            Bound { pane: PaneId("t1".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: Some("40".into()) },
+            Bound {
+                pane: PaneId("t3".into()),
+                profile: "hermes-2".into(),
+                channel: "nails".into(),
+                parent: Some(PaneId("t1".into())),
+                lead: None,
+                goal: Some("40".into()),
+            },
+        ];
+        assert_eq!(lead_of("nails", &bound).map(|lead| lead.pane.0.as_str()), Some("t2"), "a goal's lead is not the channel's");
+        let view = view(&Directory::default(), "local:user:ada", &bound);
+        let leads: Vec<&str> = view.members.iter().filter(|(_, member)| member.lead).map(|(pane, _)| pane.0.as_str()).collect();
+        assert_eq!(leads, ["t1", "t2"], "the worker under the goal's lead is a worker");
+    }
+
+    #[test]
+    fn the_goals_waiting_for_a_lead_are_kept_per_channel_until_none_wait() {
+        let shared = Shared::new();
+        let mut feed = shared.subscribe();
+        shared.set_waiting("nails", vec!["43".into(), "44".into()]);
+        assert_eq!(shared.waiting("nails"), ["43", "44"]);
+        assert_eq!(shared.waiting("other"), Vec::<String>::new());
+        assert!(feed.has_changed().expect("the feed"), "a watching channel hears it");
+        feed.mark_unchanged();
+        shared.set_waiting("nails", vec!["43".into(), "44".into()]);
+        assert!(!feed.has_changed().expect("the feed"), "the same goals waiting is no news");
+        shared.set_waiting("nails", Vec::new());
+        assert_eq!(shared.waiting("nails"), Vec::<String>::new());
     }
 
     #[test]
@@ -555,8 +623,8 @@ mod tests {
         directory.blocks.insert("6".into(), "local:user:ada+codex-2".into());
         directory.blocks.insert("8".into(), "local:user:ada+claude".into());
         let bound = vec![
-            Bound { pane: PaneId("t4".into()), profile: "codex-2".into(), channel: "nails".into(), parent: Some(PaneId("t2".into())), lead: None },
-            Bound { pane: PaneId("t6".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None },
+            Bound { pane: PaneId("t4".into()), profile: "codex-2".into(), channel: "nails".into(), parent: Some(PaneId("t2".into())), lead: None, goal: None },
+            Bound { pane: PaneId("t6".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
         ];
         let view = view(&directory, "local:user:ada", &bound);
         assert_eq!(view.members[&PaneId("t4".into())].hold, Some(TaskId("6".into())));
@@ -647,8 +715,8 @@ mod tests {
     #[test]
     fn a_joined_agent_that_joined_after_a_lead_is_not_drawn_as_one() {
         let bound = vec![
-            Bound { pane: PaneId("t9".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None },
-            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false) },
+            Bound { pane: PaneId("t9".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
+            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false), goal: None },
         ];
         let view = view(&Directory::default(), "local:user:ada", &bound);
         assert!(view.members[&PaneId("t9".into())].lead, "the older agent keeps the lead");
@@ -658,8 +726,8 @@ mod tests {
     #[test]
     fn a_joiner_is_the_lead_when_the_channel_had_none() {
         let bound = vec![
-            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false) },
-            Bound { pane: PaneId("t7".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: Some(true) },
+            Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false), goal: None },
+            Bound { pane: PaneId("t7".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: Some(true), goal: None },
         ];
         let view = view(&Directory::default(), "local:user:ada", &bound);
         assert!(view.members[&PaneId("t7".into())].lead);

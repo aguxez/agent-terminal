@@ -14,9 +14,11 @@
 pub mod channel;
 pub mod channels;
 pub mod client;
+pub mod cursor;
 pub mod doorbell;
-pub mod fresh;
+pub mod ended;
 pub mod glue;
+pub mod goals;
 pub mod leases;
 pub mod log;
 #[cfg(test)]
@@ -25,6 +27,17 @@ pub mod workers;
 pub mod worktree;
 
 use std::collections::BTreeMap;
+
+/// A file the board glue keeps in the host's state folder:
+/// `$XDG_STATE_HOME/redil/<name>`, else under `~/.local/state`.
+pub fn state_file(name: &str) -> anyhow::Result<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/state")))
+        .ok_or_else(|| anyhow::anyhow!("neither XDG_STATE_HOME nor HOME is set"))?;
+    Ok(base.join("redil").join(name))
+}
 
 /// The Board version this module was written against (`@vercel/board` 0.54.0).
 pub const WRITTEN_FOR: &str = "0.54.0";

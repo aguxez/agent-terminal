@@ -291,6 +291,12 @@ impl Client {
         Ok(events)
     }
 
+    /// One page of the feed after `after`, answered at once: the events the
+    /// board finds among the next 200 it scans, and the cursor it got to.
+    pub async fn events_now(&self, after: &str) -> Result<Page> {
+        self.get("/events", &[("wait", "0".to_owned()), ("after", after.to_owned())]).await
+    }
+
     /// Where the feed is now, without waiting for anything.
     pub async fn head(&self) -> Result<Option<String>> {
         let page: Page = self.get("/events", &[("wait", "0".to_owned())]).await?;
@@ -323,6 +329,47 @@ impl Client {
     /// One stored file's bytes.
     pub async fn download(&self, attachment: &str) -> Result<Vec<u8>> {
         self.call_raw(&format!("/attachments/{attachment}"), &[], None).await
+    }
+
+    /// Make the thread rooted at `root` a task the person owns, as it is.
+    /// `Ok(false)` when it is a task already (`already_a_task`).
+    pub async fn make_task(&self, root: &str) -> Result<bool> {
+        match self.post::<serde_json::Value>("/tasks", &json!({ "re": root })).await {
+            Ok(_) => Ok(true),
+            Err(error) if refused(&error, "already_a_task") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Set labels on a message.
+    pub async fn label(&self, message: &str, labels: &BTreeMap<String, String>) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/messages/{message}/labels"), &json!({ "set": labels })).await?;
+        Ok(())
+    }
+
+    /// Unset labels on a message.
+    pub async fn unlabel(&self, message: &str, keys: &[&str]) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/messages/{message}/labels"), &json!({ "unset": keys })).await?;
+        Ok(())
+    }
+
+    /// Keep a task for one actor, or with `None` for anyone who may claim it.
+    pub async fn assign(&self, task: &str, actor: Option<&str>) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/tasks/{task}/assign"), &json!({ "for": actor })).await?;
+        Ok(())
+    }
+
+    /// Claim a task as the person and complete it with `result` in one go:
+    /// a goal that finished by itself is the person's to close.
+    pub async fn claim_and_complete(&self, task: &str, result: &str) -> Result<()> {
+        let claimed: Claimed = self.post(&format!("/tasks/{task}/claim"), &json!({})).await?;
+        let _: serde_json::Value = self
+            .post(
+                &format!("/tasks/{task}/complete"),
+                &json!({ "epoch": claimed.claim.epoch, "token": claimed.claim.token, "result": result }),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Lift a task's hold, returning it to ready (or to waiting while a task it
@@ -614,6 +661,10 @@ pub struct Task {
     pub state: String,
     #[serde(default)]
     pub owner: Option<String>,
+    /// The actor that made the thread a task: the person, or one of its
+    /// profiles (a lead planning its goal).
+    #[serde(default)]
+    pub by: Option<String>,
     /// The one actor that may claim it, or null for anyone.
     #[serde(rename = "for", default)]
     pub assigned: Option<String>,
@@ -718,6 +769,18 @@ struct WroteMessage {
 #[derive(Deserialize)]
 struct Uploaded {
     attachment: Attachment,
+}
+
+/// A claim the person took, whose token its completion carries.
+#[derive(Deserialize)]
+struct Claimed {
+    claim: ClaimToken,
+}
+
+#[derive(Deserialize)]
+struct ClaimToken {
+    epoch: u64,
+    token: String,
 }
 
 /// A board's answer to an unblock: the task is in it, but the host reads only

@@ -101,6 +101,31 @@ pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool>
     Ok(merged.lines().next().map(str::trim) == Some(lead.trim()))
 }
 
+/// Whether a checkout has nothing uncommitted: a goal's lead ends only then,
+/// so nothing it left unsaved goes with its terminal.
+pub async fn clean(repo: &str) -> Result<bool> {
+    Ok(git(repo, &["status", "--porcelain"]).await?.trim().is_empty())
+}
+
+/// Whether the checkout's `main` already has everything `commit` changed: the
+/// same `merge-tree` test as [`absorbed`], so a squash-merged pull request
+/// counts as in. A commit the repo does not know is not in, and neither is one
+/// `main` already reaches: that names a base the work was cut from (`branch
+/// board/x from 8b648b6`), not work that landed, and since the repo
+/// squash-merges, a merged worker commit is never an ancestor of `main`.
+pub async fn in_main(repo: &str, commit: &str) -> Result<bool> {
+    if output(repo, &["merge-base", "--is-ancestor", commit, "main"]).await?.status.success() {
+        return Ok(false);
+    }
+    let merged = output(repo, &["merge-tree", "--write-tree", "main", commit]).await?;
+    if !merged.status.success() {
+        return Ok(false);
+    }
+    let main = git(repo, &["rev-parse", "main^{tree}"]).await?;
+    let merged = String::from_utf8_lossy(&merged.stdout);
+    Ok(merged.lines().next().map(str::trim) == Some(main.trim()))
+}
+
 /// Remove a worker's tree and branch. `worktree remove` without `--force`
 /// refuses a tree that changed since [`absorbed`] read it.
 pub async fn remove(lead_cwd: &str, tree: &str, profile: &str) -> Result<()> {

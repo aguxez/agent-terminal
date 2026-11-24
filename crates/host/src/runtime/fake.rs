@@ -43,7 +43,9 @@ pub(crate) struct FakeRuntime {
     /// The workspace and first pane a worktree makes, when one may be made.
     worktree: Mutex<Option<(String, String)>>,
     /// The tab and pane `create_tab` opens, when it may open one.
-    tab: Mutex<Option<(String, String)>>,
+    /// The tabs `create_tab` opens, in order; the last one is opened again
+    /// once the others are used.
+    tabs: Mutex<Vec<(String, String)>>,
     /// Why `start_agent` refuses, when it should.
     start_refusal: Mutex<Option<String>>,
     calls: Mutex<Vec<Call>>,
@@ -54,7 +56,7 @@ impl FakeRuntime {
         Self {
             fleet: Mutex::new(fleet),
             worktree: Mutex::new(None),
-            tab: Mutex::new(None),
+            tabs: Mutex::new(Vec::new()),
             start_refusal: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
         }
@@ -62,8 +64,8 @@ impl FakeRuntime {
 
     /// Let `create_tab` open `tab` with `pane` as its first one.
     pub(crate) fn with_tab(self, tab: &str, pane: &str) -> Self {
-        if let Ok(mut opened) = self.tab.lock() {
-            *opened = Some((tab.to_owned(), pane.to_owned()));
+        if let Ok(mut opened) = self.tabs.lock() {
+            opened.push((tab.to_owned(), pane.to_owned()));
         }
         self
     }
@@ -81,6 +83,15 @@ impl FakeRuntime {
             *refusal = Some(reason.to_owned());
         }
         self
+    }
+
+    /// Put `agent` in the fleet, in place of the one its pane had: a turn
+    /// starting or ending under a test.
+    pub(crate) fn set_agent(&self, agent: RuntimeAgent) {
+        if let Ok(mut fleet) = self.fleet.lock() {
+            fleet.agents.retain(|known| known.pane_id != agent.pane_id);
+            fleet.agents.push(agent);
+        }
     }
 
     pub(crate) fn calls(&self) -> Vec<Call> {
@@ -205,7 +216,11 @@ impl Runtime for FakeRuntime {
                 label: label.to_owned(),
                 parent: parent.map(str::to_owned),
             });
-            let opened = self.tab.lock().ok().and_then(|tab| tab.clone());
+            let opened = self.tabs.lock().ok().and_then(|mut tabs| match tabs.len() {
+                0 => None,
+                1 => tabs.first().cloned(),
+                _ => Some(tabs.remove(0)),
+            });
             let Some((tab, opened_pane)) = opened else {
                 bail!("a fake runtime opens no tabs")
             };
@@ -329,6 +344,11 @@ impl Runtime for FakeRuntime {
     fn close_pane<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             self.record(Call::ClosePane(pane.to_owned()));
+            // The program ends and its pane goes with it, as a runtime's does.
+            if let Ok(mut fleet) = self.fleet.lock() {
+                fleet.panes.retain(|candidate| candidate.id != pane);
+                fleet.agents.retain(|agent| agent.pane_id != pane);
+            }
             Ok(())
         })
     }

@@ -248,6 +248,7 @@ mod tests {
             status: crate::runtime::Status::Working,
             ready: true,
             since: 1,
+            goal: None,
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
         let after = until_of(&client, &id).await;

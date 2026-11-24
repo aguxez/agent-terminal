@@ -47,6 +47,9 @@ pub struct Terminal {
     /// When this status began, in milliseconds: the longest idle is the
     /// smallest.
     pub since: u64,
+    /// The goal this terminal works for, from its `goal` label: a goal's lead
+    /// and its workers carry it, a channel's older lead and its workers do not.
+    pub goal: Option<String>,
 }
 
 impl Terminal {
@@ -60,27 +63,43 @@ impl Terminal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// A ready task, assigned to one actor or to whoever is idle. `wanted` is
-    /// the harness its `agent=` label asks for, when it names one.
-    Ready { id: String, channel: String, assigned: Option<String>, wanted: Option<String> },
+    /// the harness its `agent=` label asks for, when it names one; `goal` is
+    /// the goal it belongs to, whose terminals alone take it.
+    Ready { id: String, channel: String, assigned: Option<String>, wanted: Option<String>, goal: Option<String> },
     /// A message that mentions a bound actor; `root` is its thread.
     Mention { id: String, root: String, channel: String, actor: String },
-    /// The person's message that names nobody: it is for the channel's lead.
-    Said { id: String, root: String, channel: String },
-    /// A worker completed task `id` on its own branch: the channel's lead
-    /// reviews it and brings it into its branch. `thread` is `<id>/done`, so
-    /// the lead hears it even when it was told about the task itself before.
-    Done { id: String, thread: String, channel: String, worker: String, branch: String },
+    /// The person's message that names nobody, in a thread that is not a
+    /// task: it is for that goal's lead, or with no goal for the channel's.
+    Said { id: String, root: String, channel: String, goal: Option<String> },
+    /// A worker completed task `id` on its own branch: its lead reviews it and
+    /// brings it into its branch. `thread` is `<id>/done`, so the lead hears
+    /// it even when it was told about the task itself before.
+    Done { id: String, thread: String, channel: String, worker: String, branch: String, goal: Option<String> },
+    /// A goal's lead was started for it: its first line says which goal it
+    /// leads and how to work it.
+    Opened { goal: String, channel: String },
 }
 
 impl Note {
     /// `worker` completed task `id`: the lead hears which branch holds it.
-    pub fn done(id: &str, channel: &str, worker: &str) -> Self {
+    pub fn done(id: &str, channel: &str, worker: &str, goal: Option<&str>) -> Self {
         Note::Done {
             id: id.to_owned(),
             thread: format!("{id}/done"),
             channel: channel.to_owned(),
             worker: worker.to_owned(),
             branch: crate::board::worktree::branch_of(worker),
+            goal: goal.map(str::to_owned),
+        }
+    }
+
+    /// The goal the note belongs to; `None` for a thread from before goals,
+    /// and for a mention, which names its actor.
+    pub fn goal(&self) -> Option<&str> {
+        match self {
+            Note::Ready { goal, .. } | Note::Said { goal, .. } | Note::Done { goal, .. } => goal.as_deref(),
+            Note::Opened { goal, .. } => Some(goal),
+            Note::Mention { .. } => None,
         }
     }
 
@@ -90,6 +109,7 @@ impl Note {
             Note::Ready { id, .. } => id,
             Note::Mention { root, .. } | Note::Said { root, .. } => root,
             Note::Done { thread, .. } => thread,
+            Note::Opened { goal, .. } => goal,
         }
     }
 
@@ -98,7 +118,8 @@ impl Note {
             Note::Ready { channel, .. }
             | Note::Mention { channel, .. }
             | Note::Said { channel, .. }
-            | Note::Done { channel, .. } => channel,
+            | Note::Done { channel, .. }
+            | Note::Opened { channel, .. } => channel,
         }
     }
 
@@ -115,9 +136,18 @@ impl Note {
             Note::Mention { id, channel, .. } => {
                 format!("board: you were mentioned in #{id} in channel {channel}; read it with vb read {id}")
             }
-            Note::Said { id, channel, .. } => {
+            Note::Said { id, channel, goal: None, .. } => {
                 format!("board: a message for you, the lead, in #{id} in channel {channel}; read it with vb read {id}")
             }
+            Note::Said { id, channel, goal: Some(goal), .. } => format!(
+                "board: a message for you, the lead of goal #{goal}, in #{id} in channel {channel}; read it with vb read {id}"
+            ),
+            Note::Opened { goal, channel } => format!(
+                "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
+                 Read it with vb read {goal} and claim it with vb tasks claim {goal}. Plan it into tasks: every task \
+                 you create belongs to this goal, and the host starts workers for them. Replies in its thread are \
+                 for you. Complete it with vb tasks complete {goal} once its work is done"
+            ),
             Note::Done { id, channel, worker, branch, .. } => format!(
                 "board: {worker} completed task #{id} in channel {channel} on branch {branch}; \
                  review it and bring it into your branch"
@@ -157,6 +187,9 @@ fn only<'a>(profile: &str, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
 enum To {
     Profile(String),
     Channel(String),
+    /// A worker's done line whose lead is not up: it goes to the lead of that
+    /// goal (or with none, of the channel) once one is.
+    Lead { channel: String, goal: Option<String> },
 }
 
 #[derive(Debug, Default)]
@@ -182,23 +215,34 @@ impl Doorbell {
             Note::Ready { assigned: Some(actor), .. } => Some(actor.as_str()),
             Note::Mention { actor, .. } => Some(actor.as_str()),
             Note::Ready { assigned: None, .. } => None,
-            // A channel with no lead bound here has nobody this host can tell.
-            Note::Said { channel, .. } | Note::Done { channel, .. } => {
-                Some(crate::board::workers::lead_of(channel, terminals)?.actor.as_str())
-            }
+            // A goal, or a channel, with no lead bound here has nobody this
+            // host can tell.
+            Note::Said { channel, goal, .. } => Some(crate::board::workers::lead_for(channel, goal.as_deref(), terminals)?.actor.as_str()),
+            // A worker's done line is held for its lead instead: the goal's
+            // lead starts again while its goal is open, and the work is
+            // waiting to be reviewed.
+            Note::Done { channel, goal, .. } => match crate::board::workers::lead_for(channel, goal.as_deref(), terminals) {
+                Some(lead) => Some(lead.actor.as_str()),
+                None => {
+                    let to = To::Lead { channel: channel.clone(), goal: goal.clone() };
+                    self.wait(note, to);
+                    return None;
+                }
+            },
+            Note::Opened { channel, goal } => Some(crate::board::workers::lead_for(channel, Some(goal), terminals)?.actor.as_str()),
         };
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host
             // does not serve, so nothing is waiting on it here.
             Some(actor) => self.bound(actor, terminals).map(|terminal| terminal.profile.clone())?,
-            None => match idle_in(note.channel(), wanted(&note), terminals) {
+            None => match idle_in(note.channel(), wanted(&note), note.goal(), terminals) {
                 Some(terminal) => terminal.profile.clone(),
                 None => {
                     // An unassigned task in a channel where nobody is idle right
                     // now is kept for whoever goes idle there next.
                     let channel = match &note {
                         Note::Ready { channel, .. } => channel.clone(),
-                        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } => return None,
+                        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } => return None,
                     };
                     self.wait(note, To::Channel(channel));
                     return None;
@@ -225,7 +269,8 @@ impl Doorbell {
         for (index, (note, to)) in self.waiting.iter().enumerate() {
             let found = match to {
                 To::Profile(profile) => only(profile, terminals),
-                To::Channel(channel) => idle_in(channel, wanted(note), terminals),
+                To::Channel(channel) => idle_in(channel, wanted(note), note.goal(), terminals),
+                To::Lead { channel, goal } => crate::board::workers::lead_for(channel, goal.as_deref(), terminals),
             };
             let Some(found) = found else { continue };
             if found.busy() || !taken.insert(found.pane.as_str()) {
@@ -292,7 +337,7 @@ impl Doorbell {
         let rung = self.rung.iter().map(|(profile, _)| profile.clone());
         let held = self.waiting.iter().filter_map(|(_, to)| match to {
             To::Profile(profile) => Some(profile.clone()),
-            To::Channel(_) => None,
+            To::Channel(_) | To::Lead { .. } => None,
         });
         rung.chain(held).collect()
     }
@@ -335,18 +380,18 @@ fn busy(status: Status) -> bool {
 fn wanted(note: &Note) -> Option<&str> {
     match note {
         Note::Ready { wanted, .. } => wanted.as_deref(),
-        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } => None,
+        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } => None,
     }
 }
 
-/// The terminal idle longest in `channel`, ties broken by pane so two hosts
-/// reading one board pick the same one. A task that names a kind is only for a
-/// terminal that runs that kind: a worker of another harness would claim work
-/// it cannot do.
-fn idle_in<'a>(channel: &str, wanted: Option<&str>, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+/// The terminal idle longest in `channel` among `goal`'s (with no goal, among
+/// the terminals of none), ties broken by pane so two hosts reading one board
+/// pick the same one. A task that names a kind is only for a terminal that
+/// runs that kind: a worker of another harness would claim work it cannot do.
+fn idle_in<'a>(channel: &str, wanted: Option<&str>, goal: Option<&str>, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
     terminals
         .iter()
-        .filter(|terminal| terminal.channel == channel && !terminal.busy())
+        .filter(|terminal| terminal.channel == channel && !terminal.busy() && terminal.goal.as_deref() == goal)
         .filter(|terminal| wanted.is_none_or(|wanted| terminal.kind.as_deref() == Some(wanted)))
         .min_by(|left, right| (left.since, &left.pane).cmp(&(right.since, &right.pane)))
 }
@@ -385,15 +430,16 @@ mod tests {
             status,
             ready: true,
             since,
+            goal: None,
         }
     }
 
     fn ready(id: &str, assigned: Option<&str>) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: assigned.map(str::to_owned), wanted: None }
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: assigned.map(str::to_owned), wanted: None, goal: None }
     }
 
     fn ready_for(id: &str, kind: &str) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: Some(kind.into()) }
+        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: Some(kind.into()), goal: None }
     }
 
     fn mention(id: &str, profile: &str) -> Note {
@@ -444,7 +490,7 @@ mod tests {
         let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
         worker.parent = Some("t2".into());
         let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
-        let said = Note::Said { id: "25".into(), root: "25".into(), channel: "agent-terminal".into() };
+        let said = Note::Said { id: "25".into(), root: "25".into(), channel: "agent-terminal".into(), goal: None };
         let mut bell = Doorbell::new();
         let ring = bell.note(said.clone(), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2", "the lead, not the worker idle longest");
@@ -458,7 +504,7 @@ mod tests {
         worker.parent = Some("t2".into());
         let working = vec![worker.clone(), terminal("t2", "hermes", Status::Working, 20)];
         let mut bell = Doorbell::new();
-        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2"), &working), None, "a working lead waits");
+        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &working), None, "a working lead waits");
         let idle = vec![worker, terminal("t2", "hermes", Status::Idle, 30)];
         let rings = bell.observe(&idle);
         assert_eq!(rings.len(), 1);
@@ -471,13 +517,23 @@ mod tests {
     }
 
     #[test]
+    fn a_done_line_with_no_lead_up_waits_for_one() {
+        let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
+        worker.parent = Some("t2".into());
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &[worker.clone()]), None);
+        let rings = bell.observe(&[worker, terminal("t8", "hermes", Status::Idle, 40)]);
+        assert_eq!(rings.iter().map(|ring| ring.pane.as_str()).collect::<Vec<_>>(), ["t8"], "the lead that came hears it");
+    }
+
+    #[test]
     fn a_lead_told_about_a_task_still_hears_that_it_is_done() {
         let mut worker = terminal("t3", "codex-2", Status::Working, 5);
         worker.parent = Some("t2".into());
         let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
         let mut bell = Doorbell::new();
         assert!(bell.note(ready("12", None), &terminals).is_some(), "the idle lead is told the task is ready");
-        assert!(bell.note(Note::done("12", "agent-terminal", "codex-2"), &terminals).is_some());
+        assert!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &terminals).is_some());
     }
 
     #[test]

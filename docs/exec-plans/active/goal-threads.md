@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-23
 
-Status: accepted_pending_implementation — phase 1 done (Open Design decision BO, #252); phases 2-4 are board tasks
+Status: in_progress — phases 1-3 done (Open Design decision BO, #252; decision 60, #146; decision 61); phase 4 is a board task
 Owner: orchestrator
 Final outcome:
 
@@ -142,9 +142,14 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
    channel's own metadata). To measure what Board 0.54.0 can hold.
 2. Settled by BO: the person can close a goal from the phone (hold the goal
    line, `Close goal`; it reads `canceled`).
-3. How the host knows a goal's work is merged: the tasks' results name a sha
-   or a PR; the host checks the sha is in the checkout's `main` (the same
-   `merge-tree` test phase 4 uses for workers). To settle in phase 3.
+3. Settled in phase 3 (decision 61): a goal is done by itself once every task
+   of it is completed and each one's result names a commit (7 to 40 hex
+   digits with a digit in them) that `git merge-tree --write-tree main <sha>`
+   finds in the goal lead's checkout's `main`, the test a worker's
+   retirement uses, so a squash-merged pull request counts. A result that
+   names only a pull request has no commit to check: that goal is its
+   lead's to complete. The host then lets the lead's claim run out and
+   completes the goal as the person.
 
 ## Phases
 
@@ -182,6 +187,26 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   to close, Channel settings under Channel in the workspace menu, the model
   list and its failure. The waiting goal's empty middle column is
   provisional ("not sure about C, I'll try it").
+- 2026-11-23: phase 2 shipped (decision 60): agent-terminal #146 `8b648b6`
+  (`Adapter::models`/`model_args`, `--agents-config`), and
+  devbox-remote-infra #127 `0b60ff4`, which sets devbox workers to Hermes
+  `anthropic · claude-opus-5-5`.
+- 2026-11-23: phase 3 built on branch `board/hermes-3` (task #274, decision
+  61), not merged: every top-level post the person makes is a goal (labelled
+  `goal=<id>`, made a task the person owns) with its own lead on the config's
+  `lead` role; rings go by goal; three goals per channel, the rest waiting in
+  the channel cache; a finished goal ends its lead; a goal settles by itself
+  per open question 3; the ended record moved to `board-ended.jsonl` in the
+  host's state folder; `board/fresh.rs` removed. Measured for today's app:
+  the post comes back as a task line and stays an outlined `sending` block
+  until phase 4. Open question 1 stays for phase 4.
+- 2026-11-23: review fixes for phase 3 (task #289, decision 61): a goal
+  delivered twice keeps its label; the host keeps the feed's cursor so posts
+  made while it is down open goals (one page of catch-up); a base commit no
+  longer settles a goal; a lead or worker that took a turn is not closed;
+  a new lead's first ring, and a lost lead's workers and done lines, wait
+  instead of being dropped; the goal cap counts only its own channel; the
+  ended record keeps 500 per channel.
 
 ## Decision Log
 
