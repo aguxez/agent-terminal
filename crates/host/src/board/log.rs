@@ -273,6 +273,10 @@ pub fn closer(events: &[Event], task: &str) -> Option<String> {
 pub struct GoalFacts {
     /// The goals waiting for a free lead, as the glue's last pass left them.
     pub waiting: Vec<String>,
+    /// How many goals have a lead or are booting one, which a waiting goal
+    /// waits behind: not every open goal that is not waiting, since one whose
+    /// lead failed to start is neither.
+    pub running: usize,
     /// Who finished each finished task, by task, from its history.
     pub closers: BTreeMap<String, String>,
     /// The name the app gave each goal's lead, by goal: while it runs from
@@ -433,10 +437,6 @@ fn goal_entry(
     } else {
         task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting)
     };
-    let running = goals::goals_in(tasks)
-        .iter()
-        .filter(|goal| goal.open() && !facts.waiting.contains(&goal.id))
-        .count();
     let (holder, hold) = holder_and_hold(message, asked, faces);
     let closer = facts.closers.get(id).filter(|actor| *actor != &faces.principal);
     let lead = holder
@@ -451,7 +451,7 @@ fn goal_entry(
         state,
         lead,
         tasks: u32::try_from(members.len()).unwrap_or(u32::MAX),
-        waiting: waits.then(|| u32::try_from(running).unwrap_or(u32::MAX)),
+        waiting: waits.then(|| u32::try_from(facts.running).unwrap_or(u32::MAX)),
         hold,
         result: result_of(task),
         closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
@@ -823,7 +823,7 @@ mod tests {
                 closers.insert(goal.to_owned(), actor);
             }
         }
-        GoalFacts { waiting: vec!["21".into()], closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
+        GoalFacts { waiting: vec!["21".into()], running: 1, closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
     }
 
     fn goal_line(entries: &[ChannelEntry], id: &str) -> ChannelGoal {
@@ -865,6 +865,22 @@ mod tests {
         assert!(matches!(task, ChannelEntry::Task { goal: Some(goal), state: TaskState::Blocked, .. } if goal.0 == "2"), "{task:?}");
         let ready = entries.iter().find(|entry| id_of(entry) == "10").expect("task #10");
         assert!(matches!(ready, ChannelEntry::Task { goal: Some(goal), .. } if goal.0 == "2"), "{ready:?}");
+    }
+
+    #[test]
+    fn a_goal_whose_lead_never_started_is_not_one_of_the_goals_running() {
+        let (mut messages, mut tasks) = goal_channel();
+        let template = tasks.iter().find(|thread| thread.message.id == "21").cloned().expect("goal #21");
+        for id in ["22", "23"] {
+            let mut thread = template.clone();
+            thread.message.id = id.into();
+            thread.message.labels.insert("goal".into(), id.into());
+            messages.push(thread.message.clone());
+            tasks.push(thread);
+        }
+        let facts = GoalFacts { waiting: vec!["23".into()], running: 2, ..goal_facts() };
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
+        assert_eq!(goal_line(&entries, "23").waiting, Some(2), "#2 and #22 have leads; #21 gave up and is neither running nor waiting");
     }
 
     #[test]

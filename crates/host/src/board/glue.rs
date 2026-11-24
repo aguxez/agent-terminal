@@ -513,7 +513,7 @@ impl Glue {
                 let runs = lock(&self.goals);
                 crate::board::goals::plan(&channel, &goals, terminals, &runs.booting, &runs.gave_up)
             };
-            self.directory.set_waiting(&channel, plan.waiting);
+            self.directory.set_waiting(&channel, crate::board::channels::Queue { waiting: plan.waiting, running: plan.running });
             for goal in plan.start {
                 self.start_lead(host, terminals, &channel, goal);
             }

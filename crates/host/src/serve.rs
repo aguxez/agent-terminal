@@ -587,7 +587,7 @@ impl Host {
             }
             makers.insert(format!("{}+{}", board.principal(), terminal.profile), goal);
         }
-        crate::board::log::GoalFacts { waiting: self.directory.waiting(channel), closers: BTreeMap::new(), leads, makers }
+        crate::board::log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), closers: BTreeMap::new(), leads, makers }
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:

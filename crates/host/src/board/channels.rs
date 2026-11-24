@@ -77,9 +77,16 @@ pub struct Directory {
     blocks: BTreeMap<String, String>,
     histories: BTreeMap<String, (Seen, History)>,
     files: BTreeMap<String, at_proto::Media>,
-    /// Per channel, the goals past the cap that wait for a lead, oldest first
-    /// (decision 61). Phase 4 of the goal-threads plan draws them.
-    waiting: BTreeMap<String, Vec<String>>,
+    /// Per channel, the goals past the cap that wait for a lead (decision 61).
+    waiting: BTreeMap<String, Queue>,
+}
+
+/// The goals of a channel that wait for a lead, oldest first, and how many
+/// goals have one or are booting one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queue {
+    pub waiting: Vec<String>,
+    pub running: usize,
 }
 
 /// What a task's history says that no view of it does: the newest question
@@ -235,17 +242,23 @@ impl Shared {
 
     /// The goals of `channel` that wait for a lead, oldest first.
     pub fn waiting(&self, channel: &str) -> Vec<String> {
-        self.read().waiting.get(channel).cloned().unwrap_or_default()
+        self.read().waiting.get(channel).map(|queue| queue.waiting.clone()).unwrap_or_default()
+    }
+
+    /// How many goals of `channel` have a lead or are booting one, as the
+    /// glue's last pass counted them.
+    pub fn running(&self, channel: &str) -> usize {
+        self.read().waiting.get(channel).map_or(0, |queue| queue.running)
     }
 
     /// What the glue's last pass over `channel`'s goals left waiting.
-    pub fn set_waiting(&self, channel: &str, goals: Vec<String>) {
+    pub fn set_waiting(&self, channel: &str, queue: Queue) {
         let mut directory = self.write();
-        let changed = directory.waiting.get(channel).map_or(!goals.is_empty(), |known| *known != goals);
-        if goals.is_empty() {
+        let changed = directory.waiting.get(channel).map_or(!queue.waiting.is_empty(), |known| *known != queue);
+        if queue.waiting.is_empty() {
             directory.waiting.remove(channel);
         } else {
-            directory.waiting.insert(channel.to_owned(), goals);
+            directory.waiting.insert(channel.to_owned(), queue);
         }
         drop(directory);
         if changed {
@@ -616,14 +629,15 @@ mod tests {
     fn the_goals_waiting_for_a_lead_are_kept_per_channel_until_none_wait() {
         let shared = Shared::new();
         let mut feed = shared.subscribe();
-        shared.set_waiting("nails", vec!["43".into(), "44".into()]);
+        shared.set_waiting("nails", Queue { waiting: vec!["43".into(), "44".into()], running: 3 });
         assert_eq!(shared.waiting("nails"), ["43", "44"]);
+        assert_eq!(shared.running("nails"), 3);
         assert_eq!(shared.waiting("other"), Vec::<String>::new());
         assert!(feed.has_changed().expect("the feed"), "a watching channel hears it");
         feed.mark_unchanged();
-        shared.set_waiting("nails", vec!["43".into(), "44".into()]);
+        shared.set_waiting("nails", Queue { waiting: vec!["43".into(), "44".into()], running: 3 });
         assert!(!feed.has_changed().expect("the feed"), "the same goals waiting is no news");
-        shared.set_waiting("nails", Vec::new());
+        shared.set_waiting("nails", Queue::default());
         assert_eq!(shared.waiting("nails"), Vec::<String>::new());
     }
 

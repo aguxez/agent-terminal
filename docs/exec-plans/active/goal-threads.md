@@ -1,8 +1,8 @@
 # Goals in threads, each with its own lead, on the harness and model you pick
 
-Last verified: 2026-11-23
+Last verified: 2026-11-24
 
-Status: in_progress — phases 1-3 done (Open Design decision BO, #252; decision 60, #146; decision 61); phase 4 is a board task
+Status: in_progress — phases 1-4 shipped (Open Design decision BO, #252; decision 60, #146; decision 61; phase 4: agent-terminal #150 a718f33, devbox-remote-infra #128 1b130e8, decisions 62-65, Open Design BO/BP/BQ); the four leftovers are goal #745
 Owner: orchestrator
 Final outcome:
 
@@ -245,6 +245,23 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   no provider is refused. Left: a corrupt settings file's `Refused` is not
   drawn, no `N new` on a goal line, a failed goal has no closer, and a goal
   whose lead failed to start counts as running in `waiting`.
+- 2026-11-24: phase 4 shipped (goal #642): agent-terminal #150 `a718f33`,
+  devbox-remote-infra #128 `1b130e8`, decisions 62-65, Open Design BO/BP/BQ.
+  The four leftovers of its review are goal #745.
+- 2026-11-24: leftover fix (task #758, goal #745): a goal whose lead failed to
+  start no longer counts as running in another goal's waiting line; the plan
+  counts the goals with a lead or booting one and the directory hands that
+  count to the log. How a not-started goal reads itself is task #754, held.
+- 2026-11-24: acceptance read from the live host on a718f33 (task #760,
+  read-only). Met: two goals in a row get their own leads in parallel
+  (nails-development #716, #738); a lead and its workers start on the
+  channel's setting (agent-terminal workers on sonnet over the host's
+  opus), and leads on the host default where a channel has none; ended goals
+  close their leads (#362, #672). Not exercised: a reply reaching only its
+  goal's lead (the board shows it, the panes were not read); workers on the
+  host default; a task's `agent=`/`model=` overruled and logged (no task
+  carries one; unit test only). Gap: the end of goal #621's lead left no
+  `board-ended.jsonl` record.
 
 ## Decision Log
 
