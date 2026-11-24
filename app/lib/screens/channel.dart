@@ -800,34 +800,24 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       final fold = task.detail.isEmpty
           ? null
           : _DetailFold.measure(context, task.detail, box.maxWidth - padding.horizontal);
-      if (fold == null) {
-        return Container(
+      // Scrolls inside its 55% whatever it holds: a title alone can outgrow it.
+      // A Container, so the hairline sits outside the padding as it always did.
+      return Container(
+        decoration: edge,
+        child: SingleChildScrollView(
+          primary: false,
           padding: padding,
-          decoration: edge,
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               title,
-              if (task.detail.isNotEmpty)
+              if (fold != null)
+                _FoldedDetail(key: ValueKey(task.id), text: task.detail, fold: fold)
+              else if (task.detail.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(task.detail, style: AtText.bodySoft),
                 ),
-              state,
-            ],
-          ),
-        );
-      }
-      return DecoratedBox(
-        decoration: edge,
-        child: SingleChildScrollView(
-          padding: padding,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              title,
-              _FoldedDetail(key: ValueKey(task.id), text: task.detail, fold: fold),
               state,
             ],
           ),

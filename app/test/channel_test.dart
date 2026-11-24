@@ -59,6 +59,7 @@ String _channel({
   bool thread9 = false,
   String detail9 = 'One template the job runner fills in for every booking: when it starts, and the link to change it.',
   String detail8 = 'Queues the mail from the existing job runner.',
+  String title8 = 'Send the reminder 24 h before',
 }) {
   final hold = answered
       ? '{"by":{"kind":"agent","pane":"w17:pZ1","profile":"codex"},"answered":true,'
@@ -112,7 +113,7 @@ String _channel({
       '{"kind":"host","at":1795340045,"did":{"kind":"started","lead":"w17:p38","workers":["w17:pZ1","w17:pZ2"]}},'
       '$task6,'
       '{"kind":"task","id":"8","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340051,'
-      '"title":"Send the reminder 24 h before","detail":"$detail8",'
+      '"title":"$title8","detail":"$detail8",'
       '"state":"working","holder":{"kind":"agent","pane":"w17:pZ2","profile":"claude"}},'
       '{"kind":"task","id":"10","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340052,'
       '"title":"Tests for the reminder job","state":"waiting","needs":["8"]},'
@@ -148,6 +149,7 @@ AppState _state({
   bool thread9 = false,
   String? detail9,
   String? detail8,
+  String? title8,
   bool log = true,
   Connection connection = Connection.live,
 }) {
@@ -162,6 +164,7 @@ AppState _state({
         thread9: thread9,
         detail9: detail9 ?? _shortDetail9,
         detail8: detail8 ?? _shortDetail8,
+        title8: title8 ?? 'Send the reminder 24 h before',
       )))));
   return reduce(state, ConnectionEvent(connection));
 }
@@ -185,13 +188,15 @@ AppState _more(AppState state, String entry) {
 /// The log at its end: where each log was left outlives a test (as in zen),
 /// so a test that needs the end flings there first.
 Future<void> _atEnd(WidgetTester tester) async {
-  await tester.fling(find.byType(SingleChildScrollView), const Offset(0, -20000), 8000);
+  await tester.fling(_log, const Offset(0, -20000), 8000);
   await tester.pumpAndSettle();
 }
 
+/// The log's scroll, not the thread head's (which keeps no controller).
+final _log = find.byWidgetPredicate((w) => w is SingleChildScrollView && w.controller != null);
+
 /// How far down the log is scrolled.
-double _offset(WidgetTester tester) =>
-    tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)).controller?.offset ?? -1;
+double _offset(WidgetTester tester) => tester.widget<SingleChildScrollView>(_log).controller?.offset ?? -1;
 
 String _said(String id, String text, {int at = 1795341000}) =>
     '{"kind":"message","id":"$id","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":$at,"text":"$text"}';
@@ -634,6 +639,28 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a task written as one long line never draws over its replies (goal #474)', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(title8: _longDetail, detail8: '')));
+    await tester.tap(find.textContaining('The spec goes on with').first);
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull, reason: 'the head fits its 55% instead of overflowing');
+    final rail = tester.getRect(find.text('nails › #8'));
+    final box = find.bySemanticsLabel('Reply in #8');
+    final foot = tester.getRect(box).top;
+    final scroll = find.ancestor(of: find.text('working · claude 01'), matching: find.byType(SingleChildScrollView));
+    final head = tester.getRect(scroll);
+    expect(head.height, lessThanOrEqualTo((foot - rail.bottom) * 0.55 + 1));
+    final inside = tester.state<ScrollableState>(find.descendant(of: scroll, matching: find.byType(Scrollable)));
+    expect(inside.position.maxScrollExtent, greaterThan(0), reason: 'the rest of the title scrolls, not clipped away');
+    final reply = tester.getRect(find.text('Job scheduled with the existing queue; writing the template now.'));
+    expect(reply.top, greaterThanOrEqualTo(head.bottom), reason: 'the reply starts under the head, not under its text');
+    expect(reply.bottom, lessThan(foot));
+    semantics.dispose();
+  });
+
   testWidgets('a description of four lines or fewer is drawn whole, with no fold', (tester) async {
     _phone(tester);
     await tester.pumpWidget(_screen(_state()));
@@ -642,10 +669,6 @@ void main() {
     expect(find.text('Queues the mail from the existing job runner.'), findsOneWidget);
     expect(find.textContaining('more lines'), findsNothing);
     expect(find.byType(ShaderMask), findsNothing);
-    expect(
-      find.ancestor(of: find.text('Queues the mail from the existing job runner.'), matching: find.byType(SingleChildScrollView)),
-      findsNothing,
-    );
     // The head takes only what it draws: the first reply sits right under it.
     final state = tester.getRect(find.text('working · claude 01'));
     final reply = tester.getRect(find.text('Job scheduled with the existing queue; writing the template now.'));

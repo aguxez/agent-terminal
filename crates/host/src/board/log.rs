@@ -156,12 +156,36 @@ pub fn mentions_to_board(text: &str, actors: &BTreeMap<String, String>) -> Strin
     out
 }
 
-/// A task's first line, and the rest of what it says.
+/// Past this many characters a first line is a whole spec, not a title.
+const TITLE_MAX: usize = 120;
+
+/// A task's first line, and the rest of what it says. A lead that writes its
+/// whole spec on one line gets its first sentence as the title, so the
+/// thread's head folds the rest as a description (decision BL).
 pub fn title_and_detail(text: &str) -> (String, String) {
-    match text.split_once('\n') {
-        Some((title, detail)) => (title.trim_end().to_owned(), detail.trim().to_owned()),
-        None => (text.trim().to_owned(), String::new()),
+    let (line, rest) = match text.trim().split_once('\n') {
+        Some((line, rest)) => (line.trim_end(), rest.trim()),
+        None => (text.trim(), ""),
+    };
+    if line.chars().count() <= TITLE_MAX {
+        return (line.to_owned(), rest.to_owned());
     }
+    let Some((title, more)) = first_sentence(line) else {
+        return (line.to_owned(), rest.to_owned());
+    };
+    let detail = if rest.is_empty() { more.to_owned() } else { format!("{more}\n{rest}") };
+    (title.to_owned(), detail)
+}
+
+/// The first sentence of [line] and what follows it, when anything does. A
+/// stop before a lowercase word (`e.g. grey`) does not end a sentence.
+fn first_sentence(line: &str) -> Option<(&str, &str)> {
+    line.match_indices(['.', '?', '!']).find_map(|(at, _)| {
+        let (title, more) = line.split_at(at + 1);
+        let next = more.strip_prefix(' ')?.trim_start();
+        let first = next.chars().next()?;
+        (!first.is_lowercase()).then_some((title, next))
+    })
 }
 
 /// The phone's word for a board task state.
@@ -583,6 +607,35 @@ mod tests {
         );
         assert_eq!(title_and_detail("one line"), ("one line".to_owned(), String::new()));
         assert_eq!(title_and_detail("head\n\nbody\n"), ("head".to_owned(), "body".to_owned()));
+    }
+
+    #[test]
+    fn a_spec_written_as_one_long_line_takes_its_first_sentence_as_the_title() {
+        let spec = "Goal #452 step 2/2: make one edit of our source clip, following the spec posted in the \
+                    research task's thread (read it first). Source: board attachment NI58EK20, already at \
+                    /tmp/g452/source.mp4. Draw an iOS-style switch, e.g. grey to green.";
+        let (title, detail) = title_and_detail(spec);
+        assert_eq!(
+            title,
+            "Goal #452 step 2/2: make one edit of our source clip, following the spec posted in the research \
+             task's thread (read it first)."
+        );
+        assert!(detail.starts_with("Source: board attachment NI58EK20"), "{detail}");
+        assert!(detail.ends_with("grey to green."), "{detail}");
+
+        let (title, detail) = title_and_detail(&format!("{spec}\nRules: no push."));
+        assert!(title.ends_with("(read it first)."), "{title}");
+        assert!(detail.ends_with("grey to green.\nRules: no push."), "{detail}");
+
+        let short = "Fix the head. It overlaps.";
+        assert_eq!(title_and_detail(short), (short.to_owned(), String::new()), "a short line stays whole");
+        let abbreviated = "Draw an iOS-style switch in the media sheet's controls row, e.g. grey to green, with the \
+                           thumb sliding across. Then wire it to the setting.";
+        let (title, detail) = title_and_detail(abbreviated);
+        assert!(title.ends_with("with the thumb sliding across."), "a stop before a lowercase word is no sentence end: {title}");
+        assert_eq!(detail, "Then wire it to the setting.");
+        let unbroken = "word ".repeat(40);
+        assert_eq!(title_and_detail(&unbroken).0, unbroken.trim(), "no sentence end, nothing to split at");
     }
 
     #[test]
