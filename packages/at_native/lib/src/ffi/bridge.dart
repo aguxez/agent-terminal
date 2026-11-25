@@ -1,4 +1,4 @@
-/// libat_bridge.so: osewa lends callback buffers only for the call, and a
+/// libat_bridge: osewa lends callback buffers only for the call, and a
 /// `NativeCallable.listener` runs later, so the bridge copies them first.
 /// The listener frees each copy (libc `free`, which `malloc.free` is).
 library;
@@ -7,6 +7,7 @@ import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
 
+import 'native_library.dart';
 import 'osewa_bindings.dart';
 
 final class _Bridge {
@@ -22,7 +23,7 @@ final class _Bridge {
   final Pointer<NativeFunction<Void Function(Pointer<Void>, Pointer<Utf8>)>> event;
 }
 
-final _Bridge _bridge = _Bridge(DynamicLibrary.open('libat_bridge.so'));
+final _Bridge _bridge = _Bridge(openNativeLibrary('at_bridge'));
 final Map<int, Pointer<OsewaCallbacks>> _inner = <int, Pointer<OsewaCallbacks>>{};
 
 /// Rewrites [callbacks] (already filled with the Dart listeners and their ctx)

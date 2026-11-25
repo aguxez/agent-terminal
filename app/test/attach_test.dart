@@ -578,6 +578,18 @@ void main() {
     expect(find.text('keep me'), findsOneWidget);
   });
 
+  testWidgets('on a Mac the + opens the file picker at once, with no Media to reach', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async => [_log]));
+    await _swipe(tester, const Offset(-80, 0));
+    await tester.tap(_trayPlus);
+    await tester.pumpAndSettle();
+    expect(_mediaRow, findsNothing);
+    expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsOneWidget);
+    semantics.dispose();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets('the same file picked twice lands once', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();

@@ -10,6 +10,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../secure_storage.dart';
+
 enum TerminalView { zen, raw }
 
 /// How many recently used slash commands the list keeps per harness.
@@ -192,7 +194,7 @@ abstract interface class SettingsStore {
 
 final class SecureSettingsStore implements SettingsStore {
   SecureSettingsStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ?? secureStorage;
 
   static const _key = 'at.settings';
 

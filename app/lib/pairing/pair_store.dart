@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../secure_storage.dart';
 import 'saved_pairing.dart';
 
 abstract class PairStore {
@@ -26,7 +27,7 @@ abstract class PairStore {
 
 final class SecurePairStore extends PairStore {
   SecurePairStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ?? secureStorage;
 
   static const _key = 'at.pairing';
 

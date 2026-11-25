@@ -7,16 +7,17 @@ import 'package:flutter/widgets.dart' show Key, ValueChanged, Widget;
 import '../../at_native.dart';
 import '../terminal/terminal_view.dart';
 import 'ghostty_bindings.dart';
+import 'native_library.dart';
 import 'osewa_bindings.dart';
 import 'osewa_link_impl.dart';
 
-/// The FFI implementation: both libraries are opened by soname, so Android's
-/// linker finds the copies the APK ships in `lib/<abi>/`.
+/// The FFI implementation over libosewa and libghostty-vt
+/// ([nativeLibraryFile] says where each platform finds them).
 final class AtNativeFfi implements AtNative {
   AtNativeFfi._(this._osewa, this._ghostty, this._buildInfo);
 
-  static const String _osewaLibrary = 'libosewa.so';
-  static const String _ghosttyLibrary = 'libghostty-vt.so';
+  static final String _osewaLibrary = nativeLibraryFile('osewa');
+  static final String _ghosttyLibrary = nativeLibraryFile('ghostty-vt');
 
   /// Opens [OsewaLibrary] and [GhosttyLibrary]; throws [StateError] naming the
   /// library that is missing or unloadable.

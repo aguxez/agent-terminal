@@ -146,5 +146,6 @@ final class PairingService {
 String defaultDeviceName() {
   if (Platform.isAndroid) return 'Android phone';
   if (Platform.isIOS) return 'iPhone';
+  if (Platform.isMacOS) return 'Mac';
   return 'Phone';
 }

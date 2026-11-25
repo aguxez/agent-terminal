@@ -260,6 +260,7 @@ Widget _screen(
   VoiceInputFake? voice,
   String? focusTask,
   void Function(Pane)? onNext,
+  Future<List<PickedFile>?> Function()? pickFiles,
 }) =>
     MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
@@ -282,7 +283,7 @@ Widget _screen(
           onRetry: () {},
           onNext: onNext,
           voice: voice,
-          pickFiles: () async => null,
+          pickFiles: pickFiles ?? () async => null,
           pickMedia: (_, _) async => null,
         ),
       ),
@@ -298,6 +299,24 @@ Finder _mentionRow(String name, {String state = 'needs you|working|finished|rest
     );
 
 void main() {
+  testWidgets('on a Mac the channel box + opens the file picker at once, with no Media to reach', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    var picks = 0;
+    await tester.pumpWidget(_screen(_state(), pickFiles: () async {
+      picks++;
+      return null;
+    }));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(tester.getCenter(find.byType(TextField)), const Offset(-80, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Media, photos and videos · camera'), findsNothing);
+    expect(picks, 1);
+    semantics.dispose();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets('the workspace menu leads with Channel, and says what waits there', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();

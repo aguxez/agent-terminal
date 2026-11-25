@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../design/tokens.dart';
@@ -93,6 +94,12 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
   /// The + in the box and in the tray: a short menu, Media or Files.
   Future<void> openAttach() async {
     if (!canAttach) return;
+    // A Mac has no camera plugin, and asking for its photo library without a
+    // usage string gets the app killed, so only Files is left: open it directly.
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      await _openFiles();
+      return;
+    }
     final choice = await showAttachMenu(context);
     if (!mounted || choice == null) return;
     // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
