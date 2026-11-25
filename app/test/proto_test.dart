@@ -156,7 +156,7 @@ void main() {
     expect(bySomeone.media.single.kind, MediaKind.photo);
   });
 
-  test('an entry of a kind this build does not know costs its own line, not the log', () {
+  test('an entry this build cannot read costs its own line, not the log', () {
     Map<String, Object?> page(String type, List<Map<String, Object?>> entries) => {
           'type': type,
           'channel': 'nails',
@@ -179,8 +179,12 @@ void main() {
     expect(channelEntries(channel.entries).whereType<ChannelUnknown>(), isEmpty, reason: 'it draws nothing');
 
     final broken = <String, Object?>{...message}..remove('text');
-    expect(() => ServerMsg.fromJson(page('channel', [message, broken])), throwsFormatException,
-        reason: 'a kind this build knows still has to decode');
+    final kindless = <String, Object?>{...message}..remove('kind');
+    final distant = <String, Object?>{...message, 'at': 9000000000000};
+    final held = ServerMsg.fromJson(page('channel', [message, broken, kindless, distant, message])) as ChannelMsg;
+    expect(held.entries.map((e) => e.runtimeType),
+        [ChannelMessage, ChannelUnknown, ChannelUnknown, ChannelUnknown, ChannelMessage],
+        reason: 'a line that does not decode, or whose time cannot be drawn, is skipped, not the page');
   });
 
   test('a worker and its hold decode off the pane, and a fleet member leads', () {

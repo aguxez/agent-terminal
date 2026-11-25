@@ -17,7 +17,9 @@ use at_proto::{ChannelEntry, ChannelId, ChannelSummary, HostDid, Member, PaneId,
 use tokio::sync::watch;
 
 use crate::board::client::TaskThread;
-use crate::board::{binding_of, CHANNEL_LABEL, PROFILE_LABEL};
+use crate::board::binding_of;
+#[cfg(test)]
+use crate::board::{CHANNEL_LABEL, PROFILE_LABEL};
 use crate::runtime::RuntimeFleet;
 
 /// How long a channel's tasks are trusted before the glue reads them again.
@@ -129,10 +131,6 @@ impl Seen {
 }
 
 impl Directory {
-    pub fn counts(&self, channel: &str) -> Counts {
-        self.channels.get(channel).map(|cached| Counts::of(&cached.tasks)).unwrap_or_default()
-    }
-
     pub fn tasks(&self, channel: &str) -> Vec<TaskThread> {
         self.channels.get(channel).map(|cached| cached.tasks.clone()).unwrap_or_default()
     }
@@ -184,10 +182,6 @@ impl Shared {
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Directory> {
         self.inner.write().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub fn counts(&self, channel: &str) -> Counts {
-        self.read().counts(channel)
     }
 
     pub fn tasks(&self, channel: &str) -> Vec<TaskThread> {
@@ -466,19 +460,7 @@ pub struct End {
     pub started: Option<i64>,
 }
 
-/// The lead's label for one ended worker: `ended.<worker pane>`.
-pub fn ended_label(worker: &str) -> String {
-    format!("{ENDED_PREFIX}{worker}")
-}
-
 const ENDED_PREFIX: &str = "ended.";
-
-/// An ended worker's label value: `<started or -> <ended> <name>`, the name
-/// last since it holds a space.
-pub fn ended_value(started: Option<i64>, at: i64, name: &str) -> String {
-    let started = started.map_or_else(|| "-".to_owned(), |started| started.to_string());
-    format!("{started} {at} {name}")
-}
 
 /// The workers a fleet's leads say the host ended, each in its lead's channel.
 pub fn ends_of(runtime: &RuntimeFleet) -> Vec<End> {
@@ -550,8 +532,8 @@ fn started_entries(starts: &[Start], channel: &str) -> Vec<ChannelEntry> {
     entries
 }
 
-/// The labels a bound terminal carries are its binding; a test that builds one
-/// by hand uses these.
+/// A bound terminal's labels, for a test that builds one by hand.
+#[cfg(test)]
 pub fn labels(profile: &str, channel: &str) -> BTreeMap<String, String> {
     [(PROFILE_LABEL.to_owned(), profile.to_owned()), (CHANNEL_LABEL.to_owned(), channel.to_owned())]
         .into_iter()
@@ -561,6 +543,18 @@ pub fn labels(profile: &str, channel: &str) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lead's label for one ended worker: `ended.<worker pane>`.
+    fn ended_label(worker: &str) -> String {
+        format!("{ENDED_PREFIX}{worker}")
+    }
+
+    /// An ended worker's label value: `<started or -> <ended> <name>`, the name
+    /// last since it holds a space.
+    fn ended_value(started: Option<i64>, at: i64, name: &str) -> String {
+        let started = started.map_or_else(|| "-".to_owned(), |started| started.to_string());
+        format!("{started} {at} {name}")
+    }
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace};
     use crate::runtime::{Episode, RuntimeAgent, RuntimeWorktree, RuntimeWorkspace, Status};
 
@@ -830,6 +824,5 @@ mod tests {
         assert!(shared.stale("nails"));
         shared.put("nails", Vec::new());
         assert!(!shared.stale("nails"));
-        assert_eq!(shared.counts("nails"), Counts::default());
     }
 }

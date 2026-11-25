@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, RwLock, Semaphore};
 use crate::adapters;
 use crate::attachments;
 use crate::asked::Asked;
+use crate::board::{channels, client, goals, log, worktree};
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
@@ -202,12 +203,12 @@ pub struct Host {
     /// git's answer for the folders herdr names no checkout for
     checkouts: Checkouts,
     /// The board the agents this host starts are bound to, when one is set.
-    board: Option<crate::board::client::Client>,
+    board: Option<client::Client>,
     /// What the board says about each channel, shared with the glue and every
     /// sibling session: the fleet is built from this cache, never from a call.
-    directory: crate::board::channels::Shared,
+    directory: channels::Shared,
     /// Every worker this run started, for the channel log's quiet lines.
-    started: Mutex<Vec<crate::board::channels::Start>>,
+    started: Mutex<Vec<channels::Start>>,
     /// Profiles a mention bound to the board, whose terminal never knew it:
     /// each is owed one introduction before its first ring.
     introductions: Mutex<BTreeSet<String>>,
@@ -248,7 +249,7 @@ impl Host {
         host_name: String,
         uploads: Uploads,
         commands: SlashLists,
-        board: Option<crate::board::client::Client>,
+        board: Option<client::Client>,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
@@ -272,7 +273,7 @@ impl Host {
             subagents: Mutex::new(HashMap::new()),
             checkouts: Checkouts::default(),
             board,
-            directory: crate::board::channels::Shared::new(),
+            directory: channels::Shared::new(),
             started: Mutex::new(Vec::new()),
             introductions: Mutex::new(BTreeSet::new()),
             agents: None,
@@ -353,13 +354,13 @@ impl Host {
 
     /// A host that reads the same board cache as another: every session serves
     /// one board, so its channels' counts are one set.
-    fn sharing(mut self, directory: crate::board::channels::Shared) -> Self {
+    fn sharing(mut self, directory: channels::Shared) -> Self {
         self.directory = directory;
         self
     }
 
     /// The board's channel cache, for the glue to fill.
-    pub(crate) fn directory(&self) -> crate::board::channels::Shared {
+    pub(crate) fn directory(&self) -> channels::Shared {
         self.directory.clone()
     }
 
@@ -460,7 +461,7 @@ impl Host {
         let Some(board) = self.board.as_ref() else { return };
         let view = {
             let state = self.state.read().await;
-            let bound = crate::board::channels::bound(&state.snapshot, board.url());
+            let bound = channels::bound(&state.snapshot, board.url());
             self.directory.view(board.principal(), &bound)
         };
         let revision = self.next_revision();
@@ -502,19 +503,19 @@ impl Host {
         let start = messages.len() < CHANNEL_PAGE as usize;
         let (carried, ends) = match self.runtime_fleet().await {
             Ok(fleet) => {
-                let ends = crate::board::ended::merged(self.ended.of(channel), crate::board::channels::ends_of(&fleet));
-                let mut carried = crate::board::channels::starts_of(&fleet);
-                carried.extend(crate::board::channels::starts_of_ends(&ends));
+                let ends = crate::board::ended::merged(self.ended.of(channel), channels::ends_of(&fleet));
+                let mut carried = channels::starts_of(&fleet);
+                carried.extend(channels::starts_of_ends(&ends));
                 (carried, ends)
             }
             Err(error) => {
                 eprintln!("board: reading the fleet for {channel}'s started and ended lines failed: {error:#}");
                 let ends = self.ended.of(channel);
-                (crate::board::channels::starts_of_ends(&ends), ends)
+                (channels::starts_of_ends(&ends), ends)
             }
         };
-        let starts = crate::board::channels::all_starts(self.lock_started(), carried);
-        let host = crate::board::channels::host_entries(&starts, &ends, channel);
+        let starts = channels::all_starts(self.lock_started(), carried);
+        let host = channels::host_entries(&starts, &ends, channel);
         let entries = self.log_entries(board, channel, &messages, &host).await?;
         Ok(LogPage { entries, start })
     }
@@ -537,9 +538,9 @@ impl Host {
     /// histories say, and the media the messages carry.
     async fn log_entries(
         &self,
-        board: &crate::board::client::Client,
+        board: &client::Client,
         channel: &str,
-        messages: &[crate::board::client::Message],
+        messages: &[client::Message],
         host: &[ChannelEntry],
     ) -> Result<Vec<ChannelEntry>, String> {
         let tasks = self.channel_tasks(board, channel).await?;
@@ -550,7 +551,7 @@ impl Host {
         for thread in &tasks {
             let history = self.history(board, thread).await;
             if let Some((actor, text)) = history.ask {
-                asked.insert(thread.message.id.clone(), crate::board::log::Held { by: faces.author(&actor), text });
+                asked.insert(thread.message.id.clone(), log::Held { by: faces.author(&actor), text });
             }
             if let Some(at) = history.finished {
                 finished.insert(thread.message.id.clone(), at);
@@ -565,17 +566,17 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        Ok(crate::board::log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host))
+        Ok(log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host))
     }
 
     /// What `channel`'s goals need besides its tasks (decision BO): which wait
     /// for a lead, what the app calls each goal's lead (a running one from the
     /// fleet, an ended one from the host's record), and the goal of each bound
     /// terminal, for a task its maker did not label.
-    async fn goal_facts(&self, board: &crate::board::client::Client, channel: &str) -> crate::board::log::GoalFacts {
+    async fn goal_facts(&self, board: &client::Client, channel: &str) -> log::GoalFacts {
         let bound = {
             let state = self.state.read().await;
-            crate::board::channels::bound(&state.snapshot, board.url())
+            channels::bound(&state.snapshot, board.url())
         };
         let fleet = self.fleet().await;
         let mut leads = self.ended.leads_of(channel);
@@ -589,7 +590,7 @@ impl Host {
             }
             makers.insert(format!("{}+{}", board.principal(), terminal.profile), goal);
         }
-        crate::board::log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers }
+        log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers }
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
@@ -597,13 +598,13 @@ impl Host {
     /// back from the board once.
     async fn file_media(
         &self,
-        board: &crate::board::client::Client,
-        file: &crate::board::client::Attachment,
+        board: &client::Client,
+        file: &client::Attachment,
     ) -> Option<at_proto::Media> {
         if let Some(media) = self.directory.file(&file.id) {
             return Some(media);
         }
-        let sha = match crate::board::log::named_sha(file) {
+        let sha = match log::named_sha(file) {
             Some(sha) => sha,
             None => match board.download(&file.id).await {
                 Ok(bytes) => {
@@ -616,7 +617,7 @@ impl Host {
                 }
             },
         };
-        let media = crate::board::log::media_of(file, sha);
+        let media = log::media_of(file, sha);
         self.directory.remember_file(&file.id, media.clone());
         Some(media)
     }
@@ -627,10 +628,10 @@ impl Host {
     /// since only a claim's holder can ask.
     async fn history(
         &self,
-        board: &crate::board::client::Client,
-        thread: &crate::board::client::TaskThread,
-    ) -> crate::board::channels::History {
-        use crate::board::channels::History;
+        board: &client::Client,
+        thread: &client::TaskThread,
+    ) -> channels::History {
+        use channels::History;
         let id = &thread.message.id;
         let Some(task) = thread.message.task.as_ref() else { return History::default() };
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
@@ -638,10 +639,10 @@ impl Host {
         if let (Some(text), Some(actor)) = (&held, self.directory.blocked_by(id)) {
             return History { ask: Some((actor, text.clone())), finished: None, closer: None };
         }
-        if task.epoch == 0 && held.is_none() && !crate::board::channels::finished(&task.state) {
+        if task.epoch == 0 && held.is_none() && !channels::finished(&task.state) {
             return History::default();
         }
-        let Some(seen) = crate::board::channels::Seen::of(thread) else { return History::default() };
+        let Some(seen) = channels::Seen::of(thread) else { return History::default() };
         let read = match self.directory.history(id, &seen) {
             Some(read) => read,
             None => match board.thread_events(id).await {
@@ -668,9 +669,9 @@ impl Host {
     /// read of the board now (and the cache keeps it).
     async fn channel_tasks(
         &self,
-        board: &crate::board::client::Client,
+        board: &client::Client,
         channel: &str,
-    ) -> Result<Vec<crate::board::client::TaskThread>, String> {
+    ) -> Result<Vec<client::TaskThread>, String> {
         if !self.directory.stale(channel) {
             return Ok(self.directory.tasks(channel));
         }
@@ -684,16 +685,16 @@ impl Host {
 
     /// The names the phone draws the board's actors with: the person's handle,
     /// and each bound profile's pane.
-    fn faces(&self, board: &crate::board::client::Client) -> crate::board::log::Faces {
+    fn faces(&self, board: &client::Client) -> log::Faces {
         let state = self.state.try_read();
         let panes = match state {
-            Ok(state) => crate::board::channels::bound(&state.snapshot, board.url())
+            Ok(state) => channels::bound(&state.snapshot, board.url())
                 .into_iter()
                 .map(|term| (term.profile, term.pane))
                 .collect(),
             Err(_) => BTreeMap::new(),
         };
-        crate::board::log::Faces { principal: board.principal().to_owned(), handle: board.handle().to_owned(), panes }
+        log::Faces { principal: board.principal().to_owned(), handle: board.handle().to_owned(), panes }
     }
 
     /// Post to a channel as the person, or answer a hold and resume it.
@@ -706,13 +707,13 @@ impl Host {
             actors.insert(pane.0.clone(), format!("{}+{}", board.principal(), profile));
         }
         let attached = attachments::attached(&self.uploads, media, files)?;
-        let mut text = crate::board::log::mentions_to_board(text, &actors);
+        let mut text = log::mentions_to_board(text, &actors);
         let attachments = if attached.is_empty() {
             Vec::new()
         } else {
             match self.upload_attachments(board, &attached).await {
                 Ok(ids) => ids,
-                Err(error) if crate::board::client::refused(&error, "no_files") || crate::board::client::refused(&error, "too_large") => {
+                Err(error) if client::refused(&error, "no_files") || client::refused(&error, "too_large") => {
                     eprintln!("board: it keeps no file this big, so each upload rides in the text as its path");
                     text = with_hints(&text, &attached);
                     Vec::new()
@@ -745,15 +746,15 @@ impl Host {
             .await
             .map_err(|error| format!("reading #{} failed: {error}", goal.0))?
             .message;
-        if root.channel != channel.0 || !crate::board::goals::is_goal(&root) {
+        if root.channel != channel.0 || !goals::is_goal(&root) {
             return Err(format!("#{} is not a goal of {}", goal.0, channel.0));
         }
-        if let Some(task) = root.task.as_ref().filter(|task| crate::board::channels::finished(&task.state)) {
+        if let Some(task) = root.task.as_ref().filter(|task| channels::finished(&task.state)) {
             return Err(format!("goal #{} is already {}", goal.0, task.state));
         }
         match board.cancel(&goal.0, CLOSED_GOAL).await {
             Ok(()) => {}
-            Err(error) if crate::board::client::refused(&error, "task_finished") => {
+            Err(error) if client::refused(&error, "task_finished") => {
                 return Err(format!("goal #{} is already finished", goal.0));
             }
             Err(error) => return Err(format!("closing goal #{} failed: {error}", goal.0)),
@@ -767,14 +768,14 @@ impl Host {
         };
         let facts = self.goal_facts(board, &channel.0).await;
         let open = tasks.iter().map(|thread| &thread.message).filter(|message| {
-            message.task.as_ref().is_some_and(|task| !crate::board::channels::finished(&task.state))
-                && crate::board::goals::goal_by_maker(message, |actor| facts.makers.get(actor).cloned()).as_deref() == Some(goal.0.as_str())
+            message.task.as_ref().is_some_and(|task| !channels::finished(&task.state))
+                && goals::goal_by_maker(message, |actor| facts.makers.get(actor).cloned()).as_deref() == Some(goal.0.as_str())
         });
         let mut failed = Vec::new();
         for message in open {
             match board.cancel(&message.id, CLOSED_WITH_GOAL).await {
                 Ok(()) => {}
-                Err(error) if crate::board::client::refused(&error, "task_finished") => {}
+                Err(error) if client::refused(&error, "task_finished") => {}
                 Err(error) => failed.push(format!("#{}: {error}", message.id)),
             }
         }
@@ -792,7 +793,7 @@ impl Host {
 
     async fn upload_attachments(
         &self,
-        board: &crate::board::client::Client,
+        board: &client::Client,
         attached: &[at_harness::Attached],
     ) -> Result<Vec<String>, anyhow::Error> {
         let mut ids = Vec::with_capacity(attached.len());
@@ -861,7 +862,7 @@ impl Host {
         // to ring either of two that share one).
         let kind = agent.kind.clone().unwrap_or_else(|| "agent".to_owned());
         let profile = launch::free_name(&kind, taken_in(&snapshot).iter().map(String::as_str));
-        let existing_lead = crate::board::channels::lead_of(&channel.0, &crate::board::channels::bound(&snapshot, board.url()))
+        let existing_lead = channels::lead_of(&channel.0, &channels::bound(&snapshot, board.url()))
             .map(|lead| lead.pane.0.clone());
         let lead = if existing_lead.is_none_or(|lead| lead == pane.0) { "1" } else { "0" };
         let labels = [
@@ -897,7 +898,7 @@ impl Host {
         self.state.read().await.snapshot.panes.iter().find(|candidate| candidate.id == pane).map(|found| found.workspace_id.clone())
     }
 
-    fn lock_started(&self) -> Vec<crate::board::channels::Start> {
+    fn lock_started(&self) -> Vec<channels::Start> {
         self.started.lock().map(|started| started.clone()).unwrap_or_default()
     }
 
@@ -924,7 +925,7 @@ impl Host {
         }
         apply_subagents(&mut built, &self.lock_subagents());
         if let Some(board) = self.board.as_ref() {
-            let bound = crate::board::channels::bound(&snapshot, board.url());
+            let bound = channels::bound(&snapshot, board.url());
             fleet::apply_board(&mut built, &self.directory.view(board.principal(), &bound));
         }
 
@@ -1339,7 +1340,7 @@ impl Host {
         self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
         match (name, channel) {
             (Some(name), Some(channel)) => {
-                let end = crate::board::channels::End {
+                let end = channels::End {
                     at: crate::board::glue::unix_now(),
                     channel,
                     lead: PaneId(lead.to_owned()),
@@ -1567,7 +1568,7 @@ impl Host {
         lead: &str,
         kind: &str,
         channel: &str,
-        tree: &crate::board::worktree::Made,
+        tree: &worktree::Made,
         model: Option<&at_harness::models::Model>,
         goal: Option<&str>,
     ) -> Result<PaneId, String> {
@@ -1576,7 +1577,7 @@ impl Host {
             .await
             .ok_or_else(|| format!("{lead} is not in this session"))?;
         let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
-        let labels: Vec<(&str, &str)> = goal.map(|goal| (crate::board::goals::GOAL_LABEL, goal)).into_iter().collect();
+        let labels: Vec<(&str, &str)> = goal.map(|goal| (goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
             .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile), &labels)
             .await?;
@@ -1597,7 +1598,7 @@ impl Host {
             eprintln!("board: marking when {} started failed: {error:#}", launched.pane);
         }
         if let Ok(mut started) = self.started.lock() {
-            started.push(crate::board::channels::Start {
+            started.push(channels::Start {
                 at,
                 channel: channel.to_owned(),
                 lead: PaneId(lead.to_owned()),
@@ -1627,7 +1628,7 @@ impl Host {
             .ok_or_else(|| format!("no workspace in this session serves {channel}"))?;
         let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let recorded = workers.map(crate::channel_settings::labels).unwrap_or_default();
-        let mut labels = vec![(crate::board::goals::GOAL_LABEL, goal)];
+        let mut labels = vec![(goals::GOAL_LABEL, goal)];
         labels.extend(recorded.iter().map(|(key, value)| (*key, value.as_str())));
         let launched = self
             .open_agent(&launcher, &workspace, Some(&folder), Some(channel), None, None, &labels)
@@ -2179,7 +2180,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             if !options.core {
                 bail!("--board-url needs --runtime core: board channels run on herdr-core");
             }
-            let opened = crate::board::client::Client::open(url, None).await?;
+            let opened = client::Client::open(url, None).await?;
             if let Some(note) = opened.note {
                 eprintln!("redil: {note}");
             }
@@ -2506,6 +2507,19 @@ fn watch_pane(watched: &mut Vec<PaneId>, pane: &PaneId) -> std::result::Result<(
     Ok(())
 }
 
+/// Channels one connection watches. Every change on the board rereads each of
+/// them, so the set stops at `MAX_WATCHED` like the panes' does.
+fn watch_channel(watched: &mut Vec<ChannelId>, channel: &ChannelId) -> std::result::Result<(), String> {
+    if watched.contains(channel) {
+        return Ok(());
+    }
+    if watched.len() >= MAX_WATCHED {
+        return Err(format!("this connection already watches {MAX_WATCHED} channels"));
+    }
+    watched.push(channel.clone());
+    Ok(())
+}
+
 /// A socket nobody writes to or closes keeps its fd until TCP gives up, which
 /// on this box is over an hour; keepalive reaps a phone that dropped off the
 /// network in about a minute, without an app-level timeout that would also
@@ -2631,8 +2645,9 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                 match message {
                     ClientMsg::Hello { .. } => {}
                     ClientMsg::WatchChannel { channel } => {
-                        if !watched_channels.contains(&channel) {
-                            watched_channels.push(channel.clone());
+                        if let Err(reason) = watch_channel(&mut watched_channels, &channel) {
+                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
+                            continue;
                         }
                         let result = host.channel_log(&channel.0).await;
                         match result {
@@ -3087,7 +3102,7 @@ mod tests {
             Vec::new(),
         );
         if bound {
-            pane.labels = crate::board::channels::labels("codex-2", "agent-terminal");
+            pane.labels = channels::labels("codex-2", "agent-terminal");
             fleet.panes.push(pane);
             fleet.agents.push(RuntimeAgent {
                 pane_id: "w1:p1".into(),
@@ -3107,7 +3122,7 @@ mod tests {
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
-            Some(crate::board::client::Client::for_test(url, "local:user:ada")),
+            Some(client::Client::for_test(url, "local:user:ada")),
         ));
         host.refresh().await.expect("the fleet");
         host
@@ -3135,7 +3150,7 @@ mod tests {
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
-            Some(crate::board::client::Client::for_test(url, "local:user:ada")),
+            Some(client::Client::for_test(url, "local:user:ada")),
         ));
         host.refresh().await.expect("the fleet");
         (host, runtime)
@@ -3222,7 +3237,7 @@ mod tests {
     async fn a_joiner_takes_a_profile_no_other_terminal_writes_as_and_does_not_take_the_lead() {
         let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"81"}}"#)]).await;
         let mut lead = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
-        lead.labels = crate::board::channels::labels("codex", "agent-terminal");
+        lead.labels = channels::labels("codex", "agent-terminal");
         let fleet = channel_fleet(
             vec![lead, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
             vec![runtime_agent("w1:p1", "codex", None), runtime_agent("w1:p5", "codex", None)],
@@ -3246,7 +3261,7 @@ mod tests {
     async fn a_joiner_leads_a_channel_that_had_no_lead() {
         let (url, _) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"82"}}"#)]).await;
         let mut worker = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
-        worker.labels = crate::board::channels::labels("codex", "agent-terminal");
+        worker.labels = channels::labels("codex", "agent-terminal");
         worker.parent = Some("w1:p0".into());
         let fleet = channel_fleet(
             vec![worker, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
@@ -3787,7 +3802,7 @@ mod tests {
         // The board writes the token the host reads a moment after it answers.
         let mut opened = None;
         for _ in 0..50 {
-            if let Ok(ready) = crate::board::client::Client::open(&board.url, None).await {
+            if let Ok(ready) = client::Client::open(&board.url, None).await {
                 opened = Some(ready.client);
                 break;
             }
@@ -3872,7 +3887,7 @@ mod tests {
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
-            Some(crate::board::client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
+            Some(client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
         );
         host.refresh().await.expect("the workspace is in the fleet");
         assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("agent-terminal"));
@@ -3920,7 +3935,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_starts_in_its_tree_under_its_lead_in_the_leads_channel() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        let tree = crate::board::worktree::Made {
+        let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
@@ -3931,7 +3946,7 @@ mod tests {
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
         let fleet = runtime.snapshot().await.expect("the fleet");
-        let carried = crate::board::channels::starts_of(&fleet);
+        let carried = channels::starts_of(&fleet);
         assert_eq!(
             carried.iter().map(|start| (&start.channel[..], &start.lead.0[..], &start.worker.0[..])).collect::<Vec<_>>(),
             vec![("agent-terminal", "w1:p1", "w1:p2")],
@@ -3966,7 +3981,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_that_took_a_turn_since_the_pass_read_it_is_not_retired() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        let tree = crate::board::worktree::Made {
+        let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
@@ -3987,13 +4002,13 @@ mod tests {
         let path = dir.join("board-ended.jsonl");
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let host = host.with_ended(Arc::new(crate::board::ended::Ended::open(path.clone())));
-        let tree = crate::board::worktree::Made {
+        let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
         host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, Some("40")).await.expect("the worker starts");
-        let started = crate::board::channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
+        let started = channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
 
         assert!(host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the worker ends"));
         // The goal ends, and its lead with it.
@@ -4012,13 +4027,13 @@ mod tests {
             ("agent-terminal", "w1:p1", "w1:p2", "codex 01")
         );
         assert_eq!(ends[0].started, started.first().map(|start| start.at), "the start outlives the worker's own label");
-        assert_eq!(crate::board::channels::starts_of_ends(&ends).len(), 1, "and draws the started line after a restart");
+        assert_eq!(channels::starts_of_ends(&ends).len(), 1, "and draws the started line after a restart");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_configured_worker_starts_on_its_model_and_an_unconfigured_one_as_before() {
-        let tree = |profile: &str| crate::board::worktree::Made {
+        let tree = |profile: &str| worktree::Made {
             profile: profile.into(),
             branch: format!("board/{profile}"),
             path: format!("/home/u/src/agent-terminal-{profile}"),
@@ -4060,7 +4075,7 @@ mod tests {
             "devbox".into(),
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
-            board.then(|| crate::board::client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
+            board.then(|| client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
         );
         host.refresh().await.expect("the workspace is in the fleet");
         (host, runtime)
@@ -4653,6 +4668,20 @@ mod tests {
 
         watched.retain(|pane| pane != &PaneId("w1:p0".into()));
         watch_pane(&mut watched, &PaneId("w1:p999".into())).expect("a freed slot takes a new pane");
+    }
+
+    #[test]
+    fn a_connection_watches_sixty_four_channels_and_no_more() {
+        let mut watched = Vec::new();
+        for index in 0..MAX_WATCHED {
+            watch_channel(&mut watched, &ChannelId(format!("c{index}"))).expect("under the cap");
+        }
+        watch_channel(&mut watched, &ChannelId("c0".into())).expect("a repeat is a resync, not a new entry");
+        assert_eq!(watched.len(), MAX_WATCHED);
+        let refused = watch_channel(&mut watched, &ChannelId("c999".into())).expect_err("over the cap");
+        assert!(refused.contains("64 channels"), "{refused}");
+        watched.retain(|channel| channel != &ChannelId("c0".into()));
+        watch_channel(&mut watched, &ChannelId("c999".into())).expect("a freed slot takes a new channel");
     }
 
     #[test]

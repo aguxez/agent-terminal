@@ -39,6 +39,15 @@ pub fn state_file(name: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(base.join("redil").join(name))
 }
 
+/// Options for a file in the host's state folder: readable by its owner only,
+/// whatever the umask. Those files name channels, agents and goals.
+pub fn private_file() -> std::fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).mode(0o600);
+    options
+}
+
 /// The Board version this module was written against (`@vercel/board` 0.54.0).
 pub const WRITTEN_FOR: &str = "0.54.0";
 

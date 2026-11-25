@@ -83,7 +83,7 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
 /// already has, and fails while any change is missing or the two conflict. A
 /// worker that never committed stays: nothing says it is done.
 pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool> {
-    if !git(tree, &["status", "--porcelain"]).await?.trim().is_empty() {
+    if !clean(tree).await? {
         return Ok(false);
     }
     let branch = branch_of(profile);
@@ -94,13 +94,25 @@ pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool>
     if tip == made {
         return Ok(false);
     }
-    let merged = output(lead_cwd, &["merge-tree", "--write-tree", "HEAD", &branch]).await?;
+    adds_nothing(lead_cwd, "HEAD", &branch).await
+}
+
+/// Whether merging `other` into `base` gives back `base`'s own tree: `other`
+/// has nothing `base` lacks, whether it got there by a merge, a cherry-pick
+/// or a squash-merge. A conflict is a no.
+async fn adds_nothing(repo: &str, base: &str, other: &str) -> Result<bool> {
+    let merged = output(repo, &["merge-tree", "--write-tree", base, other]).await?;
     if !merged.status.success() {
         return Ok(false);
     }
-    let lead = git(lead_cwd, &["rev-parse", "HEAD^{tree}"]).await?;
+    let tree = git(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
     let merged = String::from_utf8_lossy(&merged.stdout);
-    Ok(merged.lines().next().map(str::trim) == Some(lead.trim()))
+    Ok(merged.lines().next().map(str::trim) == Some(tree.trim()))
+}
+
+/// Whether `commit` is `main`'s own or one of its ancestors.
+async fn reaches_main(repo: &str, commit: &str) -> Result<bool> {
+    Ok(output(repo, &["merge-base", "--is-ancestor", commit, "main"]).await?.status.success())
 }
 
 /// Whether a checkout has nothing uncommitted: a goal's lead ends only then,
@@ -116,16 +128,10 @@ pub async fn clean(repo: &str) -> Result<bool> {
 /// board/x from 8b648b6`), not work that landed, and since the repo
 /// squash-merges, a merged worker commit is never an ancestor of `main`.
 pub async fn in_main(repo: &str, commit: &str) -> Result<bool> {
-    if output(repo, &["merge-base", "--is-ancestor", commit, "main"]).await?.status.success() {
+    if reaches_main(repo, commit).await? {
         return Ok(false);
     }
-    let merged = output(repo, &["merge-tree", "--write-tree", "main", commit]).await?;
-    if !merged.status.success() {
-        return Ok(false);
-    }
-    let main = git(repo, &["rev-parse", "main^{tree}"]).await?;
-    let merged = String::from_utf8_lossy(&merged.stdout);
-    Ok(merged.lines().next().map(str::trim) == Some(main.trim()))
+    adds_nothing(repo, "main", commit).await
 }
 
 /// A worker's tree as `git worktree list` names it.
@@ -192,8 +198,7 @@ pub async fn verdict(repo: &str, tree: &Tree, grace: Duration) -> Result<Verdict
     if !clean(&tree.path).await? {
         return Ok(Verdict::Stays("it has unsaved changes"));
     }
-    let reachable = output(repo, &["merge-base", "--is-ancestor", &tree.head, "main"]).await?.status.success();
-    if reachable || in_main(repo, &tree.head).await? {
+    if reaches_main(repo, &tree.head).await? || in_main(repo, &tree.head).await? {
         Ok(Verdict::Remove)
     } else {
         Ok(Verdict::Stays("its work is not in main"))

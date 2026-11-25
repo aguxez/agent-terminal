@@ -401,7 +401,7 @@ class LinkOpener extends InheritedWidget {
     if (opener != null) {
       opener.open(uri);
     } else {
-      unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
+      unawaited(launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false));
     }
   }
 

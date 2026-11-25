@@ -91,14 +91,9 @@ impl Ledger {
 }
 
 /// One start per waiting unassigned ready task, as far as the channel's lead
-/// and the cap allow, in the order the notes came.
-pub fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<Start> {
-    plan_with(waiting, terminals, ledger, &|_, _| None)
-}
-
-/// [`plan`] under a chosen worker harness per channel and goal: with one,
-/// every worker of that goal runs it, whatever the task's label or the
-/// lead's kind (Decided 4).
+/// and the cap allow, in the order the notes came. With a chosen worker
+/// harness per channel and goal, every worker of that goal runs it, whatever
+/// the task's label or the lead's kind (Decided 4).
 pub fn plan_with(
     waiting: &[Note],
     terminals: &[Terminal],
@@ -232,6 +227,10 @@ pub(crate) fn pane_rank(pane: &str) -> (u64, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(waiting: &[Note], terminals: &[Terminal], ledger: &Ledger) -> Vec<Start> {
+        plan_with(waiting, terminals, ledger, &|_, _| None)
+    }
 
     fn terminal(pane: &str, kind: &str, parent: Option<&str>) -> Terminal {
         Terminal {

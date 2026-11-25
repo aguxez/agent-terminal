@@ -28,6 +28,8 @@ const EVENT_WAIT: u32 = 25;
 /// a board that is not running.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Board ids are short numbers; nothing longer is one.
+const MAX_ID: usize = 64;
 
 /// A client for one board, writing as the token's principal.
 #[derive(Clone)]
@@ -121,7 +123,7 @@ impl Client {
             url: url.trim_end_matches('/').to_owned(),
             token: Arc::new(RwLock::new(String::new())),
             token_file: None,
-            me: Me { actor: principal.to_owned(), principal: principal.to_owned(), handle: String::new() },
+            me: Me { principal: principal.to_owned(), handle: String::new() },
         }
     }
 
@@ -133,17 +135,13 @@ impl Client {
             url: url.trim_end_matches('/').to_owned(),
             token: Arc::new(RwLock::new(token.to_owned())),
             token_file: Some(file),
-            me: Me { actor: principal.to_owned(), principal: principal.to_owned(), handle: String::new() },
+            me: Me { principal: principal.to_owned(), handle: String::new() },
         }
     }
 
     /// The principal the token belongs to; a profile's actor is this plus `+name`.
     pub fn principal(&self) -> &str {
         &self.me.principal
-    }
-
-    pub fn actor(&self) -> &str {
-        &self.me.actor
     }
 
     /// The handle the board knows this principal by, when `/me` said.
@@ -237,7 +235,7 @@ impl Client {
 
     /// One thread: its root and every reply.
     pub async fn thread(&self, id: &str) -> Result<Detail> {
-        self.get(&format!("/messages/{id}"), &[]).await
+        self.get(&path_of("messages", id, None)?, &[]).await
     }
 
     /// A channel's messages across its threads, oldest first, one page of them.
@@ -348,7 +346,7 @@ impl Client {
 
     /// One stored file's bytes.
     pub async fn download(&self, attachment: &str) -> Result<Vec<u8>> {
-        self.call_raw(&format!("/attachments/{attachment}"), &[], None).await
+        self.call_raw(&path_of("attachments", attachment, None)?, &[], None).await
     }
 
     /// Make the thread rooted at `root` a task the person owns, as it is.
@@ -363,65 +361,59 @@ impl Client {
 
     /// Set labels on a message.
     pub async fn label(&self, message: &str, labels: &BTreeMap<String, String>) -> Result<()> {
-        let _: serde_json::Value = self.post(&format!("/messages/{message}/labels"), &json!({ "set": labels })).await?;
-        Ok(())
+        self.post_ok(&path_of("messages", message, Some("labels"))?, &json!({ "set": labels })).await
     }
 
     /// Unset labels on a message.
     pub async fn unlabel(&self, message: &str, keys: &[&str]) -> Result<()> {
-        let _: serde_json::Value = self.post(&format!("/messages/{message}/labels"), &json!({ "unset": keys })).await?;
-        Ok(())
+        self.post_ok(&path_of("messages", message, Some("labels"))?, &json!({ "unset": keys })).await
     }
 
     /// Keep a task for one actor, or with `None` for anyone who may claim it.
     pub async fn assign(&self, task: &str, actor: Option<&str>) -> Result<()> {
-        let _: serde_json::Value = self.post(&format!("/tasks/{task}/assign"), &json!({ "for": actor })).await?;
-        Ok(())
+        self.post_ok(&path_of("tasks", task, Some("assign"))?, &json!({ "for": actor })).await
     }
 
     /// Claim a task as the person and complete it with `result` in one go:
     /// a goal that finished by itself is the person's to close.
     pub async fn claim_and_complete(&self, task: &str, result: &str) -> Result<()> {
-        let claimed: Claimed = self.post(&format!("/tasks/{task}/claim"), &json!({})).await?;
-        let _: serde_json::Value = self
-            .post(
-                &format!("/tasks/{task}/complete"),
-                &json!({ "epoch": claimed.claim.epoch, "token": claimed.claim.token, "result": result }),
-            )
-            .await?;
-        Ok(())
+        let claimed: Claimed = self.post(&path_of("tasks", task, Some("claim"))?, &json!({})).await?;
+        self.post_ok(
+            &path_of("tasks", task, Some("complete"))?,
+            &json!({ "epoch": claimed.claim.epoch, "token": claimed.claim.token, "result": result }),
+        )
+        .await
     }
 
     /// Cancel a task that has not completed, as the person, who may cancel any
     /// task its profiles made. A finished one is refused (`task_finished`).
     pub async fn cancel(&self, task: &str, reason: &str) -> Result<()> {
-        let _: serde_json::Value = self.post(&format!("/tasks/{task}/cancel"), &json!({ "reason": reason })).await?;
-        Ok(())
+        self.post_ok(&path_of("tasks", task, Some("cancel"))?, &json!({ "reason": reason })).await
     }
 
     /// Lift a task's hold, returning it to ready (or to waiting while a task it
     /// needs has not completed). Its owner does this, or `manage`.
     pub async fn unblock(&self, task: &str) -> Result<()> {
-        let _: Unblocked = self.post(&format!("/tasks/{task}/unblock"), &json!({})).await?;
+        let _: Unblocked = self.post(&path_of("tasks", task, Some("unblock"))?, &json!({})).await?;
         Ok(())
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
-        let body = self.call(path, query, None).await?;
-        serde_json::from_str(&body).with_context(|| format!("decoding the board's answer from {path}"))
+        decode(path, &self.call(path, query, None).await?)
     }
 
     async fn post<T: DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<T> {
         let bytes = serde_json::to_vec(body).context("encoding a board write")?;
-        let answer = self.call(path, &[], Some(Write::Json(bytes))).await?;
-        serde_json::from_str(&answer).with_context(|| format!("decoding the board's answer from {path}"))
+        decode(path, &self.call(path, &[], Some(Write::Json(bytes))).await?)
+    }
+
+    /// A write whose answer says nothing the host needs.
+    async fn post_ok(&self, path: &str, body: &serde_json::Value) -> Result<()> {
+        self.post::<serde_json::Value>(path, body).await.map(drop)
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, name: &str, content_type: &str, bytes: &[u8]) -> Result<T> {
-        let answer = self
-            .call(path, &[], Some(Write::File { content_type, name, bytes: bytes.to_vec() }))
-            .await?;
-        serde_json::from_str(&answer).with_context(|| format!("decoding the board's answer from {path}"))
+        decode(path, &self.call(path, &[], Some(Write::File { content_type, name, bytes: bytes.to_vec() })).await?)
     }
 
     /// One request, with the token that is current for it. A 401 re-reads the
@@ -499,6 +491,24 @@ fn uri_encoded(name: &str) -> String {
     encoded
 }
 
+fn decode<T: DeserializeOwned>(path: &str, body: &str) -> Result<T> {
+    serde_json::from_str(body).with_context(|| format!("decoding the board's answer from {path}"))
+}
+
+/// `/<collection>/<id>[/<action>]`. The id is a single path segment of the
+/// board's own shape: one the phone sent (a thread, a task) must not carry a
+/// `/`, `..` or `?` into a different route of the board.
+fn path_of(collection: &str, id: &str, action: Option<&str>) -> Result<String> {
+    let plain = !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !plain {
+        anyhow::bail!("{id:?} is not a board id");
+    }
+    Ok(match action {
+        Some(action) => format!("/{collection}/{id}/{action}"),
+        None => format!("/{collection}/{id}"),
+    })
+}
+
 /// Only a board on the loopback address is reachable with the token `vb serve`
 /// writes, and only there does the board hold no TLS. The URL names its mount
 /// (`/api/board`), which is where discovery and every route hang off.
@@ -520,10 +530,6 @@ fn config_home() -> PathBuf {
 /// The token `vb serve` keeps for its board: one file per board under
 /// `board/local`, mode 0600, naming its `url` and `token`. The token is never
 /// returned for a URL that is not the one asked for.
-pub fn token_written_for(url: &str, config_home: &Path) -> Option<String> {
-    written_token_for(url, config_home).map(|(_, token)| token)
-}
-
 /// The file and token `vb serve` keeps for a board, so a request the board
 /// refuses with 401 can read the file its board rewrote.
 fn written_token_for(url: &str, config_home: &Path) -> Option<(PathBuf, String)> {
@@ -605,8 +611,6 @@ struct Discovery {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Me {
-    #[serde(default)]
-    actor: String,
     #[serde(default)]
     principal: String,
     #[serde(default)]
@@ -844,6 +848,7 @@ pub struct Page {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
+    #[cfg(test)]
     #[serde(default)]
     pub cursor: String,
     #[serde(rename = "type")]
@@ -866,23 +871,12 @@ pub struct Payload {
     pub id: Option<String>,
     #[serde(default)]
     pub channel: Option<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub re: Option<String>,
-    #[serde(default)]
-    pub thread: Option<String>,
-    #[serde(rename = "for", default)]
-    pub assigned: Option<String>,
     /// Who did it, on the events that say (`task.blocked` and the rest).
     #[serde(default)]
     pub by: Option<Record>,
     /// Why a task was blocked, failed or canceled.
     #[serde(default)]
     pub reason: Option<String>,
-    /// What a hold is for.
-    #[serde(default)]
-    pub kind: Option<String>,
 }
 
 /// A page of messages read forward while looking for older ones.
@@ -946,6 +940,25 @@ fn post_body(channel: &str, text: &str, thread: Option<&str>) -> serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_that_is_not_one_segment_never_reaches_a_path() {
+        assert_eq!(path_of("tasks", "1236", Some("claim")).expect("an id"), "/tasks/1236/claim");
+        assert_eq!(path_of("messages", "12", None).expect("an id"), "/messages/12");
+        for bad in ["", "../me", "5/../../attachments/9", "5?x=1", "5#", "a b", "%2e%2e", "5\n", &"9".repeat(65)] {
+            assert!(path_of("tasks", bad, Some("cancel")).is_err(), "{bad:?} is no id");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thread_the_phone_names_with_a_path_in_it_is_refused_before_any_request() {
+        let url = fake_board(vec![("/api/board/messages/5", "{}")]).await;
+        let client = Client::with_token_file(&url, "local:user:ada", "t", std::path::PathBuf::from("/nonexistent"));
+        let said = |result: Result<()>| result.expect_err("refused").to_string();
+        assert!(said(client.thread("5/../me").await.map(drop)).contains("is not a board id"));
+        assert!(said(client.unblock("5/../../tasks/9/cancel#").await).contains("is not a board id"));
+        assert!(said(client.cancel("../x", "r").await).contains("is not a board id"));
+    }
 
     #[test]
     fn a_reply_names_its_thread_and_never_its_channel() {
@@ -1017,6 +1030,10 @@ mod tests {
         }
         let error = Client::open("http://127.0.0.1:4100", Some("token".into())).await.expect_err("no mount").to_string();
         assert!(error.contains("/api/board"), "a board's URL names its mount: {error}");
+    }
+
+    fn token_written_for(url: &str, config_home: &Path) -> Option<String> {
+        written_token_for(url, config_home).map(|(_, token)| token)
     }
 
     #[test]

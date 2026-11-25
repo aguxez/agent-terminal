@@ -30,7 +30,8 @@ import '../state/media.dart';
 import '../state/settings.dart';
 import '../state/since_left.dart';
 import '../voice/voice_input.dart';
-import 'attach_menu.dart';
+import 'attach_menu.dart' show pickPhoneFiles;
+import 'box_attach.dart';
 import 'composer.dart';
 import 'conversation.dart';
 import 'insets.dart';
@@ -181,7 +182,7 @@ Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> att
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
-class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, ConversationScroll<TerminalScreen>, PaneSwitcherHost<TerminalScreen> {
+class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, BoxAttach<TerminalScreen>, ConversationScroll<TerminalScreen>, PaneSwitcherHost<TerminalScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
@@ -235,28 +236,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// Decisions X, BA: the background strip starts folded to its counts.
   bool _subsOpen = false;
 
-  /// The camera beside Enter, slid out by a right-to-left swipe on the message box.
-  late final _attach = AnimationController(
-    vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tExit,
-  );
-  late final _attachCurve = CurvedAnimation(
-    parent: _attach,
-    curve: AtMotion.easeOut,
-    reverseCurve: AtMotion.reverseEaseOut,
-  );
-  bool _attachOpen = false;
-  Offset? _swipeFrom;
-
-  /// Photos, videos and files riding in the message box until the next Enter
-  /// (decisions AB, AY). Files come after the media.
-  List<Attachment> _attached = const [];
-
-  /// The first file a pick left out for being over [fileMax]; the ink note
-  /// above the box says so until the strip changes or the message is sent.
-  String? _fileNote;
-
   /// Decision AF: dictation in the box — the listening row, its clock and
   /// wave, the words landing — shared with a channel's box.
   late final _dictation = Dictation(
@@ -267,6 +246,18 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     reduceMotion: () => MediaQuery.disableAnimationsOf(context),
     canListen: () => _canListen,
   )..addListener(_dictationChanged);
+
+  @override
+  Dictation get dictation => _dictation;
+  @override
+  FocusNode get boxFocus => _composerFocus;
+  @override
+  Future<List<Attachment>?> pickMedia(BuildContext context, List<Attachment> attached) =>
+      widget.pickMedia(context, attached);
+  @override
+  Future<List<PickedFile>?> pickFiles() => widget.pickFiles();
+  @override
+  bool get canAttach => _pane != null && widget.onSendMedia != null;
 
   /// The row's phase shows in Enter's slot, so a change repaints the foot.
   void _dictationChanged() {
@@ -463,8 +454,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _composerFocus.dispose();
     _rawInput.dispose();
     _rawFocus.dispose();
-    _attachCurve.dispose();
-    _attach.dispose();
     _keysCurve.dispose();
     _keys.dispose();
     _dictation.dispose();
@@ -725,7 +714,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (!_dictation.idle) return;
     if (_submitSlash()) return;
     final text = _composer.text.trim();
-    final media = _attached;
+    final media = attached;
     final sendMedia = widget.onSendMedia;
     if (media.isNotEmpty && sendMedia != null) {
       if (!sendMedia(text, media)) {
@@ -733,8 +722,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         return;
       }
       setState(() {
-        _attached = const [];
-        _fileNote = null;
+        attached = const [];
+        fileNote = null;
       });
     } else {
       if (text.isEmpty) return;
@@ -750,18 +739,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!gliding) toBottom();
     });
-  }
-
-  void _setAttach(bool open) {
-    if (open == _attachOpen) return;
-    setState(() => _attachOpen = open);
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _attach.value = open ? 1 : 0;
-    } else if (open) {
-      _attach.forward();
-    } else {
-      _attach.reverse();
-    }
   }
 
   void _setTray(bool open) {
@@ -790,108 +767,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
   }
 
-  void _swipeEnd(PointerUpEvent event) {
-    final from = _swipeFrom;
-    _swipeFrom = null;
-    if (from == null) return;
-    final d = event.position - from;
-    if (d.dx.abs() < boxSwipe || d.dx.abs() <= d.dy.abs()) return;
-    // Left to right on the listening row cancels, like closing the tray.
-    if (_dictation.phase == DictationPhase.listening) {
-      if (d.dx > 0) unawaited(_dictation.cancel());
-      return;
-    }
-    if (!_dictation.idle) return;
-    _setAttach(d.dx < 0);
-  }
-
   /// A message can go to this pane now: connected, zen, and not blocked on a question.
   bool get _canListen =>
       widget.state.connection == Connection.live &&
       _view == TerminalView.zen &&
       _pane?.agent?.status != AgentStatus.blocked;
 
-  /// The mic: opens dictation, or says why it can't. The tray folds away
-  /// either way, so the row — or the note — has the box to itself.
-  Future<void> _startVoice() async {
-    if (!_dictation.idle) return;
-    await _dictation.start();
-    if (_dictation.voicing || _dictation.note != null) _setAttach(false);
-  }
-
   String _agentName(Pane pane) =>
       '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(widget.state)[pane.id] ?? ''}'.trim();
-
-  /// The + in the box and in the tray: a short menu, Media or Files.
-  Future<void> _openAttach() async {
-    if (_pane == null || widget.onSendMedia == null) return;
-    final choice = await showAttachMenu(context);
-    if (!mounted || choice == null) return;
-    // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
-    if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
-    if (!mounted) return;
-    if (choice == AttachChoice.media) {
-      await _openMedia();
-    } else {
-      await _openFiles();
-    }
-  }
-
-  /// The sheet only picks; what it attached waits in the box for Enter.
-  Future<void> _openMedia() async {
-    if (_pane == null || widget.onSendMedia == null) return;
-    _composerFocus.unfocus();
-    final picked = await widget.pickMedia(context, _attached);
-    if (!mounted) return;
-    _setAttach(false);
-    if (picked != null && picked.isNotEmpty) {
-      setState(() {
-        _attached = [...picked, ..._attached.where((a) => a.file != null)];
-        _fileNote = null;
-      });
-    }
-    _composerFocus.requestFocus();
-  }
-
-  /// Android's picker, multi-select. Files that fit join the box after the
-  /// media; the first one over 25 MB stays out and the ink note says why.
-  Future<void> _openFiles() async {
-    if (_pane == null || widget.onSendMedia == null) return;
-    _composerFocus.unfocus();
-    final FilePick pick;
-    try {
-      final picked = await widget.pickFiles();
-      if (picked == null || picked.isEmpty) {
-        if (mounted) _composerFocus.requestFocus();
-        return;
-      }
-      pick = await attachFiles(picked);
-    } on Object catch (error) {
-      debugPrint('file pick failed: $error');
-      if (!mounted) return;
-      setState(() => _fileNote = '// that file could not be read · try again');
-      _composerFocus.requestFocus();
-      return;
-    }
-    if (!mounted) return;
-    _setAttach(false);
-    final held = {for (final a in _attached) a.id};
-    setState(() {
-      _attached = [..._attached, ...pick.attached.where((a) => held.add(a.id))];
-      _fileNote = switch (pick.tooBig) {
-        final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to ${fileMax ~/ 1000000}\u00a0MB',
-        null => null,
-      };
-    });
-    _composerFocus.requestFocus();
-  }
-
-  void _unattach(Attachment item) {
-    setState(() {
-      _attached = [for (final a in _attached) if (a.id != item.id) a];
-      _fileNote = null;
-    });
-  }
 
   void _sendRaw() {
     if (_submitSlash()) return;
@@ -974,7 +857,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   children: [
                     Expanded(
                       child: Listener(
-                        onPointerDown: (_) => _setAttach(false),
+                        onPointerDown: (_) => setAttach(false),
                         child: withNewBelow(_pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane))),
                       ),
                     ),
@@ -1363,7 +1246,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final idle = _dictation.idle;
     // Enter's look; while words are on their way it is grey and takes nothing.
     final waiting = _dictation.waiting;
-    final empty = !_typed && _attached.isEmpty;
+    final empty = !_typed && attached.isEmpty;
     final Widget enter = _EnterSlot(
       stop: working && empty && !waiting,
       name: name,
@@ -1375,12 +1258,12 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       focus: _composerFocus,
       enter: enter,
       dictation: _dictation,
-      tray: tray ? _attachCurve : null,
-      trayOpen: _attachOpen,
+      tray: tray ? attachCurve : null,
+      trayOpen: attachOpen,
       attach: camera,
       mic: mic,
-      onAttach: !camera || trouble ? null : _openAttach,
-      onMic: !mic || trouble ? null : _startVoice,
+      onAttach: !camera || trouble ? null : openAttach,
+      onMic: !mic || trouble ? null : startVoice,
       onSubmitted: (_) => _sendComposer(),
       // Nothing goes while devbox is away, so the keyboard stays up with the text.
       onEditingComplete: () {
@@ -1397,13 +1280,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_attached.isNotEmpty)
+              if (attached.isNotEmpty)
                 AttachedStrip(
-                  media: _attached,
-                  onRemove: _unattach,
-                  onAdd: trouble ? null : _openAttach,
+                  media: attached,
+                  onRemove: unattach,
+                  onAdd: trouble ? null : openAttach,
                 ),
-              if (_fileNote case final note?)
+              if (fileNote case final note?)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
@@ -1417,15 +1300,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 customSemanticsActions: trouble || !idle
                     ? null
                     : {
-                        if (camera) const CustomSemanticsAction(label: 'Attach media or files'): _openAttach,
-                        if (mic) const CustomSemanticsAction(label: 'Dictate a message'): _startVoice,
+                        if (camera) const CustomSemanticsAction(label: 'Attach media or files'): openAttach,
+                        if (mic) const CustomSemanticsAction(label: 'Dictate a message'): startVoice,
                       },
                 child: Focus(
                   focusNode: _dictation.focusNode,
                   child: Listener(
-                    onPointerDown: (event) => _swipeFrom = event.position,
-                    onPointerUp: _swipeEnd,
-                    onPointerCancel: (_) => _swipeFrom = null,
+                    onPointerDown: (event) => swipeFrom = event.position,
+                    onPointerUp: swipeEnd,
+                    onPointerCancel: (_) => swipeFrom = null,
                     child: row,
                   ),
                 ),

@@ -787,16 +787,35 @@ sealed class ChannelEntry {
         final other => throw FormatException('unknown channel entry: $other'),
       };
 
-  static const _kinds = {'message', 'task', 'goal', 'host'};
-
-  /// A page of the log. An entry of a kind this build does not know becomes a
-  /// [ChannelUnknown] that draws nothing, so a later kind costs its own line
-  /// and not the whole log, and the host's `from` still indexes the page; a
-  /// known kind that does not decode still fails the page.
+  /// A page of the log. An entry of a kind this build does not know, or of a
+  /// known kind that does not decode, becomes a [ChannelUnknown] that draws
+  /// nothing, so one bad line costs itself and not the whole log, and the
+  /// host's `from` still indexes the page.
   static List<ChannelEntry> listFromJson(List<Map<String, Object?>> entries) => [
-        for (final m in entries)
-          _kinds.contains(jsonStr(m, 'kind')) ? ChannelEntry.fromJson(m) : ChannelUnknown(m),
+        for (final m in entries) _entryOrUnknown(m),
       ];
+
+  static ChannelEntry _entryOrUnknown(Map<String, Object?> m) {
+    try {
+      final entry = ChannelEntry.fromJson(m);
+      return _timesDrawable(entry) ? entry : ChannelUnknown(m);
+    } on FormatException {
+      return ChannelUnknown(m);
+    }
+  }
+
+  /// A time past what a `DateTime` holds would throw where the log draws it.
+  static bool _timesDrawable(ChannelEntry entry) {
+    final finished = switch (entry) {
+      ChannelTask(:final finishedAt) || ChannelGoal(:final finishedAt) => finishedAt,
+      _ => null,
+    };
+    bool drawable(int seconds) => seconds.abs() <= _maxSeconds;
+    return drawable(entry.at) && (finished == null || drawable(finished));
+  }
+
+  /// `DateTime`'s range in seconds, 8.64e15 ms.
+  static const _maxSeconds = 8640000000000;
 
   /// Unix seconds, where the entry sits in the log.
   int get at;

@@ -89,6 +89,10 @@ impl Ended {
     pub fn open(path: PathBuf) -> Self {
         let records = match std::fs::read_to_string(&path) {
             Ok(text) => {
+                use std::os::unix::fs::PermissionsExt as _;
+                if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+                    eprintln!("board: restricting {} failed: {error}", path.display());
+                }
                 let read = parse(&text, &path);
                 let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
                 let kept = trimmed(read);
@@ -136,6 +140,7 @@ impl Ended {
         written
     }
 
+    #[cfg(test)]
     pub fn all(&self) -> Vec<End> {
         self.workers(|_| true)
     }
@@ -204,7 +209,7 @@ fn rewrite(path: &Path, records: &[Record]) -> Result<()> {
         text.push('\n');
     }
     let fresh = path.with_extension("jsonl.new");
-    let mut file = std::fs::File::create(&fresh).with_context(|| format!("creating {}", fresh.display()))?;
+    let mut file = crate::board::private_file().truncate(true).open(&fresh).with_context(|| format!("creating {}", fresh.display()))?;
     file.write_all(text.as_bytes()).with_context(|| format!("writing {}", fresh.display()))?;
     file.sync_data().with_context(|| format!("syncing {}", fresh.display()))?;
     std::fs::rename(&fresh, path).with_context(|| format!("replacing {}", path.display()))
@@ -266,8 +271,7 @@ fn append(path: &Path, record: &Record) -> Result<()> {
     }
     let mut text = serde_json::to_string(&line_of(record)).context("encoding an ended worker")?;
     text.push('\n');
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
+    let mut file = crate::board::private_file()
         .append(true)
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
@@ -317,6 +321,24 @@ mod tests {
         assert_eq!(again.all(), vec![end("t7", 1_795_340_000), end("t8", 1_795_340_100)], "read back as written, lead pane and all");
         std::fs::write(&path, format!("{}\nnot json\n", std::fs::read_to_string(&path).expect("the file").trim_end())).expect("a bad line");
         assert_eq!(Ended::open(path).all().len(), 2, "a line that does not read is skipped, not the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_record_is_readable_by_its_owner_only_even_when_it_was_made_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).expect("the file").permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("at-board-ended-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("board-ended.jsonl");
+        let ended = Ended::open(path.clone());
+        ended.record(end("t7", 1_795_340_000)).expect("written");
+        assert_eq!(mode(&path), 0o600, "a new record");
+        drop(ended);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("a file from before");
+        drop(Ended::open(path.clone()));
+        assert_eq!(mode(&path), 0o600, "opening a file from before restricts it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

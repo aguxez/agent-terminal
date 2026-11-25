@@ -43,7 +43,7 @@ impl Cursor {
             std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
         }
         let fresh = self.path.with_extension("new");
-        let mut file = std::fs::File::create(&fresh).with_context(|| format!("creating {}", fresh.display()))?;
+        let mut file = crate::board::private_file().truncate(true).open(&fresh).with_context(|| format!("creating {}", fresh.display()))?;
         file.write_all(cursor.as_bytes()).with_context(|| format!("writing {}", fresh.display()))?;
         file.sync_data().with_context(|| format!("syncing {}", fresh.display()))?;
         std::fs::rename(&fresh, &self.path).with_context(|| format!("replacing {}", self.path.display()))
@@ -53,6 +53,17 @@ impl Cursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("at-board-cursor-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("redil").join("board-cursor");
+        Cursor::at(path.clone()).save("288").expect("kept");
+        assert_eq!(std::fs::metadata(&path).expect("the file").permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_kept_cursor_reads_back_and_a_missing_one_is_none() {

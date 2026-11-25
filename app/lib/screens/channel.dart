@@ -26,7 +26,8 @@ import '../state/derive.dart';
 import '../state/media.dart';
 import '../state/since_left.dart' show sinceLabel;
 import '../voice/voice_input.dart';
-import 'attach_menu.dart';
+import 'attach_menu.dart' show pickPhoneFiles;
+import 'box_attach.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
@@ -160,7 +161,7 @@ class ChannelScreen extends StatefulWidget {
 Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
 
-class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
+class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, BoxAttach<ChannelScreen>, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   late final _dictation = Dictation(
@@ -171,19 +172,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     reduceMotion: () => MediaQuery.disableAnimationsOf(context),
     canListen: () => _live,
   )..addListener(_repaint);
-  late final _tray = AnimationController(
-    vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tExit,
-  );
-  late final _trayCurve = CurvedAnimation(
-    parent: _tray,
-    curve: AtMotion.easeOut,
-    reverseCurve: AtMotion.reverseEaseOut,
-  );
-  List<Attachment> _attached = const [];
-  String? _fileNote;
-
   /// The task the box answers: a hold's question, until it is sent or dropped.
   ChannelTask? _reply;
 
@@ -202,8 +190,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   int _mentionSel = 0;
   String _mentionText = '';
   String? _mentionDismissed;
-  Offset? _swipeFrom;
-  bool _trayOpen = false;
 
   /// The box kept a post that never left the phone.
   bool _unsent = false;
@@ -225,6 +211,16 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   bool _seekHold = false;
 
   static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
+
+  @override
+  Dictation get dictation => _dictation;
+  @override
+  FocusNode get boxFocus => _focus;
+  @override
+  Future<List<Attachment>?> pickMedia(BuildContext context, List<Attachment> attached) =>
+      widget.pickMedia(context, attached);
+  @override
+  Future<List<PickedFile>?> pickFiles() => widget.pickFiles();
 
   @override
   AppState get switcherState => widget.state;
@@ -478,8 +474,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     widget.onUnwatch();
     _beat.dispose();
     _dictation.dispose();
-    _trayCurve.dispose();
-    _tray.dispose();
     _composer.dispose();
     _focus.dispose();
     super.dispose();
@@ -564,7 +558,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _live &&
       _boardFailure == null &&
       _dictation.idle &&
-      (_composer.text.trim().isNotEmpty || _attached.isNotEmpty);
+      (_composer.text.trim().isNotEmpty || attached.isNotEmpty);
 
   /// Next's way in (decision BG): the question it opened on, brought into
   /// view where the log put it — no travel, the screen is new. With more
@@ -672,7 +666,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                         ),
                       ),
                     ),
-                  _foot(workspace, members),
+                  _foot(workspace),
                 ],
               ),
             ),
@@ -709,7 +703,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         ? 'board unavailable'
         : task == TaskState.failed
             ? 'failed'
-            : _stateWord(dot);
+            : dot.word;
     final said = thread == null
         ? '${workspace.label}, channel, $word'
         : '${workspace.label}, task ${thread.id}, ${thread.title}, $word, '
@@ -787,10 +781,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       );
   }
 
-  /// The task as the thread's root: its title in zen's title type (the frame's .head h1), the one sentence of
-  /// detail, and its state with its holder under them.
   static const _headShare = 0.55;
 
+  /// The task as the thread's root: its title in zen's title type (the frame's
+  /// .head h1), the one sentence of detail, and its state with its holder
+  /// under them.
   Widget _threadHead(ChannelTask task) {
     final holder = taskHolder(widget.state, task);
     final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
@@ -868,7 +863,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     Widget cell(double light) => Semantics(
           button: true,
           label: '${agentName(widget.state, pane)}${pane.member?.lead == true ? ', lead' : ''}, '
-              '${_stateWord(pane.shown ?? AgentStatus.idle)}',
+              '${(pane.shown ?? AgentStatus.idle).word}',
           excludeSemantics: true,
           child: Pressable(
             onTap: () => widget.onOpenAgent(pane),
@@ -899,7 +894,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   Widget _logView(Workspace workspace, List<Pane> members) {
     return Listener(
-      onPointerDown: (_) => _closeTray(),
+      onPointerDown: (_) => setAttach(false),
       child: withNewBelow(
         followed(
           SelectionArea(
@@ -1028,32 +1023,34 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           switch (by) {
             case YouAuthor():
               flush();
-              out.add(_you(entry, answered: _answered(entries, thread)));
+              out.add(_you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: _answered(entries, thread)));
             case AgentAuthor() || SomeoneAuthor():
               addRun(entry);
           }
         case ChannelTask(:final hold):
           flush();
-          final drawHold = hold != null && holds.add(entry.id);
+          final drawn = hold != null && holds.add(entry.id) ? hold : null;
           // Unanswered, the question sits under its line; answered, it stands
           // in the line's place as the record of the ask, and the task's own
           // line comes back done, with what it left, when it finished.
           if (hold != null && !hold.answered) {
             out.add(_task(entry, entries));
-            if (drawHold) out.add(_holdBlock(entry));
+            if (drawn != null) out.add(_holdBlock(entry, drawn));
           } else {
-            if (drawHold) out.add(_holdBlock(entry));
+            if (drawn != null) out.add(_holdBlock(entry, drawn));
             if (hold == null || entry.state == TaskState.done || entry.state == TaskState.failed) {
               out.add(_task(entry, entries));
               // A failed task puts the board's reason where a done one leaves
               // its result (decision BH); a canceled one draws neither.
-              if (entry.state == TaskState.done) out.add(_result(entry, 'result'));
-              if (entry.state == TaskState.failed) out.add(_result(entry, 'reason'));
+              if (entry.result case final result? when result.isNotEmpty) {
+                if (entry.state == TaskState.done) out.add(_resultLine('result', result));
+                if (entry.state == TaskState.failed) out.add(_resultLine('reason', result));
+              }
             }
           }
         case ChannelGoal():
           flush();
-          out.add(_youGoal(entry));
+          out.add(_you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: false));
           out.add(_goalLine(entry));
           if (goalResult(entry) case final result?) {
             out.add(_resultLine(entry.state == TaskState.failed ? 'reason' : 'result', result));
@@ -1178,32 +1175,18 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
-  /// Your message: zen's block, inked once the board has it (decision AK).
-  Widget _you(ChannelMessage message, {required bool answered}) {
-    final ink = _inking.isEmpty ? null : _inking[message.id];
+  /// Your message, or the one that opened a goal (decision BO): zen's block,
+  /// inked once the board has it (decision AK).
+  Widget _you({required String id, required int at, required String text, required List<Media> media, required bool answered}) {
+    final ink = _inking.isEmpty ? null : _inking[id];
     final from = ink != null && _fresh(ink.at) ? ink.from : null;
     return YouBlock(
-      label: youLabel(context, at: message.at, answered: answered),
-      text: channelText(widget.state, message.text),
-      media: message.media,
+      label: youLabel(context, at: at, answered: answered),
+      text: channelText(widget.state, text),
+      media: media,
       outlined: false,
       inkFrom: from,
-      onInked: from == null ? null : () => _inking.remove(message.id),
-    );
-  }
-
-  /// The message that opened a goal: your block, exactly as a top-level
-  /// message of yours draws it (decision BO).
-  Widget _youGoal(ChannelGoal goal) {
-    final ink = _inking.isEmpty ? null : _inking[goal.id];
-    final from = ink != null && _fresh(ink.at) ? ink.from : null;
-    return YouBlock(
-      label: youLabel(context, at: goal.at, answered: false),
-      text: channelText(widget.state, goal.text),
-      media: goal.media,
-      outlined: false,
-      inkFrom: from,
-      onInked: from == null ? null : () => _inking.remove(goal.id),
+      onInked: from == null ? null : () => _inking.remove(id),
     );
   }
 
@@ -1385,12 +1368,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// What a finished task left, under its line: the design's `.result`, the
   /// verb in the tool line's column and the value beside it. A failed task
   /// puts the board's reason there instead, under `reason` (decision BH).
-  Widget _result(ChannelTask task, String label) {
-    final result = task.result;
-    if (result == null || result.isEmpty) return const SizedBox.shrink();
-    return _resultLine(label, result);
-  }
-
   static Widget _resultLine(String label, String result) {
     return Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 9),
@@ -1426,7 +1403,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _threadFrom = since;
       _reply = null;
     });
-    _closeTray();
+    setAttach(false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_divider(_entries(widget.state)) != null) {
@@ -1441,16 +1418,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// The hold under its task's line: who needs you, the question, and — until
   /// it is answered — Resume and Reply. Answered, it stays as the record.
   /// Keyed when Next opened the channel on it ([ChannelScreen.focusTask]).
-  Widget _holdBlock(ChannelTask task) {
-    final hold = _hold(task);
-    return task.id == widget.focusTask ? KeyedSubtree(key: _holdKey, child: hold) : hold;
+  Widget _holdBlock(ChannelTask task, Hold hold) {
+    final block = _hold(task, hold);
+    return task.id == widget.focusTask ? KeyedSubtree(key: _holdKey, child: block) : block;
   }
 
-  Widget _hold(ChannelTask task) {
-    final hold = task.hold!;
+  Widget _hold(ChannelTask task, Hold hold) {
     final name = authorName(widget.state, hold.by);
-    final pane = hold.by is AgentAuthor ? (hold.by as AgentAuthor).pane : null;
-    final held = pane == null ? null : widget.state.paneById(pane);
+    final (held, logo) = switch (hold.by) {
+      AgentAuthor(:final pane, :final profile) => (pane == null ? null : widget.state.paneById(pane), profile),
+      _ => (null, name),
+    };
     final answered = hold.answered;
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 10, 0, 12),
@@ -1471,7 +1449,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                   ),
                   child: Center(
                     child: AgentLogo(
-                      held?.agent?.harness.name ?? (hold.by as AgentAuthor).profile,
+                      held?.agent?.harness.name ?? logo,
                       size: 18,
                       color: AtColors.needInk,
                     ),
@@ -1537,9 +1515,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _focus.requestFocus();
   }
 
-  Widget _foot(Workspace workspace, List<Pane> members) {
-    final reply = _reply;
-    final thread = _thread;
+  Widget _foot(Workspace workspace) {
     final mention = _mention;
     return Container(
       decoration: const BoxDecoration(
@@ -1573,68 +1549,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
               child: BoardLine(reason: reason, onRetry: widget.onWatch),
             ),
-          Padding(
-            key: const ValueKey('notes'),
-            padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (reply != null)
-                  SizedBox(
-                    height: AtSizes.hit,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'reply · #${reply.id} ${taskHolder(widget.state, reply)}'.trim(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AtText.label.copyWith(color: AtColors.mu),
-                          ),
-                        ),
-                        Semantics(
-                          button: true,
-                          label: 'Close the reply context',
-                          excludeSemantics: true,
-                          child: SizedBox(
-                            width: AtSizes.hit,
-                            height: AtSizes.hit,
-                            child: Pressable(
-                              onTap: () => setState(() => _reply = null),
-                              child: const Center(
-                                child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (_attached.isNotEmpty)
-                  AttachedStrip(
-                    media: _attached,
-                    onRemove: _unattach,
-                    onAdd: _openAttach,
-                  ),
-                if (_fileNote case final note?)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
-                  ),
-                if (_dictation.note case final note?)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
-                  ),
-                if (_unsent)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: unsentNote,
-                  ),
-              ],
-            ),
-          ),
+          _notes(),
           // The @ list sits right above the box, where zen draws its slash list.
           if (mention != null)
             MentionList(
@@ -1646,62 +1561,136 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               onPick: _pickMention,
               stale: !_live,
             ),
-          Padding(
-            key: const ValueKey('input'),
-            padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
-            child: Semantics(
-              container: true,
-              label: switch (thread) {
-                final held? => 'Reply in #${held.id}',
-                null => reply == null ? 'Message ${workspace.label}' : 'Reply in #${reply.id}',
-              },
-              // Nothing on screen hints at the swipes; screen readers get them as actions.
-              child: Semantics(
-                customSemanticsActions: !_live || !_dictation.idle
-                    ? null
-                    : {
-                        const CustomSemanticsAction(label: 'Attach media or files'): _openAttach,
-                        if (widget.voice != null) const CustomSemanticsAction(label: 'Dictate a message'): _startVoice,
-                      },
-                child: Focus(
-                  focusNode: _dictation.focusNode,
-                  child: ComposerRow(
-                controller: _composer,
-                focus: _focus,
-                enter: SizedBox(
-                  width: 48,
-                  height: AtSizes.hit,
-                  child: AtButton(
-                    label: '↵',
-                    small: true,
-                    onPressed: _canSend ? _send : null,
+          _input(workspace),
+        ],
+      ),
+    );
+  }
+
+  /// What stands above the box: the reply context, the attached strip and the
+  /// one-line notes.
+  Widget _notes() {
+    final reply = _reply;
+    return Padding(
+      key: const ValueKey('notes'),
+      padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (reply != null)
+            SizedBox(
+              height: AtSizes.hit,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'reply · #${reply.id} ${taskHolder(widget.state, reply)}'.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.label.copyWith(color: AtColors.mu),
+                    ),
                   ),
-                ),
-                dictation: _dictation,
-                tray: _trayCurve,
-                trayOpen: _trayOpen,
-                attach: true,
-                mic: widget.voice != null,
-                onAttach: _openAttach,
-                onMic: _live ? _startVoice : null,
-                onSubmitted: (_) => _submit(),
-                // Taking a member keeps the keyboard up; a real send closes it, as zen's slash list does.
-                onEditingComplete: () {
-                  if (_mention == null) _focus.unfocus();
-                },
-                // Decision AR: one finger up from the box pulls the switcher, as in zen.
-                wrapper: (row) => switcherPullable(Listener(
-                  onPointerDown: (event) => _swipeFrom = event.position,
-                  onPointerUp: _swipeEnd,
-                  onPointerCancel: (_) => _swipeFrom = null,
-                  child: row,
-                )),
-              ),
-                ),
+                  Semantics(
+                    button: true,
+                    label: 'Close the reply context',
+                    excludeSemantics: true,
+                    child: SizedBox(
+                      width: AtSizes.hit,
+                      height: AtSizes.hit,
+                      child: Pressable(
+                        onTap: () => setState(() => _reply = null),
+                        child: const Center(
+                          child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
+          if (attached.isNotEmpty)
+            AttachedStrip(
+              media: attached,
+              onRemove: unattach,
+              onAdd: openAttach,
+            ),
+          if (fileNote case final note?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
+            ),
+          if (_dictation.note case final note?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
+            ),
+          if (_unsent)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: unsentNote,
+            ),
         ],
+      ),
+    );
+  }
+
+  Widget _input(Workspace workspace) {
+    final reply = _reply;
+    final thread = _thread;
+    return Padding(
+      key: const ValueKey('input'),
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 10, AtSpace.edgeInput, 0),
+      child: Semantics(
+        container: true,
+        label: switch (thread) {
+          final held? => 'Reply in #${held.id}',
+          null => reply == null ? 'Message ${workspace.label}' : 'Reply in #${reply.id}',
+        },
+        // Nothing on screen hints at the swipes; screen readers get them as actions.
+        child: Semantics(
+          customSemanticsActions: !_live || !_dictation.idle
+              ? null
+              : {
+                  const CustomSemanticsAction(label: 'Attach media or files'): openAttach,
+                  if (widget.voice != null) const CustomSemanticsAction(label: 'Dictate a message'): startVoice,
+                },
+          child: Focus(
+            focusNode: _dictation.focusNode,
+            child: ComposerRow(
+              controller: _composer,
+              focus: _focus,
+              enter: SizedBox(
+                width: 48,
+                height: AtSizes.hit,
+                child: AtButton(
+                  label: '↵',
+                  small: true,
+                  onPressed: _canSend ? _send : null,
+                ),
+              ),
+              dictation: _dictation,
+              tray: attachCurve,
+              trayOpen: attachOpen,
+              attach: true,
+              mic: widget.voice != null,
+              onAttach: openAttach,
+              onMic: _live ? startVoice : null,
+              onSubmitted: (_) => _submit(),
+              // Taking a member keeps the keyboard up; a real send closes it, as zen's slash list does.
+              onEditingComplete: () {
+                if (_mention == null) _focus.unfocus();
+              },
+              // Decision AR: one finger up from the box pulls the switcher, as in zen.
+              wrapper: (row) => switcherPullable(Listener(
+                onPointerDown: (event) => swipeFrom = event.position,
+                onPointerUp: swipeEnd,
+                onPointerCancel: (_) => swipeFrom = null,
+                child: row,
+              )),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1718,17 +1707,19 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   void _send() {
     if (!_canSend) return;
+    final workspace = _workspace;
+    if (workspace == null) return;
     final text = _composer.text.trim();
     final reply = _reply;
     final thread = _thread;
-    final members = channelMentionRows(_workspace ?? widget.state.workspaceById(widget.workspaceId)!);
+    final members = channelMentionRows(workspace);
     final posted = postedText(widget.state, text, members);
     final resumes = reply != null && !(reply.hold?.answered ?? false);
     final sent = widget.onPost(
       posted.text,
       thread: reply?.id ?? thread?.id,
       mentions: posted.mentions,
-      media: _attached,
+      media: attached,
       resume: resumes,
     );
     if (!sent) {
@@ -1737,8 +1728,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     _composer.clear();
     setState(() {
-      _attached = const [];
-      _fileNote = null;
+      attached = const [];
+      fileNote = null;
       _reply = null;
       _unsent = false;
       _dropCatchUp();
@@ -1749,128 +1740,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     });
   }
 
-  Future<void> _startVoice() async {
-    if (!_dictation.idle) return;
-    await _dictation.start();
-    if (_dictation.voicing || _dictation.note != null) _closeTray();
-  }
-
-  void _closeTray() {
-    if (!_trayOpen) return;
-    setState(() => _trayOpen = false);
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _tray.value = 0;
-    } else {
-      _tray.reverse();
-    }
-  }
-
-  void _openTray() {
-    if (_trayOpen) return;
-    setState(() => _trayOpen = true);
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _tray.value = 1;
-    } else {
-      _tray.forward();
-    }
-  }
-
-  /// A left swipe on the box slides the tray out, a right one folds it back.
-  void _swipeEnd(PointerUpEvent event) {
-    final from = _swipeFrom;
-    _swipeFrom = null;
-    if (from == null) return;
-    final d = event.position - from;
-    if (d.dx.abs() < boxSwipe || d.dx.abs() <= d.dy.abs()) return;
-    if (_dictation.phase == DictationPhase.listening) {
-      if (d.dx > 0) unawaited(_dictation.cancel());
-      return;
-    }
-    if (!_dictation.idle) return;
-    if (d.dx < 0) {
-      _openTray();
-    } else {
-      _closeTray();
-    }
-  }
-
-  /// The + in the tray: Media or Files, then the sheet that picks.
-  Future<void> _openAttach() async {
-    final choice = await showAttachMenu(context);
-    if (!mounted || choice == null) return;
-    // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
-    if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
-    if (!mounted) return;
-    if (choice == AttachChoice.media) {
-      await _openMedia();
-    } else {
-      await _openFiles();
-    }
-  }
-
-  Future<void> _openMedia() async {
-    _focus.unfocus();
-    final picked = await widget.pickMedia(context, _attached);
-    if (!mounted) return;
-    _closeTray();
-    if (picked != null && picked.isNotEmpty) {
-      setState(() {
-        _attached = [...picked, ..._attached.where((a) => a.file != null)];
-        _fileNote = null;
-      });
-    }
-    _focus.requestFocus();
-  }
-
-  Future<void> _openFiles() async {
-    _focus.unfocus();
-    final FilePick pick;
-    try {
-      final picked = await widget.pickFiles();
-      if (picked == null || picked.isEmpty) {
-        if (mounted) _focus.requestFocus();
-        return;
-      }
-      pick = await attachFiles(picked);
-    } on Object catch (error) {
-      debugPrint('file pick failed: $error');
-      if (!mounted) return;
-      setState(() => _fileNote = '// that file could not be read · try again');
-      _focus.requestFocus();
-      return;
-    }
-    if (!mounted) return;
-    _closeTray();
-    final held = {for (final a in _attached) a.id};
-    setState(() {
-      _attached = [..._attached, ...pick.attached.where((a) => held.add(a.id))];
-      _fileNote = switch (pick.tooBig) {
-        final big? =>
-          '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to '
-              '${fileMax ~/ 1000000}\u00a0MB',
-        null => null,
-      };
-    });
-    _focus.requestFocus();
-  }
-
-  void _unattach(Attachment item) {
-    setState(() {
-      _attached = [for (final a in _attached) if (a.id != item.id) a];
-      _fileNote = null;
-    });
-  }
-
   String _at(int seconds) => TimeOfDay.fromDateTime(
         DateTime.fromMillisecondsSinceEpoch(seconds * 1000),
       ).format(context);
-
-  static String _stateWord(AgentStatus status) => switch (status) {
-        AgentStatus.blocked => 'needs you',
-        AgentStatus.working => 'working',
-        AgentStatus.done => 'finished',
-        AgentStatus.idle => 'resting',
-      };
 }
 
 /// An author the fleet does not hold (decision BH): the resting tile with the

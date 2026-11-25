@@ -81,7 +81,7 @@ class _MentionRow extends StatelessWidget {
     final base = AtText.ui.copyWith(color: AtColors.ink);
     return SuggestionRow(
       selected: selected,
-      semanticsLabel: '$name, ${_stateWord(pane.shown ?? AgentStatus.idle)}',
+      semanticsLabel: '$name, ${(pane.shown ?? AgentStatus.idle).word}',
       onTap: onTap,
       child: Row(
         children: [
@@ -108,18 +108,11 @@ class _MentionRow extends StatelessWidget {
           ),
           const SizedBox(width: AtSpace.space3),
           Text(
-            _stateWord(pane.shown ?? AgentStatus.idle),
+            (pane.shown ?? AgentStatus.idle).word,
             style: AtText.label.copyWith(color: AtColors.mu),
           ),
         ],
       ),
     );
   }
-
-  static String _stateWord(AgentStatus status) => switch (status) {
-        AgentStatus.blocked => 'needs you',
-        AgentStatus.working => 'working',
-        AgentStatus.done => 'finished',
-        AgentStatus.idle => 'resting',
-      };
 }

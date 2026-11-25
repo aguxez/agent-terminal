@@ -29,6 +29,12 @@ pub const HARNESS_LABEL: &str = "worker.harness";
 pub const MODEL_LABEL: &str = "worker.model";
 pub const PROVIDER_LABEL: &str = "worker.provider";
 
+const MAX_MODEL_PART: usize = 200;
+const MAX_CHANNEL: usize = 2048;
+/// The file keeps settings for at most this many channels, so a phone cannot
+/// grow it one made-up channel at a time.
+const MAX_CHANNELS: usize = 256;
+
 /// One channel's own choices; a role without one is the host's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Own {
@@ -118,11 +124,15 @@ impl Store {
     /// Set or clear one role of `channel`; a channel left with neither role is
     /// dropped from the file.
     pub fn set(&self, channel: &str, role: AgentRole, choice: Option<Role>) -> Result<()> {
+        channel_path(channel).map_err(|reason| anyhow!(reason))?;
         let mut kept = self.kept.lock().map_err(|_| anyhow!("the channel settings lock is poisoned"))?;
         let mut all = self.read(&kept)?;
         let mut own = all.remove(channel).unwrap_or_default();
         own.put(role, choice);
         if own != Own::default() {
+            if !all.contains_key(channel) && all.len() >= MAX_CHANNELS {
+                return Err(anyhow!("settings are kept for at most {MAX_CHANNELS} channels"));
+            }
             all.insert(channel.to_owned(), own);
         }
         if let Some(path) = &self.path {
@@ -242,6 +252,9 @@ pub fn check(choice: &Role, home: &Path, config: Option<&AgentsConfig>) -> Resul
         return Err(format!("{} is not an agent this host starts", choice.harness));
     };
     let Some(model) = &choice.model else { return Ok(()) };
+    for part in std::iter::once(&model.id).chain(&model.provider) {
+        model_part(part)?;
+    }
     if model.provider.is_none() && adapter.model_needs_provider() {
         return Err(format!("{} starts a model only with its provider, and {} names none", choice.harness, model.id));
     }
@@ -250,6 +263,34 @@ pub fn check(choice: &Role, home: &Path, config: Option<&AgentsConfig>) -> Resul
         return Ok(());
     }
     Err(format!("{} does not offer {model}", choice.harness))
+}
+
+/// A model id or provider the phone names goes to an agent's command line and a
+/// terminal label, so it is one short word that cannot read as an option.
+fn model_part(part: &str) -> Result<(), String> {
+    let plain = !part.is_empty()
+        && part.len() <= MAX_MODEL_PART
+        && !part.starts_with('-')
+        && part.chars().all(|character| character.is_ascii_graphic());
+    if plain {
+        Ok(())
+    } else {
+        Err(format!("{part:.40?} is not a model name this host starts an agent on"))
+    }
+}
+
+/// A board channel path: segments of `[a-z0-9][a-z0-9_-]*` joined by `/`.
+fn channel_path(channel: &str) -> Result<(), String> {
+    let segment = |segment: &str| {
+        let mut bytes = segment.bytes();
+        bytes.next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+            && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-')
+    };
+    if channel.len() <= MAX_CHANNEL && channel.split('/').all(segment) {
+        Ok(())
+    } else {
+        Err(format!("{channel:.40?} is not a channel path"))
+    }
 }
 
 pub fn to_proto(model: &Model) -> at_proto::Model {
@@ -392,6 +433,34 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
         assert!(!text.contains("nails"), "a channel with nothing of its own leaves the file: {text}");
         assert_eq!(Store::at(path).own("nails").expect("read"), Own::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_model_or_channel_the_phone_invents_is_refused_before_it_reaches_a_command_line_or_the_file() {
+        let model = |provider: Option<&str>, id: &str| role("hermes", Some((provider, id)));
+        for id in ["", "--yolo", "a b", "x;rm -rf ~", "line\nbreak", "ünï", &"m".repeat(201)] {
+            assert!(check(&model(Some("anthropic"), id), Path::new("/nonexistent"), None).is_err(), "{id:?}");
+        }
+        assert!(check(&model(Some("--upload-pack=x"), "claude-opus-5-5"), Path::new("/nonexistent"), None).is_err());
+        assert!(check(&model(Some("anthropic"), "claude-opus-5-5"), Path::new("/nonexistent"), None).is_ok());
+
+        let store = Store::in_memory();
+        for channel in ["", "../etc", "A", "a//b", "a b", "/a", "a\nb", &"a".repeat(2049)] {
+            assert!(store.set(channel, AgentRole::Lead, Some(role("claude", None))).is_err(), "{channel:?}");
+        }
+        store.set("nails/web_1", AgentRole::Lead, Some(role("claude", None))).expect("a channel path");
+    }
+
+    #[test]
+    fn the_file_keeps_settings_for_a_bounded_number_of_channels() {
+        let store = Store::in_memory();
+        for index in 0..MAX_CHANNELS {
+            store.set(&format!("c{index}"), AgentRole::Lead, Some(role("claude", None))).expect("under the cap");
+        }
+        store.set("c0", AgentRole::Workers, Some(role("claude", None))).expect("a channel already kept still changes");
+        assert!(store.set("one-more", AgentRole::Lead, Some(role("claude", None))).is_err());
+        store.set("c1", AgentRole::Lead, None).expect("clearing frees its place");
+        store.set("one-more", AgentRole::Lead, Some(role("claude", None))).expect("a freed place");
     }
 
     #[test]

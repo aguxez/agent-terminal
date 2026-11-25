@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
 
 use crate::board::client::{Client, Event, Message};
+use crate::board::{channels, goals, worktree};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
 use crate::board::workers::{self, Ledger};
@@ -33,6 +34,9 @@ const LEASE_TICK: Duration = Duration::from_secs(60);
 /// A board that stopped answering is retried, not fatal: the host keeps serving
 /// the phone while it is down.
 const RETRY: Duration = Duration::from_secs(5);
+/// The least a poll that found nothing takes: a board that answers a long-poll
+/// at once, with nothing, would otherwise be asked again in a hot loop.
+const MIN_EMPTY_POLL: Duration = Duration::from_secs(1);
 
 /// What a goal settled by itself is completed with, as the person.
 const SETTLED: &str = "every task of this goal is completed and in main";
@@ -57,7 +61,7 @@ pub struct Glue {
     client: Client,
     cli: PathBuf,
     /// What each channel holds, shared with the host the fleet is built for.
-    directory: crate::board::channels::Shared,
+    directory: channels::Shared,
     /// The agents config: what leads and workers start on with no channel
     /// setting.
     agents: Option<Arc<crate::agents::AgentsConfig>>,
@@ -88,7 +92,7 @@ pub struct Glue {
 const SWEEP_EVERY: Duration = Duration::from_secs(300);
 
 impl Glue {
-    pub fn new(client: Client, cli: PathBuf, directory: crate::board::channels::Shared) -> Self {
+    pub fn new(client: Client, cli: PathBuf, directory: channels::Shared) -> Self {
         Self {
             client,
             cli,
@@ -176,15 +180,6 @@ impl Glue {
             eprintln!("board: task #{id} is of goal #{goal}, which is {state}, so it rings nobody and starts no worker");
         }
         true
-    }
-
-    pub fn client(&self) -> &Client {
-        &self.client
-    }
-
-    /// The CLI a claim is renewed with (`vb` unless the host was told another).
-    pub fn cli(&self) -> &std::path::Path {
-        &self.cli
     }
 
     /// Keep where the feed was left after each page the host handled.
@@ -311,11 +306,11 @@ impl Glue {
                     continue;
                 }
             };
-            for goal in tasks.iter().filter(|task| crate::board::goals::is_goal(task)) {
+            for goal in tasks.iter().filter(|task| goals::is_goal(task)) {
                 self.reopen(host, bell, &terminals, goal, &channel).await;
             }
-            for task in tasks.iter().filter(|task| !crate::board::goals::is_goal(task)) {
-                let goal = crate::board::goals::goal_of(task, &terminals);
+            for task in tasks.iter().filter(|task| !goals::is_goal(task)) {
+                let goal = goals::goal_of(task, &terminals);
                 if self.of_finished_goal(&task.id, &channel, goal.as_deref()) {
                     continue;
                 }
@@ -362,7 +357,7 @@ impl Glue {
                 return;
             }
         };
-        for channel in crate::board::channels::channels(&snapshot) {
+        for channel in channels::channels(&snapshot) {
             if !self.directory.stale(&channel) {
                 continue;
             }
@@ -459,7 +454,7 @@ impl Glue {
             let host = host.clone();
             let ledger = ledger.clone();
             tokio::spawn(async move {
-                match crate::board::worktree::make(&folder, &start.kind, &taken).await {
+                match worktree::make(&folder, &start.kind, &taken).await {
                     Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, start.model.as_ref(), start.goal.as_deref()).await {
                         Ok(_) => {}
                         Err(error) => eprintln!(
@@ -485,14 +480,14 @@ impl Glue {
     /// replayed after a restart) is left as it is.
     async fn open_goal(&self, id: &str, channel: &str) {
         match self.client.thread(id).await {
-            Ok(detail) if crate::board::goals::is_goal(&detail.message) || detail.message.task.is_some() => return,
+            Ok(detail) if goals::is_goal(&detail.message) || detail.message.task.is_some() => return,
             Ok(_) => {}
             Err(error) => {
                 eprintln!("board: #{id} in {channel} opens no goal: reading it failed: {error:#}");
                 return;
             }
         }
-        let label: BTreeMap<String, String> = [(crate::board::goals::GOAL_LABEL.to_owned(), id.to_owned())].into();
+        let label: BTreeMap<String, String> = [(goals::GOAL_LABEL.to_owned(), id.to_owned())].into();
         if let Err(error) = self.client.label(id, &label).await {
             eprintln!("board: #{id} in {channel} opens no goal: labelling it failed: {error:#}");
             return;
@@ -502,7 +497,7 @@ impl Glue {
             // Made a task by someone else since the read: it was no goal
             // before this call, so the label this call put on comes off.
             Ok(false) => {
-                if let Err(error) = self.client.unlabel(id, &[crate::board::goals::GOAL_LABEL]).await {
+                if let Err(error) = self.client.unlabel(id, &[goals::GOAL_LABEL]).await {
                     eprintln!("board: #{id} was a task already, and taking its goal label off failed: {error:#}");
                 }
             }
@@ -521,13 +516,13 @@ impl Glue {
                 return;
             }
         };
-        for channel in crate::board::channels::channels(&fleet) {
-            let goals = crate::board::goals::goals_in(&self.directory.tasks(&channel));
+        for channel in channels::channels(&fleet) {
+            let goals = goals::goals_in(&self.directory.tasks(&channel));
             let plan = {
                 let runs = lock(&self.goals);
-                crate::board::goals::plan(&channel, &goals, terminals, &runs.booting, &runs.gave_up)
+                goals::plan(&channel, &goals, terminals, &runs.booting, &runs.gave_up)
             };
-            self.directory.set_waiting(&channel, crate::board::channels::Queue { waiting: plan.waiting, running: plan.running });
+            self.directory.set_waiting(&channel, channels::Queue { waiting: plan.waiting, running: plan.running });
             for goal in plan.start {
                 self.start_lead(host, terminals, &channel, goal);
             }
@@ -598,10 +593,10 @@ impl Glue {
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         for channel in channels {
             let tasks = self.directory.tasks(channel);
-            for goal in crate::board::goals::goals_in(&tasks).into_iter().filter(crate::board::goals::Goal::open) {
+            for goal in goals::goals_in(&tasks).into_iter().filter(goals::Goal::open) {
                 let Some(lead) = workers::lead_for(channel, Some(&goal.id), terminals) else { continue };
                 let Some(cwd) = lead.cwd.as_deref() else { continue };
-                let Some(commits) = crate::board::goals::settled(&goal.id, &tasks) else { continue };
+                let Some(commits) = goals::settled(&goal.id, &tasks) else { continue };
                 if !all_in_main(cwd, &commits).await {
                     continue;
                 }
@@ -613,8 +608,8 @@ impl Glue {
                 }
                 // The mark the log reads back, after a restart too, to say the
                 // goal closed itself; without it the goal is not completed yet.
-                if let Some(commit) = crate::board::goals::settled_commit(&goal.id, &tasks) {
-                    let label = BTreeMap::from([(crate::board::goals::SETTLED_LABEL.to_owned(), commit)]);
+                if let Some(commit) = goals::settled_commit(&goal.id, &tasks) {
+                    let label = BTreeMap::from([(goals::SETTLED_LABEL.to_owned(), commit)]);
                     if let Err(error) = self.client.label(&goal.id, &label).await {
                         eprintln!("board: marking goal #{} settled failed: {error:#}", goal.id);
                         continue;
@@ -643,11 +638,11 @@ impl Glue {
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         let goals = channels
             .into_iter()
-            .map(|channel| (channel.to_owned(), crate::board::goals::goals_in(&self.directory.tasks(channel))))
+            .map(|channel| (channel.to_owned(), goals::goals_in(&self.directory.tasks(channel))))
             .collect();
         let holding = self.holding(terminals);
-        for end in crate::board::goals::ending(&goals, terminals, &holding, owed) {
-            match crate::board::worktree::clean(&end.cwd).await {
+        for end in goals::ending(&goals, terminals, &holding, owed) {
+            match worktree::clean(&end.cwd).await {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(error) => {
@@ -675,7 +670,7 @@ impl Glue {
         let holding = self.holding(terminals);
         let finished = self.finishers(host, terminals, &holding, owed).await;
         for retire in workers::retirable(terminals, &holding, owed, &finished) {
-            match crate::board::worktree::clean(&retire.tree).await {
+            match worktree::clean(&retire.tree).await {
                 Ok(true) => {
                     lock(&self.unsaved).remove(&retire.pane);
                 }
@@ -690,7 +685,7 @@ impl Glue {
                     continue;
                 }
             }
-            let absorbed = match crate::board::worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+            let absorbed = match worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
                 Ok(absorbed) => absorbed,
                 Err(error) => {
                     eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
@@ -709,7 +704,7 @@ impl Glue {
                 eprintln!("board: {} ended; its branch stays until its work is in {}", retire.profile, retire.lead_cwd);
                 continue;
             }
-            match crate::board::worktree::remove(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+            match worktree::remove(&retire.lead_cwd, &retire.tree, &retire.profile).await {
                 Ok(()) => eprintln!("board: {} ended; its work is in {}", retire.profile, retire.lead_cwd),
                 Err(error) => eprintln!("board: removing {}'s tree {} failed: {error:#}", retire.profile, retire.tree),
             }
@@ -737,7 +732,7 @@ impl Glue {
             terminals.iter().filter(|terminal| workers::is_lead(terminal)).filter_map(|terminal| terminal.cwd.as_deref()).collect();
         let mut mains = BTreeSet::new();
         for checkout in checkouts {
-            let (main, trees) = match crate::board::worktree::listed(checkout).await {
+            let (main, trees) = match worktree::listed(checkout).await {
                 Ok(listed) => listed,
                 Err(error) => {
                     eprintln!("board: listing the worktrees of {checkout} failed: {error:#}");
@@ -747,16 +742,16 @@ impl Glue {
             if !mains.insert(main.clone()) {
                 continue;
             }
-            for tree in crate::board::worktree::leftovers(trees, &live) {
-                match crate::board::worktree::verdict(&main, &tree, crate::board::worktree::BOOT_GRACE).await {
-                    Ok(crate::board::worktree::Verdict::Remove) => {
+            for tree in worktree::leftovers(trees, &live) {
+                match worktree::verdict(&main, &tree, worktree::BOOT_GRACE).await {
+                    Ok(worktree::Verdict::Remove) => {
                         lock(&self.kept).remove(&tree.path);
-                        match crate::board::worktree::remove(&main, &tree.path, &tree.profile).await {
+                        match worktree::remove(&main, &tree.path, &tree.profile).await {
                             Ok(()) => eprintln!("board: removed {}, left behind by {} with its work in main", tree.path, tree.profile),
                             Err(error) => eprintln!("board: removing leftover {} failed: {error:#}", tree.path),
                         }
                     }
-                    Ok(crate::board::worktree::Verdict::Stays(why)) => {
+                    Ok(worktree::Verdict::Stays(why)) => {
                         if lock(&self.kept).insert(tree.path.clone(), why.to_owned()).as_deref() != Some(why) {
                             eprintln!("board: leftover {} stays: {why}", tree.path);
                         }
@@ -801,16 +796,16 @@ impl Glue {
                 if actors.keys().all(|actor| finished.contains(*actor)) {
                     break;
                 }
-                if !thread.message.task.as_ref().is_some_and(|task| crate::board::channels::finished(&task.state)) {
+                if !thread.message.task.as_ref().is_some_and(|task| channels::finished(&task.state)) {
                     continue;
                 }
-                let Some(seen) = crate::board::channels::Seen::of(&thread) else { continue };
+                let Some(seen) = channels::Seen::of(&thread) else { continue };
                 let id = &thread.message.id;
                 let history = match self.directory.history(id, &seen) {
                     Some(history) => history,
                     None => match self.client.thread_events(id).await {
                         Ok(events) => {
-                            let history = crate::board::channels::History::of(&events, id);
+                            let history = channels::History::of(&events, id);
                             self.directory.remember_history(id, seen, history.clone());
                             history
                         }
@@ -913,7 +908,7 @@ impl Glue {
             .map(|terminal| (terminal.actor.clone(), terminal.profile.clone()))
             .collect();
         let settling = lock(&self.goals).settling.clone();
-        working.extend(crate::board::goals::kept_claims(terminals, &settling));
+        working.extend(goals::kept_claims(terminals, &settling));
         if working.is_empty() {
             return;
         }
@@ -945,10 +940,10 @@ impl Glue {
                         return Vec::new();
                     }
                 };
-                if crate::board::goals::is_goal(&detail.message) {
+                if goals::is_goal(&detail.message) {
                     return Vec::new();
                 }
-                let goal = crate::board::goals::goal_of(&detail.message, terminals);
+                let goal = goals::goal_of(&detail.message, terminals);
                 if kind == "task.created" {
                     self.label_goal(&id, goal.as_deref(), &detail.message.labels).await;
                 }
@@ -993,7 +988,7 @@ impl Glue {
                 // task's thread is for that task's people: a hold's answer goes
                 // back to who asked, through the lift.
                 match self.client.thread(re).await {
-                    Ok(detail) if crate::board::goals::is_goal(&detail.message) => {
+                    Ok(detail) if goals::is_goal(&detail.message) => {
                         vec![Note::Said { id, root, channel, goal: Some(re.clone()) }]
                     }
                     Ok(detail) if detail.message.task.is_some() => Vec::new(),
@@ -1020,10 +1015,10 @@ impl Glue {
     /// it is once the lead has ended too.
     async fn label_goal(&self, id: &str, goal: Option<&str>, labels: &BTreeMap<String, String>) {
         let Some(goal) = goal else { return };
-        if crate::board::goals::goal_label(labels).is_some() {
+        if goals::goal_label(labels).is_some() {
             return;
         }
-        let label: BTreeMap<String, String> = [(crate::board::goals::GOAL_LABEL.to_owned(), goal.to_owned())].into();
+        let label: BTreeMap<String, String> = [(goals::GOAL_LABEL.to_owned(), goal.to_owned())].into();
         if let Err(error) = self.client.label(id, &label).await {
             eprintln!("board: labelling task #{id} with its goal #{goal} failed: {error:#}");
         }
@@ -1081,7 +1076,7 @@ fn done_by_worker(event: &Event, terminals: &[Terminal]) -> Option<Note> {
 /// Whether every commit is in `repo`'s `main`; a check git cannot answer is a no.
 async fn all_in_main(repo: &str, commits: &[String]) -> bool {
     for commit in commits {
-        match crate::board::worktree::in_main(repo, commit).await {
+        match worktree::in_main(repo, commit).await {
             Ok(true) => {}
             Ok(false) => return false,
             Err(error) => {
@@ -1215,10 +1210,16 @@ pub(crate) fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Ter
                 status: agent.status,
                 ready: agent.interactive_ready,
                 since: agent.episode.0,
-                goal: crate::board::goals::goal_label(&pane.labels),
+                goal: goals::goal_label(&pane.labels),
             })
         })
         .collect()
+}
+
+/// How long to wait before asking again after a poll: none when it brought
+/// events or held for its wait, else what is left of [`MIN_EMPTY_POLL`].
+fn empty_poll_pause(empty: bool, took: Duration) -> Option<Duration> {
+    Some(MIN_EMPTY_POLL.saturating_sub(took)).filter(|wait| empty && !wait.is_zero())
 }
 
 /// What the tail hands the loop: an event, or that a page is handled up to
@@ -1239,8 +1240,10 @@ async fn tail(client: Client, mut after: Option<String>, missed: Vec<Event>, eve
         }
     }
     loop {
+        let asked = tokio::time::Instant::now();
         match client.events(after.as_deref()).await {
             Ok(page) => {
+                let empty = page.events.is_empty();
                 for event in page.events {
                     if events.send(Fed::Event(Box::new(event))).await.is_err() {
                         return;
@@ -1251,6 +1254,9 @@ async fn tail(client: Client, mut after: Option<String>, missed: Vec<Event>, eve
                         return;
                     }
                     after = Some(cursor);
+                }
+                if let Some(wait) = empty_poll_pause(empty, asked.elapsed()) {
+                    tokio::time::sleep(wait).await;
                 }
             }
             Err(error) => {
@@ -1267,6 +1273,13 @@ mod tests {
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call};
     use crate::runtime::Runtime as _;
     use crate::runtime::{Episode, RuntimeAgent, Status};
+
+    #[test]
+    fn a_poll_the_board_answers_at_once_with_nothing_is_not_repeated_in_a_hot_loop() {
+        assert_eq!(empty_poll_pause(true, Duration::from_millis(5)), Some(Duration::from_millis(995)));
+        assert_eq!(empty_poll_pause(true, Duration::from_secs(25)), None, "a long-poll that held its wait");
+        assert_eq!(empty_poll_pause(false, Duration::ZERO), None, "events are handled, then the next page is asked for");
+    }
 
     #[test]
     fn a_fleet_binding_comes_from_the_labels_not_from_what_the_host_remembers() {
@@ -1391,7 +1404,7 @@ mod tests {
         let record = dir.join("renewed");
         let body = claimed(&iso(until));
         let url = fake_board(Box::leak(body.into_boxed_str())).await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit), channels::Shared::new());
         let terminal = Terminal {
             pane: "t1".into(),
             profile: "codex-2".into(),
@@ -1418,7 +1431,7 @@ mod tests {
 
     #[test]
     fn an_unblocked_task_forgets_its_holder_and_may_ring_them_again() {
-        let directory = crate::board::channels::Shared::new();
+        let directory = channels::Shared::new();
         directory.remember_blocked("12", "local:user:ada+codex-2");
         let glue = Glue::new(
             Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada"),
@@ -1459,7 +1472,7 @@ mod tests {
             r#"{"message":{"id":"2","channel":"wordcount","text":"add --lines","task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"3"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let notes = glue.notes_of(&event("task.created", "2"), &[]).await;
         assert_eq!(notes, vec![Note::Ready { id: "2".into(), channel: "wordcount".into(), assigned: None, wanted: None, goal: None }]);
     }
@@ -1470,7 +1483,7 @@ mod tests {
             r#"{"message":{"id":"3","channel":"wordcount","text":"add --lines","labels":{"agent":"claude"},"task":{"state":"ready","for":null,"epoch":0}},"replies":[],"cursor":"4"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let notes = glue.notes_of(&event("task.created", "3"), &[]).await;
         assert_eq!(
             notes,
@@ -1484,7 +1497,7 @@ mod tests {
             r#"{"message":{"id":"4","channel":"wordcount","text":"review","task":{"state":"waiting","for":null,"epoch":0}},"replies":[],"cursor":"5"}"#,
         )
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         assert_eq!(glue.notes_of(&event("task.created", "4"), &[]).await, Vec::new());
     }
 
@@ -1532,7 +1545,7 @@ mod tests {
                 "message":{"id":"2","channel":"greet","text":"@[local:user:aguxez+codex] plan it","re":null,"thread":"1fc2"}}"#,
         )
         .expect("an event");
-        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), channels::Shared::new());
         assert_eq!(
             glue.notes_of(&event, &[]).await,
             vec![Note::Mention { id: "2".into(), root: "2".into(), channel: "greet".into(), actor: "local:user:aguxez+codex".into() }]
@@ -1552,7 +1565,7 @@ mod tests {
             ))
             .expect("an event")
         };
-        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:aguxez"), PathBuf::from("vb"), channels::Shared::new());
         let person = posted("local:user:aguxez", "null");
         assert_eq!(goal_post(&person, "local:user:aguxez"), Some(("25".to_owned(), "channel-trial".to_owned())));
         assert_eq!(glue.notes_of(&person, &[]).await, Vec::new(), "a goal rings its own lead once it has one, not the channel's");
@@ -1853,7 +1866,7 @@ mod tests {
             r#"{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"claimed"}},"replies":[]}"#,
         )])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let terminals = goal_terminals();
         let notes = glue.notes_of(&posted_reply("44", "40"), &terminals).await;
         assert_eq!(notes, vec![Note::Said { id: "44".into(), root: "40".into(), channel: "agent-terminal".into(), goal: Some("40".into()) }]);
@@ -1871,7 +1884,7 @@ mod tests {
             r#"{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#,
         )])
         .await;
-        let directory = crate::board::channels::Shared::new();
+        let directory = channels::Shared::new();
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory.clone());
         for goal in ["40", "41"] {
             lock(&glue.goals).gave_up.insert(goal.into());
@@ -1892,7 +1905,7 @@ mod tests {
             r#"{"message":{"id":"12","channel":"agent-terminal","text":"from before"},"replies":[]}"#,
         )])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let terminals = goal_terminals();
         let notes = glue.notes_of(&posted_reply("44", "12"), &terminals).await;
         assert_eq!(notes, vec![Note::Said { id: "44".into(), root: "12".into(), channel: "agent-terminal".into(), goal: None }]);
@@ -1913,7 +1926,7 @@ mod tests {
             ("POST", "/messages/50/labels", 200, r#"{"ok":true}"#),
         ])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let mut terminals = goal_terminals();
         terminals[2].status = Status::Working;
         let notes = glue.notes_of(&event("task.created", "50"), &terminals).await;
@@ -1971,7 +1984,7 @@ mod tests {
             ("POST", "/tasks", 200, r#"{"task":{"id":"25"}}"#),
         ])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         glue.open_goal("25", "agent-terminal").await;
         assert_eq!(
             *lock(&saw),
@@ -1984,7 +1997,7 @@ mod tests {
             ("POST", "/tasks", 409, r#"{"error":{"code":"already_a_task","message":"a task already"}}"#),
         ])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         glue.open_goal("26", "agent-terminal").await;
         assert_eq!(
             lock(&saw).last().map(String::as_str),
@@ -2000,7 +2013,7 @@ mod tests {
             r#"{"message":{"id":"27","channel":"agent-terminal","text":"t","task":{"state":"ready"}},"replies":[]}"#,
         )])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         glue.open_goal("27", "agent-terminal").await;
         assert_eq!(*lock(&saw), ["GET /messages/27"], "a post made a task already stays a plain task, untouched");
     }
@@ -2014,7 +2027,7 @@ mod tests {
             r#"{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#,
         )])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         assert_eq!(glue.notes_of(&event("task.created", "40"), &goal_terminals()).await, Vec::new(), "it is its lead's, not any idle terminal's");
     }
 
@@ -2059,18 +2072,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (merged, unmerged) = checkout(&dir);
         let repo = dir.to_string_lossy().into_owned();
-        assert!(crate::board::worktree::in_main(&repo, &merged).await.expect("git answers"));
-        assert!(!crate::board::worktree::in_main(&repo, &unmerged).await.expect("git answers"));
-        assert!(!crate::board::worktree::in_main(&repo, "0123456789abcdef").await.expect("git answers"), "a commit git does not know");
+        assert!(worktree::in_main(&repo, &merged).await.expect("git answers"));
+        assert!(!worktree::in_main(&repo, &unmerged).await.expect("git answers"));
+        assert!(!worktree::in_main(&repo, "0123456789abcdef").await.expect("git answers"), "a commit git does not know");
         let base = std::process::Command::new("git").args(["rev-parse", "main~1"]).current_dir(&dir).output().expect("git runs");
         let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
         assert!(
-            !crate::board::worktree::in_main(&repo, &base).await.expect("git answers"),
+            !worktree::in_main(&repo, &base).await.expect("git answers"),
             "a commit main already had, like the base a branch was cut from, names no work that landed"
         );
-        assert!(crate::board::worktree::clean(&repo).await.expect("git answers"));
+        assert!(worktree::clean(&repo).await.expect("git answers"));
         std::fs::write(dir.join("a"), "changed\n").expect("an edit");
-        assert!(!crate::board::worktree::clean(&repo).await.expect("git answers"));
+        assert!(!worktree::clean(&repo).await.expect("git answers"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2086,7 +2099,7 @@ mod tests {
             ("*", "", 200, r#"{"ok":true}"#),
         ])
         .await;
-        let directory = crate::board::channels::Shared::new();
+        let directory = channels::Shared::new();
         let task: crate::board::client::TaskThread = serde_json::from_str(&format!(
             r#"{{"message":{{"id":"50","channel":"agent-terminal","text":"part","labels":{{"goal":"40"}},"task":{{"state":"completed","result":"landed {}"}}}}}}"#,
             &merged[..10]
@@ -2199,7 +2212,7 @@ mod tests {
             ("POST", "/tasks", 409, r#"{"error":{"code":"already_a_task","message":"a task already"}}"#),
         ])
         .await;
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new());
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         glue.open_goal("25", "agent-terminal").await;
         let writes: Vec<String> = lock(&saw).iter().filter(|line| line.starts_with("POST")).cloned().collect();
         assert_eq!(writes, Vec::<String>::new(), "a running goal keeps its label");
@@ -2224,7 +2237,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         checkout(&dir);
         let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
-        let directory = crate::board::channels::Shared::new();
+        let directory = channels::Shared::new();
         directory.put("agent-terminal", vec![goal_thread("40", "completed")]);
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
         let mut lead = goal_terminals().remove(1);
@@ -2304,14 +2317,14 @@ mod tests {
         ])
         .await;
         let (dir, kept) = kept_cursor("resume", Some("250"));
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new()).with_cursor(Some(kept));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new()).with_cursor(Some(kept));
         let (after, missed) = glue.start_point().await;
         assert_eq!(after.as_deref(), Some("288"));
         assert_eq!(missed.iter().map(|event| event.cursor.as_str()).collect::<Vec<_>>(), ["260"], "the post made while it was down");
         assert_eq!(goal_post(&missed[0], "local:user:ada"), Some(("25".to_owned(), "agent-terminal".to_owned())));
 
         let (fresh_dir, none) = kept_cursor("fresh", None);
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new()).with_cursor(Some(none));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new()).with_cursor(Some(none));
         lock(&saw).clear();
         let (after, missed) = glue.start_point().await;
         assert_eq!((after.as_deref(), missed.len()), (Some("288"), 0), "no kept cursor: the head, so the first start replays nothing");
@@ -2329,7 +2342,7 @@ mod tests {
         ])
         .await;
         let (dir, kept) = kept_cursor("gap", Some("100"));
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new()).with_cursor(Some(kept));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new()).with_cursor(Some(kept));
         let (after, missed) = glue.start_point().await;
         assert_eq!((after.as_deref(), missed.len()), (Some("900"), 1), "one page handled, the rest of the gap skipped");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2353,7 +2366,7 @@ mod tests {
         assert_eq!(seen, ["event 260", "event 300", "page 301"]);
 
         let (dir, kept) = kept_cursor("keep", None);
-        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), crate::board::channels::Shared::new()).with_cursor(Some(kept.clone()));
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new()).with_cursor(Some(kept.clone()));
         glue.keep_cursor("301");
         assert_eq!(kept.load().as_deref(), Some("301"));
         let _ = std::fs::remove_dir_all(&dir);
