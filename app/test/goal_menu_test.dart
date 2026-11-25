@@ -128,7 +128,7 @@ void main() {
       expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
     });
 
-    testWidgets('a finished goal, done or canceled, offers no menu', (tester) async {
+    testWidgets('a finished goal, done or canceled, opens its menu too (decision BS)', (tester) async {
       _phone(tester);
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
@@ -136,7 +136,7 @@ void main() {
       await tester.longPress(find.bySemanticsLabel('goal 19, 1 task, done'));
       await tester.longPress(find.bySemanticsLabel('goal 20, 2 tasks, canceled'));
       await tester.pumpAndSettle();
-      expect(held, isEmpty);
+      expect(held, ['19', '20']);
     });
 
     testWidgets('a screen reader long-presses the line for the menu', (tester) async {
@@ -149,7 +149,7 @@ void main() {
       expect(node.getSemanticsData().hasAction(SemanticsAction.longPress), isTrue);
       expect(
         tester.getSemantics(find.bySemanticsLabel('goal 19, 1 task, done')).getSemanticsData().hasAction(SemanticsAction.longPress),
-        isFalse,
+        isTrue,
       );
       semantics.dispose();
     });
@@ -163,6 +163,19 @@ void main() {
       expect(find.text('Close goal'), findsOneWidget);
       expect(find.text('its lead stops; the goal reads canceled'), findsOneWidget);
       expect(find.text('›'), findsOneWidget);
+    });
+
+    testWidgets('a goal that is already over keeps Close goal, disabled, and says why', (tester) async {
+      final state = _state();
+      await tester.pumpWidget(_sheet(GoalMenu(state: state, goal: _goal(state, '19'), onClose: () {})));
+      await tester.pumpAndSettle();
+      expect(find.text('#19 is already done'), findsOneWidget);
+      expect(find.text('its lead stops; the goal reads canceled'), findsNothing);
+      await tester.tap(find.text('Close goal'));
+      await tester.pumpAndSettle();
+      expect(find.text('Close #19?'), findsNothing);
+      await tester.pumpWidget(_sheet(GoalMenu(state: state, goal: _goal(state, '20'), onClose: () {})));
+      expect(find.text('#20 is already canceled'), findsOneWidget);
     });
 
     testWidgets('closing asks for a slide, as Close workspace does', (tester) async {

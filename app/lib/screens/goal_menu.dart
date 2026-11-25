@@ -13,8 +13,8 @@ import '../state/derive.dart';
 import 'menu_parts.dart';
 import 'slide_to_confirm.dart';
 
-/// Whether a goal is over: the host closes none of these, so their line opens
-/// no menu.
+/// Whether a goal is over: the host closes none of these, so its menu's
+/// Close goal is disabled.
 bool goalFinished(ChannelGoal goal) =>
     goal.state == TaskState.done || goal.state == TaskState.canceled || goal.state == TaskState.failed;
 
@@ -47,9 +47,10 @@ class _GoalMenuState extends State<GoalMenu> {
     super.didUpdateWidget(old);
     final before = old.state.closes[widget.goal.id];
     final sent = before != null && before.failure == null;
-    // The host said closed, or the feed already has it over: the log's line
-    // says the rest, so the sheet goes.
-    if ((sent && _close == null) || goalFinished(widget.goal)) _leave();
+    // The host said closed, or the feed ended the goal under the menu: the
+    // log's line says the rest, so the sheet goes. A goal that was over when
+    // the menu opened keeps it, with its row disabled.
+    if ((sent && _close == null) || (!goalFinished(old.goal) && goalFinished(widget.goal))) _leave();
   }
 
   void _leave() {
@@ -83,7 +84,9 @@ class _GoalMenuState extends State<GoalMenu> {
     );
   }
 
-  Widget _menu() => Column(
+  Widget _menu() {
+    final over = goalFinished(widget.goal);
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -92,15 +95,16 @@ class _GoalMenuState extends State<GoalMenu> {
             children: [
               MenuRow(
                 name: 'Close goal',
-                detail: 'its lead stops; the goal reads canceled',
+                detail: over ? '#${widget.goal.id} is already ${taskWord(widget.goal.state)}' : 'its lead stops; the goal reads canceled',
                 action: '›',
                 semanticsLabel: 'Close goal #${widget.goal.id}',
-                onTap: () => setState(() => _confirm = true),
+                onTap: over ? null : () => setState(() => _confirm = true),
               ),
             ],
           ),
         ],
       );
+  }
 
   Widget _confirmClose(bool busy) {
     final id = widget.goal.id;

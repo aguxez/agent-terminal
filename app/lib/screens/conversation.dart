@@ -140,20 +140,13 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
 
   /// The log's scrollable, listened to for what the user and the keyboard do.
   Widget followed(Widget scrollable) => NotificationListener<ScrollMetricsNotification>(
-        onNotification: _onMetrics,
-        child: NotificationListener<UserScrollNotification>(
-          onNotification: _onUserScroll,
-          child: scrollable,
-        ),
-      );
+    onNotification: _onMetrics,
+    child: NotificationListener<UserScrollNotification>(onNotification: _onUserScroll, child: scrollable),
+  );
 
   /// A lazy list's length is an estimate until the rows near the target are
   /// laid out; jump again each frame until the target holds.
-  void settle(
-    double Function(ScrollPosition position) target, {
-    int round = 0,
-    VoidCallback? onSettled,
-  }) {
+  void settle(double Function(ScrollPosition position) target, {int round = 0, VoidCallback? onSettled}) {
     if (!mounted || !log.hasClients) return;
     final position = log.position;
     final want = math.min(target(position), position.maxScrollExtent);
@@ -177,12 +170,15 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
   /// list is an estimate until then) and [settle] takes it from there.
   void openAtDivider(GlobalKey divider) {
     follow = false;
-    settle((position) => _dividerOffset(divider, position), onSettled: () {
-      if (!mounted) return;
-      final more = !atBottom;
-      if (more != newBelow) setState(() => newBelow = more);
-      follow = !more;
-    });
+    settle(
+      (position) => _dividerOffset(divider, position),
+      onSettled: () {
+        if (!mounted) return;
+        final more = !atBottom;
+        if (more != newBelow) setState(() => newBelow = more);
+        follow = !more;
+      },
+    );
   }
 
   static double _dividerOffset(GlobalKey divider, ScrollPosition position) {
@@ -200,14 +196,14 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     if (glide && position != null && position.maxScrollExtent - position.pixels <= glideReach) {
       final id = ++_glides;
       unawaited(
-        position
-            .animateTo(position.maxScrollExtent, duration: AtMotion.tEnter, curve: AtMotion.easeOut)
-            .whenComplete(() {
-              if (id != _glides) return;
-              gliding = false;
-              // A finger on the log stops the glide and keeps its place.
-              if (mounted && follow) toBottom();
-            }),
+        position.animateTo(position.maxScrollExtent, duration: AtMotion.tEnter, curve: AtMotion.easeOut).whenComplete(
+          () {
+            if (id != _glides) return;
+            gliding = false;
+            // A finger on the log stops the glide and keeps its place.
+            if (mounted && follow) toBottom();
+          },
+        ),
       );
       return;
     }
@@ -217,25 +213,93 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
 
   /// The log with `new below ↓` over its foot while there is more below.
   Widget withNewBelow(Widget logView) => Stack(
-        children: [
-          Positioned.fill(child: logView),
-          if (newBelow)
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Pressable(
-                  onTap: toBottom,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    color: AtColors.ink,
-                    child: Text('new below ↓', style: AtText.label.copyWith(color: AtColors.paper)),
-                  ),
-                ),
+    children: [
+      Positioned.fill(child: logView),
+      Align(
+        alignment: Alignment.bottomCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _RiseOut(
+            shown: newBelow,
+            child: Pressable(
+              onTap: toBottom,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                color: AtColors.ink,
+                child: Text('new below ↓', style: AtText.label.copyWith(color: AtColors.paper)),
               ),
             ),
-        ],
-      );
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+/// `new below ↓` (decision BS): comes up 8px over [AtMotion.tEnter] and goes
+/// back down the way it came over [AtMotion.tExit]. Gone once it has left.
+class _RiseOut extends StatefulWidget {
+  const _RiseOut({required this.shown, required this.child});
+
+  final bool shown;
+  final Widget child;
+
+  @override
+  State<_RiseOut> createState() => _RiseOutState();
+}
+
+class _RiseOutState extends State<_RiseOut> with SingleTickerProviderStateMixin {
+  late final _run = AnimationController(vsync: this, duration: AtMotion.tEnter, reverseDuration: AtMotion.tExit)
+    ..addStatusListener((status) {
+      if (status.isDismissed && mounted) setState(() {});
+    });
+  late final _curve = CurvedAnimation(
+    parent: _run,
+    curve: AtMotion.easeOut,
+    reverseCurve: const FlippedCurve(AtMotion.easeIn),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.shown) _run.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(_RiseOut oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.shown == oldWidget.shown) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _run.value = widget.shown ? 1 : 0;
+    } else if (widget.shown) {
+      unawaited(_run.forward());
+    } else {
+      unawaited(_run.reverse());
+    }
+  }
+
+  @override
+  void dispose() {
+    _curve.dispose();
+    _run.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.shown && _run.isDismissed) return const SizedBox.shrink();
+    return IgnorePointer(
+      ignoring: !widget.shown,
+      child: AnimatedBuilder(
+        animation: _curve,
+        builder: (context, child) => Opacity(
+          opacity: _curve.value,
+          child: Transform.translate(offset: Offset(0, 8 * (1 - _curve.value)), child: child),
+        ),
+        child: widget.child,
+      ),
+    );
+  }
 }
 
 /// Decision O's link under a folded text: `+ N more lines`, `show less` once
@@ -252,30 +316,27 @@ class FoldLink extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SelectionContainer.disabled(
-        child: Semantics(
-          button: true,
-          expanded: open,
-          child: Pressable(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: SizedBox(
-                height: 44,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    open ? 'show less' : '+ $more more lines',
-                    style: AtText.label.copyWith(
-                      color: AtColors.ink,
-                      decoration: TextDecoration.underline,
-                    ),
-                  ),
-                ),
+    child: Semantics(
+      button: true,
+      expanded: open,
+      child: Pressable(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: SizedBox(
+            height: 44,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                open ? 'show less' : '+ $more more lines',
+                style: AtText.label.copyWith(color: AtColors.ink, decoration: TextDecoration.underline),
               ),
             ),
           ),
         ),
-      );
+      ),
+    ),
+  );
 }
 
 /// `since you left · 52 min` between two hairlines, where catching up starts
@@ -420,18 +481,26 @@ class YouBlock extends StatelessWidget {
       padding: const EdgeInsets.only(top: 20, left: 56),
       // Your message ends where its text ends and stops at 78% / 480 (decision
       // BD): a block that always filled the row read as a fixed black stripe.
-      child: LayoutBuilder(builder: (context, box) {
-        final cap = math.min(box.maxWidth * 0.78, AtSizes.msgYouMax);
-        return Align(
-          alignment: Alignment.centerRight,
-          child: ConstrainedBox(constraints: BoxConstraints(maxWidth: cap), child: content),
-        );
-      }),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final cap = math.min(box.maxWidth * 0.78, AtSizes.msgYouMax);
+          return Align(
+            alignment: Alignment.centerRight,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: cap),
+              child: content,
+            ),
+          );
+        },
+      ),
     );
     final arrived = onArrived;
     final shown = arrived == null
         ? block
-        : PlayOnce(onDone: arrived, build: (progress) => FadeTransition(opacity: progress, child: block));
+        : PlayOnce(
+            onDone: arrived,
+            build: (progress) => FadeTransition(opacity: progress, child: block),
+          );
     final tap = onTap;
     return tap == null ? shown : Pressable(onTap: tap, child: shown);
   }
@@ -439,27 +508,20 @@ class YouBlock extends StatelessWidget {
   /// The outline is drawn over the box, not around it, so the message keeps
   /// its size when it turns ink.
   Widget _face({required bool outlined, required String label}) => Container(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
-        foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: AtText.label.copyWith(color: outlined ? AtColors.mu : AtColors.muInv),
-            ),
-            const SizedBox(height: 6),
-            if (media.isNotEmpty) MessageMedia(media: media),
-            if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
-            if (text.isNotEmpty)
-              _withCommand(
-                text,
-                AtText.body.copyWith(color: outlined ? AtColors.ink : AtColors.paper),
-              ),
-          ],
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+    decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
+    foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: AtText.label.copyWith(color: outlined ? AtColors.mu : AtColors.muInv)),
+        const SizedBox(height: 6),
+        if (media.isNotEmpty) MessageMedia(media: media),
+        if (media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+        if (text.isNotEmpty) _withCommand(text, AtText.body.copyWith(color: outlined ? AtColors.ink : AtColors.paper)),
+      ],
+    ),
+  );
 }
 
 /// Plays [build]'s progress once. [onDone] also runs when it leaves the
@@ -523,12 +585,15 @@ class InkWipe extends CustomClipper<Rect> {
 /// A message that starts with a slash command shows the command in mono.
 Widget _withCommand(String text, TextStyle style) {
   final command = RegExp(r'^/\S+').firstMatch(text);
-  return InlineText(style: style, runs: [
-    if (command != null)
-      InlineRun(
-        command.group(0)!,
-        style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
-      ),
-    ...linkRuns(command == null ? text : text.substring(command.end)),
-  ]);
+  return InlineText(
+    style: style,
+    runs: [
+      if (command != null)
+        InlineRun(
+          command.group(0)!,
+          style: AtText.mono.copyWith(fontSize: (style.fontSize ?? AtType.textBody) * 0.88, color: style.color),
+        ),
+      ...linkRuns(command == null ? text : text.substring(command.end)),
+    ],
+  );
 }

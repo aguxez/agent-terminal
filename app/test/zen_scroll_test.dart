@@ -1,3 +1,4 @@
+import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
@@ -101,7 +102,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('new below ↓'), findsOneWidget);
 
+    // Decision BS: the pill is the channel's too, so it rises on and leaves the same way.
+    final rest = tester.getTopLeft(find.text('new below ↓')).dy;
     await tester.tap(find.text('new below ↓'));
+    await tester.pump();
+    await tester.pump(AtMotion.tExit ~/ 2);
+    expect(find.text('new below ↓'), findsOneWidget, reason: 'it leaves the way it came');
+    expect(tester.getTopLeft(find.text('new below ↓')).dy, greaterThan(rest));
     await tester.pumpAndSettle();
     expect(_visible(tester, 'reply new 29'), isTrue);
     expect(_gapToEnd(tester), 0);

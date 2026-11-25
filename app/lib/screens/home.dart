@@ -18,6 +18,7 @@ import '../state/app_state.dart';
 import '../state/derive.dart';
 import '../state/settings.dart';
 import '../voice/voice_session.dart';
+import 'hold_ring.dart';
 import 'voice_glyph.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -793,6 +794,8 @@ class HoldName extends StatefulWidget {
     this.onTap,
     this.selected,
     this.pressWithRow = false,
+    this.ring = false,
+    this.focusNode,
     super.key,
   });
 
@@ -809,25 +812,101 @@ class HoldName extends StatefulWidget {
 
   /// Whether this is the pane switcher's current row; null elsewhere.
   final bool? selected;
+
+  /// Draws Home's ring at the finger while the hold fills (decision BS), and
+  /// cancels the hold at 10px of movement, so a scroll never opens it.
+  final bool ring;
+
+  /// Makes the target a keyboard stop: the context-menu key opens its menu
+  /// and Enter or Space taps it. The node is where focus returns to.
+  final FocusNode? focusNode;
   final Widget child;
 
   static const hold = AtMotion.tHold;
+
+  /// Movement that cancels a [ring] hold.
+  static const ringSlop = 10.0;
 
   @override
   State<HoldName> createState() => _HoldNameState();
 }
 
-class _HoldNameState extends State<HoldName> {
+class _HoldNameState extends State<HoldName> with TickerProviderStateMixin {
   bool _down = false;
+  Offset? _at;
+
+  /// The finger left its 10px: this hold opens nothing.
+  bool _strayed = false;
+  late final _fill = AnimationController(vsync: this, duration: HoldName.hold);
+  late final _fade = AnimationController(vsync: this, duration: AtMotion.tExit);
+
+  @override
+  void dispose() {
+    _fill.dispose();
+    _fade.dispose();
+    super.dispose();
+  }
 
   void _pressed(bool down) {
     if (_down != down) setState(() => _down = down);
   }
 
+  void _ringDown(Offset at) {
+    if (!widget.ring) return;
+    _fade.value = 0;
+    _strayed = false;
+    setState(() => _at = at);
+    unawaited(_fill.forward(from: 0));
+  }
+
+  void _ringCancel() {
+    if (!widget.ring || _at == null || _fade.isAnimating) return;
+    unawaited(_fill.animateBack(0, duration: AtMotion.tPress, curve: AtMotion.easeOut));
+  }
+
+  void _moved(PointerMoveEvent event) {
+    final from = _at;
+    if (!widget.ring || from == null || _strayed) return;
+    final here = (context.findRenderObject() as RenderBox?)?.globalToLocal(event.position);
+    if (here != null && (here - from).distance > HoldName.ringSlop) {
+      _strayed = true;
+      _ringCancel();
+    }
+  }
+
+  void _fired() {
+    _pressed(false);
+    if (!_strayed) _open();
+  }
+
+  void _open() {
+    HapticFeedback.lightImpact();
+    if (widget.ring && _at != null) unawaited(_fade.forward(from: 0));
+    widget.onOpen();
+  }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.contextMenu) {
+      _open();
+      return KeyEventResult.handled;
+    }
+    final tap = widget.onTap;
+    if (tap != null && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.space)) {
+      tap();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final row = widget.pressWithRow && _RowPress.of(context);
-    return HoldClaim(
+    final at = _at;
+    final target = Listener(
+      onPointerMove: _moved,
+      child: HoldClaim(
         child: Semantics(
         button: true,
         selected: widget.selected,
@@ -847,14 +926,16 @@ class _HoldNameState extends State<HoldName> {
                 GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(duration: HoldName.hold),
               (recognizer) {
-                recognizer.onLongPressDown = (_) => _pressed(true);
-                recognizer.onLongPressCancel = () => _pressed(false);
-                recognizer.onLongPressEnd = (_) => _pressed(false);
-                recognizer.onLongPress = () {
-                  _pressed(false);
-                  HapticFeedback.lightImpact();
-                  widget.onOpen();
+                recognizer.onLongPressDown = (details) {
+                  _pressed(true);
+                  _ringDown(details.localPosition);
                 };
+                recognizer.onLongPressCancel = () {
+                  _pressed(false);
+                  _ringCancel();
+                };
+                recognizer.onLongPressEnd = (_) => _pressed(false);
+                recognizer.onLongPress = _fired;
               },
             ),
           },
@@ -862,11 +943,34 @@ class _HoldNameState extends State<HoldName> {
             scale: _down || row ? 0.97 : 1,
             duration: AtMotion.tPress,
             curve: AtMotion.easeOut,
-            child: widget.child,
+            child: at == null
+                ? widget.child
+                : Stack(
+                    fit: StackFit.passthrough,
+                    clipBehavior: Clip.none,
+                    children: [
+                      widget.child,
+                      Positioned(
+                        left: at.dx - holdRingSize / 2,
+                        top: at.dy - holdRingSize / 2,
+                        child: IgnorePointer(
+                          child: ExcludeSemantics(
+                            child: AnimatedBuilder(
+                              animation: Listenable.merge([_fill, _fade]),
+                              builder: (context, _) => HoldRingView(hold: _fill, fade: _fade),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
           ),
         ),
         ),
+      ),
       );
+    final node = widget.focusNode;
+    return node == null ? target : Focus(focusNode: node, onKeyEvent: _key, child: target);
   }
 }
 
@@ -1300,8 +1404,6 @@ class HoldSpace extends StatefulWidget {
   final VoidCallback onOpen;
   final bool enabled;
 
-  static const wait = Duration(milliseconds: 120);
-
   @override
   State<HoldSpace> createState() => _HoldSpaceState();
 }
@@ -1366,13 +1468,13 @@ class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
             Positioned.fill(child: widget.child),
             if (at != null)
               Positioned(
-                left: at.dx - 22,
-                top: at.dy - 22,
+                left: at.dx - holdRingSize / 2,
+                top: at.dy - holdRingSize / 2,
                 child: IgnorePointer(
                   child: ExcludeSemantics(
                     child: AnimatedBuilder(
                       animation: Listenable.merge([_hold, _fade]),
-                      builder: (context, _) => _ring(context),
+                      builder: (context, _) => HoldRingView(hold: _hold, fade: _fade, claimed: _claimed),
                     ),
                   ),
                 ),
@@ -1383,43 +1485,6 @@ class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
       ),
     );
   }
-
-  Widget _ring(BuildContext context) {
-    final total = HoldName.hold.inMilliseconds;
-    final wait = HoldSpace.wait.inMilliseconds;
-    final ms = _hold.value * total;
-    final shown = AtMotion.easeOut.transform(((ms - wait) / AtMotion.tPress.inMilliseconds).clamp(0.0, 1.0));
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    final fill = _fade.value > 0 ? 1.0 : (reduce ? 1.0 : ((ms - wait) / (total - wait)).clamp(0.0, 1.0));
-    final opacity = _claimed ? 0.0 : shown * (1 - _fade.value);
-    if (opacity <= 0) return const SizedBox(width: 44, height: 44);
-    return Opacity(
-      opacity: opacity,
-      child: Transform.scale(
-        scale: reduce || _fade.value > 0 ? 1 : 0.9 + 0.1 * shown,
-        child: CustomPaint(size: const Size(44, 44), painter: _RingPainter(fill)),
-      ),
-    );
-  }
-}
-
-class _RingPainter extends CustomPainter {
-  _RingPainter(this.fill);
-
-  final double fill;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: 19);
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawOval(rect, stroke..color = AtColors.line);
-    if (fill > 0) canvas.drawArc(rect, -1.5707963, 6.2831853 * fill, false, stroke..color = AtColors.ink);
-  }
-
-  @override
-  bool shouldRepaint(_RingPainter old) => old.fill != fill;
 }
 
 /// Marks a press as taken by something that holds for its own menu (a name,

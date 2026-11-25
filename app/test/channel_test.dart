@@ -1196,6 +1196,150 @@ void main() {
       expect(_offset(tester), closeTo(at, 1));
     });
   });
+
+  group('motion for what you did (decision BS)', () {
+    double heightOf(WidgetTester tester, String key) => tester.getSize(find.byKey(ValueKey(key))).height;
+
+    testWidgets('answering the hold folds Resume and Reply shut over --t-close, the words first', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      final open = heightOf(tester, 'hold-acts-6');
+      expect(open, greaterThan(40));
+
+      await tester.pumpWidget(_screen(_state(answered: true, onHold: 0)));
+      await tester.pump();
+      await tester.pump(AtMotion.tClose ~/ 2);
+      final half = heightOf(tester, 'hold-acts-6');
+      expect(find.text('Reply'), findsOneWidget, reason: 'still folding');
+      expect(half, lessThan(open));
+      expect(half, greaterThan(0));
+      await tester.pumpAndSettle();
+      expect(find.text('Reply'), findsNothing);
+      expect(find.text('Resume'), findsNothing);
+      expect(find.text('codex 01 needs you'), findsOneWidget, reason: 'the question stays as the record');
+    });
+
+    testWidgets('reduced motion answers the hold at once', (tester) async {
+      _phone(tester);
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_screen(_state(answered: true, onHold: 0)));
+      await tester.pump();
+      expect(find.text('Reply'), findsNothing);
+    });
+
+    testWidgets('a hold the board brings lands without motion', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state(answered: true, onHold: 0)));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pump();
+      expect(find.text('Reply'), findsOneWidget);
+      expect(heightOf(tester, 'hold-acts-6'), greaterThan(40), reason: 'already open on the first frame');
+    });
+
+    testWidgets('the reply line grows in, and folds shut on ×', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pump();
+      await tester.pump(AtMotion.tEnter ~/ 2);
+      final grown = heightOf(tester, 'reply');
+      expect(grown, greaterThan(0));
+      expect(grown, lessThan(AtSizes.hit));
+      await tester.pumpAndSettle();
+      expect(heightOf(tester, 'reply'), AtSizes.hit);
+
+      await tester.tap(find.bySemanticsLabel('Close the reply context'));
+      await tester.pump();
+      await tester.pump(AtMotion.tClose ~/ 2);
+      final folding = heightOf(tester, 'reply');
+      expect(folding, lessThan(AtSizes.hit));
+      expect(folding, greaterThan(0));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('reply · '), findsNothing);
+      expect(heightOf(tester, 'reply'), 0);
+    });
+
+    testWidgets('board unavailable folds shut once the board answers, and lands without growing', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_screen(_unavailable(_state())));
+      await tester.pump();
+      expect(heightOf(tester, 'board'), greaterThan(40), reason: 'drawn whole at once');
+
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pump();
+      await tester.pump(AtMotion.tClose ~/ 2);
+      final folding = heightOf(tester, 'board');
+      expect(folding, greaterThan(0));
+      expect(folding, lessThan(AtSizes.hit + 6));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('board unavailable'), findsNothing);
+    });
+
+    testWidgets('the @ list rises 4px over --t-fade as it opens and goes at once', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '@');
+      await tester.pump();
+      final panel = find.byType(MentionList);
+      await tester.pumpAndSettle();
+      final rest = tester.getTopLeft(panel).dy;
+
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(find.byType(MentionList), findsNothing, reason: 'it closes with what you typed');
+
+      await tester.enterText(find.byType(TextField), '@');
+      await tester.pump();
+      expect(tester.getTopLeft(panel).dy - rest, closeTo(4, 0.01));
+      final opacity = tester.widget<Opacity>(find.ancestor(of: panel, matching: find.byType(Opacity)).first);
+      expect(opacity.opacity, 0);
+      await tester.pump(AtMotion.tFade ~/ 2);
+      expect(tester.getTopLeft(panel).dy - rest, inExclusiveRange(0, 4));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(panel).dy, rest);
+    });
+
+    testWidgets('new below ↓ rises 8px in and goes back down the way it came', (tester) async {
+      _phone(tester);
+      var state = _chatty(_state());
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      await _atEnd(tester);
+      await tester.fling(find.textContaining('queued the template run 38'), const Offset(0, 600), 2000);
+      await tester.pumpAndSettle();
+      state = _more(state, _said('c41', 'second new line', at: 1795341001));
+      await tester.pumpWidget(_screen(state));
+      await tester.pump();
+      await tester.pump();
+      final pill = find.text('new below ↓');
+      expect(pill, findsOneWidget);
+      final shown = tester.widgetList<Transform>(find.ancestor(of: pill, matching: find.byType(Transform)));
+      await tester.pump(AtMotion.tEnter ~/ 4);
+      final rising = tester.getTopLeft(pill).dy;
+      await tester.pumpAndSettle();
+      final rest = tester.getTopLeft(pill).dy;
+      expect(rising, greaterThan(rest), reason: 'still below its place on the way up');
+      expect(rising - rest, lessThan(8));
+      expect(shown, isNotEmpty);
+
+      await tester.tap(pill);
+      await tester.pump();
+      await tester.pump(AtMotion.tExit ~/ 2);
+      expect(find.text('new below ↓'), findsOneWidget, reason: 'it leaves the way it came');
+      expect(tester.getTopLeft(find.text('new below ↓')).dy, greaterThan(rest));
+      await tester.pumpAndSettle();
+      expect(find.text('new below ↓'), findsNothing);
+    });
+  });
 }
 
 /// A phone that cannot dictate: the tray's mic is there, the note says why.

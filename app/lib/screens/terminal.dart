@@ -37,6 +37,7 @@ import 'conversation.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
 import 'next_row.dart';
+import 'page_turn.dart';
 import 'media_sheet.dart';
 import 'menu_parts.dart' show BlurIn;
 import 'question_controls.dart';
@@ -83,7 +84,7 @@ class TerminalScreen extends StatefulWidget {
 
   /// Decision BB: a view carried sideways fades with the share of its width
   /// it moved, gone at the full width.
-  static double slideFade(double share) => (1 - share.abs()).clamp(0.0, 1.0);
+  static double slideFade(double share) => sideFade(share);
 
   static const viewFadeKey = ValueKey('view fade');
   static const ghostFadeKey = ValueKey('old view fade');
@@ -305,12 +306,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   _Ghost? _ghost;
   bool _crossfading = false;
 
-  /// Two fingers let go past this share of the width, or flicked this fast
-  /// (px/s) the way they moved, switch the view.
-  static const _slideAt = 0.4;
-  static const _slideFlick = 500.0;
-
-
   /// Shortest swipe that moves the tray, as in the design.
   static const _swipe = 24.0;
 
@@ -504,13 +499,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _viewWidth = math.max(_viewKey.currentContext?.size?.width ?? 1, 1);
     _slide.stop();
     _slideFrom = _slide.value;
-    _slideArmed = _slide.value.abs() >= _slideAt * _viewWidth;
+    _slideArmed = _slide.value.abs() >= sideArmAt * _viewWidth;
   }
 
   void _slideTo(double dx) {
     _slide.value = _slideFrom + dx;
     // One tick where letting go starts to switch, so the fingers know before they lift.
-    final armed = _slide.value.abs() >= _slideAt * _viewWidth;
+    final armed = _slide.value.abs() >= sideArmAt * _viewWidth;
     if (armed && !_slideArmed) HapticFeedback.selectionClick();
     _slideArmed = armed;
   }
@@ -520,7 +515,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// fingers' speed brings the view back.
   void _slideEnd(double velocity) {
     final x = _slide.value;
-    final flicked = x != 0 && velocity.abs() >= _slideFlick && velocity.sign == x.sign;
+    final flicked = x != 0 && velocity.abs() >= sideFlick && velocity.sign == x.sign;
     if (_slideArmed || flicked) {
       _crossfade();
       return;
@@ -532,7 +527,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _slide,
     0,
     velocity,
-    SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1),
+    sideSpring,
   );
 
   TerminalZoom get _rawZoom =>
@@ -1017,16 +1012,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// chat together, like turning a page; the foot stays where it is.
   Widget _pageTurn(Widget child) {
     if (!widget.turned) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFlip,
-      curve: AtMotion.easeOut,
-      builder: (context, t, child) => Opacity(
-        opacity: t,
-        child: Transform.translate(offset: Offset(16 * (1 - t), 0), child: child),
-      ),
-      child: child,
-    );
+    return PageTurn(child: child);
   }
 
   Widget _head(Pane pane) => Container(
@@ -1209,7 +1195,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            NextSlot(row: _nextRow()),
+            FoldSlot(row: _nextRow()),
             ?_connectionLine(),
             Flexible(
               child: Padding(
@@ -1363,7 +1349,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          NextSlot(row: next),
+          FoldSlot(row: next),
           ?lead,
           if (rows != null)
             Padding(

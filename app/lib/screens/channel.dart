@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/rendering.dart' show CustomSemanticsAction, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -31,15 +32,15 @@ import 'box_attach.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
-import 'goal_menu.dart' show goalFinished;
 import 'home.dart' show AgentTile, HoldName;
 import 'insets.dart';
 import 'media_sheet.dart';
 import 'markdown_view.dart';
 import 'media_tiles.dart';
 import 'mention_list.dart';
-import 'menu_parts.dart' show BlurIn;
+import 'menu_parts.dart' show BlurIn, BlurOnChange;
 import 'next_row.dart';
+import 'page_turn.dart';
 import 'switcher_layer.dart';
 
 /// Posts what the box holds; false when it never left the phone.
@@ -50,6 +51,9 @@ typedef ChannelPost = bool Function(
   List<Attachment> media,
   bool resume,
 });
+
+/// The thread's edge-swipe zone (decision BS).
+const edgeBackKey = ValueKey('thread edge back');
 
 class ChannelScreen extends StatefulWidget {
   const ChannelScreen({
@@ -133,8 +137,9 @@ class ChannelScreen extends StatefulWidget {
   final ValueChanged<Workspace>? onWorkspaceMenu;
   final ValueChanged<Pane>? onAgentMenu;
 
-  /// Holding a goal line that is not over opens its menu (decision BP).
-  final ValueChanged<ChannelGoal>? onGoalMenu;
+  /// Holding a goal line opens its menu (decisions BP and BS); focus comes back
+  /// to the line when it closes. A goal that is over has Close goal disabled.
+  final FutureOr<void> Function(ChannelGoal)? onGoalMenu;
 
   /// The switcher's active-only pick (decision AZ), the same setting as zen's.
   final bool switcherActive;
@@ -161,7 +166,12 @@ class ChannelScreen extends StatefulWidget {
 Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
 
-class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, BoxAttach<ChannelScreen>, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
+class _ChannelScreenState extends State<ChannelScreen>
+    with
+        TickerProviderStateMixin,
+        BoxAttach<ChannelScreen>,
+        ConversationScroll<ChannelScreen>,
+        PaneSwitcherHost<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   late final _dictation = Dictation(
@@ -172,12 +182,23 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     reduceMotion: () => MediaQuery.disableAnimationsOf(context),
     canListen: () => _live,
   )..addListener(_repaint);
+
   /// The task the box answers: a hold's question, until it is sent or dropped.
   ChannelTask? _reply;
 
   /// The thread the screen shows in place of the channel's log: the task whose
   /// line was tapped, and the box addressed to it.
   ChannelTask? _thread;
+
+  /// Decision BS: a thread comes in from the right and the channel from the
+  /// left, each time [_turn] counts up.
+  int _turn = 0;
+  double _turnFrom = 16;
+
+  /// The edge swipe's travel in px: head, replies and box follow the finger.
+  late final _swipe = AnimationController.unbounded(vsync: this);
+  double _swipeWidth = 1;
+  bool _swipeArmed = false;
 
   /// The open thread is a goal's (decision BO): [_thread] is its head, and
   /// the log holds its replies and its tasks.
@@ -279,9 +300,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _channelFrom = _left;
     // The phone may be put away with the channel open: it was read until then,
     // unless a screen over it (a terminal Next opened) was what you read.
-    _lifecycle = AppLifecycleListener(onPause: () {
-      if (ModalRoute.of(context)?.isCurrent ?? true) _read();
-    });
+    _lifecycle = AppLifecycleListener(
+      onPause: () {
+        if (ModalRoute.of(context)?.isCurrent ?? true) _read();
+      },
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
@@ -433,7 +456,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     if (then.length == now.length &&
         postsThen.length == postsNow.length &&
-        (now.isEmpty || identical(then.last, now.last) || jsonEncode(then.last.toJson()) == jsonEncode(now.last.toJson()))) {
+        (now.isEmpty ||
+            identical(then.last, now.last) ||
+            jsonEncode(then.last.toJson()) == jsonEncode(now.last.toJson()))) {
       return;
     }
     // The first batch: open where the log was left, or on the hold Next named.
@@ -441,7 +466,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       WidgetsBinding.instance.addPostFrameCallback((_) => _open());
       return;
     }
-    final logged = {for (final e in now) if (e is ChannelMessage) e.id else if (e is ChannelGoal) e.id};
+    final logged = {
+      for (final e in now)
+        if (e is ChannelMessage) e.id else if (e is ChannelGoal) e.id,
+    };
     final pending = {for (final p in postsNow) p.request};
     _inking.removeWhere((_, ink) => !_fresh(ink.at));
     final at = DateTime.now();
@@ -469,6 +497,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   @override
   void dispose() {
+    _swipe.dispose();
+    for (final node in _goalFocus.values) {
+      node.dispose();
+    }
     _read();
     _lifecycle.dispose();
     widget.onUnwatch();
@@ -555,10 +587,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   Workspace? get _workspace => widget.state.workspaceById(widget.workspaceId);
 
   bool get _canSend =>
-      _live &&
-      _boardFailure == null &&
-      _dictation.idle &&
-      (_composer.text.trim().isNotEmpty || attached.isNotEmpty);
+      _live && _boardFailure == null && _dictation.idle && (_composer.text.trim().isNotEmpty || attached.isNotEmpty);
 
   /// Next's way in (decision BG): the question it opened on, brought into
   /// view where the log put it — no travel, the screen is new. With more
@@ -601,6 +630,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _thread = parent;
       _goalThread = parent != null;
       _parent = null;
+      _turn++;
+      _turnFrom = -16;
       _threadFrom = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => restoreScroll());
@@ -635,44 +666,62 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     // Back shuts an open switcher first, as in zen; in a thread it then goes
     // to the channel, as the rail's ← does.
     final screen = ColoredBox(
-        color: AtColors.bg,
-        // One column on a medium window, and room for a docked pane (decision BD).
-        child: AtPaneSeat(
-          localDocked: switcherDocked && switcherOpen,
-          child: AtColumn(
-            child: SafeArea(
-              bottom: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _rail(workspace, dot, thread?.state),
-                  if (thread == null) ...[
-                    _memberStrip(members),
-                    Expanded(child: _logView(workspace, members)),
-                  ] else
-                    // Decision BL: the head takes at most 55% of the room
-                    // between the rail and the box; the log keeps the rest.
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, room) => Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
-                              child: _threadHead(thread),
-                            ),
-                            Expanded(child: _logView(workspace, members)),
-                          ],
+      color: AtColors.bg,
+      // One column on a medium window, and room for a docked pane (decision BD).
+      child: AtPaneSeat(
+        localDocked: switcherDocked && switcherOpen,
+        child: AtColumn(
+          child: SafeArea(
+            bottom: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _rail(workspace, dot, thread?.state),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: _swiped(
+                          PageTurn(
+                            turn: _turn,
+                            from: _turnFrom,
+                            playOnMount: false,
+                            child: thread == null
+                                ? Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      _memberStrip(members),
+                                      Expanded(child: _logView(workspace, members)),
+                                    ],
+                                  )
+                                // Decision BL: the head takes at most 55% of the room
+                                // between the rail and the box; the log keeps the rest.
+                                : LayoutBuilder(
+                                    builder: (context, room) => Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        ConstrainedBox(
+                                          constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
+                                          child: _threadHead(thread),
+                                        ),
+                                        Expanded(child: _logView(workspace, members)),
+                                      ],
+                                    ),
+                                  ),
+                          ),
                         ),
                       ),
-                    ),
-                  _foot(workspace),
-                ],
-              ),
+                      if (thread != null) _edgeBack(),
+                    ],
+                  ),
+                ),
+                _swiped(_foot(workspace)),
+              ],
             ),
           ),
         ),
-      );
+      ),
+    );
     return PopScope(
       canPop: thread == null && !switcherOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -696,89 +745,135 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
+  /// Decision BS: in a thread, a drag from the left 24px edge is back, by
+  /// BB's rule. The box is below this zone, so it never starts one.
+  static const _edge = 24.0;
+
+  Widget _edgeBack() => Positioned(
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: _edge,
+    child: GestureDetector(
+      key: edgeBackKey,
+      behavior: HitTestBehavior.translucent,
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (_) {
+        _swipeWidth = math.max(context.size?.width ?? 1, 1);
+        _swipe.stop();
+        _swipeArmed = _swipe.value >= sideArmAt * _swipeWidth;
+      },
+      onHorizontalDragUpdate: (details) {
+        _swipe.value = math.max(0, _swipe.value + details.delta.dx);
+        final armed = _swipe.value >= sideArmAt * _swipeWidth;
+        if (armed && !_swipeArmed) HapticFeedback.selectionClick();
+        _swipeArmed = armed;
+      },
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (_swipeArmed || velocity >= sideFlick) {
+          _swipe.stop();
+          _swipe.value = 0;
+          _closeThread();
+          return;
+        }
+        springTo(_swipe, 0, velocity, sideSpring);
+      },
+      onHorizontalDragCancel: () => springTo(_swipe, 0, 0, sideSpring),
+    ),
+  );
+
+  /// [child] carried by the edge swipe and faded with its distance. The
+  /// wrappers stay when it rests, or [child] would remount at every release.
+  Widget _swiped(Widget child) => AnimatedBuilder(
+    animation: _swipe,
+    builder: (context, child) => Opacity(
+      opacity: sideFade(_swipe.value / _swipeWidth),
+      child: Transform.translate(offset: Offset(_swipe.value, 0), child: child),
+    ),
+    child: child,
+  );
+
   Widget _rail(Workspace workspace, AgentStatus dot, TaskState? task) {
     final thread = _thread;
     final path = thread == null ? '${workspace.label} › channel' : '${workspace.label} › #${thread.id}';
     final word = _boardFailure != null
         ? 'board unavailable'
         : task == TaskState.failed
-            ? 'failed'
-            : dot.word;
+        ? 'failed'
+        : dot.word;
     final said = thread == null
         ? '${workspace.label}, channel, $word'
         : '${workspace.label}, task ${thread.id}, ${thread.title}, $word, '
-            '${taskHolder(widget.state, thread)}';
+              '${taskHolder(widget.state, thread)}';
     return Padding(
-        padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: Semantics(
-                button: true,
-                label: thread == null ? 'Back to Home' : 'Back to the channel',
-                excludeSemantics: true,
-                child: Pressable(
-                  onTap: () {
-                    if (thread == null) {
-                      widget.onBack();
-                    } else {
-                      _closeThread();
-                    }
-                  },
-                  child: const Center(child: Glyph(GlyphShape.back, size: 20)),
-                ),
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: Semantics(
+              button: true,
+              label: thread == null ? 'Back to Home' : 'Back to the channel',
+              excludeSemantics: true,
+              child: Pressable(
+                onTap: () {
+                  if (thread == null) {
+                    widget.onBack();
+                  } else {
+                    _closeThread();
+                  }
+                },
+                child: const Center(child: Glyph(GlyphShape.back, size: 20)),
               ),
             ),
-            Expanded(
-              // Decision Z, as zen's breadcrumb: a label, not a control; screen
-              // readers get the switcher as its action.
-              child: Semantics(
-                  button: true,
-                  label: 'Switch pane. Now on $said',
-                  excludeSemantics: true,
-                  onTap: openSwitcher,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+          ),
+          Expanded(
+            // Decision Z, as zen's breadcrumb: a label, not a control; screen
+            // readers get the switcher as its action.
+            child: Semantics(
+              button: true,
+              label: 'Switch pane. Now on $said',
+              excludeSemantics: true,
+              onTap: openSwitcher,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '// ${widget.state.host} [ ${widget.state.session} ]',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.label.copyWith(color: AtColors.accText),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
                       children: [
-                        Text(
-                          '// ${widget.state.host} [ ${widget.state.session} ]',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AtText.label.copyWith(color: AtColors.accText),
-                        ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            if (_boardFailure != null)
-                              const StatusDot(hollow: true)
-                            else
-                              _dot(dot, task: task),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                path,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AtText.mono.copyWith(fontSize: 12.5),
-                              ),
-                            ),
-                          ],
+                        if (_boardFailure != null) const StatusDot(hollow: true) else _dot(dot, task: task),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.mono.copyWith(fontSize: 12.5),
+                          ),
                         ),
                       ],
                     ),
-                  ),
+                  ],
                 ),
+              ),
             ),
-            // Decision BD: the docked pane's control, as in zen's header.
-            if (switcherDocked) switcherGlyph(),
-          ],
-        ),
-      );
+          ),
+          // Decision BD: the docked pane's control, as in zen's header.
+          if (switcherDocked) switcherGlyph(),
+        ],
+      ),
+    );
   }
 
   static const _headShare = 0.55;
@@ -809,82 +904,80 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       ),
     );
     const padding = EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 14);
-    const edge = BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line)));
-    return LayoutBuilder(builder: (context, box) {
-      final fold = task.detail.isEmpty
-          ? null
-          : _DetailFold.measure(context, task.detail, box.maxWidth - padding.horizontal);
-      // Scrolls inside its 55% whatever it holds: a title alone can outgrow it.
-      // A Container, so the hairline sits outside the padding as it always did.
-      return Container(
-        decoration: edge,
-        child: SingleChildScrollView(
-          primary: false,
-          padding: padding,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              title,
-              if (fold != null)
-                _FoldedDetail(key: ValueKey(task.id), text: task.detail, fold: fold)
-              else if (task.detail.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(task.detail, style: AtText.bodySoft),
-                ),
-              state,
-            ],
+    const edge = BoxDecoration(
+      border: Border(bottom: BorderSide(color: AtColors.line)),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final fold = task.detail.isEmpty
+            ? null
+            : _DetailFold.measure(context, task.detail, box.maxWidth - padding.horizontal);
+        // Scrolls inside its 55% whatever it holds: a title alone can outgrow it.
+        // A Container, so the hairline sits outside the padding as it always did.
+        return Container(
+          decoration: edge,
+          child: SingleChildScrollView(
+            primary: false,
+            padding: padding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title,
+                if (fold != null)
+                  _FoldedDetail(key: ValueKey(task.id), text: task.detail, fold: fold)
+                else if (task.detail.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(task.detail, style: AtText.bodySoft),
+                  ),
+                state,
+              ],
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 
   /// Home's tiles at 40, needs you first, the lead marked by a 2px ink bar
   /// under its tile, never a word. A worker the lead just started takes AE's
   /// light (decision BG) on a cell around its tile, with a 1px ink edge.
   Widget _memberStrip(List<Pane> members) => Container(
-        padding: const EdgeInsets.fromLTRB(AtSpace.space5, 4, AtSpace.space5, 12),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AtColors.line)),
-        ),
-        child: Semantics(
-          container: true,
-          label: 'Members',
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [for (final pane in members) _member(pane)],
-          ),
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(AtSpace.space5, 4, AtSpace.space5, 12),
+    decoration: const BoxDecoration(
+      border: Border(bottom: BorderSide(color: AtColors.line)),
+    ),
+    child: Semantics(
+      container: true,
+      label: 'Members',
+      child: Wrap(spacing: 8, runSpacing: 8, children: [for (final pane in members) _member(pane)]),
+    ),
+  );
 
   Widget _member(Pane pane) {
     Widget cell(double light) => Semantics(
-          button: true,
-          label: '${agentName(widget.state, pane)}${pane.member?.lead == true ? ', lead' : ''}, '
-              '${(pane.shown ?? AgentStatus.idle).word}',
-          excludeSemantics: true,
-          child: Pressable(
-            onTap: () => widget.onOpenAgent(pane),
-            child: _Mark(
-              pane: pane,
-              size: 40,
-              glyph: 20,
-              corner: 12,
-              lead: pane.member?.lead == true,
-              barGap: 6,
-              stale: !_live,
-              light: light,
-            ),
-          ),
-        );
+      button: true,
+      label:
+          '${agentName(widget.state, pane)}${pane.member?.lead == true ? ', lead' : ''}, '
+          '${(pane.shown ?? AgentStatus.idle).word}',
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: () => widget.onOpenAgent(pane),
+        child: _Mark(
+          pane: pane,
+          size: 40,
+          glyph: 20,
+          corner: 12,
+          lead: pane.member?.lead == true,
+          barGap: 6,
+          stale: !_live,
+          light: light,
+        ),
+      ),
+    );
     final at = joining(widget.state, pane.id);
     if (at == null) return cell(0);
-    return LightOnce(
-      key: ValueKey('join-${pane.id}-${at.millisecondsSinceEpoch}'),
-      builder: cell,
-    );
+    return LightOnce(key: ValueKey('join-${pane.id}-${at.millisecondsSinceEpoch}'), builder: cell);
   }
 
   /// The log's messages as last built, and what they were built from: typing
@@ -900,7 +993,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           SelectionArea(
             child: SingleChildScrollView(
               controller: log,
-              padding: const EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 20),
+              padding: EdgeInsets.fromLTRB(AtSpace.space5, _thread == null ? 2 : AtSpace.space5, AtSpace.space5, 20),
               child: _HoldFromEnd(
                 controller: log,
                 above: _thread == null ? _channelLog?.older.length ?? 0 : 0,
@@ -1013,17 +1106,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       if (i == divider) {
         flush();
         final from = _thread == null ? _channelFrom : _threadFrom;
-        out.add(SinceLine(
-          key: _sinceKey,
-          ago: from == null ? null : sinceLabel(DateTime.now().difference(from)),
-        ));
+        out.add(SinceLine(key: _sinceKey, ago: from == null ? null : sinceLabel(DateTime.now().difference(from))));
       }
       switch (entry) {
         case ChannelMessage(:final by, :final thread):
           switch (by) {
             case YouAuthor():
               flush();
-              out.add(_you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: _answered(entries, thread)));
+              out.add(
+                _you(
+                  id: entry.id,
+                  at: entry.at,
+                  text: entry.text,
+                  media: entry.media,
+                  answered: _answered(entries, thread),
+                ),
+              );
             case AgentAuthor() || SomeoneAuthor():
               addRun(entry);
           }
@@ -1077,9 +1175,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// What the host did, in quiet mono.
   static Widget _hostLine(String line) => Padding(
-        padding: const EdgeInsets.only(top: 11),
-        child: Text(line, style: AtText.monoSmall.copyWith(color: AtColors.mu)),
-      );
+    padding: const EdgeInsets.only(top: 11),
+    child: Text(line, style: AtText.monoSmall.copyWith(color: AtColors.mu)),
+  );
 
   /// A reply in a thread whose task's hold is lifted says `answered`, as the
   /// board and the design draw it.
@@ -1109,15 +1207,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (held != null)
-            _Mark(
-              pane: held,
-              size: 32,
-              glyph: 18,
-              corner: 8,
-              lead: held.member?.lead == true,
-              barGap: 5,
-              stale: !_live,
-            )
+            _Mark(pane: held, size: 32, glyph: 18, corner: 8, lead: held.member?.lead == true, barGap: 5, stale: !_live)
           else
             _AwayMark(name: name, size: 32, glyph: 18),
           const SizedBox(width: AtSpace.space3),
@@ -1177,7 +1267,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// Your message, or the one that opened a goal (decision BO): zen's block,
   /// inked once the board has it (decision AK).
-  Widget _you({required String id, required int at, required String text, required List<Media> media, required bool answered}) {
+  Widget _you({
+    required String id,
+    required int at,
+    required String text,
+    required List<Media> media,
+    required bool answered,
+  }) {
     final ink = _inking.isEmpty ? null : _inking[id];
     final from = ink != null && _fresh(ink.at) ? ink.from : null;
     return YouBlock(
@@ -1203,8 +1299,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               null => 'you · not sent · tap to resend',
             }
           : post.media.isNotEmpty && post.uploaded < 1
-              ? 'you · sending ${(post.uploaded * 100).floor()}%'
-              : 'you · sending …',
+          ? 'you · sending ${(post.uploaded * 100).floor()}%'
+          : 'you · sending …',
       text: channelText(widget.state, post.text),
       media: [for (final item in post.media) item.media],
       outlined: true,
@@ -1249,21 +1345,46 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       fresh: fresh,
       state: goal.state,
       line: '$word${holder.isEmpty ? '' : ' · $holder'}',
-      label: 'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}'
+      label:
+          'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}'
           '${fresh > 0 ? ', $fresh new replies' : ''}',
       onTap: () => _openThread(goalHead(widget.state, goal), goal: true),
       onHold: switch (widget.onGoalMenu) {
-        final open? when !goalFinished(goal) => () => open(goal),
+        final open? => () => unawaited(_goalMenu(open, goal)),
         _ => null,
       },
+      refill: goal.closed is GoalClosedByYou,
+      focus: _goalFocus.putIfAbsent(goal.id, () => FocusNode(debugLabel: 'goal ${goal.id}')),
     );
   }
 
+  /// Each goal line's focus, which its menu hands back when it closes.
+  final _goalFocus = <String, FocusNode>{};
+
+  Future<void> _goalMenu(FutureOr<void> Function(ChannelGoal) open, ChannelGoal goal) async {
+    await open(goal);
+    if (mounted) _goalFocus[goal.id]?.requestFocus();
+  }
+
   /// A log line's press: a tap, and with [onHold] the app's hold for more
-  /// about a row (the workspace menu's), which a screen reader long-presses.
-  Widget _press({required String label, required VoidCallback onTap, VoidCallback? onHold, required Widget child}) {
-    if (onHold != null) return HoldName(label: label, onTap: onTap, onOpen: onHold, child: child);
-    return Semantics(button: true, label: label, excludeSemantics: true, child: Pressable(onTap: onTap, child: child));
+  /// about a row (a goal's menu, drawn with Home's ring), which a screen
+  /// reader long-presses and a keyboard opens with the context-menu key.
+  Widget _press({
+    required String label,
+    required VoidCallback onTap,
+    VoidCallback? onHold,
+    FocusNode? focus,
+    required Widget child,
+  }) {
+    if (onHold != null) {
+      return HoldName(label: label, onTap: onTap, onOpen: onHold, ring: true, focusNode: focus, child: child);
+    }
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: Pressable(onTap: onTap, child: child),
+    );
   }
 
   Widget _row({
@@ -1275,8 +1396,28 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     required String label,
     required VoidCallback onTap,
     VoidCallback? onHold,
+    FocusNode? focus,
+    bool? refill,
   }) {
     final dot = _taskState(state);
+    final stateRow = Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        _dot(dot, task: state),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            line,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.right,
+            style: AtText.label.copyWith(color: AtColors.mu),
+          ),
+        ),
+      ],
+    );
+    // Only your own close refills the line out of a blur; the board's output lands still.
+    final stateCell = refill == null ? stateRow : BlurOnChange(key: ValueKey(id), value: refill, child: stateRow);
     final title = Text(
       middle,
       maxLines: 1,
@@ -1288,6 +1429,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         label: label,
         onTap: onTap,
         onHold: onHold,
+        focus: focus,
         child: DecoratedBox(
           decoration: const BoxDecoration(
             border: Border(top: BorderSide(color: AtColors.line)),
@@ -1318,25 +1460,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                         ),
                 ),
                 const SizedBox(width: 8),
-                SizedBox(
-                  width: 132,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      _dot(dot, task: state),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          line,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.right,
-                          style: AtText.label.copyWith(color: AtColors.mu),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                SizedBox(width: 132, child: stateCell),
               ],
             ),
           ),
@@ -1348,22 +1472,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// The dot a task's state wears, as the member strip wears an agent's, and
   /// red for a failed task (decision BH: a failure is not a task at rest).
   static AgentStatus _taskState(TaskState state) => switch (state) {
-        TaskState.blocked => AgentStatus.blocked,
-        TaskState.working => AgentStatus.working,
-        TaskState.done => AgentStatus.done,
-        TaskState.waiting || TaskState.ready || TaskState.failed || TaskState.canceled => AgentStatus.idle,
-      };
+    TaskState.blocked => AgentStatus.blocked,
+    TaskState.working => AgentStatus.working,
+    TaskState.done => AgentStatus.done,
+    TaskState.waiting || TaskState.ready || TaskState.failed || TaskState.canceled => AgentStatus.idle,
+  };
 
   static Widget _dot(AgentStatus look, {TaskState? task}) => StatusDot(
-        blocked: look == AgentStatus.blocked,
-        color: task == TaskState.failed
-            ? AtColors.stFailed
-            : switch (look) {
-                AgentStatus.working => AtColors.stWorking,
-                AgentStatus.done => AtColors.stDone,
-                _ => AtColors.stIdle,
-              },
-      );
+    blocked: look == AgentStatus.blocked,
+    color: task == TaskState.failed
+        ? AtColors.stFailed
+        : switch (look) {
+            AgentStatus.working => AtColors.stWorking,
+            AgentStatus.done => AtColors.stDone,
+            _ => AtColors.stIdle,
+          },
+  );
 
   /// What a finished task left, under its line: the design's `.result`, the
   /// verb in the tool line's column and the value beside it. A failed task
@@ -1400,6 +1524,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       _parent = _goalThread && !goal ? _thread : null;
       _thread = task;
       _goalThread = goal;
+      _turn++;
+      _turnFrom = 16;
       _threadFrom = since;
       _reply = null;
     });
@@ -1417,11 +1543,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   /// The hold under its task's line: who needs you, the question, and — until
   /// it is answered — Resume and Reply. Answered, it stays as the record.
-  /// Keyed when Next opened the channel on it ([ChannelScreen.focusTask]).
-  Widget _holdBlock(ChannelTask task, Hold hold) {
-    final block = _hold(task, hold);
-    return task.id == widget.focusTask ? KeyedSubtree(key: _holdKey, child: block) : block;
-  }
+  /// Keyed by its task, so answering it (which moves it up into its line's
+  /// place) folds its buttons shut rather than building a new block; the
+  /// key Next opened the channel on is [_holdKey] ([ChannelScreen.focusTask]).
+  Widget _holdBlock(ChannelTask task, Hold hold) => KeyedSubtree(
+        key: task.id == widget.focusTask ? _holdKey : ValueKey('hold-${task.id}'),
+        child: _hold(task, hold),
+      );
 
   Widget _hold(ChannelTask task, Hold hold) {
     final name = authorName(widget.state, hold.by);
@@ -1447,13 +1575,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     color: AtColors.need,
                     border: Border.all(color: AtColors.needInk),
                   ),
-                  child: Center(
-                    child: AgentLogo(
-                      held?.agent?.harness.name ?? logo,
-                      size: 18,
-                      color: AtColors.needInk,
-                    ),
-                  ),
+                  child: Center(child: AgentLogo(held?.agent?.harness.name ?? logo, size: 18, color: AtColors.needInk)),
                 ),
                 const SizedBox(width: 10),
                 Flexible(
@@ -1470,35 +1592,32 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: InlineText(
-                style: AtText.question,
-                runs: linkRuns(channelText(widget.state, hold.text)),
-              ),
+              child: InlineText(style: AtText.question, runs: linkRuns(channelText(widget.state, hold.text))),
             ),
-            if (!answered)
-              SelectionContainer.disabled(
-                child: Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Row(
-                  children: [
-                    AtButton(
-                      label: 'Resume',
-                      look: ButtonLook.ghost,
-                      small: true,
-                      expand: false,
-                      onPressed: _live ? () => _resume(task) : null,
+            FoldSlot(
+              key: ValueKey('hold-acts-${task.id}'),
+              grow: false,
+              row: answered
+                  ? null
+                  : SelectionContainer.disabled(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Row(
+                          children: [
+                            AtButton(
+                              label: 'Resume',
+                              look: ButtonLook.ghost,
+                              small: true,
+                              expand: false,
+                              onPressed: _live ? () => _resume(task) : null,
+                            ),
+                            const SizedBox(width: 8),
+                            AtButton(label: 'Reply', small: true, expand: false, onPressed: () => _startReply(task)),
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    AtButton(
-                      label: 'Reply',
-                      small: true,
-                      expand: false,
-                      onPressed: () => _startReply(task),
-                    ),
-                  ],
-                ),
-              ),
-              ),
+            ),
           ],
         ),
       ),
@@ -1528,14 +1647,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         children: [
           // Keyed, as zen's foot is: a line coming or going above the box
           // must not rebuild the box, or the keyboard loses what it was composing.
-          NextSlot(
+          FoldSlot(
             key: const ValueKey('next'),
-            row: nextRowFor(
-              widget.state,
-              skipped: widget.skipped,
-              priority: widget.priority,
-              onNext: widget.onNext,
-            ),
+            row: nextRowFor(widget.state, skipped: widget.skipped, priority: widget.priority, onNext: widget.onNext),
           ),
           // Decision AN: while devbox is away the connection line takes the
           // place above the box; the board's own line waits behind it.
@@ -1543,23 +1657,30 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             KeyedSubtree(key: const ValueKey('line'), child: line),
           // Decision BH: the board is away. AN's line above the box, holding
           // the host's reason; the log and the draft stay as they are.
-          if (_boardFailure case final reason? when !_beat.showing(widget.state.connection))
-            Padding(
-              key: const ValueKey('board'),
-              padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
-              child: BoardLine(reason: reason, onRetry: widget.onWatch),
-            ),
+          FoldSlot(
+            key: const ValueKey('board'),
+            grow: false,
+            row: switch (_boardFailure) {
+              final reason? when !_beat.showing(widget.state.connection) => Padding(
+                padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+                child: BoardLine(reason: reason, onRetry: widget.onWatch),
+              ),
+              _ => null,
+            },
+          ),
           _notes(),
           // The @ list sits right above the box, where zen draws its slash list.
           if (mention != null)
-            MentionList(
+            RiseIn(
               key: const ValueKey('mention'),
-              state: widget.state,
-              rows: mention.rows,
-              query: mention.query,
-              selected: _mentionSel.clamp(0, mention.rows.length - 1),
-              onPick: _pickMention,
-              stale: !_live,
+              child: MentionList(
+                state: widget.state,
+                rows: mention.rows,
+                query: mention.query,
+                selected: _mentionSel.clamp(0, mention.rows.length - 1),
+                onPick: _pickMention,
+                stale: !_live,
+              ),
             ),
           _input(workspace),
         ],
@@ -1578,58 +1699,54 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (reply != null)
-            SizedBox(
-              height: AtSizes.hit,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'reply · #${reply.id} ${taskHolder(widget.state, reply)}'.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AtText.label.copyWith(color: AtColors.mu),
-                    ),
-                  ),
-                  Semantics(
-                    button: true,
-                    label: 'Close the reply context',
-                    excludeSemantics: true,
-                    child: SizedBox(
-                      width: AtSizes.hit,
-                      height: AtSizes.hit,
-                      child: Pressable(
-                        onTap: () => setState(() => _reply = null),
-                        child: const Center(
-                          child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu),
+          FoldSlot(
+            key: const ValueKey('reply'),
+            row: reply == null
+                ? null
+                : SizedBox(
+                    height: AtSizes.hit,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'reply · #${reply.id} ${taskHolder(widget.state, reply)}'.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AtText.label.copyWith(color: AtColors.mu),
+                          ),
                         ),
-                      ),
+                        Semantics(
+                          button: true,
+                          label: 'Close the reply context',
+                          excludeSemantics: true,
+                          child: SizedBox(
+                            width: AtSizes.hit,
+                            height: AtSizes.hit,
+                            child: Pressable(
+                              onTap: () => setState(() => _reply = null),
+                              child: const Center(child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu)),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          if (attached.isNotEmpty)
-            AttachedStrip(
-              media: attached,
-              onRemove: unattach,
-              onAdd: openAttach,
-            ),
+          ),
+          if (attached.isNotEmpty) AttachedStrip(media: attached, onRemove: unattach, onAdd: openAttach),
           if (fileNote case final note?)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
+              child: BlurIn(
+                key: ValueKey(note),
+                child: FileNote(text: note),
+              ),
             ),
           if (_dictation.note case final note?)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
             ),
-          if (_unsent)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: unsentNote,
-            ),
+          if (_unsent) const Padding(padding: EdgeInsets.only(bottom: 8), child: unsentNote),
         ],
       ),
     );
@@ -1663,11 +1780,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               enter: SizedBox(
                 width: 48,
                 height: AtSizes.hit,
-                child: AtButton(
-                  label: '↵',
-                  small: true,
-                  onPressed: _canSend ? _send : null,
-                ),
+                child: AtButton(label: '↵', small: true, onPressed: _canSend ? _send : null),
               ),
               dictation: _dictation,
               tray: attachCurve,
@@ -1682,12 +1795,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 if (_mention == null) _focus.unfocus();
               },
               // Decision AR: one finger up from the box pulls the switcher, as in zen.
-              wrapper: (row) => switcherPullable(Listener(
-                onPointerDown: (event) => swipeFrom = event.position,
-                onPointerUp: swipeEnd,
-                onPointerCancel: (_) => swipeFrom = null,
-                child: row,
-              )),
+              wrapper: (row) => switcherPullable(
+                Listener(
+                  onPointerDown: (event) => swipeFrom = event.position,
+                  onPointerUp: swipeEnd,
+                  onPointerCancel: (_) => swipeFrom = null,
+                  child: row,
+                ),
+              ),
             ),
           ),
         ),
@@ -1740,9 +1855,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     });
   }
 
-  String _at(int seconds) => TimeOfDay.fromDateTime(
-        DateTime.fromMillisecondsSinceEpoch(seconds * 1000),
-      ).format(context);
+  String _at(int seconds) =>
+      TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(seconds * 1000)).format(context);
 }
 
 /// An author the fleet does not hold (decision BH): the resting tile with the
@@ -1778,7 +1892,9 @@ class _AwayMark extends StatelessWidget {
         ),
         child: kind == null
             ? null
-            : Center(child: AgentLogo(kind, size: glyph, color: AtColors.mu)),
+            : Center(
+                child: AgentLogo(kind, size: glyph, color: AtColors.mu),
+              ),
       ),
     );
   }
@@ -1813,23 +1929,23 @@ class _Mark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: size,
-        height: size,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            AgentTile(pane: pane, size: size, glyph: glyph, corner: corner, stale: stale, light: light),
-            if (lead)
-              Positioned(
-                key: ValueKey('lead ${pane.id}'),
-                left: 0,
-                right: 0,
-                bottom: -barGap,
-                child: const SizedBox(height: 2, child: ColoredBox(color: AtColors.ink)),
-              ),
-          ],
-        ),
-      );
+    width: size,
+    height: size,
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        AgentTile(pane: pane, size: size, glyph: glyph, corner: corner, stale: stale, light: light),
+        if (lead)
+          Positioned(
+            key: ValueKey('lead ${pane.id}'),
+            left: 0,
+            right: 0,
+            bottom: -barGap,
+            child: const SizedBox(height: 2, child: ColoredBox(color: AtColors.ink)),
+          ),
+      ],
+    ),
+  );
 }
 
 /// How a long task description folds (decision BL): the lines it draws at the
@@ -1851,11 +1967,11 @@ final class _DetailFold {
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
     TextPainter paint({int? maxLines}) => TextPainter(
-          text: TextSpan(text: text, style: AtText.bodySoft),
-          textDirection: direction,
-          textScaler: scaler,
-          maxLines: maxLines,
-        )..layout(maxWidth: width);
+      text: TextSpan(text: text, style: AtText.bodySoft),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: maxLines,
+    )..layout(maxWidth: width);
     final all = paint();
     final lines = all.computeLineMetrics().length;
     final full = all.height;
@@ -1883,11 +1999,7 @@ class _FoldedDetail extends StatefulWidget {
 
 class _FoldedDetailState extends State<_FoldedDetail> with SingleTickerProviderStateMixin {
   bool _open = false;
-  late final _run = AnimationController(
-    vsync: this,
-    duration: AtMotion.tEnter,
-    reverseDuration: AtMotion.tClose,
-  );
+  late final _run = AnimationController(vsync: this, duration: AtMotion.tEnter, reverseDuration: AtMotion.tClose);
   late final _size = CurvedAnimation(
     parent: _run,
     curve: AtMotion.easeOut,
@@ -1929,11 +2041,7 @@ class _FoldedDetailState extends State<_FoldedDetail> with SingleTickerProviderS
               final open = _size.value;
               final height = fold.shown + (fold.full - fold.shown) * open;
               final clipped = ClipRect(
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  heightFactor: height / fold.full,
-                  child: text,
-                ),
+                child: Align(alignment: Alignment.topLeft, heightFactor: height / fold.full, child: text),
               );
               if (open >= 1) return clipped;
               // The last line shown fades out, so the cut reads as more to come.
