@@ -2,9 +2,9 @@
 
 Last verified: 2026-11-24
 
-Status: in_progress — phases 1-4 shipped (Open Design decision BO, #252; decision 60, #146; decision 61; phase 4: agent-terminal #150 a718f33, devbox-remote-infra #128 1b130e8, decisions 62-65, Open Design BO/BP/BQ); the four leftovers are goal #745
+Status: shipped — phases 1-4 (agent-terminal #146, #147, #150; devbox-remote-infra #128; decisions 60-65; Open Design BO, BP, BQ) and the four leftovers of phase 4's review (goal #745: agent-terminal #151 ab7c7c7 and #154 0cc0b58, Open Design BR), deployed on the core host at 0cc0b58 with the APK sent (Telegram 10400)
 Owner: orchestrator
-Final outcome:
+Final outcome: every top-level message in a channel opens a goal, a board task whose thread holds its conversation, with a lead of its own that the host starts on the channel's harness and model and ends with the goal; workers start on the channel's setting, over the host's agents config. The phone draws goals, their threads, their states (waiting, failed, who closed or gave up on one, `N new`), closes a goal and sets a channel's lead and workers. Not proven live (task #760): a reply reaching only its own goal's lead, and a task's `agent=`/`model=` being overruled (unit test only); and the end of goal #621's lead left no `board-ended.jsonl` record.
 
 ## Objective
 
@@ -265,6 +265,10 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   host default; a task's `agent=`/`model=` overruled and logged (no task
   carries one; unit test only). Gap: the end of goal #621's lead left no
   `board-ended.jsonl` record.
+
+- 2026-11-24: shipped (goal #745, Miguel's "ship it" #1028): agent-terminal
+  #154 `0cc0b58` (#152 rebased onto main after #153), host deployed at
+  0cc0b58, APK sent (Telegram 10400). Plan closed.
 
 ## Decision Log
 
