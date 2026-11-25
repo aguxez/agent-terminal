@@ -289,22 +289,24 @@ impl Client {
         self.get("/events", &query).await
     }
 
-    /// Every event of the thread rooted at `root`, oldest first. Read forward
-    /// from the start: the feed's `last` read leaves out a hold or failure
-    /// since cleared, which is the history a lifted hold is drawn from.
+    /// Every event of the thread rooted at `root` after its root was posted,
+    /// oldest first. Read forward rather than with `last`, which leaves out a
+    /// hold or failure since cleared, the history a lifted hold is drawn from.
+    /// The feed scans 200 events a call and answers an empty page when none of
+    /// them is the thread's, so a page with nothing in it is read past until
+    /// the cursor stops moving (the feed's head).
     pub async fn thread_events(&self, root: &str) -> Result<Vec<Event>> {
         let mut events = Vec::new();
-        let mut after = "0".to_owned();
+        let mut after = root.to_owned();
         for _ in 0..THREAD_PAGES {
             let page: Page = self
                 .get("/events", &[("re", root.to_owned()), ("after", after.clone()), ("wait", "0".to_owned())])
                 .await?;
-            let Some(cursor) = page.cursor.filter(|cursor| !page.events.is_empty() && cursor != &after) else {
-                events.extend(page.events);
-                break;
-            };
             events.extend(page.events);
-            after = cursor;
+            match page.cursor {
+                Some(cursor) if cursor != after => after = cursor,
+                _ => break,
+            }
         }
         Ok(events)
     }
@@ -925,8 +927,10 @@ impl Window {
     }
 }
 
-/// How many pages of one thread's events a history read follows.
-const THREAD_PAGES: usize = 20;
+/// How many pages of one thread's events a history read follows: 20,000
+/// events of the log after the thread's root, a bound on one read rather than
+/// on how long a thread may live. Each history is read once per change.
+const THREAD_PAGES: usize = 100;
 
 /// A post names its channel and a reply its `re`, never both: the board
 /// refuses a body with both (`invalid_request`).
@@ -1330,5 +1334,40 @@ mod tests {
         assert!(error.contains("404"), "{error}");
         assert!(error.contains("not_found"), "{error}");
         assert!(error.contains("nope"), "{error}");
+    }
+
+    /// A task's history is read from its own thread, however far into the
+    /// board's log the thread starts: the feed scans 200 events a call, so a
+    /// thread past the first 200 answers empty pages before its own events.
+    ///
+    /// Opt-in, like the other real-board tests:
+    /// `AT_TEST_VB=/path/to/vb cargo test -p redil -- --ignored board`.
+    #[tokio::test]
+    #[ignore = "starts a real vb serve: name its binary in AT_TEST_VB"]
+    async fn a_real_board_gives_a_late_threads_history() {
+        let Some(vb) = std::env::var_os("AT_TEST_VB").map(PathBuf::from) else {
+            eprintln!("AT_TEST_VB is not set: name the vb binary of a local @vercel/board 0.54.0");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("at-board-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        let board = crate::board::served::Served::start(&vb, &dir);
+        board.wait_ready().await;
+        let client = Client::open(&board.url, None).await.expect("the host reaches the board").client;
+        for n in 0..450 {
+            client.post_message("work", &format!("filler {n}"), None, &[]).await.expect("a filler post");
+        }
+        let created = board.cli(&vb, &["tasks", "create", "work", "a late task", "--as", "codex-1"]);
+        let id = created.split_whitespace().last().expect("the task's id").trim_start_matches('#').to_owned();
+        board.cli(&vb, &["tasks", "claim", &id, "--as", "codex-2"]);
+        board.cli(&vb, &["tasks", "complete", &id, "done", "--as", "codex-2"]);
+
+        let events = client.thread_events(&id).await.expect("the thread's events");
+        let closer = crate::board::log::closer(&events, &id);
+        assert_eq!(closer, Some(format!("{}+codex-2", client.principal())), "events read: {}", events.len());
+        assert!(crate::board::log::finished_at(&events, &id).is_some());
+        drop(board);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
