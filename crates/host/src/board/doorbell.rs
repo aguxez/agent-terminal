@@ -68,9 +68,12 @@ pub enum Note {
     Ready { id: String, channel: String, assigned: Option<String>, wanted: Option<String>, goal: Option<String> },
     /// A message that mentions a bound actor; `root` is its thread.
     Mention { id: String, root: String, channel: String, actor: String },
-    /// The person's message that names nobody, in a thread that is not a
-    /// task: it is for that goal's lead, or with no goal for the channel's.
-    Said { id: String, root: String, channel: String, goal: Option<String> },
+    /// The person's message that names nobody: it is for that goal's lead, or
+    /// with no goal for the channel's. `root` is the thread it is in, and
+    /// `task` that thread's task when it is one; `thread` is `<id>/said`, so
+    /// each reply rings on its own even when the lead's turn began and ended
+    /// between two passes.
+    Said { id: String, root: String, thread: String, channel: String, goal: Option<String>, task: Option<String> },
     /// A worker completed task `id` on its own branch: its lead reviews it and
     /// brings it into its branch. `thread` is `<id>/done`, so the lead hears
     /// it even when it was told about the task itself before.
@@ -81,6 +84,18 @@ pub enum Note {
 }
 
 impl Note {
+    /// The person's message `id` in the thread `root`, for a lead.
+    pub fn said(id: &str, root: &str, channel: &str, goal: Option<&str>, task: Option<&str>) -> Self {
+        Note::Said {
+            id: id.to_owned(),
+            root: root.to_owned(),
+            thread: format!("{id}/said"),
+            channel: channel.to_owned(),
+            goal: goal.map(str::to_owned),
+            task: task.map(str::to_owned),
+        }
+    }
+
     /// `worker` completed task `id`: the lead hears which branch holds it.
     pub fn done(id: &str, channel: &str, worker: &str, goal: Option<&str>) -> Self {
         Note::Done {
@@ -107,8 +122,8 @@ impl Note {
     pub fn thread(&self) -> &str {
         match self {
             Note::Ready { id, .. } => id,
-            Note::Mention { root, .. } | Note::Said { root, .. } => root,
-            Note::Done { thread, .. } => thread,
+            Note::Mention { root, .. } => root,
+            Note::Said { thread, .. } | Note::Done { thread, .. } => thread,
             Note::Opened { goal, .. } => goal,
         }
     }
@@ -136,12 +151,14 @@ impl Note {
             Note::Mention { id, channel, .. } => {
                 format!("board: you were mentioned in #{id} in channel {channel}; read it with vb read {id}")
             }
-            Note::Said { id, channel, goal: None, .. } => {
-                format!("board: a message for you, the lead, in #{id} in channel {channel}; read it with vb read {id}")
+            Note::Said { id, channel, goal, task, .. } => {
+                let who = match goal {
+                    Some(goal) => format!("the lead of goal #{goal}"),
+                    None => "the lead".to_owned(),
+                };
+                let on = task.as_ref().map(|task| format!(" on task #{task}")).unwrap_or_default();
+                format!("board: a message for you, {who}, in #{id}{on} in channel {channel}; read it with vb read {id}")
             }
-            Note::Said { id, channel, goal: Some(goal), .. } => format!(
-                "board: a message for you, the lead of goal #{goal}, in #{id} in channel {channel}; read it with vb read {id}"
-            ),
             Note::Opened { goal, channel } => format!(
                 "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
                  Read it with vb read {goal} and claim it with vb tasks claim {goal}. Plan it into tasks: every task \
@@ -215,13 +232,10 @@ impl Doorbell {
             Note::Ready { assigned: Some(actor), .. } => Some(actor.as_str()),
             Note::Mention { actor, .. } => Some(actor.as_str()),
             Note::Ready { assigned: None, .. } => None,
-            // A goal, or a channel, with no lead bound here has nobody this
-            // host can tell.
-            Note::Said { channel, goal, .. } => Some(crate::board::workers::lead_for(channel, goal.as_deref(), terminals)?.actor.as_str()),
-            // A worker's done line is held for its lead instead: the goal's
-            // lead starts again while its goal is open, and the work is
-            // waiting to be reviewed.
-            Note::Done { channel, goal, .. } => match crate::board::workers::lead_for(channel, goal.as_deref(), terminals) {
+            // A reply, like a worker's done line, is held for its lead: the
+            // goal's lead starts again while its goal is open, and the person
+            // is waiting to be heard.
+            Note::Said { channel, goal, .. } | Note::Done { channel, goal, .. } => match crate::board::workers::lead_for(channel, goal.as_deref(), terminals) {
                 Some(lead) => Some(lead.actor.as_str()),
                 None => {
                     let to = To::Lead { channel: channel.clone(), goal: goal.clone() };
@@ -290,6 +304,20 @@ impl Doorbell {
             self.waiting.remove(index);
         }
         rings
+    }
+
+    /// A reply held for the lead of a goal that is over, whose lead is gone,
+    /// goes to the channel's lead instead of waiting for one that will not
+    /// start again.
+    pub fn release_finished(&mut self, terminals: &[Terminal], finished: impl Fn(&str, &str) -> bool) {
+        for (note, to) in &mut self.waiting {
+            let Note::Said { goal: goal @ Some(_), channel, .. } = note else { continue };
+            let Some(owner) = goal.as_deref() else { continue };
+            if finished(channel, owner) && crate::board::workers::lead_for(channel, Some(owner), terminals).is_none() {
+                *goal = None;
+                *to = To::Lead { channel: channel.clone(), goal: None };
+            }
+        }
     }
 
     /// The first ring a profile gets after a join carries what the join should
@@ -490,12 +518,82 @@ mod tests {
         let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
         worker.parent = Some("t2".into());
         let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
-        let said = Note::Said { id: "25".into(), root: "25".into(), channel: "agent-terminal".into(), goal: None };
+        let said = Note::said("25", "25", "agent-terminal", None, None);
         let mut bell = Doorbell::new();
         let ring = bell.note(said.clone(), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2", "the lead, not the worker idle longest");
         assert_eq!(ring.line, "board: a message for you, the lead, in #25 in channel agent-terminal; read it with vb read 25");
         assert_eq!(Doorbell::new().note(said, &terminals[..1]), None, "a channel with no lead bound here rings nobody");
+    }
+
+    #[test]
+    fn a_reply_in_a_task_thread_names_the_task_in_its_line() {
+        let terminals = vec![terminal("t2", "hermes", Status::Idle, 20)];
+        let with_goal = Note::said("61", "60", "agent-terminal", Some("40"), Some("60"));
+        assert_eq!(
+            with_goal.line(),
+            "board: a message for you, the lead of goal #40, in #61 on task #60 in channel agent-terminal; read it with vb read 61"
+        );
+        let without = Note::said("61", "60", "agent-terminal", None, Some("60"));
+        let ring = Doorbell::new().note(without, &terminals).expect("a ring");
+        assert_eq!(ring.line, "board: a message for you, the lead, in #61 on task #60 in channel agent-terminal; read it with vb read 61");
+    }
+
+    #[test]
+    fn a_reply_while_no_lead_is_up_is_held_and_rung_when_one_comes() {
+        let mut bell = Doorbell::new();
+        let said = Note::said("44", "40", "agent-terminal", Some("40"), None);
+        let mut other = terminal("t6", "hermes-3", Status::Idle, 1);
+        other.goal = Some("41".into());
+        assert_eq!(bell.note(said, std::slice::from_ref(&other)), None, "goal 40's lead is not up");
+        assert_eq!(bell.observe(std::slice::from_ref(&other)), Vec::new(), "another goal's lead does not take it");
+        let mut lead = terminal("t5", "hermes-2", Status::Working, 1);
+        lead.goal = Some("40".into());
+        assert_eq!(bell.observe(&[lead.clone(), other.clone()]), Vec::new(), "a lead mid-turn waits");
+        lead.status = Status::Idle;
+        let rings = bell.observe(&[lead, other]);
+        assert_eq!(rings.iter().map(|ring| ring.pane.as_str()).collect::<Vec<_>>(), ["t5"]);
+    }
+
+    #[test]
+    fn a_reply_held_for_a_finished_goals_lead_goes_to_the_channels_lead() {
+        let mut bell = Doorbell::new();
+        let said = Note::said("44", "40", "agent-terminal", Some("40"), None);
+        let channel_lead = terminal("t2", "hermes", Status::Idle, 20);
+        assert_eq!(bell.note(said, std::slice::from_ref(&channel_lead)), None);
+        bell.release_finished(std::slice::from_ref(&channel_lead), |_, goal| goal == "41");
+        assert_eq!(bell.observe(std::slice::from_ref(&channel_lead)), Vec::new(), "goal 40 is not finished, so its lead is awaited");
+        bell.release_finished(std::slice::from_ref(&channel_lead), |_, goal| goal == "40");
+        let rings = bell.observe(&[channel_lead]);
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].pane, "t2");
+        assert_eq!(rings[0].line, "board: a message for you, the lead, in #44 in channel agent-terminal; read it with vb read 44");
+    }
+
+    #[test]
+    fn a_finished_goals_reply_stays_with_its_lead_while_that_lead_is_up() {
+        let mut bell = Doorbell::new();
+        let mut goal_lead = terminal("t5", "hermes-2", Status::Working, 1);
+        goal_lead.goal = Some("40".into());
+        let channel_lead = terminal("t2", "hermes", Status::Idle, 20);
+        let terminals = vec![goal_lead, channel_lead];
+        assert_eq!(bell.note(Note::said("44", "40", "agent-terminal", Some("40"), None), &terminals), None);
+        bell.release_finished(&terminals, |_, _| true);
+        assert_eq!(bell.observe(&terminals), Vec::new(), "its lead is still there, mid-turn");
+    }
+
+    #[test]
+    fn two_replies_in_one_thread_both_ring_across_a_turn_no_pass_saw() {
+        let mut bell = Doorbell::new();
+        let mut lead = terminal("t5", "hermes-2", Status::Idle, 1);
+        lead.goal = Some("40".into());
+        let terminals = vec![lead];
+        assert!(bell.note(Note::said("44", "40", "agent-terminal", Some("40"), None), &terminals).is_some());
+        assert!(
+            bell.note(Note::said("45", "40", "agent-terminal", Some("40"), None), &terminals).is_some(),
+            "the lead's turn came and went between passes: no pass saw it busy"
+        );
+        assert_eq!(bell.note(Note::said("45", "40", "agent-terminal", Some("40"), None), &terminals), None, "the same reply is not rung twice");
     }
 
     #[test]

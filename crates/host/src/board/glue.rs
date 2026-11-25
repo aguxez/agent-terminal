@@ -420,6 +420,7 @@ impl Glue {
     /// fleet it was decided against.
     async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
         let terminals = self.terminals(host, principal, bell).await;
+        bell.release_finished(&terminals, |channel, goal| self.directory.finished_goal(channel, goal).is_some());
         for ring in bell.observe(&terminals) {
             self.deliver(host, bell, ring).await;
         }
@@ -874,19 +875,19 @@ impl Glue {
                 }
             },
             // The board keeps no read state, so a mention counts as answered
-            // once the mentioned profile has replied in that thread.
-            Note::Mention { root, actor, .. } => match self.client.thread(root).await {
-                Ok(detail) => !detail.replies.iter().any(|reply| reply.actor() == Some(actor)),
+            // once the mentioned profile has replied in that thread after it.
+            Note::Mention { id, root, actor, .. } => match self.client.thread(root).await {
+                Ok(detail) => !replied_after(&detail.replies, id, actor),
                 Err(error) => {
                     eprintln!("board: reading thread #{root} failed: {error:#}");
                     true
                 }
             },
             Note::Done { .. } | Note::Opened { .. } => true,
-            Note::Said { root, .. } => {
+            Note::Said { id, root, .. } => {
                 let lead = format!("{}+{}", self.client.principal(), ring.profile);
                 match self.client.thread(root).await {
-                    Ok(detail) => !detail.replies.iter().any(|reply| reply.actor() == Some(lead.as_str())),
+                    Ok(detail) => !replied_after(&detail.replies, id, &lead),
                     Err(error) => {
                         eprintln!("board: reading thread #{root} failed: {error:#}");
                         true
@@ -988,11 +989,14 @@ impl Glue {
                 // task's thread is for that task's people: a hold's answer goes
                 // back to who asked, through the lift.
                 match self.client.thread(re).await {
-                    Ok(detail) if goals::is_goal(&detail.message) => {
-                        vec![Note::Said { id, root, channel, goal: Some(re.clone()) }]
+                    Ok(detail) if goals::is_goal(&detail.message) => vec![Note::said(&id, &root, &channel, Some(re), None)],
+                    // A hold's answer also goes to who asked, through the lift;
+                    // the lead orchestrates the task either way.
+                    Ok(detail) if detail.message.task.is_some() => {
+                        let goal = goals::goal_of(&detail.message, terminals);
+                        vec![Note::said(&id, &root, &channel, goal.as_deref(), Some(re))]
                     }
-                    Ok(detail) if detail.message.task.is_some() => Vec::new(),
-                    Ok(_) => vec![Note::Said { id, root, channel, goal: None }],
+                    Ok(_) => vec![Note::said(&id, &root, &channel, None, None)],
                     Err(error) => {
                         eprintln!("board: reading thread #{re} failed: {error:#}");
                         Vec::new()
@@ -1101,6 +1105,14 @@ fn goal_post(event: &Event, principal: &str) -> Option<(String, String)> {
 /// The actor of the newest `task.blocked` on `task` in a thread's events.
 fn last_asker(events: &[Event], task: &str) -> Option<String> {
     crate::board::log::last_ask(events, task).map(|(actor, _)| actor)
+}
+
+/// Whether `actor` replied in a thread after message `id`: a reply from before
+/// it answered something else, and a lead posts in its goal's thread as it
+/// works.
+fn replied_after(replies: &[Message], id: &str, actor: &str) -> bool {
+    let after = goals::id_rank(id);
+    replies.iter().any(|reply| reply.actor() == Some(actor) && goals::id_rank(&reply.id) > after)
 }
 
 /// A lifted hold's ready task goes to the actor that asked, not to whoever in
@@ -1869,10 +1881,60 @@ mod tests {
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let terminals = goal_terminals();
         let notes = glue.notes_of(&posted_reply("44", "40"), &terminals).await;
-        assert_eq!(notes, vec![Note::Said { id: "44".into(), root: "40".into(), channel: "agent-terminal".into(), goal: Some("40".into()) }]);
+        assert_eq!(notes, vec![Note::said("44", "40", "agent-terminal", Some("40"), None)]);
         let mut bell = Doorbell::new();
         let rings: Vec<String> = notes.into_iter().filter_map(|note| bell.note(note, &terminals)).map(|ring| ring.pane).collect();
         assert_eq!(rings, ["t5"], "goal 40's lead, not 41's and not the channel's");
+    }
+
+    fn replies(json: &str) -> Vec<Message> {
+        serde_json::from_str(json).expect("replies")
+    }
+
+    #[test]
+    fn only_a_reply_after_the_message_answers_it() {
+        let thread = replies(
+            r#"[{"id":"41","by":"local:user:ada+hermes-2"},{"id":"44","by":"local:user:ada"},{"id":"45","by":"local:user:ada+hermes-2"}]"#,
+        );
+        assert!(!replied_after(&thread[..2], "44", "local:user:ada+hermes-2"), "the lead's reply came before the person's");
+        assert!(replied_after(&thread, "44", "local:user:ada+hermes-2"), "and one after it answers");
+        assert!(!replied_after(&thread, "45", "local:user:ada+hermes-3"), "another profile's does not");
+        assert!(replied_after(&thread, "40", "local:user:ada+hermes-2"), "a mention that is the root is answered by any reply");
+    }
+
+    #[tokio::test]
+    async fn a_reply_in_a_task_thread_rings_the_goals_lead_and_with_no_goal_the_channels() {
+        let (url, _) = recording_board(vec![
+            (
+                "GET",
+                "/messages/60",
+                200,
+                r#"{"message":{"id":"60","channel":"agent-terminal","text":"part of 40","labels":{"goal":"40"},"task":{"state":"claimed"}},"replies":[]}"#,
+            ),
+            (
+                "GET",
+                "/messages/61",
+                200,
+                r#"{"message":{"id":"61","channel":"agent-terminal","text":"loose","labels":{},"task":{"state":"blocked"}},"replies":[]}"#,
+            ),
+        ])
+        .await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
+        let terminals = goal_terminals();
+
+        let notes = glue.notes_of(&posted_reply("70", "60"), &terminals).await;
+        assert_eq!(notes, vec![Note::said("70", "60", "agent-terminal", Some("40"), Some("60"))]);
+        let ring = Doorbell::new().note(notes[0].clone(), &terminals).expect("a ring");
+        assert_eq!(ring.pane, "t5", "goal 40's lead");
+        assert_eq!(
+            ring.line,
+            "board: a message for you, the lead of goal #40, in #70 on task #60 in channel agent-terminal; read it with vb read 70"
+        );
+
+        let notes = glue.notes_of(&posted_reply("71", "61"), &terminals).await;
+        assert_eq!(notes, vec![Note::said("71", "61", "agent-terminal", None, Some("61"))], "a hold's answer tells the lead as well");
+        let ring = Doorbell::new().note(notes[0].clone(), &terminals).expect("a ring");
+        assert_eq!(ring.pane, "t2", "no goal: the channel's lead");
     }
 
     #[tokio::test]
@@ -1908,7 +1970,7 @@ mod tests {
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), channels::Shared::new());
         let terminals = goal_terminals();
         let notes = glue.notes_of(&posted_reply("44", "12"), &terminals).await;
-        assert_eq!(notes, vec![Note::Said { id: "44".into(), root: "12".into(), channel: "agent-terminal".into(), goal: None }]);
+        assert_eq!(notes, vec![Note::said("44", "12", "agent-terminal", None, None)]);
         let ring = Doorbell::new().note(notes[0].clone(), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2");
         assert_eq!(ring.line, "board: a message for you, the lead, in #44 in channel agent-terminal; read it with vb read 44");

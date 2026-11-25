@@ -105,7 +105,7 @@ pub fn goals_in(tasks: &[TaskThread]) -> Vec<Goal> {
 }
 
 /// Board ids count up; anything else ranks after them by its spelling.
-fn id_rank(id: &str) -> (u64, &str) {
+pub(crate) fn id_rank(id: &str) -> (u64, &str) {
     (id.parse().unwrap_or(u64::MAX), id)
 }
 
