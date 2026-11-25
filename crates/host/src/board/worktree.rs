@@ -8,7 +8,9 @@
 //!
 //! A worktree is removed only once the lead's checkout already has everything
 //! its branch changed ([`absorbed`]), so nothing removed holds work the lead
-//! lacks; bringing the work in is the lead's job.
+//! lacks; bringing the work in is the lead's job. A tree whose terminal is gone
+//! without that ([`leftovers`]) is removed later, once it is clean and its
+//! branch is in `main` ([`verdict`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -124,6 +126,89 @@ pub async fn in_main(repo: &str, commit: &str) -> Result<bool> {
     let main = git(repo, &["rev-parse", "main^{tree}"]).await?;
     let merged = String::from_utf8_lossy(&merged.stdout);
     Ok(merged.lines().next().map(str::trim) == Some(main.trim()))
+}
+
+/// A worker's tree as `git worktree list` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    pub path: String,
+    pub profile: String,
+    pub head: String,
+}
+
+/// The trees of a checkout that sit on a `board/<profile>` branch, from
+/// `git worktree list --porcelain`. The first entry is the main checkout and
+/// is never one of them; a detached tree or one on another branch is not a
+/// worker's.
+pub fn trees(porcelain: &str) -> Vec<Tree> {
+    porcelain
+        .split("\n\n")
+        .skip(1)
+        .filter_map(|entry| {
+            let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
+            let profile = field("branch refs/heads/board/")?;
+            Some(Tree { path: field("worktree ")?.to_owned(), profile: profile.to_owned(), head: field("HEAD ")?.to_owned() })
+        })
+        .collect()
+}
+
+/// The trees no live terminal works in: `live` are the folders the fleet's
+/// terminals run in.
+pub fn leftovers(trees: Vec<Tree>, live: &std::collections::BTreeSet<String>) -> Vec<Tree> {
+    trees.into_iter().filter(|tree| !live.contains(&tree.path)).collect()
+}
+
+/// A worker is given a tree before its terminal is in the fleet; one younger
+/// than this may still be booting.
+pub const BOOT_GRACE: Duration = Duration::from_secs(600);
+
+/// What to do with a leftover tree: remove it, or why it stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Remove,
+    Stays(&'static str),
+}
+
+/// Whether a leftover tree of `repo` holds nothing to lose: its branch is older
+/// than `grace`, its tree is clean, and its work is in `main`, either because the tip
+/// is already reachable from it (the branch never moved past where it was
+/// made, or was merged) or because [`in_main`] finds a squash-merge has all
+/// of it.
+pub async fn verdict(repo: &str, tree: &Tree, grace: Duration) -> Result<Verdict> {
+    let branch = branch_of(&tree.profile);
+    // The reflog entry's own time (`@{<unix>}`), not `%ct`: a branch made
+    // just now from an old commit carries that commit's date.
+    let history = git(repo, &["reflog", "show", "--date=unix", "--format=%gd", &format!("refs/heads/{branch}")]).await?;
+    let made = history
+        .lines()
+        .last()
+        .and_then(|line| line.trim().rsplit_once("@{")?.1.strip_suffix('}')?.parse::<u64>().ok());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    match made {
+        Some(made) if now.saturating_sub(made) >= grace.as_secs() => {}
+        Some(_) => return Ok(Verdict::Stays("it was made minutes ago and may be booting")),
+        None => return Ok(Verdict::Stays("its branch has no history to date it by")),
+    }
+    if !clean(&tree.path).await? {
+        return Ok(Verdict::Stays("it has unsaved changes"));
+    }
+    let reachable = output(repo, &["merge-base", "--is-ancestor", &tree.head, "main"]).await?.status.success();
+    if reachable || in_main(repo, &tree.head).await? {
+        Ok(Verdict::Remove)
+    } else {
+        Ok(Verdict::Stays("its work is not in main"))
+    }
+}
+
+/// The main checkout of `repo`'s worktrees and the board trees among them.
+pub async fn listed(repo: &str) -> Result<(String, Vec<Tree>)> {
+    let porcelain = git(repo, &["worktree", "list", "--porcelain"]).await?;
+    let main = porcelain
+        .lines()
+        .find_map(|line| line.strip_prefix("worktree "))
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("{repo} lists no worktrees"))?;
+    Ok((main, trees(&porcelain)))
 }
 
 /// Remove a worker's tree and branch. `worktree remove` without `--force`
@@ -267,11 +352,81 @@ mod tests {
 
         std::fs::write(tree.join("scratch.txt"), "left behind").expect("the file");
         assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "a dirty tree stays");
+        assert!(!clean(&made.path).await.expect("git"), "a dirty tree is not clean");
         std::fs::remove_file(tree.join("scratch.txt")).expect("the file");
+        assert!(clean(&made.path).await.expect("git"), "a tree with nothing left over is clean");
 
         remove(&lead_cwd, &made.path, "codex").await.expect("removed");
         assert!(!tree.exists(), "the tree is gone");
         assert!(!branch_exists(&lead_cwd, "board/codex").await.expect("git"), "the branch is gone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_board_branch_trees_that_no_terminal_works_in_are_leftovers() {
+        let porcelain = "worktree /r/app\nHEAD aaa\nbranch refs/heads/main\n\n\
+            worktree /r/app-hermes-2\nHEAD bbb\nbranch refs/heads/board/hermes-2\n\n\
+            worktree /r/app-hermes-3\nHEAD ccc\nbranch refs/heads/board/hermes-3\n\n\
+            worktree /r/app-feat\nHEAD ddd\nbranch refs/heads/feat\n\n\
+            worktree /r/app-detached\nHEAD eee\ndetached\n";
+        let listed = trees(porcelain);
+        assert_eq!(listed.iter().map(|tree| &tree.profile[..]).collect::<Vec<_>>(), ["hermes-2", "hermes-3"]);
+        let live = std::collections::BTreeSet::from(["/r/app-hermes-3".to_owned()]);
+        assert_eq!(leftovers(listed, &live), vec![Tree { path: "/r/app-hermes-2".into(), profile: "hermes-2".into(), head: "bbb".into() }]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_made_now_from_an_old_commit_is_still_booting() {
+        let base = repo("old-base");
+        let lead = base.join("textstats");
+        std::fs::write(lead.join("old.txt"), "old\n").expect("the file");
+        assert!(command(&lead, &["add", "old.txt"]));
+        let old = std::process::Command::new("git")
+            .current_dir(&lead)
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "old"])
+            .status()
+            .expect("git");
+        assert!(old.success());
+        let made = make(&lead.to_string_lossy(), "codex", &[]).await.expect("a tree");
+        let tree = Tree { path: made.path.clone(), profile: "codex".into(), head: head(Path::new(&made.path)) };
+        assert_eq!(
+            verdict(&lead.to_string_lossy(), &tree, BOOT_GRACE).await.expect("git"),
+            Verdict::Stays("it was made minutes ago and may be booting"),
+            "the branch is dated by when it was made, not by its commit"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_leftover_tree_goes_only_when_clean_and_in_main() {
+        let base = repo("leftover");
+        let lead = base.join("textstats");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        let made = make(&lead_cwd, "codex", &[]).await.expect("a tree");
+        let tree = Tree { path: made.path.clone(), profile: "codex".into(), head: head(Path::new(&made.path)) };
+        assert_eq!(verdict(&lead_cwd, &tree, BOOT_GRACE).await.expect("git"), Verdict::Stays("it was made minutes ago and may be booting"));
+
+        let grown = Duration::ZERO;
+        assert_eq!(verdict(&lead_cwd, &tree, grown).await.expect("git"), Verdict::Remove, "a branch that never moved is reachable from main");
+
+        std::fs::write(Path::new(&made.path).join("scratch.txt"), "x").expect("file");
+        assert_eq!(verdict(&lead_cwd, &tree, grown).await.expect("git"), Verdict::Stays("it has unsaved changes"));
+        std::fs::remove_file(Path::new(&made.path).join("scratch.txt")).expect("file");
+
+        commit(Path::new(&made.path), "a.txt", "one\n");
+        let moved = Tree { head: head(Path::new(&made.path)), ..tree };
+        assert_eq!(verdict(&lead_cwd, &moved, grown).await.expect("git"), Verdict::Stays("its work is not in main"));
+
+        commit(&lead, "other.txt", "the lead moved on\n");
+        assert!(command(&lead, &["merge", "-q", "--squash", "board/codex"]));
+        assert!(command(&lead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "squash"]));
+        assert_eq!(verdict(&lead_cwd, &moved, grown).await.expect("git"), Verdict::Remove, "a squash-merge has all of it");
+
+        let (main, listed) = listed(&made.path).await.expect("listed");
+        assert_eq!(Path::new(&main), lead);
+        assert_eq!(listed.len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
 

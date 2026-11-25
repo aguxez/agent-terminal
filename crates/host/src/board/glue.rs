@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
@@ -74,8 +74,18 @@ pub struct Glue {
     overruled: Mutex<BTreeSet<String>>,
     /// Tasks of a finished goal already said on stderr.
     orphaned: Mutex<BTreeSet<String>>,
+    /// Finished workers whose unsaved tree was already said on stderr, until
+    /// it is clean again.
+    unsaved: Mutex<BTreeSet<String>>,
+    /// When leftover worker trees were last looked for.
+    swept: Mutex<Option<Instant>>,
+    /// Why each leftover tree stays, said once per reason.
+    kept: Mutex<BTreeMap<String, String>>,
     goals: Arc<Mutex<GoalRuns>>,
 }
+
+/// How often to look for worker trees left behind.
+const SWEEP_EVERY: Duration = Duration::from_secs(300);
 
 impl Glue {
     pub fn new(client: Client, cli: PathBuf, directory: crate::board::channels::Shared) -> Self {
@@ -90,6 +100,9 @@ impl Glue {
             cursor: None,
             overruled: Mutex::new(BTreeSet::new()),
             orphaned: Mutex::new(BTreeSet::new()),
+            unsaved: Mutex::new(BTreeSet::new()),
+            swept: Mutex::new(None),
+            kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
         }
     }
@@ -247,6 +260,7 @@ impl Glue {
                     self.settle_goals(&terminals).await;
                     self.renew(&terminals, &mut leases).await;
                     self.retire(&host, &terminals, &bell.owed()).await;
+                    self.sweep(&terminals).await;
                     self.end_goals(&host, &terminals, &bell.owed()).await;
                 }
                 Some(fed) = feed.recv() => match fed {
@@ -652,20 +666,37 @@ impl Glue {
         }
     }
 
-    /// End the idle workers whose work the lead's checkout already has: close
-    /// the terminal, then remove its tree and branch. A worker git cannot vouch
-    /// for stays, and so does one whose terminal would not close.
+    /// End the idle workers that finished a task and left their tree clean:
+    /// close the terminal. Its tree and branch go only once the lead's
+    /// checkout has its work; until then they stay, the commits being in the
+    /// repo the lead works in. A worker with unsaved changes stays, and so
+    /// does one whose terminal would not close.
     async fn retire(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
         let holding = self.holding(terminals);
-        for retire in workers::retirable(terminals, &holding, owed) {
-            match crate::board::worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
-                Ok(true) => {}
-                Ok(false) => continue,
+        let finished = self.finishers(host, terminals, &holding, owed).await;
+        for retire in workers::retirable(terminals, &holding, owed, &finished) {
+            match crate::board::worktree::clean(&retire.tree).await {
+                Ok(true) => {
+                    lock(&self.unsaved).remove(&retire.pane);
+                }
+                Ok(false) => {
+                    if lock(&self.unsaved).insert(retire.pane.clone()) {
+                        eprintln!("board: {} finished its task but {} has unsaved changes, so it stays", retire.profile, retire.tree);
+                    }
+                    continue;
+                }
                 Err(error) => {
-                    eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
+                    eprintln!("board: checking whether {} is clean failed: {error:#}", retire.tree);
                     continue;
                 }
             }
+            let absorbed = match crate::board::worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+                Ok(absorbed) => absorbed,
+                Err(error) => {
+                    eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
+                    false
+                }
+            };
             match host.retire_worker(&retire.pane, &retire.lead, retire.since).await {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -674,11 +705,129 @@ impl Glue {
                     continue;
                 }
             }
+            if !absorbed {
+                eprintln!("board: {} ended; its branch stays until its work is in {}", retire.profile, retire.lead_cwd);
+                continue;
+            }
             match crate::board::worktree::remove(&retire.lead_cwd, &retire.tree, &retire.profile).await {
                 Ok(()) => eprintln!("board: {} ended; its work is in {}", retire.profile, retire.lead_cwd),
                 Err(error) => eprintln!("board: removing {}'s tree {} failed: {error:#}", retire.profile, retire.tree),
             }
         }
+    }
+
+    /// Remove the worker trees no terminal is in any more, once their work is
+    /// in `main`: a worker closed by hand, lost to a restart, or ended with
+    /// its branch kept. Looked for at most every `SWEEP_EVERY`.
+    async fn sweep(&self, terminals: &[Terminal]) {
+        {
+            let mut swept = lock(&self.swept);
+            if swept.is_some_and(|at| at.elapsed() < SWEEP_EVERY) {
+                return;
+            }
+            *swept = Some(Instant::now());
+        }
+        let live: BTreeSet<String> = terminals
+            .iter()
+            .filter_map(|terminal| terminal.cwd.as_deref())
+            .flat_map(|cwd| [Some(cwd.to_owned()), std::fs::canonicalize(cwd).ok().map(|path| path.to_string_lossy().into_owned())])
+            .flatten()
+            .collect();
+        let checkouts: BTreeSet<&str> =
+            terminals.iter().filter(|terminal| workers::is_lead(terminal)).filter_map(|terminal| terminal.cwd.as_deref()).collect();
+        let mut mains = BTreeSet::new();
+        for checkout in checkouts {
+            let (main, trees) = match crate::board::worktree::listed(checkout).await {
+                Ok(listed) => listed,
+                Err(error) => {
+                    eprintln!("board: listing the worktrees of {checkout} failed: {error:#}");
+                    continue;
+                }
+            };
+            if !mains.insert(main.clone()) {
+                continue;
+            }
+            for tree in crate::board::worktree::leftovers(trees, &live) {
+                match crate::board::worktree::verdict(&main, &tree, crate::board::worktree::BOOT_GRACE).await {
+                    Ok(crate::board::worktree::Verdict::Remove) => {
+                        lock(&self.kept).remove(&tree.path);
+                        match crate::board::worktree::remove(&main, &tree.path, &tree.profile).await {
+                            Ok(()) => eprintln!("board: removed {}, left behind by {} with its work in main", tree.path, tree.profile),
+                            Err(error) => eprintln!("board: removing leftover {} failed: {error:#}", tree.path),
+                        }
+                    }
+                    Ok(crate::board::worktree::Verdict::Stays(why)) => {
+                        if lock(&self.kept).insert(tree.path.clone(), why.to_owned()).as_deref() != Some(why) {
+                            eprintln!("board: leftover {} stays: {why}", tree.path);
+                        }
+                    }
+                    Err(error) => eprintln!("board: checking leftover {} failed: {error:#}", tree.path),
+                }
+            }
+        }
+    }
+
+    /// The actors among the idle workers that finished a task since their
+    /// terminal started, read from the finished tasks' histories (cached while
+    /// a task is unchanged). Worker names come back (`hermes-7` is many
+    /// workers over a day), so a task an earlier holder of the name finished
+    /// does not count; a worker with no `started` label yet counts as none.
+    async fn finishers(&self, host: &Host, terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTreeSet<String>) -> BTreeSet<String> {
+        let candidates = workers::retirable(terminals, holding, owed, &terminals.iter().map(|terminal| terminal.actor.clone()).collect());
+        if candidates.is_empty() {
+            return BTreeSet::new();
+        }
+        let started: BTreeMap<String, i64> = match host.runtime_fleet().await {
+            Ok(fleet) => fleet
+                .panes
+                .iter()
+                .filter_map(|pane| Some((pane.id.clone(), pane.labels.get(crate::board::STARTED_LABEL)?.parse().ok()?)))
+                .collect(),
+            Err(error) => {
+                eprintln!("board: reading when workers started failed: {error:#}");
+                return BTreeSet::new();
+            }
+        };
+        let mut wanted: BTreeMap<&str, BTreeMap<&str, i64>> = BTreeMap::new();
+        for retire in candidates {
+            let Some(&since) = started.get(&retire.pane) else { continue };
+            if let Some(terminal) = terminals.iter().find(|terminal| terminal.pane == retire.pane) {
+                wanted.entry(terminal.channel.as_str()).or_default().insert(terminal.actor.as_str(), since);
+            }
+        }
+        let mut finished = BTreeSet::new();
+        for (channel, actors) in wanted {
+            for thread in self.directory.tasks(channel) {
+                if actors.keys().all(|actor| finished.contains(*actor)) {
+                    break;
+                }
+                if !thread.message.task.as_ref().is_some_and(|task| crate::board::channels::finished(&task.state)) {
+                    continue;
+                }
+                let Some(seen) = crate::board::channels::Seen::of(&thread) else { continue };
+                let id = &thread.message.id;
+                let history = match self.directory.history(id, &seen) {
+                    Some(history) => history,
+                    None => match self.client.thread_events(id).await {
+                        Ok(events) => {
+                            let history = crate::board::channels::History::of(&events, id);
+                            self.directory.remember_history(id, seen, history.clone());
+                            history
+                        }
+                        Err(error) => {
+                            eprintln!("board: reading task #{id}'s history failed: {error:#}");
+                            continue;
+                        }
+                    },
+                };
+                if let (Some(closer), Some(at)) = (history.closer, history.finished) {
+                    if actors.get(closer.as_str()).is_some_and(|since| at >= *since) {
+                        finished.insert(closer);
+                    }
+                }
+            }
+        }
+        finished
     }
 
     /// The actors that hold a claimed task, or put one on hold, in the

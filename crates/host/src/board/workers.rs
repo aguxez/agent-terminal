@@ -22,11 +22,12 @@
 //!   start already made and starts no second one.
 //!
 //! And when a worker ends ([`retirable`]): it is idle, holds no task, is owed
-//! no ring, and a lead is there to have taken its work: the one that started
-//! it, else its goal's lead, else the channel's (every lead works in the
-//! channel's checkout, so its work lands in the same place). Whether it
-//! committed anything and whether the lead's checkout has all of it is git's to
-//! say (`worktree::absorbed`), so it is not decided here.
+//! no ring, has finished at least one task as its actor, and a lead is there
+//! to have its branch: the one that started it, else its goal's lead, else the
+//! channel's (every lead works in the channel's checkout, which shares the
+//! repo). Whether its tree is clean is git's to say, and so is whether the
+//! lead's checkout has all its work (`worktree::absorbed`): that only decides
+//! whether its tree and branch go with it, so neither is decided here.
 
 use std::collections::BTreeSet;
 
@@ -146,12 +147,21 @@ pub struct Retire {
 /// actors with a claimed or blocked task (a worker still asking the person
 /// stays), `owed` are profiles the doorbell rang this idle stretch or holds a
 /// note for, since a worker about to start its next task must not be closed.
-pub fn retirable(terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTreeSet<String>) -> Vec<Retire> {
+/// `finished` are the actors that finished a task (completed, failed or
+/// canceled): a worker that never did has not done its task yet, or has not
+/// been given one.
+pub fn retirable(
+    terminals: &[Terminal],
+    holding: &BTreeSet<String>,
+    owed: &BTreeSet<String>,
+    finished: &BTreeSet<String>,
+) -> Vec<Retire> {
     terminals
         .iter()
         .filter(|terminal| terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
         .filter(|terminal| terminal.ready && matches!(terminal.status, Status::Idle | Status::Done))
         .filter(|terminal| !holding.contains(&terminal.actor) && !owed.contains(&terminal.profile))
+        .filter(|terminal| finished.contains(&terminal.actor))
         .filter_map(|terminal| {
             let parent = terminal.parent.as_deref()?;
             let lead = terminals
@@ -294,7 +304,7 @@ mod tests {
         worker.parent = Some("t5".into());
         let mut goal = goal_lead("t5", "40");
         goal.cwd = Some("/home/u/src/agent-terminal".into());
-        let retired = retirable(&[lead(), goal, worker], &BTreeSet::new(), &BTreeSet::new());
+        let retired = retirable(&[lead(), goal, worker], &BTreeSet::new(), &BTreeSet::new(), &everyone());
         assert_eq!(retired.iter().map(|retire| &retire.lead[..]).collect::<Vec<_>>(), ["t5"], "its goal's lead, not the channel's");
     }
 
@@ -525,6 +535,11 @@ mod tests {
         names.iter().map(|name| format!("local:user:ada+{name}")).collect()
     }
 
+    /// Every pane the tests make, as having finished a task.
+    fn everyone() -> BTreeSet<String> {
+        actors(&["t3", "t4", "t5", "t6", "t7", "t8"])
+    }
+
     fn profiles(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -533,7 +548,7 @@ mod tests {
     fn an_idle_worker_that_holds_nothing_and_is_owed_nothing_is_retirable() {
         let terminals = vec![lead(), finished_worker("t3")];
         assert_eq!(
-            retirable(&terminals, &BTreeSet::new(), &BTreeSet::new()),
+            retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &everyone()),
             vec![Retire {
                 pane: "t3".into(),
                 since: 1,
@@ -547,6 +562,14 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_that_never_finished_a_task_stays() {
+        let terminals = vec![lead(), finished_worker("t3"), finished_worker("t4")];
+        let retired = retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &actors(&["t4"]));
+        assert_eq!(retired.iter().map(|retire| &retire.pane[..]).collect::<Vec<_>>(), ["t4"], "t3 was never given a task, or has not done it");
+        assert_eq!(retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new()), Vec::new());
+    }
+
+    #[test]
     fn a_worker_that_is_busy_holding_or_owed_a_ring_stays() {
         let mut working = finished_worker("t3");
         working.status = Status::Working;
@@ -557,21 +580,21 @@ mod tests {
         let mut booting = finished_worker("t7");
         booting.ready = false;
         let terminals = vec![lead(), working, asking, holding, rung, booting];
-        assert_eq!(retirable(&terminals, &actors(&["t5"]), &profiles(&["t6"])), Vec::new());
+        assert_eq!(retirable(&terminals, &actors(&["t5"]), &profiles(&["t6"]), &everyone()), Vec::new());
     }
 
     #[test]
     fn a_lead_and_a_worker_with_no_lead_are_never_retired() {
         let lone = vec![finished_worker("t3")];
-        assert_eq!(retirable(&lone, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "no lead to have its work");
-        assert_eq!(retirable(&[lead()], &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "a lead is not a worker");
+        assert_eq!(retirable(&lone, &BTreeSet::new(), &BTreeSet::new(), &everyone()), Vec::new(), "no lead to have its work");
+        assert_eq!(retirable(&[lead()], &BTreeSet::new(), &BTreeSet::new(), &everyone()), Vec::new(), "a lead is not a worker");
     }
 
     #[test]
     fn a_worker_whose_lead_is_gone_retires_under_the_channels_lead() {
         let mut orphan = finished_worker("t7");
         orphan.parent = Some("t9".into());
-        let retired = retirable(&[lead(), orphan], &BTreeSet::new(), &BTreeSet::new());
+        let retired = retirable(&[lead(), orphan], &BTreeSet::new(), &BTreeSet::new(), &everyone());
         assert_eq!(retired.iter().map(|retire| (&retire.pane[..], &retire.lead[..])).collect::<Vec<_>>(), [("t7", "t2")]);
     }
 
