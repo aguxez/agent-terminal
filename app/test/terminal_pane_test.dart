@@ -104,7 +104,7 @@ void main() {
       expect(pane.left, 1203 - AtSizes.paneW);
       expect(pane.height, 752, reason: "a pane takes the height, not a sheet's 85%");
       expect(
-        tester.getRect(find.byType(ListView)).width,
+        tester.getRect(find.byType(CustomScrollView)).width,
         723,
         reason: 'the log gives the pane its column',
       );
@@ -146,14 +146,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(PaneSwitcher), findsNothing);
-      expect(tester.getRect(find.byType(ListView)).width, 1203, reason: 'the log takes it all back');
+      expect(tester.getRect(find.byType(CustomScrollView)).width, 1203, reason: 'the log takes it all back');
       expect(tester.widget<Semantics>(glyph).properties.expanded, isFalse);
 
       await tester.tap(glyph);
       await tester.pumpAndSettle();
 
       expect(find.byType(PaneSwitcher), findsOneWidget, reason: 'and tapping again reopens it');
-      expect(tester.getRect(find.byType(ListView)).width, 723);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, 723);
     });
 
     testWidgets('the dock follows right and left swipes, and can be caught', (tester) async {
@@ -190,12 +190,12 @@ void main() {
       await tester.timedDragFrom(Offset(seam + 10, y), const Offset(180, 0), const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(panel, findsNothing);
-      expect(tester.getRect(find.byType(ListView)).width, size.width);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, size.width);
 
       await tester.timedDragFrom(const Offset(1180, y), const Offset(-180, 0), const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(panel).dx, seam);
-      expect(tester.getRect(find.byType(ListView)).width, seam);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, seam);
     });
 
     testWidgets('a short flick opens the dock inside the system Back inset', (tester) async {
@@ -240,7 +240,7 @@ void main() {
 
       expect(find.text('check devices'), findsOneWidget);
       final seam = tester.getRect(find.byType(PaneSwitcher)).left;
-      expect(tester.getRect(find.byType(ListView)).right, closeTo(seam, 0.01));
+      expect(tester.getRect(find.byType(CustomScrollView)).right, closeTo(seam, 0.01));
       expect(tester.getRect(find.text('check devices')).right, lessThan(seam));
       expect(tester.getRect(find.byType(TextField)).right, lessThan(seam));
     });
@@ -252,7 +252,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(PaneSwitcher), findsNothing);
-      expect(tester.getRect(find.byType(ListView)).width, 1203);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, 1203);
     });
   });
 
@@ -276,7 +276,7 @@ void main() {
       );
       expect(find.text('Close'), findsOneWidget);
       expect(_scrim, findsOneWidget, reason: 'a sheet covers the log, so it dims it');
-      expect(tester.getRect(find.byType(ListView)).width, 412);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, 412);
     });
 
     testWidgets('Back still shuts the sheet', (tester) async {
@@ -297,7 +297,7 @@ void main() {
       expect(find.byKey(paneSwitcherGlyphKey), findsNothing,
           reason: 'a pull gesture is enough where the pane never stays out');
       expect(find.byType(PaneSwitcher), findsNothing, reason: 'the sheet is shut');
-      expect(tester.getRect(find.byType(ListView)).width, AtSizes.colMax,
+      expect(tester.getRect(find.byType(CustomScrollView)).width, AtSizes.colMax,
           reason: 'one column: expanded width, compact height');
     });
   });

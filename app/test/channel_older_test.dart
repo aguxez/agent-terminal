@@ -195,7 +195,7 @@ void main() {
       expect(asked, 0, reason: 'the log opens at its end, far from the top');
 
       // A reader's scroll: one the code makes keeps following the end.
-      await tester.fling(find.byType(SingleChildScrollView).first, const Offset(0, 8000), 6000);
+      await tester.fling(find.byType(CustomScrollView).first, const Offset(0, 8000), 6000);
       await tester.pumpAndSettle();
       expect(_log(tester).pixels, 0);
       expect(asked, greaterThan(0), reason: 'the controller asks once per oldest message');
@@ -207,7 +207,7 @@ void main() {
       await tester.pumpWidget(_screen(state, onReadOlder: () => asked += 1));
       await tester.pump();
       expect(tester.getTopLeft(reading).dy, top, reason: 'the page landed above the message you were reading');
-      expect(_log(tester).pixels, greaterThan(1000));
+      expect(_log(tester).pixels - _log(tester).minScrollExtent, greaterThan(1000));
       expect(asked, askedAtTop, reason: 'far from the new top, nothing more is asked');
       expect(find.textContaining('the channel starts here'), findsNothing);
     });

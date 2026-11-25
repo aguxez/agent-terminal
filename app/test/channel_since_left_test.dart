@@ -143,7 +143,7 @@ void _phone(WidgetTester tester) {
 final _divider = find.byType(SinceLine);
 
 /// The log's viewport on screen.
-Rect _logRect(WidgetTester tester) => tester.getRect(find.byType(SingleChildScrollView));
+Rect _logRect(WidgetTester tester) => tester.getRect(find.byType(CustomScrollView));
 
 void main() {
   group('a channel opened after it moved on (decision BK)', () {
@@ -157,7 +157,7 @@ void main() {
       final divider = tester.getRect(_divider);
       // Right above the first post since; what you had already read sits above it.
       expect(tester.getRect(find.text('Update 0 from the lead while you were away.')).top, greaterThan(divider.bottom));
-      expect(tester.getRect(find.text('Planned four tasks.')).bottom, lessThanOrEqualTo(divider.top));
+      expect(find.text('Planned four tasks.').hitTestable(), findsNothing, reason: 'what you had read is above the screen');
       // The log opened at the divider, not at its end, and says more lies below.
       final log = _logRect(tester);
       expect(divider.top - log.top, inInclusiveRange(0, 40));
@@ -243,7 +243,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(_divider, findsNothing);
       expect(find.text('new below ↓'), findsNothing);
-      final position = tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)).controller!.position;
+      final position = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!.position;
       expect(position.pixels, position.maxScrollExtent, reason: 'the log follows your message to its end');
     });
 

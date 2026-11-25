@@ -202,6 +202,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   late bool _since;
   final _sinceKey = GlobalKey();
 
+  /// The turn the log is centered on, fixed when it opens (see [lazyLog]).
+  int? _centerTurn;
+  final _center = UniqueKey();
+
   bool _unsent = false;
 
   /// Decision AN: `connected` stays on the connection line for a moment after a drop.
@@ -428,8 +432,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 
   void _restore() {
-    if (_since) return openAtDivider(_sinceKey);
-    restoreScroll();
+    if (!_since) return restoreScroll();
+    final rows = catchUpRows(_turns(widget.state), now: DateTime.now());
+    final at = rows?.indexWhere((row) => row is DividerRow) ?? -1;
+    openAtDivider(_sinceKey, index: math.max(at, 0), count: rows?.length ?? 0);
   }
 
   /// Sending or answering ends the catch-up: from here you are watching, not
@@ -1077,7 +1083,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
     final rows = (_since ? catchUpRows(turns, now: DateTime.now()) : null) ??
         [for (var i = 0; i < turns.length; i++) TurnRow(i)];
-    final list = ListView.builder(
+    if (turns.isNotEmpty) _centerTurn ??= int.tryParse(savedAnchor ?? '') ?? math.max(0, turns.length - logTail);
+    final first = _centerTurn ?? 0;
+    centerAnchor = '$first';
+    final list = LazyLog(
       controller: log,
       padding: const EdgeInsets.fromLTRB(
         AtSpace.edgeSheet,
@@ -1085,8 +1094,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         AtSpace.edgeSheet,
         20,
       ),
-      itemCount: rows.length + pending.length,
-      itemBuilder: (context, i) {
+      count: rows.length + pending.length,
+      center: math.min(firstRowFrom(rows, first), rows.length),
+      centerKey: _center,
+      rowAt: (i) {
         if (i >= rows.length) {
           final prompt = pending[i - rows.length];
           final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
@@ -1120,7 +1131,26 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     return followed(SelectionArea(child: list));
   }
 
+  /// Rows as last built, by place in the conversation. Every state change
+  /// rebuilds the screen, and a turn that did not change is handed back as the
+  /// same widget, so its row is neither rebuilt nor laid out again.
+  final _built = <int, ({Turn turn, bool foldable, Widget row})>{};
+
   Widget _turn(Turn turn, int index, int lastAgent) {
+    final foldable = turn is AgentTurn && index < lastAgent && turn.complete;
+    // A message being inked changes as it plays, so it is built fresh each time.
+    if (turn is YouTurn && _inking.containsKey(youKey(turn))) {
+      _built.remove(index);
+      return _drawTurn(turn, foldable);
+    }
+    final held = _built[index];
+    if (held != null && identical(held.turn, turn) && held.foldable == foldable) return held.row;
+    final row = _drawTurn(turn, foldable);
+    _built[index] = (turn: turn, foldable: foldable, row: row);
+    return row;
+  }
+
+  Widget _drawTurn(Turn turn, bool foldable) {
     switch (turn) {
       case YouTurn():
         final ink = _inking.isEmpty ? null : _inking[youKey(turn)];
@@ -1140,10 +1170,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       case CompactedTurn():
         return _CompactedMark(turn: turn);
       case AgentTurn():
-        return _ReplyBlock(
-          turn: turn,
-          foldable: index < lastAgent && turn.complete,
-        );
+        return _ReplyBlock(turn: turn, foldable: foldable);
     }
   }
 

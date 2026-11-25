@@ -185,7 +185,7 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([..._goals, _waiting])));
     await tester.pumpAndSettle();
-    await tester.fling(find.byType(SingleChildScrollView), const Offset(0, -20000), 8000);
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, -20000), 8000);
     await tester.pumpAndSettle();
     expect(_line('goal 29, 0 tasks, waiting'), findsOneWidget);
     expect(find.text('waiting'), findsOneWidget);

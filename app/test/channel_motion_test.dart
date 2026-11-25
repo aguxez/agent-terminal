@@ -135,7 +135,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(_bodyLeft(tester), 0);
 
-    final log = tester.widgetList<SingleChildScrollView>(find.byType(SingleChildScrollView)).where((v) => v.controller != null);
+    final log = tester.widgetList<LazyLog>(find.byType(LazyLog));
     expect(log.single.padding, const EdgeInsets.fromLTRB(20, 20, 20, 20));
   });
 
@@ -148,7 +148,7 @@ void main() {
     expect(_bodyLeft(tester), lessThan(0));
     await tester.pumpAndSettle();
     expect(_bodyLeft(tester), 0);
-    final log = tester.widgetList<SingleChildScrollView>(find.byType(SingleChildScrollView)).where((v) => v.controller != null);
+    final log = tester.widgetList<LazyLog>(find.byType(LazyLog));
     expect(log.single.padding, const EdgeInsets.fromLTRB(20, 2, 20, 20));
   });
 

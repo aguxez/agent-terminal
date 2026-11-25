@@ -7,7 +7,8 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show RenderAbstractViewport, ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderProxyBox, RenderProxySliver, ScrollDirection, SliverGeometry;
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
@@ -21,6 +22,184 @@ import 'media_tiles.dart';
 /// Where each log was left, by [ConversationScroll.scrollKey]: null means at
 /// the end. It outlives the screen, so coming back lands where you were.
 final Map<String, double?> _scrollMemory = {};
+
+/// The row each saved position was measured from ([ConversationScroll.centerAnchor]).
+final Map<String, String?> _anchorMemory = {};
+
+/// How many rows before its end a log is centered when it opens. A lazy list
+/// lays out every row between its first and where it is put, so opening a
+/// thousand-row log at its end would build them all; the rows before the
+/// center grow upwards from it and are built only as they are scrolled to.
+const logTail = 40;
+
+/// The log's slivers: [count] rows of [rowAt], those before [center] growing
+/// upwards from it and the rest downwards. Offset 0 is the center's first row,
+/// so rows landing above it move nothing you read. [above] counts the entries
+/// in the pages above the center: growing, a page landed, and the messages it
+/// adds to the run that opens the center are taken off the offset in the
+/// layout that grew it (decision BN), so no frame shows a jump.
+class LazyLog extends StatefulWidget {
+  const LazyLog({
+    required this.controller,
+    required this.padding,
+    required this.count,
+    required this.center,
+    required this.centerKey,
+    required this.rowAt,
+    this.above = 0,
+    this.indexOf,
+    super.key,
+  });
+
+  final ScrollController controller;
+  final EdgeInsets padding;
+  final int count;
+  final int center;
+  final Key centerKey;
+  final int above;
+  final Widget Function(int row) rowAt;
+
+  /// The row a keyed row now sits at. A `Column` finds a keyed child wherever
+  /// it moved and keeps its state; a lazy list matches by place unless it is
+  /// told, so a row that moves (a hold answered in place) would start afresh.
+  final int? Function(Key key)? indexOf;
+
+  @override
+  State<LazyLog> createState() => _LazyLogState();
+}
+
+class _LazyLogState extends State<LazyLog> {
+  final _landed = _Landed();
+
+  @override
+  Widget build(BuildContext context) {
+    final padding = widget.padding;
+    final center = widget.center;
+    final sides = EdgeInsets.only(left: padding.left, right: padding.right);
+    final indexOf = widget.indexOf;
+    int? before(Key key) {
+      final row = indexOf?.call(key);
+      return row == null || row >= center ? null : center - 1 - row;
+    }
+
+    int? after(Key key) {
+      final row = indexOf?.call(key);
+      return row == null || row < center ? null : row - center;
+    }
+
+    return CustomScrollView(
+      controller: widget.controller,
+      center: widget.centerKey,
+      slivers: [
+        if (center > 0)
+          SliverPadding(
+            padding: sides + EdgeInsets.only(top: padding.top),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, i) => widget.rowAt(center - 1 - i),
+                childCount: center,
+                findChildIndexCallback: indexOf == null ? null : before,
+              ),
+            ),
+          ),
+        _SliverHold(
+          key: widget.centerKey,
+          landed: _landed,
+          child: SliverPadding(
+            padding: sides + EdgeInsets.only(top: center > 0 ? 0 : padding.top, bottom: padding.bottom),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, i) => i == 0
+                    ? _HoldFromEnd(landed: _landed, above: widget.above, child: widget.rowAt(center))
+                    : widget.rowAt(center + i),
+                childCount: widget.count - center,
+                findChildIndexCallback: indexOf == null ? null : after,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// What a page landing above added to the run that opens the center, for
+/// [_SliverHold] to take off the scroll offset in the layout that grew it.
+class _Landed {
+  double grew = 0;
+}
+
+class _HoldFromEnd extends SingleChildRenderObjectWidget {
+  const _HoldFromEnd({required this.landed, required this.above, required super.child});
+
+  final _Landed landed;
+  final int above;
+
+  @override
+  _RenderHoldFromEnd createRenderObject(BuildContext context) => _RenderHoldFromEnd(landed, above);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderHoldFromEnd renderObject) {
+    renderObject
+      ..landed = landed
+      ..above = above;
+  }
+}
+
+class _RenderHoldFromEnd extends RenderProxyBox {
+  _RenderHoldFromEnd(this.landed, this._above) : _laidAbove = _above;
+
+  _Landed landed;
+  int _above;
+  int _laidAbove;
+
+  set above(int value) {
+    if (value == _above) return;
+    _above = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final before = hasSize ? size.height : null;
+    super.performLayout();
+    final fresh = _above > _laidAbove;
+    _laidAbove = _above;
+    if (!fresh || before == null) return;
+    final grew = size.height - before;
+    if (grew > 0) landed.grew += grew;
+  }
+}
+
+/// The center's sliver: a viewport takes a correction to its offset from a
+/// sliver's geometry and lays out again with it.
+class _SliverHold extends SingleChildRenderObjectWidget {
+  const _SliverHold({required this.landed, required super.child, super.key});
+
+  final _Landed landed;
+
+  @override
+  _RenderSliverHold createRenderObject(BuildContext context) => _RenderSliverHold(landed);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderSliverHold renderObject) {
+    renderObject.landed = landed;
+  }
+}
+
+class _RenderSliverHold extends RenderProxySliver {
+  _RenderSliverHold(this.landed);
+
+  _Landed landed;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final grew = landed.grew;
+    landed.grew = 0;
+    if (grew > 0) geometry = SliverGeometry(scrollOffsetCorrection: grew);
+  }
+}
 
 /// The scroll rule of every conversation (decision J): follow at the end,
 /// stay put when scrolled up and say `new below ↓`, rise to your own message,
@@ -43,6 +222,17 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
 
   /// The memory slot for this log; null keeps nothing.
   String? get scrollKey;
+
+  /// The row this log is centered on: the offset is measured from it, so it is
+  /// kept with the saved position and the log comes back on the same row.
+  String? centerAnchor;
+
+  /// Where the log being opened is centered: the row it was left on when it
+  /// was left away from its end, else null for a fresh one.
+  String? get savedAnchor {
+    final key = scrollKey;
+    return key == null || _scrollMemory[key] == null ? null : _anchorMemory[key];
+  }
 
   /// Farther than this from the end, a send jumps there: a long glide over a
   /// lazy list would aim at an estimate.
@@ -80,11 +270,13 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     final key = scrollKey;
     if (key == null || !log.hasClients) return;
     _scrollMemory[key] = follow ? null : log.position.pixels;
+    _anchorMemory[key] = follow ? null : centerAnchor;
   }
 
   /// The screen shows another log in this one's place (a channel's thread):
   /// what the last one owed its reader does not carry over.
   void switchLog() {
+    centerAnchor = null;
     follow = true;
     gliding = false;
     newBelow = false;
@@ -128,10 +320,17 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     return false;
   }
 
+  /// A lazy log re-estimates its length as it is scrolled and as output
+  /// streams, which reports new metrics on most frames: one return to the end
+  /// is asked for at a time, not one per report.
+  bool _endAsked = false;
+
   /// The keyboard or a re-estimated log moved the end: stay on it.
   bool _onMetrics(ScrollMetricsNotification notification) {
-    if (notification.depth == 0 && follow && !gliding && !atBottom) {
+    if (notification.depth == 0 && follow && !gliding && !_endAsked && !atBottom) {
+      _endAsked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _endAsked = false;
         if (mounted && follow && !gliding) toBottom();
       });
     }
@@ -144,47 +343,80 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     child: NotificationListener<UserScrollNotification>(onNotification: _onUserScroll, child: scrollable),
   );
 
+  /// The settle that is running; a newer one replaces it, so the chains that
+  /// repeated asks start do not pile up frames.
+  int _settles = 0;
+
   /// A lazy list's length is an estimate until the rows near the target are
   /// laid out; jump again each frame until the target holds.
-  void settle(double Function(ScrollPosition position) target, {int round = 0, VoidCallback? onSettled}) {
+  void settle(
+    double Function(ScrollPosition position) target, {
+    int round = 0,
+    int? chain,
+    VoidCallback? onSettled,
+  }) {
     if (!mounted || !log.hasClients) return;
+    final id = chain ?? ++_settles;
+    if (id != _settles) return;
     final position = log.position;
-    final want = math.min(target(position), position.maxScrollExtent);
+    double reach(ScrollPosition at) => target(at).clamp(at.minScrollExtent, math.max(at.minScrollExtent, at.maxScrollExtent));
+    final want = reach(position);
     if ((position.pixels - want).abs() > 0.5) position.jumpTo(want);
     if (round >= 20) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !log.hasClients) return;
+      if (!mounted || !log.hasClients || id != _settles) return;
       final next = log.position;
-      final settled = (next.pixels - math.min(target(next), next.maxScrollExtent)).abs() <= 0.5;
-      if (settled) {
+      if ((next.pixels - reach(next)).abs() <= 0.5) {
         onSettled?.call();
       } else {
-        settle(target, round: round + 1, onSettled: onSettled);
+        settle(target, round: round + 1, chain: id, onSettled: onSettled);
       }
     });
     WidgetsBinding.instance.scheduleFrame();
   }
 
   /// Decision AH: the view opens with [divider] at the top. Until its row is
-  /// laid out the divider has no offset, so the jump goes to the end first (the
-  /// list is an estimate until then) and [settle] takes it from there.
-  void openAtDivider(GlobalKey divider) {
+  /// laid out the divider has no offset, so the jump aims at where the row
+  /// [index] of [count] should be and [settle] takes it from there.
+  void openAtDivider(GlobalKey divider, {int index = 0, int count = 0}) {
     follow = false;
+    settle((position) => _revealOffset(divider, position, index: index, count: count), onSettled: () {
+      if (!mounted) return;
+      final more = !atBottom;
+      if (more != newBelow) setState(() => newBelow = more);
+      follow = !more;
+    });
+  }
+
+  /// Jumps to [target], a row that may not be laid out yet, and keeps jumping
+  /// until it is, then calls [onSettled] with it placed at [alignment].
+  void seekRow(
+    GlobalKey target, {
+    required int index,
+    required int count,
+    double alignment = 0,
+    VoidCallback? onSettled,
+  }) {
     settle(
-      (position) => _dividerOffset(divider, position),
-      onSettled: () {
-        if (!mounted) return;
-        final more = !atBottom;
-        if (more != newBelow) setState(() => newBelow = more);
-        follow = !more;
-      },
+      (position) => _revealOffset(target, position, index: index, count: count, alignment: alignment),
+      onSettled: onSettled,
     );
   }
 
-  static double _dividerOffset(GlobalKey divider, ScrollPosition position) {
-    final box = divider.currentContext?.findRenderObject();
-    if (box is! RenderBox) return position.maxScrollExtent;
-    return RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset;
+  static double _revealOffset(
+    GlobalKey row,
+    ScrollPosition position, {
+    required int index,
+    required int count,
+    double alignment = 0,
+  }) {
+    final box = row.currentContext?.findRenderObject();
+    if (box is RenderBox) return RenderAbstractViewport.of(box).getOffsetToReveal(box, alignment).offset;
+    // Not laid out: aim where the row would be were every row the average one
+    // (the end, with no row to aim at).
+    if (count <= 0) return position.maxScrollExtent;
+    final length = position.maxScrollExtent - position.minScrollExtent + position.viewportDimension;
+    return position.minScrollExtent + length * index / count - position.viewportDimension * alignment;
   }
 
   /// With [glide], the end is near and you just sent: get there over

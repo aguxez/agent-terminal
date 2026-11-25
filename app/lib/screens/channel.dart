@@ -10,7 +10,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
-import 'package:flutter/rendering.dart' show CustomSemanticsAction, RenderProxyBox;
+import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -166,12 +166,63 @@ class ChannelScreen extends StatefulWidget {
 Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
 
-class _ChannelScreenState extends State<ChannelScreen>
-    with
-        TickerProviderStateMixin,
-        BoxAttach<ChannelScreen>,
-        ConversationScroll<ChannelScreen>,
-        PaneSwitcherHost<ChannelScreen> {
+/// What the log's rows read from the app's state: the channel's log, the
+/// fleet that names and marks their authors, when workers joined, the
+/// connection, and the posts on their way. A change to anything else (a
+/// question, a turn in zen, a working line) leaves the rows as they are.
+final class _Reads {
+  _Reads(AppState state, this.log)
+      : workspaces = state.workspaces,
+        joined = state.joined,
+        posts = state.posts,
+        connection = state.connection;
+
+  final ChannelLog? log;
+  final List<Workspace> workspaces;
+  final Map<String, DateTime> joined;
+  final Map<int, PendingPost> posts;
+  final Connection connection;
+
+  bool same(_Reads other) =>
+      identical(log, other.log) &&
+      identical(workspaces, other.workspaces) &&
+      identical(joined, other.joined) &&
+      identical(posts, other.posts) &&
+      connection == other.connection;
+}
+
+/// The log as rows: [split] of them sit above the center (older pages, nearest
+/// the center last), the rest from it down; where the divider and the hold
+/// sit among them.
+final class _Rows {
+  _Rows(
+    this._rows, {
+    required this.split,
+    required this.above,
+    required this.dividerAt,
+    required this.holdAt,
+    required this.keyed,
+  }) : _drawn = List.filled(_rows.length, null);
+
+  final List<Widget Function()> _rows;
+  final List<Widget?> _drawn;
+  final int split;
+  final int above;
+  final int? dividerAt;
+  final int? holdAt;
+
+  /// Where each row drawn under a key of its own sits (a hold), so the list
+  /// keeps its state when it moves.
+  final Map<Key, int> keyed;
+
+  int get length => _rows.length;
+
+  /// A row is built when the list first asks for it and kept while these rows
+  /// are: a thousand entries cost the few that are on screen.
+  Widget operator [](int row) => _drawn[row] ??= _rows[row]();
+}
+
+class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, BoxAttach<ChannelScreen>, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   late final _dictation = Dictation(
@@ -338,7 +389,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     if (_seekHold) {
       _toHold();
     } else if (divider != null) {
-      openAtDivider(_sinceKey);
+      _openAtDivider();
     } else {
       restoreScroll();
     }
@@ -360,7 +411,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   /// it is asked for (decision BN).
   void _nearTop() {
     if (!_armed || _thread != null || !log.hasClients) return;
-    if (log.position.pixels < _olderReach) widget.onReadOlder?.call();
+    if (log.position.pixels - log.position.minScrollExtent < _olderReach) widget.onReadOlder?.call();
   }
 
   static const _olderReach = 48.0;
@@ -402,23 +453,41 @@ class _ChannelScreenState extends State<ChannelScreen>
     _logChanged(old.state);
   }
 
-  /// The channel's whole log, as it is drawn.
+  /// The channel's whole log, as it is drawn. Sorting it and picking what the
+  /// screen shows are answered again only for a log that changed: every key
+  /// typed rebuilds the screen.
   List<ChannelEntry> _log(AppState state) {
     final id = state.channelOf(widget.workspaceId)?.id;
     final log = id == null ? null : state.channelById(id);
-    return log?.ordered ?? const <ChannelEntry>[];
+    if (log == null) return const <ChannelEntry>[];
+    final held = _ordered;
+    if (held != null && identical(held.log, log)) return held.entries;
+    final entries = log.ordered;
+    _ordered = (log: log, entries: entries);
+    return entries;
   }
+
+  ({ChannelLog log, List<ChannelEntry> entries})? _ordered;
+  ({List<ChannelEntry> log, ChannelTask? thread, bool goal, List<ChannelEntry> entries})? _shown;
 
   /// What the log shows: the channel's entries, or one thread's.
   List<ChannelEntry> _entries(AppState state) {
     final thread = _thread;
     final log = _log(state);
-    if (thread == null) return channelEntries(log);
-    if (_goalThread) return goalEntries(log, thread.id);
-    return [
-      for (final entry in log)
-        if (entry is ChannelMessage && entry.thread == thread.id) entry,
-    ];
+    final held = _shown;
+    if (held != null && identical(held.log, log) && identical(held.thread, thread) && held.goal == _goalThread) {
+      return held.entries;
+    }
+    final entries = thread == null
+        ? channelEntries(log)
+        : _goalThread
+            ? goalEntries(log, thread.id)
+            : [
+                for (final entry in log)
+                  if (entry is ChannelMessage && entry.thread == thread.id) entry,
+              ];
+    _shown = (log: log, thread: thread, goal: _goalThread, entries: entries);
+    return entries;
   }
 
   List<PendingPost> _posts(AppState state) {
@@ -596,22 +665,40 @@ class _ChannelScreenState extends State<ChannelScreen>
     final held = _holdKey.currentContext;
     if (!mounted) return;
     _seekHold = false;
-    if (held == null) {
-      // The log has not come yet: wait for it. It came without the hold: open as usual.
-      if (_entries(widget.state).isEmpty) {
-        _seekHold = true;
-      } else {
-        restoreScroll();
-      }
+    void atHold() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final more = !atBottom;
+        follow = !more;
+        if (more != newBelow) setState(() => newBelow = more);
+      });
+    }
+
+    if (held != null) {
+      unawaited(Scrollable.ensureVisible(held, alignment: 0.2, duration: Duration.zero));
+      atHold();
       return;
     }
-    unawaited(Scrollable.ensureVisible(held, alignment: 0.2, duration: Duration.zero));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final more = !atBottom;
-      follow = !more;
-      if (more != newBelow) setState(() => newBelow = more);
-    });
+    final rows = _rows;
+    final at = rows?.holdAt;
+    if (rows != null && at != null) {
+      // Below the rows that are laid out: aim at it and let the list settle
+      // there. Not following, or the list's re-estimates during the seek send
+      // it to the end instead.
+      follow = false;
+      seekRow(_holdKey, index: at, count: rows.length, alignment: 0.2, onSettled: atHold);
+    } else if (_entries(widget.state).isEmpty) {
+      // The log has not come yet: wait for it.
+      _seekHold = true;
+    } else {
+      // It came without the hold: open as usual.
+      restoreScroll();
+    }
+  }
+
+  void _openAtDivider() {
+    final rows = _rows;
+    openAtDivider(_sinceKey, index: rows?.dividerAt ?? 0, count: rows?.length ?? 0);
   }
 
   /// Out of a thread to the channel's log, where it was left; out of a task
@@ -980,25 +1067,34 @@ class _ChannelScreenState extends State<ChannelScreen>
     return LightOnce(key: ValueKey('join-${pane.id}-${at.millisecondsSinceEpoch}'), builder: cell);
   }
 
-  /// The log's messages as last built, and what they were built from: typing
+  /// The log's rows as last built, and what they were built from: typing
   /// repaints the screen on every key, and an unchanged log is handed back as
-  /// is, so its messages are not laid out and their markdown not parsed again.
-  ({AppState state, ChannelTask? thread, int? divider, Widget column})? _built;
+  /// is, so its rows are neither laid out nor their markdown parsed again.
+  ({_Reads reads, ChannelTask? thread, int? divider, _Rows rows})? _built;
+
+  /// Where the divider and the hold Next named sit among the rows of the log
+  /// as last built, for a jump to a row that is not laid out yet.
+  _Rows? _rows;
+
+  /// The center of the log's scroll view.
+  final _center = UniqueKey();
 
   Widget _logView(Workspace workspace, List<Pane> members) {
+    final rows = _column(workspace);
     return Listener(
       onPointerDown: (_) => setAttach(false),
       child: withNewBelow(
         followed(
           SelectionArea(
-            child: SingleChildScrollView(
+            child: LazyLog(
               controller: log,
               padding: EdgeInsets.fromLTRB(AtSpace.space5, _thread == null ? 2 : AtSpace.space5, AtSpace.space5, 20),
-              child: _HoldFromEnd(
-                controller: log,
-                above: _thread == null ? _channelLog?.older.length ?? 0 : 0,
-                child: _column(workspace),
-              ),
+              count: rows.length,
+              center: rows.split,
+              centerKey: _center,
+              above: rows.above,
+              rowAt: (i) => rows[i],
+              indexOf: (key) => rows.keyed[key],
             ),
           ),
         ),
@@ -1043,32 +1139,61 @@ class _ChannelScreenState extends State<ChannelScreen>
     );
   }
 
-  Widget _column(Workspace workspace) {
+  /// What names an entry across rebuilds, pages and visits: the board's id, or
+  /// the time of a line that has none.
+  static String _anchorOf(ChannelEntry entry) => switch (entry) {
+        ChannelMessage(:final id) => 'message $id',
+        ChannelTask(:final id) => 'task $id',
+        ChannelGoal(:final id) => 'goal $id',
+        ChannelHost(:final at) => 'host $at',
+        ChannelUnknown(:final at) => 'unknown $at',
+      };
+
+  _Rows _column(Workspace workspace) {
     final entries = _entries(widget.state);
     final divider = _divider(entries);
+    final reads = _Reads(widget.state, _channelLog);
     final built = _built;
-    if (built != null &&
-        identical(built.state, widget.state) &&
-        identical(built.thread, _thread) &&
-        built.divider == divider) {
-      return built.column;
+    if (built != null && built.reads.same(reads) && identical(built.thread, _thread) && built.divider == divider) {
+      return _rows = built.rows;
     }
-    final column = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_thread == null) ?_olderLine(entries),
-        ..._logChildren(workspace, entries, divider: divider),
-      ],
+    int find(String? anchor) => anchor == null ? -1 : entries.indexWhere((e) => _anchorOf(e) == anchor);
+    var first = find(centerAnchor);
+    if (first < 0 && centerAnchor == null) first = find(savedAnchor);
+    if (first < 0) first = math.max(0, entries.length - logTail);
+    centerAnchor = entries.isEmpty ? null : _anchorOf(entries[first]);
+    final rows = _logChildren(
+      workspace,
+      entries,
+      divider: divider,
+      center: first,
+      olderLine: _thread == null ? _olderLine(entries) : null,
     );
-    _built = (state: widget.state, thread: _thread, divider: divider, column: column);
-    return column;
+    _built = (reads: reads, thread: _thread, divider: divider, rows: rows);
+    return _rows = rows;
   }
 
   /// The log, oldest first: an agent's consecutive messages under one mark;
   /// your messages as the ink block; a task's line — and its hold — in place;
   /// what the host did in quiet mono.
-  List<Widget> _logChildren(Workspace workspace, List<ChannelEntry> entries, {int? divider}) {
-    final out = <Widget>[];
+  _Rows _logChildren(
+    Workspace workspace,
+    List<ChannelEntry> entries, {
+    required int center,
+    int? divider,
+    Widget? olderLine,
+  }) {
+    final out = <Widget Function()>[if (olderLine != null) () => olderLine];
+    var split = center == 0 ? 0 : -1;
+    int? dividerAt;
+    int? holdAt;
+    final keyed = <Key, int>{};
+    void addHold(ChannelTask task, Hold drawn) {
+      if (task.id == widget.focusTask) holdAt = out.length;
+      keyed[_holdKeyOf(task)] = out.length;
+      out.add(() => _holdBlock(task, drawn));
+    }
+
     var runPane = '';
     var run = <ChannelMessage>[];
     // A hold is the record of one ask: the first line that carries it draws it.
@@ -1080,7 +1205,9 @@ class _ChannelScreenState extends State<ChannelScreen>
 
     void flush() {
       if (run.isEmpty) return;
-      out.add(_run(runPane, run));
+      final pane = runPane;
+      final messages = run;
+      out.add(() => _run(pane, messages));
       run = <ChannelMessage>[];
       runPane = '';
     }
@@ -1103,25 +1230,24 @@ class _ChannelScreenState extends State<ChannelScreen>
     }
 
     for (final (i, entry) in entries.indexed) {
+      // The run in progress, if one reaches across the page, goes below the
+      // center whole.
+      if (i == center && split < 0) split = out.length;
       if (i == divider) {
         flush();
+        dividerAt = out.length;
         final from = _thread == null ? _channelFrom : _threadFrom;
-        out.add(SinceLine(key: _sinceKey, ago: from == null ? null : sinceLabel(DateTime.now().difference(from))));
+        out.add(() => SinceLine(
+              key: _sinceKey,
+              ago: from == null ? null : sinceLabel(DateTime.now().difference(from)),
+            ));
       }
       switch (entry) {
         case ChannelMessage(:final by, :final thread):
           switch (by) {
             case YouAuthor():
               flush();
-              out.add(
-                _you(
-                  id: entry.id,
-                  at: entry.at,
-                  text: entry.text,
-                  media: entry.media,
-                  answered: _answered(entries, thread),
-                ),
-              );
+              out.add(() => _you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: _answered(entries, thread)));
             case AgentAuthor() || SomeoneAuthor():
               addRun(entry);
           }
@@ -1132,28 +1258,28 @@ class _ChannelScreenState extends State<ChannelScreen>
           // in the line's place as the record of the ask, and the task's own
           // line comes back done, with what it left, when it finished.
           if (hold != null && !hold.answered) {
-            out.add(_task(entry, entries));
-            if (drawn != null) out.add(_holdBlock(entry, drawn));
+            out.add(() => _task(entry, entries));
+            if (drawn != null) addHold(entry, drawn);
           } else {
-            if (drawn != null) out.add(_holdBlock(entry, drawn));
+            if (drawn != null) addHold(entry, drawn);
             if (hold == null || entry.state == TaskState.done || entry.state == TaskState.failed) {
-              out.add(_task(entry, entries));
+              out.add(() => _task(entry, entries));
               // A failed task puts the board's reason where a done one leaves
               // its result (decision BH); a canceled one draws neither.
               if (entry.result case final result? when result.isNotEmpty) {
-                if (entry.state == TaskState.done) out.add(_resultLine('result', result));
-                if (entry.state == TaskState.failed) out.add(_resultLine('reason', result));
+                if (entry.state == TaskState.done) out.add(() => _resultLine('result', result));
+                if (entry.state == TaskState.failed) out.add(() => _resultLine('reason', result));
               }
             }
           }
         case ChannelGoal():
           flush();
-          out.add(_you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: false));
-          out.add(_goalLine(entry));
+          out.add(() => _you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: false));
+          out.add(() => _goalLine(entry));
           if (goalResult(entry) case final result?) {
-            out.add(_resultLine(entry.state == TaskState.failed ? 'reason' : 'result', result));
+            out.add(() => _resultLine(entry.state == TaskState.failed ? 'reason' : 'result', result));
           }
-          if (goalSaid(entry) case final said?) out.add(_hostLine(said));
+          if (goalSaid(entry) case final said?) out.add(() => _hostLine(said));
         case ChannelUnknown():
           break;
         case ChannelHost(:final did):
@@ -1163,14 +1289,15 @@ class _ChannelScreenState extends State<ChannelScreen>
               '${_paneName(lead, ended)} started ${[for (final id in workers) _paneName(id, ended)].join(' · ')}',
             HostEnded(:final lead, :final name) => '$name ended · ${_paneName(lead, ended)} has its work',
           };
-          out.add(_hostLine(line));
+          out.add(() => _hostLine(line));
       }
     }
     flush();
+    if (split < 0) split = out.length;
     for (final post in _posts(widget.state)) {
-      out.add(_pending(post));
+      out.add(() => _pending(post));
     }
-    return out;
+    return _Rows(out, split: split, above: center, dividerAt: dividerAt, holdAt: holdAt, keyed: keyed);
   }
 
   /// What the host did, in quiet mono.
@@ -1533,7 +1660,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_divider(_entries(widget.state)) != null) {
-        openAtDivider(_sinceKey);
+        _openAtDivider();
       } else {
         _threadFrom = null;
         restoreScroll();
@@ -1546,8 +1673,10 @@ class _ChannelScreenState extends State<ChannelScreen>
   /// Keyed by its task, so answering it (which moves it up into its line's
   /// place) folds its buttons shut rather than building a new block; the
   /// key Next opened the channel on is [_holdKey] ([ChannelScreen.focusTask]).
+  Key _holdKeyOf(ChannelTask task) => task.id == widget.focusTask ? _holdKey : ValueKey('hold-${task.id}');
+
   Widget _holdBlock(ChannelTask task, Hold hold) => KeyedSubtree(
-        key: task.id == widget.focusTask ? _holdKey : ValueKey('hold-${task.id}'),
+        key: _holdKeyOf(task),
         child: _hold(task, hold),
       );
 
@@ -2069,51 +2198,4 @@ String dayMonth(int seconds) {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   final day = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
   return '${day.day} ${months[day.month - 1]}';
-}
-
-/// Keeps the reader's distance from the end of the log when a page lands
-/// above (decision BN). It corrects the scroll offset in the layout that grew
-/// the log, so the frame that draws the new page never shows the jump.
-class _HoldFromEnd extends SingleChildRenderObjectWidget {
-  const _HoldFromEnd({required this.controller, required this.above, required super.child});
-
-  final ScrollController controller;
-
-  /// How many entries sit in pages above the newest one; growing, a page landed.
-  final int above;
-
-  @override
-  _RenderHoldFromEnd createRenderObject(BuildContext context) => _RenderHoldFromEnd(controller, above);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderHoldFromEnd renderObject) {
-    renderObject
-      ..controller = controller
-      ..above = above;
-  }
-}
-
-class _RenderHoldFromEnd extends RenderProxyBox {
-  _RenderHoldFromEnd(this.controller, this._above) : _laidAbove = _above;
-
-  ScrollController controller;
-  int _above;
-  int _laidAbove;
-
-  set above(int value) {
-    if (value == _above) return;
-    _above = value;
-    markNeedsLayout();
-  }
-
-  @override
-  void performLayout() {
-    final before = hasSize ? size.height : null;
-    super.performLayout();
-    final landed = _above > _laidAbove;
-    _laidAbove = _above;
-    if (!landed || before == null || !controller.hasClients) return;
-    final grew = size.height - before;
-    if (grew > 0) controller.position.correctBy(grew);
-  }
 }

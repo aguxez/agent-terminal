@@ -167,7 +167,7 @@ void main() {
     ];
     await _open(tester, _screen(_state({'w1:p1': turns})));
 
-    final list = tester.getTopLeft(find.byType(ListView)).dy;
+    final list = tester.getTopLeft(find.byType(CustomScrollView)).dy;
     final divider = tester.getTopLeft(find.text('since you left · 52 min')).dy;
     expect(divider - list, inInclusiveRange(0, 60));
     expect(find.text('new below ↓'), findsOneWidget);

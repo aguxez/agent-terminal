@@ -92,7 +92,7 @@ void main() {
   testWidgets('new below lands on the very last turn', (tester) async {
     final first = _conversation(60);
     await _open(tester, _screen(_state({'w1:p1': first})));
-    await tester.fling(find.byType(ListView), const Offset(0, 3000), 3000);
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, 3000), 3000);
     await tester.pumpAndSettle();
     expect(_visible(tester, 'reply 59'), isFalse);
 
@@ -121,7 +121,7 @@ void main() {
       'w1:p2': _conversation(5),
     });
     await _open(tester, _screen(state));
-    await tester.drag(find.byType(ListView), const Offset(0, 1500));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 1500));
     await tester.pumpAndSettle();
     expect(_visible(tester, 'ask 0'), isFalse);
     final shown = [
@@ -193,7 +193,7 @@ void main() {
       const AgentTurn(text: 'still writing', complete: false),
     ];
     await _open(tester, _screen(_state({'w1:p1': first})));
-    await tester.fling(find.byType(ListView), const Offset(0, 3000), 3000);
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, 3000), 3000);
     await tester.pumpAndSettle();
 
     final grown = [
@@ -209,7 +209,7 @@ void main() {
     final first = _conversation(40);
     await _open(tester, _screen(_state({'w1:p1': first})));
     // Scroll memory lives for the app run, so start from the end on purpose.
-    await tester.fling(find.byType(ListView), const Offset(0, -30000), 5000);
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, -30000), 5000);
     await tester.pumpAndSettle();
     expect(_gapToEnd(tester), 0);
 

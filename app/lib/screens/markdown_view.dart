@@ -18,21 +18,21 @@ sealed class _Block {
 }
 
 final class _Heading extends _Block {
-  const _Heading(this.text);
+  const _Heading(this.runs);
 
-  final String text;
+  final List<InlineRun> runs;
 }
 
 final class _Paragraph extends _Block {
-  const _Paragraph(this.text);
+  const _Paragraph(this.runs);
 
-  final String text;
+  final List<InlineRun> runs;
 }
 
 final class _Bullets extends _Block {
   const _Bullets(this.items, {required this.ordered});
 
-  final List<String> items;
+  final List<List<InlineRun>> items;
   final bool ordered;
 }
 
@@ -47,8 +47,54 @@ final class _Table extends _Block {
   const _Table(this.head, this.rows);
 
   final List<String> head;
-  final List<List<String>> rows;
+  final List<List<List<InlineRun>>> rows;
 }
+
+final _headingLine = RegExp(r'^#{1,6}\s+(.*)$');
+final _bulletLine = RegExp(r'^\s*[-*]\s+(.*)$');
+final _numberedLine = RegExp(r'^\s*\d+[.)]\s+(.*)$');
+final _tableEdgeLeft = RegExp(r'^\|');
+final _tableEdgeRight = RegExp(r'\|$');
+final _inlineMarks = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|<((?:https?://|mailto:)[^>\s]+)>');
+
+final TextStyle _headingStyle = AtText.body.copyWith(
+  fontSize: 17,
+  fontWeight: FontWeight.w500,
+  letterSpacing: -0.17,
+  height: 1.35,
+);
+
+/// How many sources were parsed rather than found in [_parsed]; the guard
+/// tests read it to prove a rebuild does not parse again.
+@visibleForTesting
+int markdownParses = 0;
+
+/// What a source parsed to, newest last. A long log builds its messages as they
+/// scroll into view and drops them as they leave, so the parse outlives the
+/// widget: scrolling back through a log reads this instead of parsing again.
+final _parsed = <String, List<_Block>>{};
+const _parsedKept = 512;
+
+@visibleForTesting
+void forgetMarkdown() {
+  _parsed.clear();
+  _estimated.clear();
+}
+
+List<_Block> _blocksOf(String source) {
+  final held = _parsed.remove(source);
+  if (held != null) {
+    _parsed[source] = held;
+    return held;
+  }
+  markdownParses += 1;
+  final blocks = _parse(source);
+  _parsed[source] = blocks;
+  if (_parsed.length > _parsedKept) _parsed.remove(_parsed.keys.first);
+  return blocks;
+}
+
+List<InlineRun> _runs(String text, TextStyle style) => parseInline(text, style: style);
 
 List<_Block> _parse(String source) {
   final blocks = <_Block>[];
@@ -58,7 +104,7 @@ List<_Block> _parse(String source) {
 
   void flush() {
     if (paragraph.isEmpty) return;
-    blocks.add(_Paragraph(paragraph.join(' ').trim()));
+    blocks.add(_Paragraph(_runs(paragraph.join(' ').trim(), AtText.body)));
     paragraph.clear();
   }
 
@@ -82,34 +128,34 @@ List<_Block> _parse(String source) {
       blocks.add(_Code(body.join('\n'), language.isEmpty ? 'code' : language));
       continue;
     }
-    final heading = RegExp(r'^#{1,6}\s+(.*)$').firstMatch(line.trim());
+    final heading = _headingLine.firstMatch(line.trim());
     if (heading != null) {
       flush();
-      blocks.add(_Heading(heading.group(1)!.trim()));
+      blocks.add(_Heading(_runs(heading.group(1)!.trim(), _headingStyle)));
       i += 1;
       continue;
     }
-    final bullet = RegExp(r'^\s*[-*]\s+(.*)$').firstMatch(line);
+    final bullet = _bulletLine.firstMatch(line);
     if (bullet != null) {
       flush();
-      final items = <String>[];
+      final items = <List<InlineRun>>[];
       while (i < lines.length) {
-        final m = RegExp(r'^\s*[-*]\s+(.*)$').firstMatch(lines[i]);
+        final m = _bulletLine.firstMatch(lines[i]);
         if (m == null) break;
-        items.add(m.group(1)!.trim());
+        items.add(_runs(m.group(1)!.trim(), AtText.body));
         i += 1;
       }
       blocks.add(_Bullets(items, ordered: false));
       continue;
     }
-    final numbered = RegExp(r'^\s*\d+[.)]\s+(.*)$').firstMatch(line);
+    final numbered = _numberedLine.firstMatch(line);
     if (numbered != null) {
       flush();
-      final items = <String>[];
+      final items = <List<InlineRun>>[];
       while (i < lines.length) {
-        final m = RegExp(r'^\s*\d+[.)]\s+(.*)$').firstMatch(lines[i]);
+        final m = _numberedLine.firstMatch(lines[i]);
         if (m == null) break;
-        items.add(m.group(1)!.trim());
+        items.add(_runs(m.group(1)!.trim(), AtText.body));
         i += 1;
       }
       blocks.add(_Bullets(items, ordered: true));
@@ -119,16 +165,16 @@ List<_Block> _parse(String source) {
       flush();
       List<String> cells(String row) => row
           .trim()
-          .replaceAll(RegExp(r'^\|'), '')
-          .replaceAll(RegExp(r'\|$'), '')
+          .replaceAll(_tableEdgeLeft, '')
+          .replaceAll(_tableEdgeRight, '')
           .split('|')
           .map((c) => c.trim())
           .toList();
       final head = cells(line);
       i += 2;
-      final rows = <List<String>>[];
+      final rows = <List<List<InlineRun>>>[];
       while (i < lines.length && lines[i].trimLeft().startsWith('|')) {
-        rows.add(cells(lines[i]));
+        rows.add([for (final cell in cells(lines[i])) _runs(cell, AtText.small)]);
         i += 1;
       }
       blocks.add(_Table(head, rows));
@@ -142,20 +188,37 @@ List<_Block> _parse(String source) {
 }
 
 /// What a line reads once its markup is gone: a link shows its label, not its URL.
-String _shown(String text) => parseInline(text, style: AtText.body).map((r) => r.text).join();
+String _shown(List<InlineRun> runs) => runs.map((r) => r.text).join();
+
+/// [estimateMarkdownLines] answers kept by source and width: a reply's fold
+/// asks again each time its row is laid out.
+final _estimated = <(String, double), int>{};
 
 /// Rough line count of a piece of markdown at [width], for the 12-line fold.
 int estimateMarkdownLines(String source, double width) {
+  final key = (source, width);
+  final held = _estimated.remove(key);
+  if (held != null) {
+    _estimated[key] = held;
+    return held;
+  }
+  final lines = _measure(source, width);
+  _estimated[key] = lines;
+  if (_estimated.length > _parsedKept) _estimated.remove(_estimated.keys.first);
+  return lines;
+}
+
+int _measure(String source, double width) {
   final painter = TextPainter(textDirection: TextDirection.ltr);
   var count = 0;
-  for (final block in _parse(source)) {
+  for (final block in _blocksOf(source)) {
     switch (block) {
-      case _Heading(:final text):
-        painter.text = TextSpan(text: _shown(text), style: AtText.body.copyWith(fontWeight: FontWeight.w500));
+      case _Heading(:final runs):
+        painter.text = TextSpan(text: _shown(runs), style: AtText.body.copyWith(fontWeight: FontWeight.w500));
         painter.layout(maxWidth: width);
         count += painter.computeLineMetrics().length;
-      case _Paragraph(:final text):
-        painter.text = TextSpan(text: _shown(text), style: AtText.body);
+      case _Paragraph(:final runs):
+        painter.text = TextSpan(text: _shown(runs), style: AtText.body);
         painter.layout(maxWidth: width);
         count += painter.computeLineMetrics().length;
       case _Bullets(:final items):
@@ -180,7 +243,7 @@ class MarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parse(source);
+    final blocks = _blocksOf(source);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -194,16 +257,8 @@ class MarkdownView extends StatelessWidget {
   }
 
   Widget _block(_Block block) => switch (block) {
-        _Heading(:final text) => _inline(
-            text,
-            style: AtText.body.copyWith(
-              fontSize: 17,
-              fontWeight: FontWeight.w500,
-              letterSpacing: -0.17,
-              height: 1.35,
-            ),
-          ),
-        _Paragraph(:final text) => _inline(text, style: AtText.body),
+        _Heading(:final runs) => InlineText(runs: runs, style: _headingStyle),
+        _Paragraph(:final runs) => InlineText(runs: runs, style: AtText.body),
         _Bullets(:final items, :final ordered) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -220,7 +275,7 @@ class MarkdownView extends StatelessWidget {
                           style: AtText.mono.copyWith(color: AtColors.mu, height: 1.55),
                         ),
                       ),
-                      Expanded(child: _inline(items[i], style: AtText.body)),
+                      Expanded(child: InlineText(runs: items[i], style: AtText.body)),
                     ],
                   ),
                 ),
@@ -232,7 +287,7 @@ class MarkdownView extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(children: [for (final h in head) _cell(h, header: true)]),
+                Row(children: [for (final h in head) _headCell(h)]),
                 Container(height: 1, color: AtColors.ink),
                 for (final row in rows)
                   Row(
@@ -245,18 +300,26 @@ class MarkdownView extends StatelessWidget {
           ),
       };
 
-  Widget _cell(String text, {bool header = false}) => Container(
+  Widget _headCell(String text) => _cellBox(
+        header: true,
+        child: Text(
+          text.toUpperCase(),
+          style: AtText.label.copyWith(letterSpacing: AtType.trackingCaps * 10.5),
+        ),
+      );
+
+  Widget _cell(List<InlineRun> runs) => _cellBox(
+        header: false,
+        child: InlineText(runs: runs, style: AtText.small),
+      );
+
+  Widget _cellBox({required bool header, required Widget child}) => Container(
         width: 120,
         padding: const EdgeInsets.fromLTRB(0, 8, 12, 8),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: header ? AtColors.ink : AtColors.line)),
         ),
-        child: header
-            ? Text(
-                text.toUpperCase(),
-                style: AtText.label.copyWith(letterSpacing: AtType.trackingCaps * 10.5),
-              )
-            : _inline(text, style: AtText.small),
+        child: child,
       );
 }
 
@@ -286,9 +349,6 @@ class _CodeTileBody extends StatelessWidget {
         ),
       );
 }
-
-Widget _inline(String text, {required TextStyle style}) =>
-    InlineText(runs: parseInline(text, style: style), style: style);
 
 /// A piece of a line: its text, a style over the paragraph's, and where it links.
 @immutable
@@ -365,9 +425,8 @@ List<InlineRun> parseInline(String text, {required TextStyle style}) {
   );
   final bold = style.copyWith(fontWeight: FontWeight.w500);
   final runs = <InlineRun>[];
-  final pattern = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|<((?:https?://|mailto:)[^>\s]+)>');
   var index = 0;
-  for (final match in pattern.allMatches(text)) {
+  for (final match in _inlineMarks.allMatches(text)) {
     if (match.start > index) runs.addAll(linkRuns(text.substring(index, match.start)));
     final codeText = match.group(1);
     final boldText = match.group(2);

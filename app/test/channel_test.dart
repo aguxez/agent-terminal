@@ -192,11 +192,17 @@ Future<void> _atEnd(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Scrolls the log up until [target], which a lazy log may not have built, is on screen.
+Future<void> _reveal(WidgetTester tester, Finder target) async {
+  await tester.scrollUntilVisible(target, -200, scrollable: find.descendant(of: _log, matching: find.byType(Scrollable)));
+  await tester.pumpAndSettle();
+}
+
 /// The log's scroll, not the thread head's (which keeps no controller).
-final _log = find.byWidgetPredicate((w) => w is SingleChildScrollView && w.controller != null);
+final _log = find.byWidgetPredicate((w) => w is CustomScrollView && w.controller != null);
 
 /// How far down the log is scrolled.
-double _offset(WidgetTester tester) => tester.widget<SingleChildScrollView>(_log).controller?.offset ?? -1;
+double _offset(WidgetTester tester) => tester.widget<CustomScrollView>(_log).controller?.offset ?? -1;
 
 String _said(String id, String text, {int at = 1795341000}) =>
     '{"kind":"message","id":"$id","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":$at,"text":"$text"}';
@@ -216,8 +222,10 @@ AppState _chatty(AppState state, {int count = 40}) {
   );
 }
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
+/// A lazy log builds only what is near the screen; a test that reads rows
+/// across the whole log gives the phone [height] enough to hold them.
+void _phone(WidgetTester tester, {double height = 915}) {
+  tester.view.physicalSize = Size(412, height);
   tester.view.devicePixelRatio = 1;
   tester.view.viewPadding = const FakeViewPadding(bottom: 24);
   tester.view.padding = const FakeViewPadding(bottom: 24);
@@ -361,7 +369,7 @@ void main() {
   });
 
   testWidgets('the channel: its rail, the members in Home\'s rank, the log as one story', (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     var watched = 0;
     var left = 0;
@@ -449,7 +457,7 @@ void main() {
 
     await tester.pumpWidget(_screen(state));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(find.text('codex 01 needs you')).dy, lessThan(0),
+    expect(find.text('codex 01 needs you').hitTestable(), findsNothing,
         reason: 'a channel opened at its end leaves the ask above the screen');
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -459,9 +467,31 @@ void main() {
     expect(ask, greaterThanOrEqualTo(0), reason: 'Next opens on the question it holds');
     expect(ask, lessThan(foot));
     // It lands on the ask, not the foot: the newest message waits below.
-    expect(tester.getTopLeft(find.textContaining('queued the template run 39')).dy, greaterThan(foot));
+    expect(find.textContaining('queued the template run 39').hitTestable(), findsNothing);
     expect(ask, lessThan(400), reason: 'the ask sits near the top, not at the end');
     semantics.dispose();
+  });
+
+  testWidgets('Next lands on a hold far above the rows a long log builds first', (tester) async {
+    _phone(tester);
+    var state = _state();
+    final entries = [
+      for (var i = 0; i < 200; i++)
+        i.isEven
+            ? '{"kind":"message","id":"c$i","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":${1795340900 + i},"text":"queued the template run $i"}'
+            : '{"kind":"message","id":"c$i","by":{"kind":"you"},"at":${1795340900 + i},"text":"go on $i"}',
+    ].join(',');
+    state = reduce(
+      state,
+      ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"channel","channel":"nails","from":999,"entries":[$entries]}'))),
+    );
+    await tester.pumpWidget(_screen(state, focusTask: '6'));
+    await tester.pumpAndSettle();
+    final found = find.text('codex 01 needs you');
+    expect(found, findsOneWidget, reason: 'the hold is built');
+    final top = tester.getTopLeft(found).dy;
+    expect(top, greaterThanOrEqualTo(0));
+    expect(top, lessThan(tester.view.physicalSize.height / tester.view.devicePixelRatio));
   });
 
   testWidgets('Reply addresses the box, and sending posts in the thread, resuming it', (tester) async {
@@ -525,7 +555,7 @@ void main() {
   });
 
   testWidgets('done: the answered hold keeps the question and drops its buttons', (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(answered: true, onHold: 0)));
 
@@ -549,7 +579,7 @@ void main() {
   });
 
   testWidgets('a thread with no replies draws its task and nothing under it', (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(thread9: true)));
 
@@ -567,11 +597,13 @@ void main() {
   });
 
   testWidgets('a long task description folds to four lines, and the box stays on screen (decision BL)', (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(thread9: true, detail9: _longDetail)));
 
     await tester.tap(find.text('Write the reminder email template'));
+    await tester.pumpAndSettle();
+    _phone(tester);
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
@@ -836,7 +868,7 @@ void main() {
 
   testWidgets('ready and canceled are muted with no holder; failed wears the red dot and the board\'s reason',
       (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(taskStates: true)));
 
@@ -879,7 +911,7 @@ void main() {
 
   testWidgets('a post on its way says sending; a refused one says why and the whole block sends it again',
       (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     PendingPost? retried;
     final state = _state().copyWith(posts: {
@@ -906,7 +938,7 @@ void main() {
 
   testWidgets('an author the fleet does not hold keeps the resting gutter tile and the board\'s name',
       (tester) async {
-    _phone(tester);
+    _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(strangers: true)));
 
@@ -969,7 +1001,7 @@ void main() {
         reason: 'the whole line reads at 412; Retry now does not take half the row');
     expect(tester.getTopLeft(line).dy, lessThan(tester.getTopLeft(find.byType(TextField)).dy),
         reason: 'it sits above the box, where zen draws its reconnecting line');
-    expect(find.descendant(of: find.byType(SingleChildScrollView), matching: find.text('board unavailable · connection refused')),
+    expect(find.descendant(of: find.byType(CustomScrollView), matching: find.text('board unavailable · connection refused')),
         findsNothing,
         reason: 'the line is not part of the log');
 
@@ -996,7 +1028,7 @@ void main() {
 
     expect(find.text('board unavailable · connection refused'), findsOneWidget);
     expect(
-      find.descendant(of: find.byType(SingleChildScrollView), matching: find.byType(Text)),
+      find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Text)),
       findsNothing,
       reason: 'nothing ever arrived, so the log says nothing — no line, no spinner',
     );
@@ -1080,8 +1112,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // The thread, left scrolled up.
-      await tester.ensureVisible(find.text('Send the reminder 24 h before'));
-      await tester.pumpAndSettle();
+      await _reveal(tester, find.text('Send the reminder 24 h before'));
       await tester.tap(find.text('Send the reminder 24 h before'));
       await tester.pumpAndSettle();
       await _atEnd(tester);
@@ -1098,8 +1129,7 @@ void main() {
       await tester.pumpWidget(_screen(state));
       await tester.pumpAndSettle();
       expect(find.text('new below ↓'), findsOneWidget);
-      await tester.ensureVisible(find.text('Send the reminder 24 h before'));
-      await tester.pumpAndSettle();
+      await _reveal(tester, find.text('Send the reminder 24 h before'));
       expect(find.text('new below ↓'), findsOneWidget);
       final at = _offset(tester);
 
@@ -1126,7 +1156,7 @@ void main() {
     });
 
     testWidgets('a post with a file shows it in its outlined block, and how much has gone', (tester) async {
-      _phone(tester);
+      _phone(tester, height: 3000);
       final file = fileAttachment(name: 'crash.log', bytes: Uint8List.fromList(utf8.encode('boom\n')));
       await tester.pumpWidget(_screen(_state().copyWith(posts: {
         41: PendingPost(request: 41, channel: 'nails', text: '', media: [file], uploaded: 0.5),

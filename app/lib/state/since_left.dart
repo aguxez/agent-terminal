@@ -26,9 +26,12 @@ final class DividerRow extends LogRow {
 
 /// Two or more tool lines folded to one count line.
 final class RunRow extends LogRow {
-  const RunRow(this.tools);
+  const RunRow(this.tools, {required this.from});
 
   final List<ToolTurn> tools;
+
+  /// The index of the first of its turns.
+  final int from;
 
   /// `ran 4 · edit 2 · read 1`: most used first, ties in the order they ran.
   String get digest {
@@ -68,7 +71,7 @@ List<LogRow>? catchUpRows(List<Turn> turns, {required DateTime now}) {
       end++;
     }
     if (end - i > 1) {
-      rows.add(RunRow(turns.sublist(i, end).whereType<ToolTurn>().toList()));
+      rows.add(RunRow(turns.sublist(i, end).whereType<ToolTurn>().toList(), from: i));
       i = end;
     } else {
       rows.add(TurnRow(i));
@@ -83,4 +86,18 @@ String sinceLabel(Duration away) {
   if (away.inMinutes < 60) return '${away.inMinutes < 1 ? 1 : away.inMinutes} min';
   if (away.inHours < 24) return '${away.inHours} h';
   return '${away.inDays} d';
+}
+
+/// The first row of [rows] that draws turn [turn] or one after it; the divider
+/// goes with the row it sits above.
+int firstRowFrom(List<LogRow> rows, int turn) {
+  for (var i = 0; i < rows.length; i++) {
+    final at = switch (rows[i]) {
+      TurnRow(:final index) => index,
+      RunRow(:final from) => from,
+      DividerRow() => null,
+    };
+    if (at != null && at >= turn) return i > 0 && rows[i - 1] is DividerRow ? i - 1 : i;
+  }
+  return rows.length;
 }

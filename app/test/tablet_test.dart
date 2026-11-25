@@ -149,7 +149,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(_frame(_terminal()));
       await tester.pumpAndSettle();
-      expect(tester.getRect(find.byType(ListView)).width, 412);
+      expect(tester.getRect(find.byType(CustomScrollView)).width, 412);
     });
 
     testWidgets('the log is 720 wide and centred at 820', (tester) async {
@@ -158,7 +158,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(_frame(_terminal()));
       await tester.pumpAndSettle();
-      final log = tester.getRect(find.byType(ListView));
+      final log = tester.getRect(find.byType(CustomScrollView));
       expect(log.width, AtSizes.colMax);
       expect(log.left, (820 - AtSizes.colMax) / 2);
     });
@@ -192,7 +192,7 @@ void main() {
       final rect = tester.getRect(block('a sentence that keeps going ' * 12));
       expect(rect.width, AtSizes.msgYouMax);
       // The pane switcher is out beside the log and has taken its 480.
-      final log = tester.getRect(find.byType(ListView));
+      final log = tester.getRect(find.byType(CustomScrollView));
       expect(log.width, 1203 - AtSizes.paneW);
       expect(rect.right, closeTo(log.right - AtSpace.edgeSheet, 1));
     });
@@ -203,7 +203,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(_frame(_terminalTurn(_longState())));
       await tester.pumpAndSettle();
-      final log = tester.getRect(find.byType(ListView));
+      final log = tester.getRect(find.byType(CustomScrollView));
       final rect = tester.getRect(block('a sentence that keeps going ' * 12));
       expect(rect.width, closeTo((log.width - 2 * AtSpace.edgeSheet - 56) * 0.78, 1));
     });
