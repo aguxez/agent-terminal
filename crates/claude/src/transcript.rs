@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use at_harness::process::{self, Process};
 use at_harness::transcript;
 use at_harness::{media, tool, PaneView};
 use at_proto::{Media, MediaKind, Turn};
@@ -29,7 +30,7 @@ pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
         return None;
     }
     let dir = project_dir(Path::new(&std::env::var_os("HOME")?), view.cwd);
-    let session = view.session.map(|session| continued(&dir, session.to_owned()));
+    let session = pane_session(view).map(|session| continued(&dir, session));
     match log_for(&dir, session.as_deref())? {
         Log::File(path) => transcript::records(&path),
         Log::Fresh => Some(Arc::new(Vec::new())),
@@ -39,7 +40,35 @@ pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
 /// The session the pane's conversation lives in now (see [`continued`]).
 pub(crate) fn current_session(view: &PaneView) -> Option<String> {
     let dir = project_dir(Path::new(&std::env::var_os("HOME")?), view.cwd);
-    Some(continued(&dir, view.session?.to_owned()))
+    Some(continued(&dir, pane_session(view)?))
+}
+
+/// The session herdr names, or, on herdr-core where a terminal names none, the
+/// one the pane's own `claude` process says it is on.
+fn pane_session(view: &PaneView) -> Option<String> {
+    if let Some(session) = view.session {
+        return Some(session.to_owned());
+    }
+    let process = process::find(view.herdr_session, view.pane_id, "claude", |processes| {
+        processes.iter().position(|process| process.program() == Some("claude"))
+    })?;
+    let dir = Path::new(&std::env::var_os("HOME")?).join(".claude").join("sessions");
+    session_of(&dir, &process)
+}
+
+/// `~/.claude/sessions/<pid>.json` names the session its process is on, and
+/// moves to the next one on `/clear` and `/resume`. The file is trusted only
+/// when its `procStart` is this process's own starttime: a reused pid leaves
+/// the dead process's file behind.
+fn session_of(dir: &Path, process: &Process) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(format!("{}.json", process.pid))).ok()?;
+    let record: Value = serde_json::from_str(&text).ok()?;
+    let start = record.get("procStart")?.as_str()?;
+    if start != process.start_ticks.to_string() {
+        return None;
+    }
+    let session = record.get("sessionId")?.as_str()?;
+    (!session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| session.to_owned())
 }
 
 /// How many `continued-in` links are followed: a loop must not spin the reader.
@@ -518,6 +547,59 @@ mod tests {
         );
         let enqueued = serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": "<pasted_content id=\"ab12\">\nnext\n</pasted_content id=\"ab12\">"});
         assert_eq!(queued(&[enqueued]), vec![Turn::You { text: "next".into(), at: None, answered: false, queued: true, media: vec![] }]);
+    }
+
+    fn claude(pid: u32, start_ticks: u64) -> Process {
+        Process { pid, start_ticks, argv: vec!["claude".into()], env: Default::default() }
+    }
+
+    fn sessions_dir(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("at-claude-sessions-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).expect("write");
+        }
+        dir
+    }
+
+    #[test]
+    fn a_process_names_its_own_session() {
+        let dir = sessions_dir(
+            "own",
+            &[
+                ("11.json", r#"{"pid":11,"sessionId":"aaaa-1111","procStart":"500"}"#),
+                ("12.json", r#"{"pid":12,"sessionId":"bbbb-2222","procStart":"600"}"#),
+            ],
+        );
+        assert_eq!(session_of(&dir, &claude(11, 500)), Some("aaaa-1111".into()));
+        assert_eq!(session_of(&dir, &claude(12, 600)), Some("bbbb-2222".into()), "three panes in one folder keep their own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reused_pid_does_not_borrow_the_dead_ones_session() {
+        let dir = sessions_dir("reuse", &[("11.json", r#"{"pid":11,"sessionId":"aaaa-1111","procStart":"500"}"#)]);
+        assert_eq!(session_of(&dir, &claude(11, 900)), None);
+        assert_eq!(session_of(&dir, &claude(13, 500)), None, "no file, no session");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_session_file_names_nothing() {
+        let dir = sessions_dir(
+            "bad",
+            &[
+                ("1.json", "not json"),
+                ("2.json", r#"{"procStart":"5"}"#),
+                ("3.json", r#"{"sessionId":"../x","procStart":"5"}"#),
+                ("4.json", r#"{"sessionId":"","procStart":"5"}"#),
+            ],
+        );
+        for pid in 1..=4 {
+            assert_eq!(session_of(&dir, &claude(pid, 5)), None, "pid {pid}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

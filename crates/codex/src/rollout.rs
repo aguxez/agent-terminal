@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use at_harness::process;
 use at_harness::transcript;
 use at_harness::{media, tool, PaneView};
 use at_proto::{Media, MediaKind, Turn};
@@ -23,7 +24,12 @@ pub(crate) fn threads_db() -> Option<PathBuf> {
 }
 
 pub(crate) fn records_for(view: &PaneView) -> Option<Arc<Vec<Value>>> {
-    match thread_for(&threads_db()?, view)? {
+    let db = threads_db()?;
+    let thread = match process_rollout(&db, view) {
+        Some(path) => Thread::Rollout(path),
+        None => thread_for(&db, view)?,
+    };
+    match thread {
         Thread::Rollout(path) => transcript::records(&path),
         Thread::Unnamed => Some(Arc::new(Vec::new())),
     }
@@ -42,6 +48,36 @@ pub(crate) fn rollout_of(db: &Path, thread: &str) -> Option<PathBuf> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
     conn.query_row("SELECT rollout_path FROM threads WHERE id = ?1", [thread], |row| row.get::<_, String>(0)).ok().map(PathBuf::from)
+}
+
+/// The rollout the pane's own `codex` process holds open. A terminal's title is
+/// the host's own on herdr-core, so it names no thread there; the process still
+/// holds its thread's rollout, which Codex opens when the thread's first
+/// message is written (a fresh Codex holds none).
+fn process_rollout(db: &Path, view: &PaneView) -> Option<PathBuf> {
+    let process = process::find(view.herdr_session, view.pane_id, "codex", |processes| {
+        processes.iter().position(|process| process.program() == Some("codex"))
+    })?;
+    held_thread(db, &process::open_files(process.pid))
+}
+
+/// The newest interactive thread among the files a process holds. Subagent
+/// threads of the same process hold rollouts too; only `source = 'cli'` is the
+/// pane's own conversation.
+fn held_thread(db: &Path, held: &[PathBuf]) -> Option<PathBuf> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
+    let mut statement = conn
+        .prepare("SELECT updated_at_ms FROM threads WHERE rollout_path = ?1 AND source = 'cli' AND archived = 0")
+        .ok()?;
+    held.iter()
+        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl")))
+        .filter_map(|path| {
+            let updated: i64 = statement.query_row([path.to_string_lossy()], |row| row.get(0)).ok()?;
+            Some((updated, path))
+        })
+        .max_by_key(|(updated, _)| *updated)
+        .map(|(_, path)| path.clone())
 }
 
 /// The pane's thread. Codex titles its terminal `<thread name> | <folder>` and
@@ -207,6 +243,33 @@ mod tests {
     fn records() -> Vec<Value> {
         let path = format!("{}/tests/fixtures/rollout.jsonl", env!("CARGO_MANIFEST_DIR"));
         transcript::tail(Path::new(&path), TAIL_BYTES).expect("fixture")
+    }
+
+    #[test]
+    fn a_process_holding_its_rollout_names_the_thread_whatever_the_title() {
+        let dir = std::env::temp_dir().join(format!("at-codex-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = dir.join("state.sqlite");
+        let _ = std::fs::remove_file(&db);
+        let conn = Connection::open(&db).expect("db");
+        conn.execute_batch(
+            "CREATE TABLE threads (rollout_path TEXT, cwd TEXT, source TEXT, archived INTEGER, name TEXT, updated_at_ms INTEGER);
+             INSERT INTO threads VALUES ('/r/rollout-mine.jsonl', '/p', 'cli', 0, 'Mine', 5);
+             INSERT INTO threads VALUES ('/r/rollout-child.jsonl', '/p', 'subagent', 0, 'Child', 9);
+             INSERT INTO threads VALUES ('/r/rollout-old.jsonl', '/p', 'cli', 0, 'Old', 1);
+             INSERT INTO threads VALUES ('/r/rollout-other.jsonl', '/p', 'cli', 0, 'Other pane', 7);",
+        )
+        .expect("rows");
+        let held = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            held_thread(&db, &held(&["/r/rollout-old.jsonl", "/r/rollout-child.jsonl", "/r/rollout-mine.jsonl", "/h/state_5.sqlite"])),
+            Some(PathBuf::from("/r/rollout-mine.jsonl")),
+            "a child's rollout is not the pane's thread, and the newest interactive one wins"
+        );
+        assert_eq!(held_thread(&db, &held(&["/h/state_5.sqlite", "/r/rollout-unknown.jsonl"])), None, "a fresh codex holds no thread yet");
+        assert_eq!(held_thread(&db, &[]), None);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).expect("clean");
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 use std::time::Duration;
 
-use at_harness::{media, tool, transcript, PaneView};
+use at_harness::{media, process, tool, transcript, PaneView};
 use at_proto::{Media, MediaKind, Turn};
 use serde_json::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -15,7 +15,7 @@ fn log_path(home: &Path, session: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn turns(view: &PaneView) -> Option<Vec<Turn>> {
-    if view.session.is_none() { return Some(Vec::new()); }
+    if pane_session(view).is_none() { return Some(Vec::new()); }
     let path = log_path(&PathBuf::from(std::env::var_os("HOME")?), &session_id(view)?)?;
     let records = match std::fs::metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
@@ -32,7 +32,40 @@ pub(crate) fn turns(view: &PaneView) -> Option<Vec<Turn>> {
 
 pub(crate) fn session_id(view: &PaneView) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    root_session(&home, view.session?)
+    root_session(&home, &pane_session(view)?)
+}
+
+/// The conversation herdr names, or, on herdr-core where a terminal names none,
+/// the one the pane's own `agy` process holds open.
+fn pane_session(view: &PaneView) -> Option<String> {
+    if let Some(session) = view.session {
+        return Some(session.to_owned());
+    }
+    let process = process::find(view.herdr_session, view.pane_id, "agy", |processes| {
+        processes.iter().position(|process| process.program() == Some("agy"))
+    })?;
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    held_session(&home, &process::open_files(process.pid))
+}
+
+/// `agy` keeps `conversations/<id>.db` and `presence/<id>.lock` open for each
+/// conversation it runs, its children's too. Of those, the root whose log was
+/// written last is the one the pane is on (a `/clear` starts a new root).
+fn held_session(home: &Path, held: &[PathBuf]) -> Option<String> {
+    let brain = home.join(".gemini/antigravity-cli");
+    let ids: HashSet<String> = held
+        .iter()
+        .filter(|path| path.parent().is_some_and(|dir| dir == brain.join("conversations") || dir == brain.join("presence")))
+        .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
+        .collect();
+    ids.into_iter()
+        .filter_map(|id| root_session(home, &id))
+        .map(|root| {
+            let written = log_path(home, &root).and_then(|path| std::fs::metadata(path).ok()?.modified().ok());
+            (written, root)
+        })
+        .max()
+        .map(|(_, root)| root)
 }
 
 // PreInvocation also runs in children and herdr reports the last child's id.
@@ -154,5 +187,39 @@ mod tests {
         drop(conn);
         std::fs::remove_file(db).expect("remove db");
         for dir in [&folder, &home.join(".gemini"), &home] { std::fs::remove_dir(dir).expect("remove dir"); }
+    }
+
+    #[test]
+    fn a_process_holding_its_conversation_names_it_through_the_root() {
+        let home = std::env::temp_dir().join(format!("at-agy-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let folder = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let conn = Connection::open(folder.join("conversation_summaries.db")).expect("db");
+        conn.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT NOT NULL)").expect("schema");
+        let old = "11111111-1111-4111-8111-111111111111";
+        let current = "22222222-2222-4222-8222-222222222222";
+        let child = "33333333-3333-4333-8333-333333333333";
+        for (id, parent) in [(old, ""), (current, ""), (child, current)] {
+            conn.execute("INSERT INTO conversation_summaries VALUES (?1, ?2)", [id, parent]).expect("row");
+        }
+        for (id, body) in [(old, "old"), (current, "current")] {
+            let log = log_path(&home, id).expect("log path");
+            std::fs::create_dir_all(log.parent().expect("dir")).expect("dir");
+            std::fs::write(&log, body).expect("log");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let held = |ids: &[&str]| -> Vec<PathBuf> {
+            let mut files: Vec<PathBuf> = ids.iter().map(|id| folder.join("conversations").join(format!("{id}.db"))).collect();
+            files.push(folder.join("log/cli.log"));
+            files
+        };
+        assert_eq!(held_session(&home, &held(&[child])), Some(current.to_owned()), "a child resolves to its root");
+        assert_eq!(held_session(&home, &held(&[old, current, child])), Some(current.to_owned()), "the root written last is the pane's");
+        let lock = folder.join("presence").join(format!("{old}.lock"));
+        assert_eq!(held_session(&home, &[lock]), Some(old.to_owned()));
+        assert_eq!(held_session(&home, &held(&[])), None, "a fresh agy holds no conversation yet");
+        drop(conn);
+        std::fs::remove_dir_all(&home).expect("clean");
     }
 }

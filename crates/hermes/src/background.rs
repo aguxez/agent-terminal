@@ -8,11 +8,10 @@
 //! Hermes keeps their output in memory, so there is no activity line.
 
 use at_harness::background::{self, Started};
-use at_harness::PaneView;
+use at_harness::{process, PaneView};
 use at_proto::Processes;
 use serde_json::Value;
 
-use crate::process;
 use crate::store::Store;
 
 const CHECKPOINT: &str = "processes.json";

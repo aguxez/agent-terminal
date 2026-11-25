@@ -11,15 +11,16 @@
 //! Finding the process means reading every `/proc/<pid>/environ` on the box,
 //! and the zen view asks per pane four times a second, so the answer is cached
 //! per pane and revalidated against the process's starttime (a reused pid
-//! starts later than the one that was cached).
+//! starts later than the one that was cached). The scan itself is
+//! `at_harness::process`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Linux reports `/proc/<pid>/stat` starttime in clock ticks; devbox is 100 Hz.
-const TICKS_PER_SECOND: f64 = 100.0;
+use at_harness::process::{self as proc, Process};
+
 const ACTIVE_SESSION_FILE: &str = "HERMES_TUI_ACTIVE_SESSION_FILE";
 /// A pane with no Hermes in it yet is rescanned at most this often, so a pane
 /// that never gets one still costs one scan a second instead of four.
@@ -49,7 +50,7 @@ pub(crate) struct Agent {
 impl Agent {
     /// The same process is still there: a reused pid has a later starttime.
     fn running(&self) -> bool {
-        start_ticks(self.pid) == Some(self.start_ticks)
+        proc::start_ticks(self.pid) == Some(self.start_ticks)
     }
 
     /// `/new` and a rollover both change the file, not the process.
@@ -57,16 +58,6 @@ impl Agent {
         let Some(file) = &self.active_file else { return };
         self.session = std::fs::read_to_string(file).ok().and_then(|text| active_session(&text));
     }
-}
-
-/// One process in the pane, read from `/proc`.
-#[derive(Debug, Clone)]
-pub(crate) struct Process {
-    pub pid: u32,
-    /// Clock ticks since boot; orders processes by age.
-    pub start_ticks: u64,
-    pub argv: Vec<String>,
-    pub env: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -116,8 +107,7 @@ pub(crate) fn find(herdr_session: &str, pane_id: &str) -> Option<Agent> {
 
 fn scan(herdr_session: &str, pane_id: &str) -> Option<Agent> {
     let root = default_root()?;
-    let mut processes = in_pane(herdr_session, pane_id);
-    processes.sort_by_key(|process| process.start_ticks);
+    let processes = proc::in_pane(herdr_session, pane_id);
     let sticky = std::fs::read_to_string(root.join("active_profile")).ok();
     let (process, home) = pick(&processes, &root, sticky.as_deref())?;
     let active_file = process.env.get(ACTIVE_SESSION_FILE).map(PathBuf::from);
@@ -126,14 +116,10 @@ fn scan(herdr_session: &str, pane_id: &str) -> Option<Agent> {
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| active_session(&text));
     // The TUI's node child runs from Hermes's checkout; `HERMES_CWD` is the pane's folder.
-    let cwd = process.env.get("HERMES_CWD").cloned().or_else(|| {
-        std::fs::read_link(format!("/proc/{}/cwd", process.pid))
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned())
-    });
+    let cwd = process.env.get("HERMES_CWD").cloned().or_else(|| proc::cwd(process.pid));
     Some(Agent {
         home,
-        started: started_at(process.start_ticks),
+        started: proc::started_at(process.start_ticks),
         cwd,
         session,
         resumed: resume_flag(&process.argv),
@@ -239,88 +225,9 @@ pub(crate) fn active_session(text: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
-fn in_pane(herdr_session: &str, pane_id: &str) -> Vec<Process> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-        .filter_map(|pid| {
-            let env = environ(pid)?;
-            if !runs_in(&env, herdr_session, pane_id) {
-                return None;
-            }
-            Some(Process { pid, start_ticks: start_ticks(pid)?, argv: argv(pid), env })
-        })
-        .collect()
-}
-
-/// A herdr pane's processes carry its session and pane id; a herdr-core
-/// terminal's carry the core's socket and the terminal's address.
-fn runs_in(env: &HashMap<String, String>, scope: &str, pane_id: &str) -> bool {
-    let is = |key: &str, value: &str| env.get(key).map(String::as_str) == Some(value);
-    (is("HERDR_SESSION", scope) && is("HERDR_PANE_ID", pane_id))
-        || (is("HC_TERMINAL_SOCKET", scope) && is("HC_TERMINAL_ID", pane_id))
-}
-
-fn environ(pid: u32) -> Option<HashMap<String, String>> {
-    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    Some(
-        bytes
-            .split(|byte| *byte == 0)
-            .filter_map(|pair| {
-                let pair = std::str::from_utf8(pair).ok()?;
-                let (key, value) = pair.split_once('=')?;
-                Some((key.to_owned(), value.to_owned()))
-            })
-            .collect(),
-    )
-}
-
-fn argv(pid: u32) -> Vec<String> {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|bytes| {
-            bytes
-                .split(|byte| *byte == 0)
-                .filter(|arg| !arg.is_empty())
-                .map(|arg| String::from_utf8_lossy(arg).into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-pub(crate) fn start_ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // Field 2 (comm) is parenthesized and may hold spaces, so count from after it.
-    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
-}
-
-fn started_at(ticks: u64) -> Option<f64> {
-    let boot: f64 = std::fs::read_to_string("/proc/stat")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(boot + ticks as f64 / TICKS_PER_SECOND)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pane_is_found_by_herdr_or_by_herdr_core_variables() {
-        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<HashMap<_, _>>();
-        let herdr = env(&[("HERDR_SESSION", "pi"), ("HERDR_PANE_ID", "w1:p1")]);
-        let core = env(&[("HC_TERMINAL_SOCKET", "/run/user/1/herdr-core/default.sock"), ("HC_TERMINAL_ID", "t3")]);
-        assert!(runs_in(&herdr, "pi", "w1:p1"));
-        assert!(!runs_in(&herdr, "pi", "w1:p2"));
-        assert!(runs_in(&core, "/run/user/1/herdr-core/default.sock", "t3"));
-        assert!(!runs_in(&core, "/run/user/1/herdr-core/other.sock", "t3"), "terminal ids repeat across cores");
-    }
 
     fn process(start_ticks: u64, argv: &[&str], env: &[(&str, &str)]) -> Process {
         Process {

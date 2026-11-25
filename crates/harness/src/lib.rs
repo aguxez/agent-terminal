@@ -20,6 +20,7 @@ pub mod composer;
 pub mod list;
 pub mod media;
 pub mod models;
+pub mod process;
 pub mod screen;
 pub mod text;
 pub mod tool;
