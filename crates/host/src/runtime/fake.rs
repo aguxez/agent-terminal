@@ -48,6 +48,8 @@ pub(crate) struct FakeRuntime {
     tabs: Mutex<Vec<(String, String)>>,
     /// Why `start_agent` refuses, when it should.
     start_refusal: Mutex<Option<String>>,
+    /// Whether `snapshot` fails, as herdr-core does when it does not answer.
+    unreadable: Mutex<bool>,
     calls: Mutex<Vec<Call>>,
 }
 
@@ -58,7 +60,15 @@ impl FakeRuntime {
             worktree: Mutex::new(None),
             tabs: Mutex::new(Vec::new()),
             start_refusal: Mutex::new(None),
+            unreadable: Mutex::new(false),
             calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Make `snapshot` fail from now on, or answer again.
+    pub(crate) fn set_unreadable(&self, unreadable: bool) {
+        if let Ok(mut flag) = self.unreadable.lock() {
+            *flag = unreadable;
         }
     }
 
@@ -129,6 +139,9 @@ impl Runtime for FakeRuntime {
     fn snapshot<'a>(&'a self) -> BoxFuture<'a, Result<RuntimeFleet>> {
         Box::pin(async move {
             self.record(Call::Snapshot);
+            if self.unreadable.lock().is_ok_and(|flag| *flag) {
+                anyhow::bail!("the runtime did not answer terminal.list");
+            }
             self.fleet.lock().map(|fleet| fleet.clone()).map_err(|_| anyhow::anyhow!("the fake fleet was poisoned"))
         })
     }

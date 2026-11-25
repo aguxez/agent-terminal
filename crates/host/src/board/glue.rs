@@ -251,7 +251,7 @@ impl Glue {
                 _ = stopping.changed() => break,
                 _ = tick.tick() => {}
                 _ = lease_tick.tick() => {
-                    let terminals = self.terminals(&host, &principal, &mut bell).await;
+                    let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                     self.settle_goals(&terminals).await;
                     self.renew(&terminals, &mut leases).await;
                     self.retire(&host, &terminals, &bell.owed()).await;
@@ -269,7 +269,7 @@ impl Glue {
                         if let Some((id, channel)) = goal_post(&event, &principal) {
                             self.open_goal(&id, &channel).await;
                         }
-                        let terminals = self.terminals(&host, &principal, &mut bell).await;
+                        let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                         let mut notes = answered_to(self.notes_of(&event, &terminals).await, asked);
                         notes.extend(done_by_worker(&event, &terminals));
                         for note in notes {
@@ -284,7 +284,7 @@ impl Glue {
                     }
                 },
             }
-            let terminals = self.settle(&host, &principal, &mut bell).await;
+            let Some(terminals) = self.settle(&host, &principal, &mut bell).await else { continue };
             self.ring_opened(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
             self.lead_goals(&host, &terminals).await;
@@ -296,7 +296,7 @@ impl Glue {
     /// What became ready while the host was down, for the channels its bound
     /// terminals serve.
     async fn catch_up(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
-        let terminals = self.terminals(host, principal, bell).await;
+        let terminals = self.terminals(host, principal, bell).await.unwrap_or_default();
         let channels: BTreeSet<String> = terminals.iter().map(|terminal| terminal.channel.clone()).collect();
         for channel in channels {
             let tasks = match self.client.tasks("ready", Some(&channel)).await {
@@ -417,14 +417,14 @@ impl Glue {
     }
 
     /// Type whatever waited for a terminal that is idle now, and hand back the
-    /// fleet it was decided against.
-    async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
-        let terminals = self.terminals(host, principal, bell).await;
+    /// fleet it was decided against, or `None` when the fleet could not be read.
+    async fn settle(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Option<Vec<Terminal>> {
+        let terminals = self.terminals(host, principal, bell).await?;
         bell.release_finished(&terminals, |channel, goal| self.directory.finished_goal(channel, goal).is_some());
         for ring in bell.observe(&terminals) {
             self.deliver(host, bell, ring).await;
         }
-        terminals
+        Some(terminals)
     }
 
     /// Start a worker for each ready task no terminal of its kind can take,
@@ -634,7 +634,9 @@ impl Glue {
     }
 
     /// Close the leads of finished goals once they are done: idle, holding
-    /// nothing, owed nothing, their workers gone, their checkout clean.
+    /// nothing, owed nothing, their workers gone. Their checkout is not theirs
+    /// (it is the channel's, shared by every lead there), and closing the
+    /// terminal leaves its files as they are, so its state keeps no lead open.
     async fn end_goals(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         let goals = channels
@@ -643,14 +645,6 @@ impl Glue {
             .collect();
         let holding = self.holding(terminals);
         for end in goals::ending(&goals, terminals, &holding, owed) {
-            match worktree::clean(&end.cwd).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    eprintln!("board: checking whether {} is clean failed: {error:#}", end.cwd);
-                    continue;
-                }
-            }
             match host.end_goal_lead(&end.pane, end.since, &end.channel, &end.goal).await {
                 Ok(false) => {}
                 Ok(true) => {
@@ -1031,8 +1025,11 @@ impl Glue {
     /// The terminals the fleet says are bound, with the status the runtime gives
     /// their agent. A labelled terminal with no agent in it is not one the host
     /// can wake. A profile a join bound is told its identity before its first
-    /// ring, so the sentence is handed to the bell here.
-    async fn terminals(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Vec<Terminal> {
+    /// ring, so the sentence is handed to the bell here. `None` when the fleet
+    /// could not be read: that is not an empty fleet, and a pass that starts
+    /// leads or workers against it would start a second one for every goal
+    /// that has one.
+    async fn terminals(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Option<Vec<Terminal>> {
         for profile in host.take_introductions() {
             bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url(), None));
         }
@@ -1041,11 +1038,11 @@ impl Glue {
                 if let Ok(mut recorded) = self.recorded.lock() {
                     *recorded = crate::channel_settings::recorded_in(&fleet);
                 }
-                bound(&fleet, self.client.url(), principal)
+                Some(bound(&fleet, self.client.url(), principal))
             }
             Err(error) => {
                 eprintln!("board: reading the fleet failed: {error:#}");
-                Vec::new()
+                None
             }
         }
     }
@@ -1703,6 +1700,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fleet_that_cannot_be_read_is_no_fleet_not_an_empty_one() {
+        let (url, _saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (host, runtime) = goal_host(&url, &[]).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+
+        assert!(glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await.is_some(), "a fleet read answers");
+        runtime.set_unreadable(true);
+        assert_eq!(
+            glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await,
+            None,
+            "a failed read gives no terminals to plan against, so no lead starts as if none ran"
+        );
+        assert_eq!(glue.settle(&host, "local:user:ada", &mut Doorbell::new()).await, None, "and the pass that plans is skipped");
+    }
+
+    #[tokio::test]
     async fn two_goals_each_start_their_own_lead_at_once_on_the_configured_lead() {
         let (url, saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
@@ -1791,7 +1804,7 @@ mod tests {
 
         let claude = Role { harness: "claude".into(), model: None };
         settings.set("agent-terminal", AgentRole::Workers, Some(claude.clone())).expect("a change mid-goal");
-        let terminals = glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await;
+        let terminals = glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await.expect("fleet");
         assert_eq!(glue.worker_for("agent-terminal", Some("40"), &terminals), Some(sol), "goal 40 keeps what it started under");
         assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(claude), "a goal-less task takes the channel's setting now");
         let ready = Note::Ready { id: "41".into(), channel: "agent-terminal".into(), assigned: None, wanted: Some("hermes".into()), goal: Some("40".into()) };

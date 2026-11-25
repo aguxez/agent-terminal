@@ -123,9 +123,15 @@ pub struct Plan {
 /// The goals of `channel` to start a lead for, oldest first, so that at most
 /// [`MAX_GOALS`] have one running or booting; the rest wait. `booting` may
 /// name other channels' goals, which take no room here. A goal whose start
-/// failed this run (`gave_up`) is left alone until the host restarts.
+/// failed this run (`gave_up`) is left alone until the host restarts. A lead
+/// whose goal is finished takes no room: its terminal closing waits on things
+/// (an idle turn, its workers) that must not hold an open goal back.
 pub fn plan(channel: &str, goals: &[Goal], terminals: &[Terminal], booting: &BTreeSet<String>, gave_up: &BTreeSet<String>) -> Plan {
-    let led: BTreeSet<&str> = leads_in(channel, terminals).filter_map(|lead| lead.goal.as_deref()).collect();
+    let finished_here = |goal: &str| goals.iter().any(|known| known.id == goal && !known.open());
+    let led: BTreeSet<&str> = leads_in(channel, terminals)
+        .filter_map(|lead| lead.goal.as_deref())
+        .filter(|goal| !finished_here(goal))
+        .collect();
     let booting_here = booting
         .iter()
         .filter(|goal| goals.iter().any(|known| &known.id == *goal) && !led.contains(goal.as_str()))
@@ -152,8 +158,7 @@ fn leads_in<'a>(channel: &'a str, terminals: &'a [Terminal]) -> impl Iterator<It
     terminals.iter().filter(move |terminal| terminal.channel == channel && is_lead(terminal) && terminal.goal.is_some())
 }
 
-/// A goal's lead whose goal is over and who is done: its terminal closes once
-/// git says its checkout is clean.
+/// A goal's lead whose goal is over and who is done: its terminal closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndLead {
     pub pane: String,
@@ -162,7 +167,6 @@ pub struct EndLead {
     pub profile: String,
     pub channel: String,
     pub goal: String,
-    pub cwd: String,
 }
 
 /// The goal leads to end: their goal finished (completed, failed or canceled,
@@ -191,7 +195,6 @@ pub fn ending(goals: &BTreeMap<String, Vec<Goal>>, terminals: &[Terminal], holdi
                 profile: lead.profile.clone(),
                 channel: lead.channel.clone(),
                 goal: goal.to_owned(),
-                cwd: lead.cwd.clone()?,
             })
         })
         .collect()
@@ -336,11 +339,11 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_goals_lead_still_running_counts_against_the_cap() {
+    fn a_finished_goals_lead_still_running_takes_no_room_under_the_cap() {
         let mut goals = vec![goal("40", "completed"), goal("41", "ready"), goal("42", "ready"), goal("43", "ready")];
         let leads = vec![terminal("t5", Some("40"), None), terminal("t6", Some("41"), None), terminal("t7", Some("42"), None)];
         let none = BTreeSet::new();
-        assert_eq!(plan("agent-terminal", &goals, &leads, &none, &none).waiting, ["43"]);
+        assert_eq!(plan("agent-terminal", &goals, &leads, &none, &none), Plan { start: vec!["43".into()], waiting: Vec::new(), running: 3 });
         goals.truncate(1);
         assert_eq!(plan("other", &goals, &leads, &none, &none), Plan::default(), "another channel's leads are not this one's");
     }
