@@ -69,6 +69,10 @@ final TextStyle _headingStyle = AtText.body.copyWith(
 @visibleForTesting
 int markdownParses = 0;
 
+/// How many sources were measured for the fold rather than found in [_estimated].
+@visibleForTesting
+int markdownMeasures = 0;
+
 /// What a source parsed to, newest last. A long log builds its messages as they
 /// scroll into view and drops them as they leave, so the parse outlives the
 /// widget: scrolling back through a log reads this instead of parsing again.
@@ -202,6 +206,7 @@ int estimateMarkdownLines(String source, double width) {
     _estimated[key] = held;
     return held;
   }
+  markdownMeasures += 1;
   final lines = _measure(source, width);
   _estimated[key] = lines;
   if (_estimated.length > _parsedKept) _estimated.remove(_estimated.keys.first);

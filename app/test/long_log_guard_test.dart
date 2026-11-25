@@ -1,5 +1,6 @@
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/markdown_view.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -96,6 +97,52 @@ void main() {
       await tester.pumpAndSettle();
       expect(markdownParses - parsed, lessThanOrEqualTo(2));
     });
+
+    testWidgets('a zen reply that grows is not measured for the fold', (tester) async {
+      _phone(tester);
+      final turns = zenTurns(600);
+      await tester.pumpWidget(zenScreen(zenState(turns)));
+      await tester.pumpAndSettle();
+
+      for (var i = 0; i < 3; i++) {
+        final grown = [...turns.take(turns.length - 1), AgentTurn(text: 'still arriving ${'more ' * i}', complete: false)];
+        final measured = markdownMeasures;
+        await tester.pumpWidget(zenScreen(zenState(grown)));
+        await tester.pumpAndSettle();
+        expect(markdownMeasures, measured, reason: 'the last reply never folds, so its text is laid out once, by the log');
+      }
+    });
+  });
+
+  group('selecting text in a long log', () {
+    for (final (name, screen, text) in [
+      ('zen', () => zenScreen(zenState(zenTurns(600))), 'migration'),
+      ('channel', () => channelScreen(channelState(1000, inOrder: true)), 'migration'),
+    ]) {
+      testWidgets('$name keeps a selection while its row scrolls out of view and back', (tester) async {
+        _phone(tester);
+        String? copied;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          return null;
+        });
+        await tester.pumpWidget(screen());
+        await tester.pumpAndSettle();
+        await tester.longPress(find.textContaining(text, findRichText: true).last);
+        await tester.pumpAndSettle();
+
+        final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
+        final home = scroll.position.pixels;
+        scroll.position.jumpTo(home - 6000);
+        await tester.pumpAndSettle();
+        scroll.position.jumpTo(home);
+        await tester.pumpAndSettle();
+
+        final inside = find.descendant(of: find.byType(SelectableRegion), matching: find.byType(SelectionContainer));
+        Actions.invoke(tester.element(inside.first), CopySelectionTextIntent.copy);
+        expect(copied, isNotNull, reason: 'a selected row is kept alive by the selection, as main kept every row');
+      });
+    }
   });
 
   testWidgets('a source is parsed once however often its row is built', (tester) async {

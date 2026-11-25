@@ -2205,10 +2205,9 @@ class _ReplyBlockState extends State<_ReplyBlock> {
       padding: const EdgeInsets.only(top: 20),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final lines = estimateMarkdownLines(
-            widget.turn.text,
-            constraints.maxWidth,
-          );
+          // Only a foldable reply is measured: the one streaming at the end
+          // never folds, and measuring it laid its text out on every update.
+          final lines = widget.foldable ? estimateMarkdownLines(widget.turn.text, constraints.maxWidth) : 0;
           final fold = widget.foldable && lines > _capLines + 3 && !_open;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,

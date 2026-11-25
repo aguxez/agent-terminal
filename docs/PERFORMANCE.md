@@ -18,6 +18,7 @@ A long conversation must scroll and take new output as a short one does. This is
 - another slice of the state, or typing in the box, hands every row back as the same widget and parses nothing;
 - one new entry, or a reply growing in place, parses its own text and little else;
 - opening a log at its end parses its tail, not the log, and a row built again comes from the kept parse.
+- a reply streaming at the end of zen is not measured for the fold on each update, and a selection in either log survives its row scrolling out of view and back (rows keep their keep-alive for it).
 
 ## Benchmark
 
@@ -25,7 +26,7 @@ A long conversation must scroll and take new output as a short one does. This is
 
 Run it on your own emulator (`at-<profile>`, started under `systemd-run -p MemoryMax=9G` with `-gpu swiftshader_indirect -memory 3072`) or a phone. Compare a run only with another on the same device, and repeat it: three runs on one emulator differed by 20 to 30% in the tails.
 
-Budgets, in build milliseconds on the emulator, for that run (medians of three after the change; the run on main before the change is in decision 68):
+Budgets, in build milliseconds on the emulator, for that run (the medians of 12 interleaved runs and the run before the lazy log are in decision 68):
 
 | phase | p90 | p99 |
 | --- | --- | --- |
@@ -33,7 +34,7 @@ Budgets, in build milliseconds on the emulator, for that run (medians of three a
 | fling (both logs) | 8 | 25 |
 | stream (both logs) | 20 | 45 |
 
-Past a budget, find out why before raising it. Raster is not budgeted: the emulator draws in software, and its raster time moves with whatever else the host is doing. The emulator is killed by the worker's memory limit when it runs beside gradle, so `scripts/perf.sh` builds first and the device is started after it, or the run uses a phone.
+Measured against them (12 runs, p90 / p99): zen open 67 / 74, zen fling 4 / 19, zen stream 6 / 18, channel open 28 / 28, channel fling 2 / 9, channel stream 14 / 29. Past a budget, find out why before raising it. Raster is not budgeted: the emulator draws in software, and its raster time moves with whatever else the host is doing. The emulator is killed by the worker's memory limit when it runs beside gradle, so `scripts/perf.sh` builds first and the device is started after it, or the run uses a phone.
 
 ## When a change touches a log
 
