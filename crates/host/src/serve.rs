@@ -218,6 +218,8 @@ pub struct Host {
     ended: Arc<crate::board::ended::Ended>,
     /// Each channel's own lead and workers harness and model (decision BO).
     channel_settings: Arc<crate::channel_settings::Store>,
+    /// The models each harness lists, one set for every session served.
+    model_lists: Arc<crate::model_lists::ModelLists>,
 }
 
 /// A goal's lead the host started: its terminal, the profile it writes as,
@@ -279,7 +281,18 @@ impl Host {
             agents: None,
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
             channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
+            model_lists: Arc::default(),
         }
+    }
+
+    /// Serve the model lists in `lists`, which outlive this session.
+    pub(crate) fn with_model_lists(mut self, lists: Arc<crate::model_lists::ModelLists>) -> Self {
+        self.model_lists = lists;
+        self
+    }
+
+    pub(crate) fn model_lists(&self) -> &Arc<crate::model_lists::ModelLists> {
+        &self.model_lists
     }
 
     /// Keep each channel's settings in `store`, which outlives this run.
@@ -331,9 +344,9 @@ impl Host {
     /// Per harness, the models the host would offer: the harness's own list,
     /// else the agents config's, with why the harness gave none. Phase 4 of
     /// the goal-threads plan sends this to the phone.
-    pub(crate) fn model_offers(&self) -> Vec<(&'static str, crate::agents::Offer)> {
+    pub(crate) async fn model_offers(&self) -> Vec<(&'static str, crate::agents::Offer)> {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        crate::agents::offers(&home, self.agents.as_deref())
+        crate::agents::offers(&self.model_lists, &home, self.agents.as_deref()).await
     }
 
     /// Another session on the same host machine, sharing the uploads folder and the slash lists.
@@ -350,6 +363,7 @@ impl Host {
         .with_agents(self.agents.clone())
         .with_ended(self.ended.clone())
         .with_channel_settings(self.channel_settings.clone())
+        .with_model_lists(self.model_lists.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -2239,9 +2253,12 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     .with_agents(agents.clone())
     .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?)))
     .with_channel_settings(channel_settings.clone()));
-    for (kind, offer) in host.model_offers() {
-        eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
-    }
+    let warmed = host.clone();
+    tokio::spawn(async move {
+        for (kind, offer) in warmed.model_offers().await {
+            eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
+        }
+    });
     let glue = board.map(|client| {
         Arc::new(
             crate::board::glue::Glue::new(
@@ -2700,7 +2717,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         write_message(&mut write, &crate::channel_settings::read(&host, channel).await).await?;
                     }
                     ClientMsg::ReadModels { harness } => {
-                        write_message(&mut write, &crate::channel_settings::read_models(&host, harness)).await?;
+                        write_message(&mut write, &crate::channel_settings::read_models(&host, harness).await).await?;
                     }
                     ClientMsg::ListSessions => {
                         write_message(&mut write, &ServerMsg::Sessions { sessions: sessions.list().await }).await?;

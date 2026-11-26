@@ -11,6 +11,7 @@ use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Tu
 mod ask;
 mod background;
 mod commands;
+mod models;
 mod composer;
 mod rollout;
 mod subagents;
@@ -40,10 +41,8 @@ impl Adapter for Codex {
         "/clear"
     }
 
-    fn models(&self, _home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
-        Err(at_harness::models::ModelsError::NotListed(
-            "`codex debug models` prints the catalog as JSON, but it is a debug command whose shape may change between versions",
-        ))
+    fn models_read(&self) -> at_harness::models::ModelsRead {
+        models::READ
     }
 
     fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {

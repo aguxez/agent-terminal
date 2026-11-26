@@ -7,8 +7,9 @@ use at_proto::{SlashCommand, SlashKind};
 use serde_json::Value;
 
 /// The argv the host runs, with the request written to its stdin. Hooks are
-/// off so a catalog read never fires the user's SessionStart hooks.
-pub const CATALOG_ARGV: [&str; 8] = [
+/// off so a catalog read never fires the user's SessionStart hooks, and
+/// `--verbose` is required with `--output-format stream-json` in print mode.
+pub const CATALOG_ARGV: [&str; 9] = [
     "claude",
     "-p",
     "--settings",
@@ -17,10 +18,8 @@ pub const CATALOG_ARGV: [&str; 8] = [
     "stream-json",
     "--output-format",
     "stream-json",
+    "--verbose",
 ];
-
-/// `--verbose` is required with `--output-format stream-json` in print mode.
-pub const CATALOG_VERBOSE: &str = "--verbose";
 
 pub const CATALOG_REQUEST: &str = r#"{"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}"#;
 

@@ -81,8 +81,8 @@ impl Adapter for Hermes {
         "/new"
     }
 
-    fn models(&self, home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
-        models::read(home)
+    fn models_read(&self) -> at_harness::models::ModelsRead {
+        models::READ
     }
 
     fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {

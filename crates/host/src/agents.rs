@@ -14,11 +14,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use at_harness::models::{Model, ModelsError};
-use at_harness::Adapter;
 use serde::Deserialize;
+
+use crate::model_lists::ModelLists;
 
 /// What one role starts on: a harness the host knows, and a model, or the
 /// harness's own default without one.
@@ -146,11 +148,11 @@ pub struct Offer {
     pub failed: Option<ModelsError>,
 }
 
-/// The harness's own list, else the config's for it.
-pub fn offer(adapter: &dyn Adapter, home: &Path, config: Option<&AgentsConfig>) -> Offer {
-    match adapter.models(home) {
+/// What a harness listed, else the config's list for it.
+pub fn offer(agent: &str, listed: Result<Vec<Model>, ModelsError>, config: Option<&AgentsConfig>) -> Offer {
+    match listed {
         Ok(models) => Offer { models, source: Source::Harness, failed: None },
-        Err(failed) => match config.and_then(|config| config.fallback.get(adapter.agent())).filter(|models| !models.is_empty()) {
+        Err(failed) => match config.and_then(|config| config.fallback.get(agent)).filter(|models| !models.is_empty()) {
             Some(models) => Offer { models: models.clone(), source: Source::Config, failed: Some(failed) },
             None => Offer { models: Vec::new(), source: Source::Nothing, failed: Some(failed) },
         },
@@ -171,8 +173,12 @@ pub fn summary(offer: &Offer) -> String {
 }
 
 /// Every adapter's offer, in the launchers' order.
-pub fn offers(home: &Path, config: Option<&AgentsConfig>) -> Vec<(&'static str, Offer)> {
-    crate::adapters::ALL.iter().map(|adapter| (adapter.agent(), offer(*adapter, home, config))).collect()
+pub async fn offers(lists: &Arc<ModelLists>, home: &Path, config: Option<&AgentsConfig>) -> Vec<(&'static str, Offer)> {
+    let mut offers = Vec::new();
+    for adapter in crate::adapters::ALL {
+        offers.push((adapter.agent(), offer(adapter.agent(), lists.listed(*adapter, home).await, config)));
+    }
+    offers
 }
 
 /// The labels of a ready task that the configured worker overrules: a
@@ -263,41 +269,36 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
 
     #[test]
     fn the_offer_is_the_harness_list_else_the_configs_with_the_reason() {
-        let hermes = crate::adapters::by_agent("hermes").expect("hermes");
-        let codex = crate::adapters::by_agent("codex").expect("codex");
-        let claude = crate::adapters::by_agent("claude").expect("claude");
         let config = parse(FULL).expect("the config parses");
 
-        let home = std::env::temp_dir().join("at-host-offer-home");
-        let cache = home.join(HERMES_CACHE);
-        std::fs::create_dir_all(cache.parent().expect("a folder")).expect("the folder");
-        std::fs::write(&cache, r#"{"anthropic":{"models":["claude-haiku-5-5"]}}"#).expect("the cache");
-        let listed = offer(hermes, &home, Some(&config));
+        let listed = offer("hermes", Ok(vec![model("anthropic", "claude-haiku-5-5")]), Some(&config));
         assert_eq!(listed, Offer { models: vec![model("anthropic", "claude-haiku-5-5")], source: Source::Harness, failed: None });
 
-        std::fs::write(&cache, "{ corrupt").expect("the cache");
-        let fallen = offer(hermes, &home, Some(&config));
+        let fallen = offer("hermes", Err(ModelsError::Unreadable("not a provider cache".into())), Some(&config));
         assert_eq!(fallen.source, Source::Config);
         assert_eq!(fallen.models, config.fallback["hermes"]);
         assert!(matches!(&fallen.failed, Some(ModelsError::Unreadable(why)) if why.contains("not a provider cache")), "{fallen:?}");
 
-        std::fs::remove_file(&cache).expect("no cache");
-        let missing = offer(hermes, &home, None);
+        let missing = offer("hermes", Err(ModelsError::Unreadable("no cache".into())), None);
         assert_eq!(missing.source, Source::Nothing);
         assert!(matches!(missing.failed, Some(ModelsError::Unreadable(_))));
 
-        let unlisted = offer(codex, &home, Some(&config));
+        let unlisted = offer("codex", Err(ModelsError::Unreadable("`codex debug models`: timed out after 30s".into())), Some(&config));
         assert_eq!((unlisted.source, unlisted.models.len()), (Source::Config, 1));
-        assert!(matches!(unlisted.failed, Some(ModelsError::NotListed(_))));
-        assert_eq!(offer(claude, &home, Some(&config)).source, Source::Nothing, "no list from Claude Code or the config");
-        assert!(summary(&unlisted).starts_with("1 from the agents config (not listed yet: `codex debug models`"), "{}", summary(&unlisted));
+        assert_eq!(offer("claude", Err(ModelsError::NotListed("no list")), Some(&config)).source, Source::Nothing, "no list from Claude Code or the config");
+        assert!(summary(&unlisted).starts_with("1 from the agents config (`codex debug models`: timed out"), "{}", summary(&unlisted));
         assert_eq!(summary(&listed), "1 from the harness");
-        assert_eq!(offers(&home, Some(&config)).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["hermes", "claude", "codex", "agy"]);
-        std::fs::remove_dir_all(&home).expect("clean up");
     }
 
-    /// Where Hermes's adapter reads its picker's cache under a home.
-    const HERMES_CACHE: &str = ".hermes/provider_models_cache.json";
+    #[tokio::test]
+    async fn every_adapters_offer_is_in_the_launchers_order() {
+        let lists = ModelLists::seeded(
+            crate::adapters::ALL.iter().map(|adapter| (adapter.agent(), Ok(vec![Model { provider: None, id: "m".into() }]))).collect(),
+        );
+        let offered = offers(&lists, Path::new("/nonexistent"), None).await;
+        assert_eq!(offered.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["hermes", "claude", "codex", "agy"]);
+        assert!(offered.iter().all(|(_, offer)| offer.source == Source::Harness));
+    }
 
     #[test]
     fn a_task_label_that_disagrees_with_the_worker_is_overruled() {

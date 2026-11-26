@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
 use at_harness::models::Model;
@@ -21,6 +21,7 @@ use at_proto::{AgentRole, ChannelId, RoleChoice, RoleSetting, ServerMsg};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentsConfig, Role};
+use crate::model_lists::ModelLists;
 use crate::runtime::RuntimeFleet;
 
 /// The lead's terminal labels that keep the workers choice its goal started
@@ -244,10 +245,11 @@ pub fn recorded_in(fleet: &RuntimeFleet) -> BTreeMap<String, Role> {
     fleet.panes.iter().filter_map(|pane| Some((pane.id.clone(), recorded(&pane.labels)?))).collect()
 }
 
-/// A choice the person may set: a harness this host starts, and a model in
-/// that harness's offer when the offer lists any. A model with no provider,
-/// for a harness that needs one, is refused even with no offer to hold it to.
-pub fn check(choice: &Role, home: &Path, config: Option<&AgentsConfig>) -> Result<(), String> {
+/// A choice the person may set: a harness this host starts and a model name
+/// that is safe to put on its command line. The model need not be in the
+/// harness's list: a person types one when the list is empty or lacks the one
+/// they want. A model with no provider, for a harness that needs one, is refused.
+pub fn check(choice: &Role) -> Result<(), String> {
     let Some(adapter) = crate::adapters::by_agent(&choice.harness) else {
         return Err(format!("{} is not an agent this host starts", choice.harness));
     };
@@ -258,11 +260,7 @@ pub fn check(choice: &Role, home: &Path, config: Option<&AgentsConfig>) -> Resul
     if model.provider.is_none() && adapter.model_needs_provider() {
         return Err(format!("{} starts a model only with its provider, and {} names none", choice.harness, model.id));
     }
-    let offer = crate::agents::offer(adapter, home, config);
-    if offer.models.is_empty() || offer.models.contains(model) {
-        return Ok(());
-    }
-    Err(format!("{} does not offer {model}", choice.harness))
+    Ok(())
 }
 
 /// A model id or provider the phone names goes to an agent's command line and a
@@ -323,12 +321,12 @@ pub fn shown(channel: ChannelId, own: &Own, config: Option<&AgentsConfig>, chann
 }
 
 /// The models `harness` offers, as `Models` carries them.
-pub fn models(harness: String, home: &Path, config: Option<&AgentsConfig>) -> ServerMsg {
+pub async fn models(harness: String, lists: &Arc<ModelLists>, home: &Path, config: Option<&AgentsConfig>) -> ServerMsg {
     let Some(adapter) = crate::adapters::by_agent(&harness) else {
         let failed = Some(format!("{harness} is not an agent this host starts"));
         return ServerMsg::Models { harness, models: Vec::new(), failed };
     };
-    let offer = crate::agents::offer(adapter, home, config);
+    let offer = crate::agents::offer(adapter.agent(), lists.listed(adapter, home).await, config);
     ServerMsg::Models { harness, models: offer.models.iter().map(to_proto).collect(), failed: offer.failed.map(|failed| failed.to_string()) }
 }
 
@@ -354,7 +352,7 @@ pub(crate) async fn set(
 ) -> Vec<ServerMsg> {
     let choice = choice.map(role_of);
     if let Some(choice) = &choice {
-        if let Err(reason) = check(choice, &home(), host.agents_config()) {
+        if let Err(reason) = check(choice) {
             return vec![ServerMsg::SetChannelSettingsFailed { request, reason }];
         }
     }
@@ -365,8 +363,8 @@ pub(crate) async fn set(
 }
 
 /// The answer to `ReadModels`.
-pub(crate) fn read_models(host: &crate::serve::Host, harness: String) -> ServerMsg {
-    models(harness, &home(), host.agents_config())
+pub(crate) async fn read_models(host: &crate::serve::Host, harness: String) -> ServerMsg {
+    models(harness, host.model_lists(), &home(), host.agents_config()).await
 }
 
 fn home() -> PathBuf {
@@ -388,6 +386,17 @@ mod tests {
 
     fn role(harness: &str, model: Option<(Option<&str>, &str)>) -> Role {
         Role { harness: harness.into(), model: model.map(|(provider, id)| Model { provider: provider.map(str::to_owned), id: id.into() }) }
+    }
+
+    /// Lists every harness has already read: none, except the ones given.
+    fn lists(listed: Vec<(&'static str, Result<Vec<Model>, at_harness::models::ModelsError>)>) -> Arc<ModelLists> {
+        let mut all: Vec<_> = crate::adapters::ALL
+            .iter()
+            .map(|adapter| (adapter.agent(), Err(at_harness::models::ModelsError::Unreadable("not read in this test".into()))))
+            .collect();
+        all.retain(|(agent, _)| listed.iter().all(|(given, _)| given != agent));
+        all.extend(listed);
+        ModelLists::seeded(all)
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -439,10 +448,10 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
     fn a_model_or_channel_the_phone_invents_is_refused_before_it_reaches_a_command_line_or_the_file() {
         let model = |provider: Option<&str>, id: &str| role("hermes", Some((provider, id)));
         for id in ["", "--yolo", "a b", "x;rm -rf ~", "line\nbreak", "ünï", &"m".repeat(201)] {
-            assert!(check(&model(Some("anthropic"), id), Path::new("/nonexistent"), None).is_err(), "{id:?}");
+            assert!(check(&model(Some("anthropic"), id)).is_err(), "{id:?}");
         }
-        assert!(check(&model(Some("--upload-pack=x"), "claude-opus-5-5"), Path::new("/nonexistent"), None).is_err());
-        assert!(check(&model(Some("anthropic"), "claude-opus-5-5"), Path::new("/nonexistent"), None).is_ok());
+        assert!(check(&model(Some("--upload-pack=x"), "claude-opus-5-5")).is_err());
+        assert!(check(&model(Some("anthropic"), "claude-opus-5-5")).is_ok());
 
         let store = Store::in_memory();
         for channel in ["", "../etc", "A", "a//b", "a b", "/a", "a\nb", &"a".repeat(2049)] {
@@ -514,26 +523,28 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
         assert_eq!(worker_for(None, None, &changed, Some(&config)), Some(role("claude", None)), "goal-less: the channel now");
     }
 
-    #[test]
-    fn a_choice_names_a_harness_this_host_starts_and_a_model_it_offers() {
-        let config = crate::agents::parse(CONFIG).expect("the config");
-        let home = scratch("check-home");
-        assert_eq!(check(&role("vim", None), &home, Some(&config)), Err("vim is not an agent this host starts".to_owned()));
-        assert_eq!(check(&role("codex", Some((None, "gpt-6.2-terra"))), &home, Some(&config)), Ok(()));
-        assert_eq!(check(&role("codex", Some((None, "gpt-5"))), &home, Some(&config)), Err("codex does not offer gpt-5".to_owned()));
-        assert_eq!(check(&role("codex", None), &home, Some(&config)), Ok(()), "the harness's default");
-        assert_eq!(check(&role("claude", Some((None, "anything"))), &home, Some(&config)), Ok(()), "no list to hold it to");
+    fn ids(ids: &[&str]) -> Vec<Model> {
+        ids.iter().map(|id| Model { provider: None, id: (*id).to_owned() }).collect()
     }
 
     #[test]
-    fn a_hermes_model_with_no_provider_is_refused_even_with_no_list() {
-        let home = scratch("check-no-offer");
+    fn a_choice_names_a_harness_this_host_starts_and_any_model_that_is_safe_to_type() {
+        assert_eq!(check(&role("vim", None)), Err("vim is not an agent this host starts".to_owned()));
+        assert_eq!(check(&role("codex", None)), Ok(()), "the harness's default");
+        for harness in ["claude", "codex", "agy"] {
+            assert_eq!(check(&role(harness, Some((None, "gpt-5")))), Ok(()), "{harness}: a typed name outside any list");
+        }
+        assert!(check(&role("codex", Some((None, "-m")))).is_err(), "a typed name still cannot read as an option");
+    }
+
+    #[test]
+    fn a_hermes_model_with_no_provider_is_refused_even_when_typed() {
         assert_eq!(
-            check(&role("hermes", Some((None, "claude-opus-5-5"))), &home, None),
+            check(&role("hermes", Some((None, "claude-opus-5-5")))),
             Err("hermes starts a model only with its provider, and claude-opus-5-5 names none".to_owned())
         );
-        assert_eq!(check(&role("hermes", Some((Some("anthropic"), "claude-opus-5-5"))), &home, None), Ok(()), "no list to hold it to");
-        assert_eq!(check(&role("claude", Some((None, "opus"))), &home, None), Ok(()), "a claude model has no provider");
+        assert_eq!(check(&role("hermes", Some((Some("anthropic"), "typed-by-hand")))), Ok(()));
+        assert_eq!(check(&role("claude", Some((None, "opus")))), Ok(()), "a claude model has no provider");
     }
 
     #[test]
@@ -554,7 +565,7 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
 
     /// A phone past Hello on a host with no board, the agents config `CONFIG`
     /// and `store`.
-    async fn phone(store: Arc<Store>) -> (tokio::net::tcp::OwnedWriteHalf, tokio::io::Lines<BufReader<tokio::net::tcp::OwnedReadHalf>>) {
+    async fn phone(store: Arc<Store>, read: Arc<ModelLists>) -> (tokio::net::tcp::OwnedWriteHalf, tokio::io::Lines<BufReader<tokio::net::tcp::OwnedReadHalf>>) {
         let config = crate::agents::parse(CONFIG).expect("the config");
         let runtime = Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new())));
         let host = Arc::new(
@@ -567,7 +578,8 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
                 None,
             )
             .with_agents(Some(Arc::new(config)))
-            .with_channel_settings(store),
+            .with_channel_settings(store)
+            .with_model_lists(read),
         );
         host.refresh().await.expect("the fleet");
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("a gateway port");
@@ -613,7 +625,7 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
     async fn the_gateway_reads_and_sets_a_channels_settings() {
         let dir = scratch("gateway");
         let store = Arc::new(Store::at(dir.join("channel-settings.json")));
-        let (mut write, mut lines) = phone(store.clone()).await;
+        let (mut write, mut lines) = phone(store.clone(), lists(Vec::new())).await;
         let channel = ChannelId("agent-terminal".into());
 
         say(&mut write, &ClientMsg::ReadChannelSettings { channel: channel.clone() }).await;
@@ -636,9 +648,18 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
         }
         assert_eq!(store.own("agent-terminal").expect("kept").workers, Some(role("codex", Some((None, "gpt-6.2-terra")))));
 
-        let unknown = RoleChoice { harness: "codex".into(), model: Some(at_proto::Model { provider: None, id: "gpt-5".into() }) };
-        say(&mut write, &ClientMsg::SetChannelSettings { request: 8, channel: channel.clone(), role: AgentRole::Lead, choice: Some(unknown) }).await;
-        assert_eq!(answer(&mut lines).await, ServerMsg::SetChannelSettingsFailed { request: 8, reason: "codex does not offer gpt-5".into() });
+        let typed = RoleChoice { harness: "codex".into(), model: Some(at_proto::Model { provider: None, id: "gpt-5".into() }) };
+        say(&mut write, &ClientMsg::SetChannelSettings { request: 8, channel: channel.clone(), role: AgentRole::Lead, choice: Some(typed.clone()) }).await;
+        assert_eq!(answer(&mut lines).await, ServerMsg::ChannelSettingsSet { request: 8 }, "a model the list lacks is accepted when typed");
+        match answer(&mut lines).await {
+            ServerMsg::ChannelSettings { lead, .. } => assert_eq!(lead, RoleSetting { choice: typed, own: true }),
+            other => panic!("expected the fresh settings, got {other:?}"),
+        }
+        say(&mut write, &ClientMsg::SetChannelSettings { request: 12, channel: channel.clone(), role: AgentRole::Lead, choice: Some(RoleChoice { harness: "codex".into(), model: Some(at_proto::Model { provider: None, id: "--yolo".into() }) }) }).await;
+        match answer(&mut lines).await {
+            ServerMsg::SetChannelSettingsFailed { request, .. } => assert_eq!(request, 12),
+            other => panic!("expected a refusal of a malformed name, got {other:?}"),
+        }
         say(&mut write, &ClientMsg::SetChannelSettings { request: 9, channel: channel.clone(), role: AgentRole::Lead, choice: Some(RoleChoice { harness: "vim".into(), model: None }) }).await;
         assert_eq!(answer(&mut lines).await, ServerMsg::SetChannelSettingsFailed { request: 9, reason: "vim is not an agent this host starts".into() });
 
@@ -668,25 +689,25 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
 
     #[tokio::test]
     async fn the_gateway_lists_a_harnesss_models_or_says_why_not() {
-        let (mut write, mut lines) = phone(Arc::new(Store::in_memory())).await;
-        say(&mut write, &ClientMsg::ReadModels { harness: "codex".into() }).await;
-        match answer(&mut lines).await {
-            ServerMsg::Models { harness, models, failed } => {
-                assert_eq!(harness, "codex");
-                assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-terra"], "the config's list");
-                assert!(failed.is_some_and(|failed| failed.starts_with("not listed yet")), "codex lists none itself");
+        let read = lists(vec![("claude", Ok(ids(&["opus", "sonnet"]))), ("agy", Ok(ids(&["gemini-4-hydrogen-high"])))]);
+        let (mut write, mut lines) = phone(Arc::new(Store::in_memory()), read).await;
+        let mut models = async |harness: &str| {
+            say(&mut write, &ClientMsg::ReadModels { harness: harness.into() }).await;
+            match answer(&mut lines).await {
+                ServerMsg::Models { models, failed, .. } => (models.iter().map(|model| model.id.clone()).collect::<Vec<_>>(), failed),
+                other => panic!("expected models, got {other:?}"),
             }
-            other => panic!("expected models, got {other:?}"),
-        }
-        say(&mut write, &ClientMsg::ReadModels { harness: "claude".into() }).await;
-        match answer(&mut lines).await {
-            ServerMsg::Models { models, failed, .. } => assert!(models.is_empty() && failed.is_some(), "no list anywhere"),
-            other => panic!("expected models, got {other:?}"),
-        }
-        say(&mut write, &ClientMsg::ReadModels { harness: "vim".into() }).await;
+        };
+        assert_eq!(models("claude").await, (vec!["opus".to_owned(), "sonnet".to_owned()], None), "the harness's own list");
+        assert_eq!(models("agy").await, (vec!["gemini-4-hydrogen-high".to_owned()], None));
+        let (codex, failed) = models("codex").await;
+        assert_eq!(codex, ["gpt-6.2-sol", "gpt-6.2-terra"], "the config's list, as the read failed");
+        assert_eq!(failed.as_deref(), Some("not read in this test"));
+        let (hermes, failed) = models("hermes").await;
+        assert!(hermes.is_empty() && failed.is_some(), "no list anywhere");
         assert_eq!(
-            answer(&mut lines).await,
-            ServerMsg::Models { harness: "vim".into(), models: Vec::new(), failed: Some("vim is not an agent this host starts".into()) }
+            models("vim").await,
+            (Vec::new(), Some("vim is not an agent this host starts".to_owned()))
         );
     }
 }

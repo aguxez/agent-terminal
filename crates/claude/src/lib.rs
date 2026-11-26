@@ -11,11 +11,12 @@ mod ask;
 mod background;
 mod commands;
 mod composer;
+mod models;
 mod subagents;
 mod transcript;
 mod working;
 
-pub use commands::{slash_commands, CATALOG_ARGV, CATALOG_REQUEST, CATALOG_VERBOSE};
+pub use commands::{slash_commands, CATALOG_ARGV, CATALOG_REQUEST};
 pub use transcript::{project_dir, turns_from_records};
 
 pub struct Claude;
@@ -38,10 +39,8 @@ impl Adapter for Claude {
         "/clear"
     }
 
-    fn models(&self, _home: &std::path::Path) -> Result<Vec<at_harness::models::Model>, at_harness::models::ModelsError> {
-        Err(at_harness::models::ModelsError::NotListed(
-            "Claude Code has no list command: `claude --help` names aliases that follow each family's newest model (`fable`, `opus`, `sonnet`) and takes a full model name",
-        ))
+    fn models_read(&self) -> at_harness::models::ModelsRead {
+        models::READ
     }
 
     fn model_args(&self, model: &at_harness::models::Model) -> Vec<String> {

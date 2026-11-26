@@ -73,7 +73,7 @@ const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Hermes's commands and skills, as its TUI would complete them in the host's home folder.
 pub async fn hermes() -> Result<Vec<SlashCommand>> {
-    let runtime = output(Command::new("hermes").args(["--print-runtime-command", "--module", at_hermes::RUNTIME_MODULE]))
+    let runtime = output(Command::new("hermes").args(["--print-runtime-command", "--module", at_hermes::RUNTIME_MODULE]), CATALOG_TIMEOUT)
         .await
         .context("asking hermes for its runtime command")?;
     let argv = at_hermes::catalog_argv(&runtime).ok_or_else(|| anyhow!("unknown hermes runtime command: {runtime}"))?;
@@ -83,7 +83,7 @@ pub async fn hermes() -> Result<Vec<SlashCommand>> {
     if let Some(home) = std::env::var_os("HOME") {
         catalog.current_dir(home);
     }
-    let dump = output(&mut catalog).await.context("reading the hermes command catalog")?;
+    let dump = output(&mut catalog, CATALOG_TIMEOUT).await.context("reading the hermes command catalog")?;
     at_hermes::slash_commands(&dump).ok_or_else(|| anyhow!("hermes printed no command catalog"))
 }
 
@@ -92,7 +92,7 @@ pub async fn hermes() -> Result<Vec<SlashCommand>> {
 pub async fn claude() -> Result<Vec<SlashCommand>> {
     let (program, args) = at_claude::CATALOG_ARGV.split_first().ok_or_else(|| anyhow!("empty claude argv"))?;
     let mut command = Command::new(program);
-    command.args(args).arg(at_claude::CATALOG_VERBOSE);
+    command.args(args);
     if let Some(home) = std::env::var_os("HOME") {
         command.current_dir(home);
     }
@@ -120,11 +120,12 @@ pub async fn claude() -> Result<Vec<SlashCommand>> {
     answer
 }
 
-async fn output(command: &mut Command) -> Result<String> {
+/// What `command` prints, when it exits well within `timeout`.
+pub(crate) async fn output(command: &mut Command, timeout: Duration) -> Result<String> {
     command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(CATALOG_TIMEOUT, command.output())
+    let out = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| anyhow!("timed out after {}s", CATALOG_TIMEOUT.as_secs()))??;
+        .map_err(|_| anyhow!("timed out after {}s", timeout.as_secs()))??;
     if !out.status.success() {
         return Err(anyhow!("exited with {}", out.status));
     }

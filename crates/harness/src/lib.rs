@@ -8,7 +8,6 @@
 //! [`PaneView`], and sends whatever [`KeyAction`]s come back. `docs/HARNESSES.md`
 //! records what each harness draws for every one of these.
 
-use std::path::Path;
 use std::time::Duration;
 
 use at_proto::{Answer, Busy, FileInfo, Harness, MediaKind, Processes, Question, Subagents, Turn};
@@ -89,9 +88,9 @@ pub trait Adapter: Sync {
     /// typed through the composer like any prompt: a lead starts each goal
     /// clean (channels plan, phase 5).
     fn fresh_command(&self) -> &'static str;
-    /// The models this harness can run, read from where it keeps them under
-    /// the user's `home`; a harness the host cannot list yet says why.
-    fn models(&self, home: &Path) -> Result<Vec<models::Model>, models::ModelsError>;
+    /// Where this harness lists the models it can run, and how that reads
+    /// into models; the host does the reading.
+    fn models_read(&self) -> models::ModelsRead;
     /// The arguments that start this harness on `model`, after
     /// [`Adapter::launch_args`].
     fn model_args(&self, model: &models::Model) -> Vec<String>;

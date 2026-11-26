@@ -19,14 +19,38 @@ impl fmt::Display for Model {
     }
 }
 
+/// A harness's text turned into its models, or why it is not a list.
+pub type ParseModels = fn(&str) -> Result<Vec<Model>, String>;
+
+/// One line of a session's output: the answer, or None for any other line.
+pub type ParseAnswer = fn(&str) -> Option<Result<Vec<Model>, String>>;
+
+/// Where a harness keeps its list of models and how it reads into
+/// [`Model`]s. The adapter only names the source and parses what it gave;
+/// the host runs it (with a timeout, in the user's home) and caches it.
+#[derive(Debug, Clone, Copy)]
+pub enum ModelsRead {
+    /// A file under the user's home, `path` relative to it.
+    File { path: &'static str, parse: ParseModels },
+    /// A command whose standard output is the list.
+    Command { argv: &'static [&'static str], parse: ParseModels },
+    /// A process that is sent `request` as one line on its standard input and
+    /// answers on its standard output, one message per line. `parse` is
+    /// given each line until it says it is the answer.
+    Session { argv: &'static [&'static str], request: &'static str, parse: ParseAnswer },
+    /// The harness has no list the host can read; the reason says what it
+    /// offers instead (`docs/HARNESSES.md`).
+    NotListed(&'static str),
+}
+
 /// Why a harness gave no list of its models.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsError {
-    /// The host does not read this harness's models yet; the reason says
-    /// what the harness offers instead (`docs/HARNESSES.md`).
+    /// The harness has no list the host can read; the reason says what it
+    /// offers instead (`docs/HARNESSES.md`).
     NotListed(&'static str),
     /// Where the list should be, nothing readable was: a missing or corrupt
-    /// file, or an empty one.
+    /// file, a command that failed or timed out, or an empty list.
     Unreadable(String),
 }
 

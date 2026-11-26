@@ -77,15 +77,21 @@ mod tests {
     }
 
     #[test]
-    fn hermes_lists_its_models_and_the_others_say_why_not() {
-        let home = std::env::temp_dir().join("at-host-adapters-no-home");
-        for adapter in ALL {
-            match (adapter.agent(), adapter.models(&home)) {
-                ("hermes", Err(at_harness::models::ModelsError::Unreadable(_))) => {}
-                (_, Err(at_harness::models::ModelsError::NotListed(why))) => assert!(!why.is_empty()),
-                (agent, other) => panic!("{agent}: {other:?}"),
-            }
-        }
+    fn every_adapter_says_where_it_lists_its_models() {
+        use at_harness::models::ModelsRead;
+        let sources: Vec<(&str, String)> = ALL
+            .iter()
+            .map(|adapter| match adapter.models_read() {
+                ModelsRead::File { path, .. } => (adapter.agent(), path.to_owned()),
+                ModelsRead::Command { argv, .. } => (adapter.agent(), argv.join(" ")),
+                ModelsRead::Session { argv, .. } => (adapter.agent(), argv.join(" ")),
+                ModelsRead::NotListed(why) => panic!("{}: {why}", adapter.agent()),
+            })
+            .collect();
+        assert_eq!(sources[0], ("hermes", ".hermes/provider_models_cache.json".to_owned()));
+        assert_eq!(sources[2], ("codex", "codex debug models".to_owned()));
+        assert_eq!(sources[3], ("agy", "agy models".to_owned()));
+        assert!(sources[1].1.starts_with("claude -p "), "{sources:?}");
     }
 
     #[test]

@@ -3,21 +3,14 @@
 //! (an internal file), and a Hermes model goes with its provider.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
-use at_harness::models::{Model, ModelsError};
+use at_harness::models::{Model, ModelsRead};
 use serde_json::Value;
 
 /// Where Hermes keeps its picker's lists, under the user's home.
 pub const CACHE: &str = ".hermes/provider_models_cache.json";
 
-/// The cache under `home`, read as provider and model pairs.
-pub fn read(home: &Path) -> Result<Vec<Model>, ModelsError> {
-    let path = home.join(CACHE);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| ModelsError::Unreadable(format!("reading {}: {error}", path.display())))?;
-    parse(&text).map_err(|why| ModelsError::Unreadable(format!("{}: {why}", path.display())))
-}
+pub const READ: ModelsRead = ModelsRead::File { path: CACHE, parse };
 
 /// `{ "<provider>": { "models": ["<id>", ...], ... }, ... }` as provider and
 /// model pairs, providers in name order and each provider's models in the
@@ -80,15 +73,6 @@ mod tests {
         assert_eq!(parse("{}"), Err("no provider lists a model".to_owned()));
         assert_eq!(parse(r#"{"anthropic":{"at":1}}"#), Err("anthropic has no model list".to_owned()));
         assert_eq!(parse(r#"{"anthropic":{"models":[3]}}"#), Err("anthropic lists a model that is not a name".to_owned()));
-    }
-
-    #[test]
-    fn a_missing_cache_is_unreadable_and_names_the_file() {
-        let home = std::env::temp_dir().join("at-hermes-models-nowhere");
-        match read(&home) {
-            Err(ModelsError::Unreadable(why)) => assert!(why.contains("provider_models_cache.json"), "{why}"),
-            other => panic!("expected an unreadable cache, got {other:?}"),
-        }
     }
 
     #[test]
