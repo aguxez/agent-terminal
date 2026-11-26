@@ -972,7 +972,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final holder = taskHolder(widget.state, task);
     final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
     final dot = _taskState(task.state);
-    final title = Text(task.title, style: AtText.title);
+    // A whole spec on one line has no sentence to cut at: it reads at text size.
+    final title = Text(task.title, style: task.title.runes.length > titleMax ? AtText.body : AtText.title);
     final state = Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(

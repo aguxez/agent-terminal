@@ -307,15 +307,39 @@ ChannelGoal? goalIn(AppState state, String channel, String id) {
   return null;
 }
 
+/// A title past this many characters is taken to be a whole spec on one line.
+const titleMax = 120;
+
+/// [text] as a title and its detail: the first line is the title, the rest
+/// the detail. A first line past [titleMax] ends at its first sentence (a
+/// `.`, `?` or `!` then a space and a word that is not lowercase, so `e.g.
+/// grey` does not end it) and what follows joins the detail. The host's
+/// `title_and_detail` (crates/host/src/board/log.rs) does the same for tasks.
+(String, String) titleAndDetail(String text) {
+  final trimmed = text.trim();
+  final cut = trimmed.indexOf('\n');
+  final line = cut < 0 ? trimmed : trimmed.substring(0, cut).trimRight();
+  final rest = cut < 0 ? '' : trimmed.substring(cut + 1).trim();
+  if (line.runes.length <= titleMax) return (line, rest);
+  for (var at = 0; at < line.length; at++) {
+    if (!'.?!'.contains(line[at]) || at + 1 >= line.length || line[at + 1] != ' ') continue;
+    final more = line.substring(at + 2).trimLeft();
+    if (more.isEmpty || _isLowercase(more[0])) continue;
+    return (line.substring(0, at + 1), rest.isEmpty ? more : '$more\n$rest');
+  }
+  return (line, rest);
+}
+
+bool _isLowercase(String c) => c == c.toLowerCase() && c != c.toUpperCase();
+
 ChannelTask goalHead(AppState state, ChannelGoal goal) {
-  final text = channelText(state, goal.text).trim();
-  final cut = text.indexOf('\n');
+  final (title, detail) = titleAndDetail(channelText(state, goal.text));
   return ChannelTask(
     id: goal.id,
     by: goal.by,
     at: goal.at,
-    title: cut < 0 ? text : text.substring(0, cut).trim(),
-    detail: cut < 0 ? '' : text.substring(cut + 1).trim(),
+    title: title,
+    detail: detail,
     state: goal.state,
     holder: goalHolder(state, goal).isEmpty ? null : goal.lead,
     hold: goal.hold,
