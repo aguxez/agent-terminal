@@ -94,7 +94,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Turn {
-        Turn::Agent { text: text.into(), complete: true }
+        Turn::Agent { text: text.into(), complete: true, media: Vec::new() }
     }
 
     fn queued(text: &str) -> Turn {

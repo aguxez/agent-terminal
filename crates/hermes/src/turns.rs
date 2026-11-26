@@ -38,7 +38,7 @@ pub(crate) fn from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
                     // A turn still streaming has no finish reason yet; anything
                     // followed by another row already finished.
                     let complete = !last || message.finish_reason.is_some();
-                    turns.push(Turn::Agent { text, complete });
+                    turns.push(Turn::Agent { text, complete, media: Vec::new() });
                 }
                 turns.extend(tool_turns(message));
             }

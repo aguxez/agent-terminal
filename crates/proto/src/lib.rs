@@ -429,7 +429,13 @@ pub enum Turn {
         media: Vec<Media>,
     },
     /// Markdown as the harness wrote it. `complete` is false while it is still arriving.
-    Agent { text: String, complete: bool },
+    Agent {
+        text: String,
+        complete: bool,
+        /// Photos and videos the reply names, in order of appearance (the host reads them out of the text).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<Media>,
+    },
     Tool { verb: String, title: String },
     /// Something the harness told the agent on its own: a background job ended, a subagent reported.
     Note { text: String },
@@ -733,6 +739,9 @@ pub enum ClientMsg {
     /// (base64) starts in the file, and `last` closes it. Same connection as
     /// the `Send` that names it.
     Upload { name: String, offset: u64, data: String, last: bool },
+    /// Ask for the preview of a photo or video the host named in a `Media`.
+    /// Only an id the host holds is answered (`Preview` or `PreviewFailed`).
+    FetchPreview { id: String },
     /// The user opened this agent; clears its done check.
     Opened { pane: PaneId, completion_seq: u64 },
     /// Start a launcher's agent in a new tab of this workspace. `request` comes back in the answer.
@@ -879,6 +888,22 @@ pub enum ServerMsg {
     Received { name: String, bytes: u64 },
     /// Upload `name` was dropped; a `Send` naming it would be refused.
     UploadFailed { name: String, reason: String },
+    /// One chunk of media `id`'s preview, a JPEG whose long edge is at most
+    /// 1600 px, of at most `UPLOAD_CHUNK` raw bytes, in order. `width` and
+    /// `height` are the full frame's size (a video's frame); `seconds` is a
+    /// video's length rounded up, at least 1.
+    Preview {
+        id: String,
+        width: u32,
+        height: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<u32>,
+        offset: u64,
+        data: String,
+        last: bool,
+    },
+    /// No preview for `id`: the host does not know it or cannot read it.
+    PreviewFailed { id: String, reason: String },
     /// The `Send` with this `request` did not reach the agent in `pane`.
     SendFailed { pane: PaneId, request: u32, reason: String },
     /// Everything the harness accepts after a `/`, in the harness's own order:
@@ -999,10 +1024,41 @@ mod tests {
 
     #[test]
     fn a_message_is_one_line_even_when_its_text_has_newlines() {
-        let turns = ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![Turn::Agent { text: "# Plan\n\n- uno\n- dos".into(), complete: true }] };
+        let turns = ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![Turn::Agent { text: "# Plan\n\n- uno\n- dos".into(), complete: true, media: Vec::new() }] };
         let line = encode_line(&turns).expect("encode");
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'), "the transport reads one message per line: {line:?}");
         assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), turns);
+    }
+
+    #[test]
+    fn an_agent_turn_carries_media_and_an_old_one_reads_without() {
+        let id = "ab".repeat(32);
+        let turn = Turn::Agent { text: "see".into(), complete: true, media: vec![Media { id: id.clone(), kind: MediaKind::Photo, file: None }] };
+        let json = serde_json::to_string(&turn).expect("encode");
+        assert_eq!(json, format!(r#"{{"kind":"agent","text":"see","complete":true,"media":[{{"id":"{id}","kind":"photo"}}]}}"#));
+        assert_eq!(serde_json::from_str::<Turn>(&json).expect("decode"), turn);
+        let bare = Turn::Agent { text: "see".into(), complete: true, media: Vec::new() };
+        let json = serde_json::to_string(&bare).expect("encode");
+        assert_eq!(json, r#"{"kind":"agent","text":"see","complete":true}"#);
+        assert_eq!(serde_json::from_str::<Turn>(&json).expect("decode"), bare);
+    }
+
+    #[test]
+    fn previews_round_trip() {
+        let id = "cd".repeat(32);
+        let fetch = ClientMsg::FetchPreview { id: id.clone() };
+        assert_eq!(encode_line(&fetch).expect("encode"), format!("{{\"type\":\"fetch_preview\",\"id\":\"{id}\"}}\n"));
+        assert_eq!(decode_line::<ClientMsg>(&encode_line(&fetch).expect("encode")).expect("decode"), fetch);
+        let photo = ServerMsg::Preview { id: id.clone(), width: 4000, height: 3000, seconds: None, offset: 0, data: "AAAA".into(), last: true };
+        let line = encode_line(&photo).expect("encode");
+        assert!(!line.contains("seconds"), "{line}");
+        assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), photo);
+        let video = ServerMsg::Preview { id: id.clone(), width: 1920, height: 1080, seconds: Some(12), offset: 4, data: "BBBB".into(), last: false };
+        let line = encode_line(&video).expect("encode");
+        assert!(line.contains(r#""type":"preview""#) && line.contains(r#""seconds":12"#), "{line}");
+        assert_eq!(decode_line::<ServerMsg>(&line).expect("decode"), video);
+        let failed = ServerMsg::PreviewFailed { id, reason: "unknown media".into() };
+        assert_eq!(decode_line::<ServerMsg>(&encode_line(&failed).expect("encode")).expect("decode"), failed);
     }
 
     #[test]

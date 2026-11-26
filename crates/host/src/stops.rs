@@ -110,7 +110,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Turn {
-        Turn::Agent { text: text.into(), complete: false }
+        Turn::Agent { text: text.into(), complete: false, media: Vec::new() }
     }
 
     fn stop(title: &str) -> Turn {

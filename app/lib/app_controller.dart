@@ -22,6 +22,7 @@ import 'proto/pair.dart';
 import 'state/app_state.dart';
 import 'state/channel_reads.dart';
 import 'state/media.dart';
+import 'state/preview_cache.dart';
 import 'state/settings.dart';
 import 'voice/voice_capture.dart';
 import 'voice/voice_engine.dart';
@@ -40,6 +41,7 @@ final class AppController extends ChangeNotifier {
     this.captureRoot,
     this.pushTokens = const NoPushTokens(),
     this.notificationKeys,
+    this.previewCache,
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -47,6 +49,9 @@ final class AppController extends ChangeNotifier {
         );
 
   final AtNative native;
+
+  /// Where previews the host sent are kept between runs; null keeps none.
+  final PreviewCache? previewCache;
   final String deviceName;
   final PairStore pairStore;
   final SettingsStore settingsStore;
@@ -247,6 +252,7 @@ final class AppController extends ChangeNotifier {
       unawaited(captures?.refresh());
       _capturesSent = false;
     }
+    mediaPreviews.fetcher = _fetchPreview;
     _messages = gateway.messages.listen(_onServerMsg);
     _statuses = gateway.statuses.listen(_onStatus);
     gateway.start();
@@ -258,6 +264,7 @@ final class AppController extends ChangeNotifier {
     if (msg is Welcome) {
       _askedAgain(_watched);
       _remember(msg.session);
+      mediaPreviews.reconnected();
       // A new connection: tell the host again rather than trust a memo of the last one.
       final active = _pairing;
       if (active != null) _push.resetHost(active.id);
@@ -266,7 +273,61 @@ final class AppController extends ChangeNotifier {
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
     if (msg is SendFailedMsg) _sendFailed(msg);
+    if (msg is PreviewMsg) _onPreview(msg);
+    if (msg is PreviewFailedMsg) {
+      _previews.remove(msg.id);
+      mediaPreviews.failed(msg.id);
+    }
     _apply(ServerEvent(msg));
+  }
+
+  /// Previews arriving, by media id, until their last chunk.
+  final Map<String, _PreviewParts> _previews = {};
+
+  /// Looks for the preview of [id] on the disk, then asks the host.
+  bool _fetchPreview(String id) {
+    final cache = previewCache;
+    if (cache == null) return _sendFetch(id);
+    unawaited(_fromDiskOrHost(cache, id));
+    return true;
+  }
+
+  Future<void> _fromDiskOrHost(PreviewCache cache, String id) async {
+    final kept = await cache.read(id);
+    if (kept != null) {
+      mediaPreviews[id] = kept;
+    } else {
+      _sendFetch(id);
+    }
+  }
+
+  bool _sendFetch(String id) => _gateway?.send(FetchPreview(id)) ?? false;
+
+  void _onPreview(PreviewMsg msg) {
+    final parts = msg.offset == 0 ? (_previews[msg.id] = _PreviewParts()) : _previews[msg.id];
+    final Uint8List chunk;
+    try {
+      chunk = base64Decode(msg.data);
+    } on FormatException {
+      _previews.remove(msg.id);
+      mediaPreviews.failed(msg.id);
+      return;
+    }
+    if (parts == null || parts.length != msg.offset) {
+      _previews.remove(msg.id);
+      mediaPreviews.failed(msg.id);
+      return;
+    }
+    parts.add(chunk);
+    if (!msg.last) return;
+    _previews.remove(msg.id);
+    if (parts.length == 0) {
+      mediaPreviews.failed(msg.id);
+      return;
+    }
+    final preview = MediaPreview(bytes: parts.bytes(), width: msg.width, height: msg.height, seconds: msg.seconds);
+    mediaPreviews[msg.id] = preview;
+    unawaited(previewCache?.write(msg.id, preview));
   }
 
   void _onStatus(GatewayStatus status) {
@@ -282,6 +343,7 @@ final class AppController extends ChangeNotifier {
       }
       // A SendFailed never crosses connections; those messages are checked on the next Turns.
       _sends.clear();
+      _previews.clear();
     }
     _onConnection(status);
   }
@@ -1062,6 +1124,7 @@ final class AppController extends ChangeNotifier {
     }
     _uploads.clear();
     mediaPreviews.clear();
+    _previews.clear();
     final active = _pairing;
     if (active != null) _push.resetHost(active.id);
     _state = const AppState();
@@ -1344,6 +1407,7 @@ final class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (mediaPreviews.fetcher == _fetchPreview) mediaPreviews.fetcher = null;
     _teardownLink();
     unawaited(_tokenRefreshes?.cancel() ?? Future<void>.value());
     _tokenRefreshes = null;
@@ -1397,4 +1461,17 @@ final class _Upload {
     final after = _failure;
     if (after != null) throw UploadError(after);
   }
+}
+
+/// The chunks of one preview, in order.
+final class _PreviewParts {
+  final List<Uint8List> _chunks = [];
+  int length = 0;
+
+  void add(Uint8List chunk) {
+    _chunks.add(chunk);
+    length += chunk.length;
+  }
+
+  Uint8List bytes() => Uint8List.fromList([for (final chunk in _chunks) ...chunk]);
 }

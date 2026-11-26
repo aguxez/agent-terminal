@@ -48,6 +48,9 @@ final class FakeGateway {
   /// The lines to answer a WatchChannel with; null leaves it unanswered.
   List<String> Function(WatchChannel watch)? channelFor;
 
+  /// The lines to answer a FetchPreview with; null leaves it unanswered.
+  List<String> Function(FetchPreview fetch)? previewFor;
+
   /// The lines to answer a ReadOlder with; null leaves it unanswered.
   List<String> Function(ReadOlder read)? olderFor;
 
@@ -107,6 +110,8 @@ final class FakeGateway {
             lines = sendFor?.call(msg);
           } else if (msg is WatchChannel) {
             lines = channelFor?.call(msg);
+          } else if (msg is FetchPreview) {
+            lines = previewFor?.call(msg);
           } else if (msg is ReadOlder) {
             lines = olderFor?.call(msg);
           } else if (msg is ListSessions) {

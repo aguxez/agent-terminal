@@ -70,7 +70,7 @@ fn lay_in(turns: &mut Vec<Turn>, at: usize, seen_at: i64, failure: &Failure) -> 
         .flatten()
         .find(|&index| is_stored_notice(turns, index, failure));
     if let Some(index) = stored {
-        turns[index] = Turn::Agent { text: failure.text.clone(), complete: true };
+        turns[index] = Turn::Agent { text: failure.text.clone(), complete: true, media: Vec::new() };
         return 0;
     }
     // The echo carries its files and videos as hint lines; the turn names them as media.
@@ -78,7 +78,7 @@ fn lay_in(turns: &mut Vec<Turn>, at: usize, seen_at: i64, failure: &Failure) -> 
     let mut media = vec![Media { id: String::new(), kind: MediaKind::Photo, file: None }; failure.photos];
     media.extend(hinted);
     turns.insert(at, Turn::You { text: prompt, at: Some(seen_at), answered: true, queued: false, media });
-    turns.insert(at + 1, Turn::Agent { text: failure.text.clone(), complete: true });
+    turns.insert(at + 1, Turn::Agent { text: failure.text.clone(), complete: true, media: Vec::new() });
     2
 }
 
@@ -118,7 +118,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Turn {
-        Turn::Agent { text: text.into(), complete: true }
+        Turn::Agent { text: text.into(), complete: true, media: Vec::new() }
     }
 
     fn queued(text: &str) -> Turn {

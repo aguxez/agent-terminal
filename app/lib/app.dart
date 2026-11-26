@@ -28,6 +28,7 @@ import 'pairing/saved_pairing.dart';
 import 'pairing/pairing_service.dart';
 import 'proto/messages.dart';
 import 'screen_awake.dart';
+import 'state/preview_cache.dart';
 import 'screens/agent_menu.dart';
 import 'screens/agent_sheet.dart';
 import 'screens/channel.dart';
@@ -99,6 +100,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             )
         : null,
     captureRoot: Platform.isAndroid ? () async => Directory('${(await getApplicationCacheDirectory()).path}/voice-capture') : null,
+    previewCache: DiskPreviewCache(
+      () async => Directory('${(await getApplicationCacheDirectory()).path}/media-previews'),
+    ),
     notificationKeys: widget.notificationKeys,
     pushTokens: widget.pushTokens,
   );

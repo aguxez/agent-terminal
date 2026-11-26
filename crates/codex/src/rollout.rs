@@ -156,7 +156,7 @@ fn item_turn(item: &Value, at: Option<i64>) -> Option<Turn> {
             }
             Some(Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(hinted).collect() })
         }
-        "AgentMessage" => Some(Turn::Agent { text: texts(item)?, complete: true }),
+        "AgentMessage" => Some(Turn::Agent { text: texts(item)?, complete: true, media: Vec::new() }),
         "CommandExecution" => tool_line("ran", command(item.get("command")?)),
         "FileChange" => {
             let paths: Vec<&str> = item.get("changes")?.as_object()?.keys().map(String::as_str).collect();
@@ -295,9 +295,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_shows_files_keeps_its_markdown_for_the_host_to_read() {
+        let mut records = records();
+        records.push(serde_json::json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "AgentMessage", "content": [{"type": "OutputText", "text": "Saved it.\n\n![shot](/tmp/shot.png)\nMEDIA:/tmp/clip.mp4"}]}}}));
+        let turns = turns_from_records(&records);
+        let Some(Turn::Agent { text, .. }) = turns.last() else { panic!("an agent turn") };
+        let (shown, found) = at_harness::reply_media::read_reply(text, |target| {
+            let at_harness::reply_media::Target::Path(path) = target else { return None };
+            Some(at_proto::Media { id: path.bytes().map(|byte| format!("{byte:02x}")).collect::<String>().repeat(3)[..64].to_owned(), kind: at_harness::reply_media::path_kind(path)?, file: None })
+        });
+        assert_eq!(shown, "Saved it.");
+        assert_eq!(found.iter().map(|item| item.kind).collect::<Vec<_>>(), [at_proto::MediaKind::Photo, at_proto::MediaKind::Video]);
+    }
+
+    #[test]
     fn a_live_rollout_reads_as_turns() {
         let you = |text: &str, at: i64, answered: bool| Turn::You { text: text.into(), at: Some(at), answered, queued: false, media: vec![] };
-        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true };
+        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true, media: Vec::new() };
         let tool = |verb: &str, title: &str| Turn::Tool { verb: verb.into(), title: title.into() };
         assert_eq!(
             turns_from_records(&records()),

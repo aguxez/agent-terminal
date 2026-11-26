@@ -130,7 +130,7 @@ fn answers(question: &Question) -> Vec<Answer> {
 fn show(turn: &Turn) -> String {
     match turn {
         Turn::You { text, answered, queued, .. } => format!("you({answered}, queued {queued}) {text}"),
-        Turn::Agent { text, complete } => format!("agent({complete}) {text}"),
+        Turn::Agent { text, complete, .. } => format!("agent({complete}) {text}"),
         Turn::Tool { verb, title } => format!("tool {verb} {title}"),
         Turn::Note { text } => format!("note {text}"),
         Turn::Compacted { at } => format!("compacted {at:?}"),

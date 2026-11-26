@@ -1,0 +1,352 @@
+import 'dart:convert';
+
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/markdown_view.dart';
+import 'package:agent_terminal/screens/media_tiles.dart';
+import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/media.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
+
+const _zenFleet = r'''{"type":"fleet","revision":3,"workspaces":[
+ {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
+   {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}]}]}''';
+
+const _channelFleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails-development","panes":['
+    '{"id":"w17:p38","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working",'
+    '"completion_seq":12,"state_change_seq":40},"title":"Lead","size":{"cols":120,"rows":40},'
+    '"seen":false,"member":{"lead":true}}],'
+    '"channel":{"id":"nails","on_hold":0,"in_play":1}}]}';
+
+/// A 160x120 PNG.
+final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAABBklEQVR42u3cwQmAMAxA0Q7iAKWjOISXOrygO+gG4klC8uAPEPpugbRd56HENU8AWIAFWIAFWIAFGLAAC7AAC7B+At7nViHAgAEDBgwYMGDAgAEDBgwYsE2WAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACLMCABViABViABViAAQtwme51iRlgwIABCzBgwIABAwYMGDBgwIAFGDBgwIABAwYMGDBgwEoMPEbXS2GBP84PGDBgwIABAwYMGDBgwIABAxZgwIAVIMCABViABViABViAAQuwAAuwAAuwANcFdn3kt1kBFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAU4fw85W6O83JW1qwAAAABJRU5ErkJggg==');
+
+MediaPreview _picture({int? seconds}) => MediaPreview(bytes: _png, width: 160, height: 120, seconds: seconds);
+
+String _id(int n) => '${n.toRadixString(16).padLeft(2, '0')}${'a' * 62}';
+
+String _media(Iterable<(String, String)> items) =>
+    jsonEncode([for (final (id, kind) in items) {'id': id, 'kind': kind}]);
+
+void _phone(WidgetTester tester) {
+  tester.view.physicalSize = const Size(412, 915);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+AppState _zenState(List<String> turns) {
+  var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_zenFleet))));
+  state = reduce(
+    state,
+    ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"turns","pane":"w1:p1","from":0,"turns":[${turns.join(',')}]}'))),
+  );
+  return reduce(state, const ConnectionEvent(Connection.live));
+}
+
+String _reply(String text, {String media = '[]', bool complete = true}) =>
+    '{"kind":"agent","text":${jsonEncode(text)},"complete":$complete${media == '[]' ? '' : ',"media":$media'}}';
+
+Widget _zen(AppState state) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+      home: Material(
+        color: AtColors.bg,
+        child: TerminalScreen(
+          state: state,
+          paneId: 'w1:p1',
+          native: FakeAtNative(),
+          initialView: TerminalView.zen,
+          openRaw: (_) async => throw StateError('the zen view never opens a session'),
+          onSend: (_) => true,
+          onResend: (_) {},
+          onAnswer: (_) {},
+          onStop: () {},
+          onBack: () {},
+          onRetry: () {},
+          onSwitch: (_) {},
+        ),
+      ),
+    );
+
+AppState _channelState(List<String> entries) {
+  var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_channelFleet))));
+  state = reduce(
+    state,
+    ServerEvent(ServerMsg.fromJson(jsonObject(
+        '{"type":"channel","channel":"nails","from":0,"entries":[${entries.join(',')}]}'))),
+  );
+  return reduce(state, const ConnectionEvent(Connection.live));
+}
+
+String _message(String id, String by, String text, {String media = '[]', String? thread}) =>
+    '{"kind":"message","id":"$id","by":$by,"at":1795340040,"text":${jsonEncode(text)}'
+    '${thread == null ? '' : ',"thread":"$thread"'}${media == '[]' ? '' : ',"media":$media'}}';
+
+const _agent = '{"kind":"agent","pane":"w17:p38","profile":"hermes"}';
+const _ada = '{"kind":"someone","handle":"ada"}';
+
+Widget _channel(AppState state, {String? focusTask}) => MaterialApp(
+      theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
+      home: Material(
+        color: AtColors.bg,
+        child: ChannelScreen(
+          state: state,
+          workspaceId: 'w17',
+          focusTask: focusTask,
+          onBack: () {},
+          onOpenAgent: (_) {},
+          onWatch: () {},
+          onUnwatch: () {},
+          onPost: (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+          onResume: (_) => true,
+          onRetryPost: (_) {},
+          onRetry: () {},
+          pickFiles: () async => null,
+          pickMedia: (_, _) async => null,
+        ),
+      ),
+    );
+
+void main() {
+  setUp(() {
+    mediaPreviews.clear();
+    mediaPreviews.fetcher = null;
+  });
+
+  group('decoding', () {
+    test('an agent turn reads its media, and one without reads as before', () {
+      final id = _id(1);
+      final turn = Turn.fromJson(jsonObject(_reply('see', media: _media([(id, 'photo'), (_id(2), 'video')]))));
+      expect(turn, isA<AgentTurn>());
+      final media = (turn as AgentTurn).media;
+      expect([for (final item in media) (item.id, item.kind)], [(id, MediaKind.photo), (_id(2), MediaKind.video)]);
+      expect(turn.toJson()['media'], [
+        {'id': id, 'kind': 'photo'},
+        {'id': _id(2), 'kind': 'video'},
+      ]);
+      final bare = Turn.fromJson(jsonObject('{"kind":"agent","text":"ok","complete":true}')) as AgentTurn;
+      expect(bare.media, isEmpty);
+      expect(bare.toJson().containsKey('media'), isFalse);
+    });
+
+    test('fetch_preview, preview and preview_failed have the wire shape', () {
+      expect(const FetchPreview('ab').toJson(), {'type': 'fetch_preview', 'id': 'ab'});
+      expect(ClientMsg.fromJson(jsonObject('{"type":"fetch_preview","id":"ab"}')), isA<FetchPreview>());
+      final video = ServerMsg.fromJson(jsonObject(
+          '{"type":"preview","id":"ab","width":1920,"height":1080,"seconds":12,"offset":4,"data":"AAAA","last":false}'));
+      expect(video, isA<PreviewMsg>());
+      final chunk = video as PreviewMsg;
+      expect((chunk.id, chunk.width, chunk.height, chunk.seconds, chunk.offset, chunk.data, chunk.last),
+          ('ab', 1920, 1080, 12, 4, 'AAAA', false));
+      final photo = ServerMsg.fromJson(jsonObject(
+          '{"type":"preview","id":"ab","width":40,"height":30,"offset":0,"data":"AAAA","last":true}')) as PreviewMsg;
+      expect(photo.seconds, isNull);
+      expect(photo.toJson().containsKey('seconds'), isFalse);
+      final failed = ServerMsg.fromJson(jsonObject('{"type":"preview_failed","id":"ab","reason":"unknown"}'));
+      expect((failed as PreviewFailedMsg).reason, 'unknown');
+    });
+  });
+
+  group('zen', () {
+    testWidgets('one photo draws full frame, 10px under the reply text', (tester) async {
+      _phone(tester);
+      final id = _id(1);
+      mediaPreviews[id] = _picture();
+      await tester.pumpWidget(_zen(_zenState([_reply('Here is the screenshot.', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      final tile = tester.widget<MediaTile>(find.byType(MediaTile));
+      expect(tile.bytes, _png);
+      final text = tester.getRect(find.byType(MarkdownView));
+      final picture = tester.getRect(find.byType(MediaTile));
+      expect(picture.top - text.bottom, 10);
+      expect(picture.width / picture.height, closeTo(160 / 120, .01), reason: 'a lone photo keeps its shape');
+    });
+
+    testWidgets('three photos sit in one row of open-photo buttons', (tester) async {
+      _phone(tester);
+      final semantics = tester.ensureSemantics();
+      final ids = [for (var i = 1; i <= 3; i++) _id(i)];
+      for (final id in ids) {
+        mediaPreviews[id] = _picture();
+      }
+      await tester.pumpWidget(_zen(_zenState([_reply('Three.', media: _media([for (final id in ids) (id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile), findsNWidgets(3));
+      final tops = [for (var i = 1; i <= 3; i++) tester.getTopLeft(find.bySemanticsLabel('Open photo $i of 3')).dy];
+      expect(tops.toSet(), hasLength(1));
+      semantics.dispose();
+    });
+
+    testWidgets('five photos fold into the stack', (tester) async {
+      _phone(tester);
+      final ids = [for (var i = 1; i <= 5; i++) _id(i)];
+      for (final id in ids) {
+        mediaPreviews[id] = _picture();
+      }
+      await tester.pumpWidget(_zen(_zenState([_reply('Five.', media: _media([for (final id in ids) (id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      expect(find.text('5 photos'), findsOneWidget);
+    });
+
+    testWidgets('a video shows its length', (tester) async {
+      _phone(tester);
+      final id = _id(7);
+      mediaPreviews[id] = _picture(seconds: 12);
+      await tester.pumpWidget(_zen(_zenState([_reply('Recorded it.', media: _media([(id, 'video')]))])));
+      await tester.pumpAndSettle();
+      expect(tester.widget<DurationBadge>(find.byType(DurationBadge)).seconds, 12);
+      expect(find.text('0:12'), findsOneWidget);
+    });
+
+    testWidgets('a preview that arrives after the row is drawn swaps the plain tile for the picture', (tester) async {
+      _phone(tester);
+      final id = _id(3);
+      final asked = <String>[];
+      mediaPreviews.fetcher = (id) {
+        asked.add(id);
+        return true;
+      };
+      await tester.pumpWidget(_zen(_zenState([_reply('Done.', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      expect(asked, [id]);
+      expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, isNull);
+      expect(find.text('photo'), findsOneWidget);
+
+      mediaPreviews[id] = _picture();
+      await tester.pump();
+      expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, _png);
+      expect(find.text('photo'), findsNothing);
+    });
+
+    testWidgets('a failed preview leaves the plain tile and is not asked for again', (tester) async {
+      _phone(tester);
+      final id = _id(4);
+      final asked = <String>[];
+      mediaPreviews.fetcher = (id) {
+        asked.add(id);
+        return true;
+      };
+      await tester.pumpWidget(_zen(_zenState([_reply('Done.', media: _media([(id, 'photo')]))])));
+      await tester.pumpAndSettle();
+      mediaPreviews.failed(id);
+      mediaPreviews.want([id]);
+      await tester.pumpAndSettle();
+      expect(asked, [id]);
+      expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, isNull);
+    });
+
+    testWidgets('a photo with no id (a failed send) is never asked for', (tester) async {
+      _phone(tester);
+      final asked = <String>[];
+      mediaPreviews.fetcher = (id) {
+        asked.add(id);
+        return true;
+      };
+      await tester.pumpWidget(_zen(_zenState([_reply('Done.', media: _media([('', 'photo'), (_id(6), 'photo')]))])));
+      await tester.pumpAndSettle();
+      expect(asked, [_id(6)]);
+    });
+
+    testWidgets('a folded reply still shows its media', (tester) async {
+      _phone(tester);
+      final id = _id(5);
+      mediaPreviews[id] = _picture();
+      final long = List.generate(40, (i) => 'line $i of a long reply').join('\n\n');
+      await tester.pumpWidget(_zen(_zenState([
+        _reply(long, media: _media([(id, 'photo')])),
+        _reply('And the next reply.'),
+      ])));
+      await tester.pumpAndSettle();
+      // The fold clips a taller markdown column, which debug builds report as an overflow.
+      tester.takeException();
+      expect(find.textContaining('more lines'), findsOneWidget, reason: 'the first reply is folded');
+      expect(find.byType(MediaTile), findsOneWidget);
+      expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, _png);
+    });
+  });
+
+  group('channel', () {
+    testWidgets('an agent message draws its photos under its text, as zen does', (tester) async {
+      _phone(tester);
+      final ids = [for (var i = 1; i <= 3; i++) _id(i)];
+      for (final id in ids) {
+        mediaPreviews[id] = _picture();
+      }
+      await tester.pumpWidget(_channel(_channelState([
+        _message('3', _agent, 'Saved the shots.', media: _media([for (final id in ids) (id, 'photo')])),
+      ])));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile), findsNWidgets(3));
+      final text = tester.getRect(find.text('Saved the shots.'));
+      expect(tester.getRect(find.byType(MediaTile).first).top - text.bottom, greaterThanOrEqualTo(10));
+    });
+
+    testWidgets('five photos fold into the stack and a video shows its length', (tester) async {
+      _phone(tester);
+      final ids = [for (var i = 1; i <= 5; i++) _id(i)];
+      for (final id in ids) {
+        mediaPreviews[id] = _picture();
+      }
+      mediaPreviews[_id(9)] = _picture(seconds: 75);
+      await tester.pumpWidget(_channel(_channelState([
+        _message('3', _agent, 'Photos.', media: _media([for (final id in ids) (id, 'photo')])),
+        _message('4', _agent, 'Clip.', media: _media([(_id(9), 'video')])),
+      ])));
+      await tester.pumpAndSettle();
+      expect(find.text('5 photos'), findsOneWidget);
+      expect(find.text('1:15'), findsOneWidget);
+    });
+
+    testWidgets("another person's message and an agent's get their previews when they arrive", (tester) async {
+      _phone(tester);
+      final asked = <String>[];
+      mediaPreviews.fetcher = (id) {
+        asked.add(id);
+        return true;
+      };
+      await tester.pumpWidget(_channel(_channelState([
+        _message('3', _agent, 'From the agent.', media: _media([(_id(1), 'photo')])),
+        _message('4', _ada, 'From ada.', media: _media([(_id(2), 'photo')])),
+      ])));
+      await tester.pumpAndSettle();
+      expect(asked, unorderedEquals([_id(1), _id(2)]));
+      expect(find.text('photo'), findsNWidgets(2));
+
+      mediaPreviews[_id(2)] = _picture();
+      await tester.pump();
+      final tiles = tester.widgetList<MediaTile>(find.byType(MediaTile)).toList();
+      expect(tiles.where((tile) => tile.bytes != null), hasLength(1), reason: 'only the row that shows the id changed');
+      expect(find.text('photo'), findsOneWidget);
+    });
+
+    testWidgets('an agent reply in a task thread draws its media too', (tester) async {
+      _phone(tester);
+      mediaPreviews[_id(1)] = _picture();
+      const task = '{"kind":"task","id":"8","by":$_agent,"at":1795340051,"title":"Send the reminder","state":"working",'
+          '"holder":$_agent}';
+      await tester.pumpWidget(_channel(_channelState([
+        task.replaceAll(r'$_agent', _agent),
+        _message('14', _agent, 'Shot of the template.', thread: '8', media: _media([(_id(1), 'photo')])),
+      ])));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Send the reminder'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shot of the template.'), findsOneWidget);
+      expect(find.text('Send the reminder'), findsWidgets, reason: 'the thread is open');
+      expect(find.byType(MediaTile), findsOneWidget, reason: 'the log under the thread is not drawn');
+      expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, _png);
+    });
+  });
+}

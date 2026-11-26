@@ -12,6 +12,7 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/state/media.dart';
+import 'package:agent_terminal/state/preview_cache.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -64,6 +65,7 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live({
   PushTokenSource? pushTokens,
   NotificationKeyStore? notificationKeys,
   void Function(FakeGateway gateway)? prepare,
+  PreviewCache? previewCache,
 }) async {
   final gw = await FakeGateway.start();
   prepare?.call(gw);
@@ -76,6 +78,7 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live({
     uploadPatience: uploadPatience,
     pushTokens: pushTokens ?? const NoPushTokens(),
     notificationKeys: notificationKeys,
+    previewCache: previewCache,
   );
   await controller.boot();
   // The fake link comes up 40 ms in, after the gateway did; that first
@@ -513,6 +516,80 @@ void main() {
       await there.stop();
     });
   });
+  group('previews the host sends', () {
+    final id = 'ab' * 32;
+    final jpeg = Uint8List.fromList(List.generate(10, (i) => i + 1));
+
+    String chunk(String id, int offset, List<int> bytes, {bool last = false, int? seconds}) =>
+        '{"type":"preview","id":"$id","width":1600,"height":900,${seconds == null ? '' : '"seconds":$seconds,'}'
+        '"offset":$offset,"data":"${base64Encode(bytes)}","last":$last}';
+
+    setUp(mediaPreviews.clear);
+
+    test('a row that shows an id with no preview asks the host once, and the chunks make the picture', () async {
+      final (controller, gw, native) = await _live();
+      gw.previewFor = (fetch) => [
+            chunk(fetch.id, 0, jpeg.sublist(0, 4), seconds: 12),
+            chunk(fetch.id, 4, jpeg.sublist(4), last: true, seconds: 12),
+          ];
+      mediaPreviews.want([id]);
+      mediaPreviews.want([id]);
+      await _until(() => mediaPreviews[id] != null);
+      final preview = mediaPreviews[id]!;
+      expect(preview.bytes, jpeg);
+      expect((preview.width, preview.height, preview.seconds), (1600, 900, 12));
+      expect(gw.received.whereType<FetchPreview>().map((f) => f.id), [id], reason: 'asked once');
+      await _close(controller, gw, native);
+    });
+
+    test('preview_failed keeps the tile plain and is not retried on that connection', () async {
+      final (controller, gw, native) = await _live();
+      gw.previewFor = (fetch) => ['{"type":"preview_failed","id":"${fetch.id}","reason":"the host does not know this file"}'];
+      mediaPreviews.want([id]);
+      await _until(() => gw.received.whereType<FetchPreview>().isNotEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      mediaPreviews.want([id]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(mediaPreviews[id], isNull);
+      expect(gw.received.whereType<FetchPreview>(), hasLength(1));
+      await _close(controller, gw, native);
+    });
+
+    test('a chunk that does not follow the last is dropped and the id is not asked again', () async {
+      final (controller, gw, native) = await _live();
+      gw.previewFor = (fetch) => [chunk(fetch.id, 0, jpeg.sublist(0, 4)), chunk(fetch.id, 6, jpeg.sublist(6), last: true)];
+      mediaPreviews.want([id]);
+      await _until(() => gw.received.whereType<FetchPreview>().isNotEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(mediaPreviews[id], isNull);
+      await _close(controller, gw, native);
+    });
+
+    test('the disk answers before the host, and what the host sends is kept', () async {
+      final cache = _MemoryPreviews({'cd' * 32: MediaPreview(bytes: jpeg, width: 40, height: 30)});
+      final (controller, gw, native) = await _live(previewCache: cache);
+      gw.previewFor = (fetch) => [chunk(fetch.id, 0, jpeg, last: true)];
+      mediaPreviews.want(['cd' * 32]);
+      await _until(() => mediaPreviews['cd' * 32] != null);
+      expect(mediaPreviews['cd' * 32]!.width, 40);
+      expect(gw.received.whereType<FetchPreview>(), isEmpty, reason: 'a restart does not refetch');
+
+      mediaPreviews.want([id]);
+      await _until(() => cache.kept.containsKey(id));
+      expect(gw.received.whereType<FetchPreview>().map((f) => f.id), [id]);
+      expect(cache.kept[id]!.bytes, jpeg);
+      await _close(controller, gw, native);
+    });
+
+    test('a row still waiting asks again on the next connection', () async {
+      final (controller, gw, native) = await _live();
+      mediaPreviews.want([id]);
+      await _until(() => gw.received.whereType<FetchPreview>().length == 1);
+      await gw.dropConnections();
+      await _until(() => gw.received.whereType<FetchPreview>().length == 2, ms: 8000);
+      await _close(controller, gw, native);
+    });
+  });
 }
 
 String _pushRegistered(int request) => '{"type":"push_registered","request":$request}';
@@ -531,4 +608,17 @@ Attachment _photo(int size) {
     read: () async => bytes,
     preview: MediaPreview(bytes: Uint8List(0), width: 4, height: 3),
   );
+
+}
+
+final class _MemoryPreviews implements PreviewCache {
+  _MemoryPreviews(this.kept);
+
+  final Map<String, MediaPreview> kept;
+
+  @override
+  Future<MediaPreview?> read(String id) async => kept[id];
+
+  @override
+  Future<void> write(String id, MediaPreview preview) async => kept[id] = preview;
 }

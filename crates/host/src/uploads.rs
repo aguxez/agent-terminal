@@ -53,6 +53,10 @@ impl Uploads {
         }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.inner.dir
+    }
+
     /// `$XDG_STATE_HOME/redil/uploads`, else `~/.local/state/redil/uploads`.
     pub fn default_dir() -> Result<PathBuf> {
         let state = crate::state::dir().map_err(|error| anyhow!("{error}"))?;

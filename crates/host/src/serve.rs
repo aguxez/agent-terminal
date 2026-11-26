@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, Failure, KeyAction, PaneView};
 use at_proto::{
-    Author, TaskState,
+    Author, TaskState, UPLOAD_CHUNK,
     encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, NotifyKind, Pane, PaneId,
     PaneKind, Processes, PushNote, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
 };
@@ -29,6 +29,7 @@ use crate::runtime::tui::TuiRuntime;
 use crate::runtime::{code_of, Refusal, Runtime, RuntimeAgent, RuntimeFleet, Status};
 use crate::pairing::{HostIdentity, Pairing};
 use crate::push::{self, Delivery, Event, Notifier, Outbox, Push, Settle};
+use crate::media_store::{MediaStore, Preview};
 use crate::sent_media::SentMedia;
 use crate::failures::{self, Failures, Read};
 use crate::follow::Follow;
@@ -209,6 +210,8 @@ pub struct Host {
     /// The last slash list read per harness; one list for every session served.
     commands: SlashLists,
     uploads: Uploads,
+    /// the photos and videos agents reply with, and their previews
+    media: MediaStore,
     /// live subagents per agent pane, as last read; a pane with none is absent
     subagents: Mutex<HashMap<PaneId, u32>>,
     /// git's answer for the folders herdr names no checkout for
@@ -289,6 +292,7 @@ impl Host {
             follow: Mutex::new(Follow::default()),
             sent_media: Mutex::new(SentMedia::default()),
             commands,
+            media: MediaStore::new(uploads.clone()),
             uploads,
             subagents: Mutex::new(HashMap::new()),
             checkouts: Checkouts::default(),
@@ -631,7 +635,31 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        Ok(log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host))
+        let entries = log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host);
+        Ok(self.with_agent_media(entries).await)
+    }
+
+    /// What an agent's message or goal names (`at_harness::reply_media`),
+    /// read as an agent's turn is.
+    async fn with_agent_media(&self, mut entries: Vec<ChannelEntry>) -> Vec<ChannelEntry> {
+        for entry in &mut entries {
+            let (by, text, media) = match entry {
+                ChannelEntry::Message { by, text, media, .. } => (&*by, text, media),
+                ChannelEntry::Goal(goal) => (&goal.by, &mut goal.text, &mut goal.media),
+                _ => continue,
+            };
+            if !matches!(by, Author::Agent { .. }) {
+                continue;
+            }
+            let (shown, found) = self.media.read_text(text).await;
+            *text = shown;
+            for item in found {
+                if !media.iter().any(|kept| kept.id == item.id) {
+                    media.push(item);
+                }
+            }
+        }
+        entries
     }
 
     /// What `channel`'s goals need besides its tasks (decision BO): which wait
@@ -667,6 +695,7 @@ impl Host {
         file: &client::Attachment,
     ) -> Option<at_proto::Media> {
         if let Some(media) = self.directory.file(&file.id) {
+            self.media.attachment(&media, &file.id, &file.name);
             return Some(media);
         }
         let sha = match log::named_sha(file) {
@@ -683,6 +712,7 @@ impl Host {
             },
         };
         let media = log::media_of(file, sha);
+        self.media.attachment(&media, &file.id, &file.name);
         self.directory.remember_file(&file.id, media.clone());
         Some(media)
     }
@@ -1342,6 +1372,7 @@ impl Host {
         let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
         let (turns, behind) = self.lock_follow().apply(pane, turns, queued, working, Instant::now());
+        let turns = self.media.apply(turns).await;
         if behind {
             eprintln!(
                 "zen behind: {} ({:?}, session {}) worked a turn that left its turns unchanged; the chat now says so",
@@ -1351,6 +1382,18 @@ impl Host {
             );
         }
         Some((turns, busy, (adapter.subagents(&view), processes)))
+    }
+
+    /// The preview of media `id`, when the host holds it (a file an agent
+    /// named, an upload, a board attachment).
+    async fn preview(&self, id: &str) -> Result<Preview, String> {
+        let board = self.board.clone();
+        self.media
+            .preview(id, |attachment| async move {
+                let board = board.ok_or_else(|| "this host serves no board".to_owned())?;
+                board.download(&attachment).await.map_err(|error| format!("the board did not give the file: {error}"))
+            })
+            .await
     }
 
     /// Interrupt a running turn with its adapter's keys. Anything else is
@@ -3086,6 +3129,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
     // starts run off this loop: an agent takes seconds to come up, and turns must keep flowing meanwhile
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<PaneId, String>)>();
     let (worktree_tx, mut worktree_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<WorktreeMade, String>)>();
+    let (preview_tx, mut preview_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Result<Preview, String>)>();
     let mut watched: Vec<PaneId> = Vec::new();
     let mut last_turns: HashMap<PaneId, Vec<at_proto::Turn>> = HashMap::new();
     let mut last_working: HashMap<PaneId, (Option<Busy>, Instant)> = HashMap::new();
@@ -3240,6 +3284,13 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         };
                         write_message(&mut write, &message).await?;
                     }
+                    ClientMsg::FetchPreview { id } => {
+                        let host = Arc::clone(&host);
+                        let preview_tx = preview_tx.clone();
+                        tokio::spawn(async move {
+                            let _ = preview_tx.send((id.clone(), host.preview(&id).await));
+                        });
+                    }
                     ClientMsg::Send { pane, text, media, files, request } => {
                         if let Err(error) = host.send(&pane, &text, &media, &files).await {
                             // the reason only: the text is the user's message
@@ -3324,6 +3375,16 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                     }
                 }
             }
+            Some((id, result)) = preview_rx.recv() => {
+                match result {
+                    Ok(preview) => {
+                        for message in preview_messages(&id, &preview) {
+                            write_message(&mut write, &message).await?;
+                        }
+                    }
+                    Err(reason) => write_message(&mut write, &ServerMsg::PreviewFailed { id, reason }).await?,
+                }
+            }
             Some((request, result)) = started_rx.recv() => {
                 match result {
                     Ok(pane) => {
@@ -3395,6 +3456,34 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
             }
         }
     }
+}
+
+/// A preview as the chunks the phone reads in order.
+fn preview_messages(id: &str, preview: &Preview) -> Vec<ServerMsg> {
+    use base64::Engine as _;
+    let mut chunks: Vec<&[u8]> = preview.jpeg.chunks(UPLOAD_CHUNK).collect();
+    if chunks.is_empty() {
+        chunks.push(&[]);
+    }
+    let count = chunks.len();
+    let mut offset = 0_u64;
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let message = ServerMsg::Preview {
+                id: id.to_owned(),
+                width: preview.width,
+                height: preview.height,
+                seconds: preview.seconds,
+                offset,
+                data: base64::engine::general_purpose::STANDARD.encode(chunk),
+                last: index + 1 == count,
+            };
+            offset += chunk.len() as u64;
+            message
+        })
+        .collect()
 }
 
 fn channel_update_from(previous: &[ChannelEntry], current: &[ChannelEntry]) -> Option<usize> {
@@ -4303,6 +4392,94 @@ mod tests {
             }
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    fn ffmpeg_present() -> bool {
+        std::process::Command::new("ffmpeg").arg("-version").output().is_ok_and(|output| output.status.success())
+    }
+
+    #[tokio::test]
+    async fn a_preview_is_answered_for_a_known_id_in_chunks_and_refused_for_any_other() {
+        let mut phone = phone(Arc::new(host_with_runtime(Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new())))))).await;
+        let stranger = "ee".repeat(32);
+        phone.say(&ClientMsg::FetchPreview { id: stranger.clone() }).await;
+        match phone.until(|message| matches!(message, ServerMsg::PreviewFailed { .. })).await {
+            ServerMsg::PreviewFailed { id, reason } => {
+                assert_eq!(id, stranger);
+                assert!(reason.contains("does not know"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        phone.say(&ClientMsg::FetchPreview { id: "/etc/passwd".into() }).await;
+        assert!(matches!(phone.until(|message| matches!(message, ServerMsg::PreviewFailed { .. })).await, ServerMsg::PreviewFailed { .. }));
+    }
+
+    #[tokio::test]
+    async fn an_upload_made_before_a_restart_is_previewed_by_its_id() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("at-hh-test-uploads");
+        std::fs::create_dir_all(&dir).expect("uploads folder");
+        let staged = dir.join("staged-preview.png");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=orange:s=48x36", "-frames:v", "1"])
+            .arg(&staged)
+            .status()
+            .expect("ffmpeg");
+        assert!(made.success());
+        use sha2::Digest as _;
+        let id: String = sha2::Sha256::digest(std::fs::read(&staged).expect("bytes")).iter().map(|byte| format!("{byte:02x}")).collect();
+        std::fs::rename(&staged, dir.join(format!("{id}.png"))).expect("named upload");
+        let mut phone = phone(Arc::new(host_with_runtime(Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new())))))).await;
+        phone.say(&ClientMsg::FetchPreview { id: id.clone() }).await;
+        match phone.until(|message| matches!(message, ServerMsg::Preview { .. } | ServerMsg::PreviewFailed { .. })).await {
+            ServerMsg::Preview { id: got, width, height, seconds, offset, data, last } => {
+                assert_eq!((got, width, height, seconds, offset, last), (id, 48, 36, None, 0, true));
+                let jpeg = base64::engine::general_purpose::STANDARD.decode(data).expect("base64");
+                assert_eq!(&jpeg[..2], [0xff, 0xd8]);
+            }
+            other => panic!("expected the preview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_preview_goes_out_in_ordered_chunks_that_fit_a_line() {
+        let jpeg: Vec<u8> = (0..at_proto::UPLOAD_CHUNK * 2 + 5).map(|at| (at % 251) as u8).collect();
+        let preview = Preview { width: 1600, height: 900, seconds: Some(4), jpeg: jpeg.clone() };
+        let messages = preview_messages("ab", &preview);
+        assert_eq!(messages.len(), 3);
+        let mut rebuilt = Vec::new();
+        for (index, message) in messages.iter().enumerate() {
+            let ServerMsg::Preview { id, width, height, seconds, offset, data, last } = message else { panic!("a preview chunk") };
+            assert_eq!((id.as_str(), *width, *height, *seconds, *last), ("ab", 1600, 900, Some(4), index == 2));
+            assert_eq!(*offset, rebuilt.len() as u64);
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data).expect("base64");
+            assert!(bytes.len() <= at_proto::UPLOAD_CHUNK);
+            rebuilt.extend(bytes);
+            assert!(encode_line(message).expect("encode").len() <= MAX_LINE);
+        }
+        assert_eq!(rebuilt, jpeg);
+    }
+
+    #[tokio::test]
+    async fn only_what_an_agent_wrote_is_read_for_media() {
+        let host = host_with_runtime(Arc::new(FakeRuntime::new(fleet_with(Vec::new(), Vec::new(), Vec::new()))));
+        let dir = std::env::temp_dir().join(format!("at-agent-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"not really a png").expect("file");
+        let text = format!("look ![shot]({})", shot.display());
+        let message = |by: Author| ChannelEntry::Message { id: "1".into(), by, at: 1, text: text.clone(), thread: None, media: Vec::new() };
+        let entries = host
+            .with_agent_media(vec![message(Author::You), message(Author::Agent { pane: None, profile: "hermes".into() })])
+            .await;
+        let ChannelEntry::Message { text: yours, media: yours_media, .. } = &entries[0] else { panic!("a message") };
+        assert_eq!((yours.as_str(), yours_media.len()), (text.as_str(), 0));
+        let ChannelEntry::Message { text: theirs, media: theirs_media, .. } = &entries[1] else { panic!("a message") };
+        assert_eq!(theirs, "look");
+        assert_eq!(theirs_media.len(), 1);
+        assert_eq!(theirs_media[0].kind, at_proto::MediaKind::Photo);
     }
 
     #[tokio::test]

@@ -1200,7 +1200,13 @@ sealed class Turn {
                 ? const []
                 : jsonObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
           ),
-        'agent' => AgentTurn(text: jsonStr(m, 'text'), complete: jsonBool(m, 'complete')),
+        'agent' => AgentTurn(
+            text: jsonStr(m, 'text'),
+            complete: jsonBool(m, 'complete'),
+            media: m['media'] == null
+                ? const []
+                : jsonObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
+          ),
         'tool' => ToolTurn(verb: jsonStr(m, 'verb'), title: jsonStr(m, 'title')),
         'note' => NoteTurn(text: jsonStr(m, 'text')),
         'compacted' => CompactedTurn(at: jsonOptInt(m, 'at')),
@@ -1296,14 +1302,23 @@ final class YouTurn extends Turn {
 }
 
 final class AgentTurn extends Turn {
-  const AgentTurn({required this.text, required this.complete});
+  const AgentTurn({required this.text, required this.complete, this.media = const []});
 
   /// Markdown as the harness wrote it; still arriving while [complete] is false.
   final String text;
   final bool complete;
 
+  /// The photos and videos the reply names, in order; the host reads them out
+  /// of the text and removes what it drew from it.
+  final List<Media> media;
+
   @override
-  Map<String, Object?> toJson() => {'kind': 'agent', 'text': text, 'complete': complete};
+  Map<String, Object?> toJson() => {
+        'kind': 'agent',
+        'text': text,
+        'complete': complete,
+        if (media.isNotEmpty) 'media': [for (final item in media) item.toJson()],
+      };
 }
 
 final class ToolTurn extends Turn {
@@ -1367,6 +1382,8 @@ sealed class ClientMsg {
               : [for (final f in jsonObjectList(m, 'files')) SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name'))],
           request: m['request'] == null ? null : jsonInt(m, 'request'),
         );
+      case 'fetch_preview':
+        return FetchPreview(jsonStr(m, 'id'));
       case 'upload':
         return UploadMsg(
           name: jsonStr(m, 'name'),
@@ -1563,6 +1580,17 @@ final class UploadMsg extends ClientMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'upload', 'name': name, 'offset': offset, 'data': data, 'last': last};
+}
+
+/// Ask for the preview of a photo or video the host named; it answers a
+/// [PreviewMsg] in chunks or a [PreviewFailedMsg].
+final class FetchPreview extends ClientMsg {
+  const FetchPreview(this.id);
+
+  final String id;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'fetch_preview', 'id': id};
 }
 
 /// Start streaming a channel's log ([ChannelMsg]) (decision BG).
@@ -1847,6 +1875,18 @@ sealed class ServerMsg {
         return RefusedMsg(jsonStr(m, 'reason'));
       case 'received':
         return ReceivedMsg(name: jsonStr(m, 'name'), bytes: jsonInt(m, 'bytes'));
+      case 'preview':
+        return PreviewMsg(
+          id: jsonStr(m, 'id'),
+          width: jsonInt(m, 'width'),
+          height: jsonInt(m, 'height'),
+          seconds: jsonOptInt(m, 'seconds'),
+          offset: jsonInt(m, 'offset'),
+          data: jsonStr(m, 'data'),
+          last: jsonBool(m, 'last'),
+        );
+      case 'preview_failed':
+        return PreviewFailedMsg(id: jsonStr(m, 'id'), reason: jsonStr(m, 'reason'));
       case 'upload_failed':
         return UploadFailedMsg(name: jsonStr(m, 'name'), reason: jsonStr(m, 'reason'));
       case 'send_failed':
@@ -2104,6 +2144,52 @@ final class ReceivedMsg extends ServerMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'received', 'name': name, 'bytes': bytes};
+}
+
+/// One chunk of the preview of media [id], a JPEG: [data] (base64) starts at
+/// [offset], and [last] closes it. [width] and [height] are the full frame's;
+/// [seconds] is a video's length.
+final class PreviewMsg extends ServerMsg {
+  const PreviewMsg({
+    required this.id,
+    required this.width,
+    required this.height,
+    required this.offset,
+    required this.data,
+    required this.last,
+    this.seconds,
+  });
+
+  final String id;
+  final int width;
+  final int height;
+  final int? seconds;
+  final int offset;
+  final String data;
+  final bool last;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'preview',
+        'id': id,
+        'width': width,
+        'height': height,
+        if (seconds != null) 'seconds': seconds,
+        'offset': offset,
+        'data': data,
+        'last': last,
+      };
+}
+
+/// The host has no preview for [id]: it does not know it or cannot read it.
+final class PreviewFailedMsg extends ServerMsg {
+  const PreviewFailedMsg({required this.id, required this.reason});
+
+  final String id;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'preview_failed', 'id': id, 'reason': reason};
 }
 
 final class UploadFailedMsg extends ServerMsg {

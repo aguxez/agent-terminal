@@ -1437,6 +1437,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final text = channelText(widget.state, message.text);
     final marked = channelMarkup(widget.state, message.text);
     final named = mentionMarkPattern.hasMatch(marked);
+    // An agent's reply draws its media under its text, as zen's does (BI).
+    final reply = message.by is AgentAuthor;
     // In a goal's thread, the goal's own replies need no `#`: only a reply in
     // one of its tasks' threads says which (decision BO).
     final ref = _goalThread && message.thread == _thread?.id ? null : message.thread;
@@ -1449,8 +1451,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (message.media.isNotEmpty) MessageMedia(media: message.media),
-          if (message.media.isNotEmpty && text.isNotEmpty) const SizedBox(height: 10),
+          if (message.media.isNotEmpty && !reply) MessageMedia(media: message.media),
+          if (message.media.isNotEmpty && !reply && text.isNotEmpty) const SizedBox(height: 10),
           if (text.isNotEmpty)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1463,6 +1465,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 Flexible(child: MarkdownView(marked)),
               ],
             ),
+          if (message.media.isNotEmpty && reply) ReplyMedia(media: message.media, hasText: text.isNotEmpty),
         ],
       ),
     );

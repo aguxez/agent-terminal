@@ -1121,6 +1121,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     // The controller paces uploads on these; the screens only see the progress it records.
     case ReceivedMsg():
     case UploadFailedMsg():
+    // Previews go to `mediaPreviews`, which redraws the rows that show them.
+    case PreviewMsg():
+    case PreviewFailedMsg():
     // Only the controller knows which message a request was; it marks it.
     case SendFailedMsg():
       return state;

@@ -403,7 +403,7 @@ impl Fleet {
         let picked = &replies[start..];
         let mut out = String::new();
         for (i, turn) in picked.iter().enumerate() {
-            let Transcript::Agent { text, complete } = turn else { continue };
+            let Transcript::Agent { text, complete, .. } = turn else { continue };
             if i > 0 {
                 out.push_str("\n\n");
             }
@@ -1051,9 +1051,9 @@ mod tests {
     fn transcript() -> Vec<Transcript> {
         vec![
             Transcript::You { text: "hola".into(), at: Some(1), answered: true, queued: false, media: vec![] },
-            Transcript::Agent { text: "# Plan\n\n**Start** with `cargo test`, then [open the log](https://example.com/log) and wait.".into(), complete: true },
+            Transcript::Agent { text: "# Plan\n\n**Start** with `cargo test`, then [open the log](https://example.com/log) and wait.".into(), complete: true, media: Vec::new() },
             Transcript::Tool { verb: "ran".into(), title: "cargo test".into() },
-            Transcript::Agent { text: format!("And the long one: {}.", "palabra ".repeat(160)), complete: false },
+            Transcript::Agent { text: format!("And the long one: {}.", "palabra ".repeat(160)), complete: false, media: Vec::new() },
         ]
     }
 

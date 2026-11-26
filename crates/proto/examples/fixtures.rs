@@ -45,7 +45,7 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Turns { pane: PaneId("w1:p1".into()), from: 0, turns: vec![
             Turn::You { text: "build it".into(), at: Some(1_762_880_000), answered: false, queued: false, media: Vec::new() },
             Turn::Tool { verb: "ran".into(), title: "cargo build".into() },
-            Turn::Agent { text: "## Done\n- built\n\n```sh\ncargo test\n```".into(), complete: true },
+            Turn::Agent { text: "## Done\n- built\n\n```sh\ncargo test\n```".into(), complete: true, media: Vec::new() },
             Turn::Note { text: "Background Process Finished: cargo test".into() },
             Turn::Compacted { at: Some(1_762_880_100) },
             Turn::You { text: "then deploy".into(), at: None, answered: false, queued: true, media: Vec::new() },

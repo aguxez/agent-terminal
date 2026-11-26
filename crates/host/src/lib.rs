@@ -18,6 +18,7 @@ pub mod failures;
 pub mod fleet;
 pub mod follow;
 pub mod launch;
+pub mod media_store;
 pub mod model_lists;
 pub mod pair;
 pub mod pairing;

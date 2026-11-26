@@ -2227,6 +2227,8 @@ class _ReplyBlockState extends State<_ReplyBlock> {
                   more: lines - _capLines,
                   onTap: () => setState(() => _open = !_open),
                 ),
+              if (widget.turn.media.isNotEmpty)
+                ReplyMedia(media: widget.turn.media, hasText: widget.turn.text.trim().isNotEmpty),
             ],
           );
         },

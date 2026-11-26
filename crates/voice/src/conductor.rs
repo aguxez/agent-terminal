@@ -770,9 +770,9 @@ mod tests {
     fn the_last_reply_is_the_last_thing_the_agent_said() {
         let turns = vec![
             GatewayTurn::You { text: "hola".into(), at: None, answered: true, queued: false, media: vec![] },
-            GatewayTurn::Agent { text: "primero".into(), complete: true },
+            GatewayTurn::Agent { text: "primero".into(), complete: true, media: Vec::new() },
             GatewayTurn::Tool { verb: "ran".into(), title: "cargo test".into() },
-            GatewayTurn::Agent { text: "segundo".into(), complete: true },
+            GatewayTurn::Agent { text: "segundo".into(), complete: true, media: Vec::new() },
         ];
         assert_eq!(last_agent_reply(&turns).as_deref(), Some("segundo"));
         assert_eq!(last_agent_reply(&turns[..2]).as_deref(), Some("primero"));

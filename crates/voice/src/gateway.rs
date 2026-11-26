@@ -567,7 +567,7 @@ mod tests {
         };
         let mut reader = BufReader::new(&mut stream);
         assert_eq!(next(&mut reader).await, ClientMsg::Watch { pane: pane.clone() });
-        let turns = vec![Turn::Agent { text: "listo".into(), complete: true }];
+        let turns = vec![Turn::Agent { text: "listo".into(), complete: true, media: Vec::new() }];
         say(&mut stream, ServerMsg::Turns { pane: pane.clone(), from: 0, turns: turns.clone() }).await;
         let mut reader = BufReader::new(&mut stream);
         assert_eq!(next(&mut reader).await, ClientMsg::Unwatch { pane });

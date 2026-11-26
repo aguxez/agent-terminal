@@ -43,7 +43,7 @@ fn user_and_assistant_become_you_and_agent() {
         turns,
         vec![
             Turn::You { text: "run the tests".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
-            Turn::Agent { text: "They pass.".to_owned(), complete: true },
+            Turn::Agent { text: "They pass.".to_owned(), complete: true, media: Vec::new() },
         ]
     );
 }
@@ -61,7 +61,7 @@ fn a_tool_call_becomes_one_short_line() {
         vec![
             Turn::You { text: "clean the build".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
             Turn::Tool { verb: "ran".to_owned(), title: "rm -rf build".to_owned() },
-            Turn::Agent { text: "Done.".to_owned(), complete: true },
+            Turn::Agent { text: "Done.".to_owned(), complete: true, media: Vec::new() },
         ]
     );
 }
@@ -154,7 +154,7 @@ fn a_streaming_reply_is_incomplete() {
         turns_from_messages(&[user("hi"), streaming]),
         vec![
             Turn::You { text: "hi".to_owned(), at: Some(1_794_423_000), answered: true, queued: false, media: Vec::new() },
-            Turn::Agent { text: "half a sen".to_owned(), complete: false },
+            Turn::Agent { text: "half a sen".to_owned(), complete: false, media: Vec::new() },
         ]
     );
 
@@ -164,7 +164,7 @@ fn a_streaming_reply_is_incomplete() {
         message
     };
     let turns = turns_from_messages(&[unfinished_but_followed, user("next")]);
-    assert_eq!(turns[0], Turn::Agent { text: "a whole reply".to_owned(), complete: true });
+    assert_eq!(turns[0], Turn::Agent { text: "a whole reply".to_owned(), complete: true, media: Vec::new() });
 }
 
 #[test]
@@ -201,4 +201,16 @@ fn every_tool_call_gets_a_title_from_its_arguments() {
             "manage_connections status",
         ]
     );
+}
+
+#[test]
+fn a_reply_that_shows_files_keeps_its_markdown_for_the_host_to_read() {
+    let turns = turns_from_messages(&[user("show me"), agent("Saved it.\n\n![shot](/tmp/shot.png)\nMEDIA:/tmp/clip.mp4")]);
+    let Some(Turn::Agent { text, .. }) = turns.last() else { panic!("an agent turn") };
+    let (shown, found) = at_harness::reply_media::read_reply(text, |target| {
+        let at_harness::reply_media::Target::Path(path) = target else { return None };
+        Some(at_proto::Media { id: path.bytes().map(|byte| format!("{byte:02x}")).collect::<String>().repeat(3)[..64].to_owned(), kind: at_harness::reply_media::path_kind(path)?, file: None })
+    });
+    assert_eq!(shown, "Saved it.");
+    assert_eq!(found.iter().map(|item| item.kind).collect::<Vec<_>>(), [at_proto::MediaKind::Photo, at_proto::MediaKind::Video]);
 }

@@ -3,7 +3,8 @@
 /// [Attachment]s.
 library;
 
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 
 import '../proto/messages.dart';
 
@@ -65,9 +66,84 @@ final class Attachment {
   Media get media => Media(id: id, kind: kind, file: file);
 }
 
-/// Previews of what this phone picked, by media id, for this run of the app.
-/// Media sent from elsewhere, or before a restart, shows as a plain tile.
-final Map<String, MediaPreview> mediaPreviews = {};
+/// The previews this phone holds, by media id: what it picked this run, and
+/// what the host sent for the rest (an agent's reply, a message from another
+/// device, its own media after a restart). A row that shows an id listens to
+/// that id alone ([watching]), so a preview arriving redraws only the rows that
+/// show it. [want] says which ids a row needs; the ones with no preview are
+/// asked for once per connection.
+final class MediaPreviews {
+  final Map<String, MediaPreview> _have = {};
+  final Map<String, _Arrival> _arrivals = {};
+  final Set<String> _wanted = {};
+  final Set<String> _asked = {};
+
+  /// Asks the host (or the disk) for [id]; false when nothing could be asked
+  /// now, so the next connection asks again.
+  bool Function(String id)? fetcher;
+
+  MediaPreview? operator [](String id) => _have[id];
+
+  bool containsKey(String id) => _have.containsKey(id);
+
+  void operator []=(String id, MediaPreview preview) {
+    _have[id] = preview;
+    _wanted.remove(id);
+    _arrivals[id]?.notify();
+  }
+
+  /// Forgets every preview and tells the rows that showed one (another host).
+  void clear() {
+    _have.clear();
+    _wanted.clear();
+    _asked.clear();
+    for (final arrival in _arrivals.values) {
+      arrival.notify();
+    }
+  }
+
+  /// A listenable that fires when any of [ids] gets its preview.
+  Listenable watching(Iterable<String> ids) =>
+      Listenable.merge([for (final id in ids) _arrivals.putIfAbsent(id, _Arrival.new)]);
+
+  /// Rows that show [ids] need their previews: each without one is asked for
+  /// once per connection.
+  void want(Iterable<String> ids) {
+    for (final id in ids) {
+      if (_have.containsKey(id) || !isMediaId(id)) continue;
+      _wanted.add(id);
+      if (_asked.contains(id)) continue;
+      if (fetcher?.call(id) ?? false) _asked.add(id);
+    }
+  }
+
+  /// The host said it has none: the tile stays plain and is not asked for
+  /// again on this connection.
+  void failed(String id) {
+    _wanted.remove(id);
+    _asked.add(id);
+  }
+
+  /// A new connection: ask again for what rows still show without a preview.
+  void reconnected() {
+    _asked.clear();
+    for (final id in [..._wanted]) {
+      if (fetcher?.call(id) ?? false) _asked.add(id);
+    }
+  }
+}
+
+final class _Arrival extends ChangeNotifier {
+  void notify() => notifyListeners();
+}
+
+final MediaPreviews mediaPreviews = MediaPreviews();
+
+final _mediaId = RegExp(r'^[0-9a-f]{64}$');
+
+/// A media id as the host names one (`is_media_id`): lowercase hex SHA-256.
+/// A failed send names its photos with an empty id, which has no preview.
+bool isMediaId(String id) => _mediaId.hasMatch(id);
 
 /// Raw bytes per upload chunk, as the host's `UPLOAD_CHUNK`.
 const uploadChunk = 192 * 1024;

@@ -111,7 +111,7 @@ fn read(records: &[Value]) -> Vec<Turn> {
             }
             Some("PLANNER_RESPONSE") => {
                 if !content.is_empty() {
-                    turns.push(Turn::Agent { text: content.to_owned(), complete: field("status") == Some("DONE") });
+                    turns.push(Turn::Agent { text: content.to_owned(), complete: field("status") == Some("DONE"), media: Vec::new() });
                 }
                 if let Some(calls) = record.get("tool_calls").and_then(Value::as_array) {
                     for call in calls {
@@ -154,7 +154,7 @@ mod tests {
         let records: Vec<Value> = include_str!("../tests/fixtures/transcript.jsonl").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
         let turns = read(&records);
         assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, answered: true, .. } if text == "Reply with exactly ANTIGRAVITY_ADAPTER_OK. No tools.")));
-        assert!(turns.iter().any(|turn| matches!(turn, Turn::Agent { text, complete: true } if text == "ANTIGRAVITY_ADAPTER_OK")));
+        assert!(turns.iter().any(|turn| matches!(turn, Turn::Agent { text, complete: true, .. } if text == "ANTIGRAVITY_ADAPTER_OK")));
         assert!(turns.iter().any(|turn| matches!(turn, Turn::Tool { verb, title } if verb == "ran" && title == "printf ANTIGRAVITY_TOOL_OK")));
         assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, .. } if text == "Purple")));
         assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, .. } if text == "Purple\nand teal")));
@@ -221,5 +221,19 @@ mod tests {
         assert_eq!(held_session(&home, &held(&[])), None, "a fresh agy holds no conversation yet");
         drop(conn);
         std::fs::remove_dir_all(&home).expect("clean");
+    }
+
+    #[test]
+    fn a_reply_that_shows_files_keeps_its_markdown_for_the_host_to_read() {
+        let mut records: Vec<Value> = include_str!("../tests/fixtures/transcript.jsonl").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
+        records.push(serde_json::json!({"step_index": 99, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Saved it.\n\n![shot](/tmp/shot.png)\nMEDIA:/tmp/clip.mp4"}));
+        let turns = read(&records);
+        let Some(Turn::Agent { text, .. }) = turns.last() else { panic!("an agent turn") };
+        let (shown, found) = at_harness::reply_media::read_reply(text, |target| {
+            let at_harness::reply_media::Target::Path(path) = target else { return None };
+            Some(at_proto::Media { id: path.bytes().map(|byte| format!("{byte:02x}")).collect::<String>().repeat(3)[..64].to_owned(), kind: at_harness::reply_media::path_kind(path)?, file: None })
+        });
+        assert_eq!(shown, "Saved it.");
+        assert_eq!(found.iter().map(|item| item.kind).collect::<Vec<_>>(), [at_proto::MediaKind::Photo, at_proto::MediaKind::Video]);
     }
 }

@@ -2,8 +2,8 @@
 library;
 
 import 'dart:math' as math;
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
@@ -69,55 +69,87 @@ class DurationBadge extends StatelessWidget {
       );
 }
 
-/// The media above a message's text. Only photos go in the photo stack.
-class MessageMedia extends StatelessWidget {
+/// The media above a message's text. Only photos go in the photo stack. A
+/// preview this phone has not got yet is asked of the host, and the tiles
+/// swap in their picture when it lands: this block alone redraws.
+class MessageMedia extends StatefulWidget {
   const MessageMedia({required this.media, super.key});
 
   final List<Media> media;
 
   @override
-  Widget build(BuildContext context) {
-    final visuals = media.where((item) => item.kind != MediaKind.file).toList();
-    final photos = visuals
-        .where((item) => item.kind == MediaKind.photo)
-        .toList();
-    final files = media.where((item) => item.kind == MediaKind.file);
-    final Widget pictures;
-    if (photos.length > 3) {
-      final videos = visuals
-          .where((item) => item.kind == MediaKind.video)
-          .toList();
-      pictures = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _PhotoStack(
-            key: ValueKey(photos.map((photo) => photo.id).join('/')),
-            photos: photos,
-          ),
-          if (videos.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            _MediaGrid(videos),
-          ],
-        ],
+  State<MessageMedia> createState() => _MessageMediaState();
+}
+
+class _MessageMediaState extends State<MessageMedia> {
+  late List<String> _ids = _visualIds(widget.media);
+  late Listenable _arrivals = mediaPreviews.watching(_ids);
+
+  static List<String> _visualIds(List<Media> media) => [
+        for (final item in media)
+          if (item.kind != MediaKind.file) item.id,
+      ];
+
+  @override
+  void initState() {
+    super.initState();
+    mediaPreviews.want(_ids);
+  }
+
+  @override
+  void didUpdateWidget(MessageMedia old) {
+    super.didUpdateWidget(old);
+    final ids = _visualIds(widget.media);
+    if (listEquals(ids, _ids)) return;
+    _ids = ids;
+    _arrivals = mediaPreviews.watching(ids);
+    mediaPreviews.want(ids);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: _arrivals,
+        builder: (context, _) => _drawn(widget.media),
       );
-    } else {
-      pictures = _MediaGrid(visuals);
-    }
-    if (files.isEmpty) return pictures;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+}
+
+Widget _drawn(List<Media> media) {
+  final visuals = media.where((item) => item.kind != MediaKind.file).toList();
+  final photos = visuals.where((item) => item.kind == MediaKind.photo).toList();
+  final files = media.where((item) => item.kind == MediaKind.file);
+  final Widget pictures;
+  if (photos.length > 3) {
+    final videos = visuals.where((item) => item.kind == MediaKind.video).toList();
+    pictures = Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (visuals.isNotEmpty) ...[pictures, const SizedBox(height: 10)],
-        for (final item in files)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 2),
-            child: _FileRow(item),
-          ),
+        _PhotoStack(
+          key: ValueKey(photos.map((photo) => photo.id).join('/')),
+          photos: photos,
+        ),
+        if (videos.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _MediaGrid(videos),
+        ],
       ],
     );
+  } else {
+    pictures = _MediaGrid(visuals);
   }
+  if (files.isEmpty) return pictures;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (visuals.isNotEmpty) ...[pictures, const SizedBox(height: 10)],
+      for (final item in files)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: _FileRow(item),
+        ),
+    ],
+  );
 }
 
 class _MediaGrid extends StatelessWidget {

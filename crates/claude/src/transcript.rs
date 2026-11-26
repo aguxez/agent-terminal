@@ -270,7 +270,7 @@ fn assistant_turns(record: &Value) -> Vec<Turn> {
         .filter_map(|block| match block.get("type").and_then(Value::as_str)? {
             "text" => {
                 let text = block.get("text")?.as_str()?.trim();
-                (!text.is_empty()).then(|| Turn::Agent { text: text.to_owned(), complete: true })
+                (!text.is_empty()).then(|| Turn::Agent { text: text.to_owned(), complete: true, media: Vec::new() })
             }
             "tool_use" => {
                 let name = block.get("name")?.as_str()?;
@@ -378,7 +378,7 @@ mod tests {
     fn a_live_session_reads_as_turns() {
         let turns = turns_from_records(&records());
         let you = |text: &str, at: i64| Turn::You { text: text.into(), at: Some(at), answered: true, queued: false, media: vec![] };
-        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true };
+        let agent = |text: &str| Turn::Agent { text: text.into(), complete: true, media: Vec::new() };
         assert_eq!(
             turns,
             vec![
@@ -394,6 +394,20 @@ mod tests {
                 Turn::You { text: "after that, one line on fjords".into(), at: Some(1_794_501_310), answered: false, queued: false, media: vec![] },
             ]
         );
+    }
+
+    #[test]
+    fn a_reply_that_shows_files_keeps_its_markdown_for_the_host_to_read() {
+        let mut records = records();
+        records.push(serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Saved it.\n\n![shot](/tmp/shot.png)\nMEDIA:/tmp/clip.mp4"}]}}));
+        let turns = turns_from_records(&records);
+        let Some(Turn::Agent { text, .. }) = turns.last() else { panic!("an agent turn") };
+        let (shown, found) = at_harness::reply_media::read_reply(text, |target| {
+            let at_harness::reply_media::Target::Path(path) = target else { return None };
+            Some(at_proto::Media { id: path.bytes().map(|byte| format!("{byte:02x}")).collect::<String>().repeat(3)[..64].to_owned(), kind: at_harness::reply_media::path_kind(path)?, file: None })
+        });
+        assert_eq!(shown, "Saved it.");
+        assert_eq!(found.iter().map(|item| item.kind).collect::<Vec<_>>(), [at_proto::MediaKind::Photo, at_proto::MediaKind::Video]);
     }
 
     #[test]

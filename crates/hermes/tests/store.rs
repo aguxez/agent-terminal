@@ -194,7 +194,7 @@ fn tool_output_and_rewound_rows_stay_out() {
     let turns = store.turns_for(&view(&banner(), None, "/tmp")).expect("readable");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0], Turn::You { text: "kept".to_owned(), at: Some(3), answered: true, queued: false, media: Vec::new() });
-    assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true });
+    assert_eq!(turns[1], Turn::Agent { text: "answer".to_owned(), complete: true, media: Vec::new() });
 }
 
 /// A row of a couple of megabytes (a pasted conversation, a tool result)
@@ -466,7 +466,7 @@ fn compacted_history_stays_readable_with_a_marker() {
         turns,
         vec![
             Turn::You { text: "first ask".to_owned(), at: Some(13), answered: true, queued: false, media: Vec::new() },
-            Turn::Agent { text: "first answer".to_owned(), complete: true },
+            Turn::Agent { text: "first answer".to_owned(), complete: true, media: Vec::new() },
             Turn::Note { text: "Background Process Finished: ls".to_owned() },
             Turn::Compacted { at: Some(14) },
             Turn::You { text: "keep going".to_owned(), at: Some(15), answered: false, queued: false, media: Vec::new() },

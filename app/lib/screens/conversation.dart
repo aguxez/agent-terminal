@@ -756,6 +756,22 @@ class YouBlock extends StatelessWidget {
   );
 }
 
+/// The photos and videos an agent's reply names, drawn as a sent message's are
+/// (decision BF) and 10px under the reply's text, in zen and in a channel
+/// alike. They are not part of the text, so a folded reply keeps them.
+class ReplyMedia extends StatelessWidget {
+  const ReplyMedia({required this.media, required this.hasText, super.key});
+
+  final List<Media> media;
+  final bool hasText;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.only(top: hasText ? 10 : 0),
+        child: MessageMedia(media: media),
+      );
+}
+
 /// Plays [build]'s progress once. [onDone] also runs when it leaves the
 /// screen early, so it comes back finished instead of playing again.
 class PlayOnce extends StatefulWidget {
