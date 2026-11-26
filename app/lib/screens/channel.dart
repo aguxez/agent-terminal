@@ -23,6 +23,7 @@ import '../state/app_state.dart';
 import '../state/attach_files.dart';
 import '../state/channel_reads.dart';
 import '../state/derive.dart';
+import '../state/goal_drop.dart';
 import '../state/mention_mark.dart' show mentionMarkPattern;
 import '../state/media.dart';
 import '../state/since_left.dart' show sinceLabel;
@@ -32,6 +33,7 @@ import 'box_attach.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
+import 'goal_drop.dart';
 import 'home.dart' show AgentTile, HoldName;
 import 'insets.dart';
 import 'media_sheet.dart';
@@ -378,6 +380,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _focus.onKeyEvent = _onMentionKey;
     widget.onWatch();
     _seekHold = widget.focusTask != null;
+    _drop.addListener(_dropMoved);
     _left = widget.readAt?.call(null);
     _channelFrom = _left;
     // The phone may be put away with the channel open: it was read until then,
@@ -467,6 +470,98 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final since = _opened[thread] ?? widget.readAt?.call(thread) ?? _left;
     if (since == null) return 0;
     return newReplies(log, thread, since.millisecondsSinceEpoch ~/ 1000);
+  }
+
+  /// The drop over the log (decision 72): its pull, its count and where its
+  /// strip ends.
+  late final _drop = GoalDropController(this);
+  final _stripBottom = ValueNotifier<double>(0);
+
+  /// Back reads whether the drop is open, so the screen follows its flag.
+  void _dropMoved() {
+    if (mounted) setState(() {});
+  }
+
+  ({DropIndex index, List<ChannelEntry> log})? _dropped;
+
+  DropIndex _dropIndex() {
+    final log = _log(widget.state);
+    final held = _dropped;
+    if (held != null && identical(held.log, log)) return held.index;
+    final index = DropIndex.of(log);
+    _dropped = (index: index, log: log);
+    return index;
+  }
+
+  /// What the strip pulls down: the channel's goals, or inside a goal its
+  /// tasks; a task's own thread has no strip and no drop. Null when the level
+  /// holds nothing to list.
+  ({String level, String label, int count, int needs, bool goals, String? goal})? _dropLevel() {
+    final thread = _thread;
+    if (thread != null && !_goalThread) return null;
+    final index = _dropIndex();
+    final goals = thread == null;
+    final id = thread?.id;
+    final states = id == null
+        ? [for (final goal in index.goals) goal.state]
+        : [for (final task in index.tasks[id] ?? const <ChannelTask>[]) task.state];
+    if (states.isEmpty) {
+      if (_drop.open) WidgetsBinding.instance.addPostFrameCallback((_) => _drop.snapClosed());
+      return null;
+    }
+    return (
+      level: id == null ? 'channel' : 'goal $id',
+      label: id == null ? 'Goals in this channel' : 'Tasks in #$id',
+      count: states.length,
+      needs: states.where((s) => s == TaskState.blocked).length,
+      goals: goals,
+      goal: id,
+    );
+  }
+
+  ({List<ChannelEntry> log, List<Workspace> workspaces, String level, int minute, List<DropRow> rows})? _dropBase;
+
+  /// The drop's rows as the log holds them now: the parsing is kept while the
+  /// log, the fleet and the minute stay, and only each row's new replies are
+  /// counted again.
+  List<DropRow> _dropRows(({String level, String label, int count, int needs, bool goals, String? goal}) level) {
+    final state = widget.state;
+    final log = _log(state);
+    final now = DateTime.now();
+    final minute = now.millisecondsSinceEpoch ~/ 60000;
+    final index = _dropIndex();
+    final held = _dropBase;
+    final base = held != null &&
+            identical(held.log, log) &&
+            identical(held.workspaces, state.workspaces) &&
+            held.level == level.level &&
+            held.minute == minute
+        ? held.rows
+        : switch (level.goal) {
+            final goal? => taskRows(state, index, goal, now: now),
+            null => goalRows(state, index),
+          };
+    _dropBase = (log: log, workspaces: state.workspaces, level: level.level, minute: minute, rows: base);
+    return withFresh(base, index, (thread) {
+      final since = _opened[thread] ?? widget.readAt?.call(thread) ?? _left;
+      return since == null ? null : since.millisecondsSinceEpoch ~/ 1000;
+    });
+  }
+
+  /// A row of the drop opens its thread: a goal's, or a task's, whose Back
+  /// returns to the goal it was opened from.
+  void _openDrop(DropRow row) {
+    final index = _dropIndex();
+    _drop.settle(false);
+    if (row.goal) {
+      for (final goal in index.goals) {
+        if (goal.id == row.id) _openThread(goalHead(widget.state, goal), goal: true);
+      }
+      return;
+    }
+    for (final task in index.tasks[_thread?.id] ?? const <ChannelTask>[]) {
+      if (task.id == row.id) _openThread(task);
+    }
   }
 
   @override
@@ -597,6 +692,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
   @override
   void dispose() {
+    _drop.dispose();
+    _stripBottom.dispose();
     _swipe.dispose();
     for (final node in _goalFocus.values) {
       node.dispose();
@@ -744,6 +841,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     remember();
     switchLog();
     final parent = _parent;
+    _drop.snapClosed();
     setState(() {
       _thread = parent;
       _goalThread = parent != null;
@@ -780,50 +878,74 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     final members = channelMembers(workspace);
     final thread = _thread;
+    final drop = _dropLevel();
+    final docked = drop != null && _docksBeside();
     final dot = thread == null ? channelState(members) : _taskState(thread.state);
-    // Back shuts an open switcher first, as in zen; in a thread it then goes
-    // to the channel, as the rail's ← does.
+    final column = AtColumn(
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _rail(workspace, dot, thread?.state),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _swiped(_page(workspace, members, thread))),
+                  // Over the log, so its swipe is first in the arena, ahead of the
+                  // selection's own drag; the log below still gets every touch.
+                  Positioned.fill(
+                    child: SurfaceZone(
+                      dir: 1,
+                      begin: _beginBack,
+                      allow: _backAllowed,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                  if (drop != null && !docked)
+                    Positioned.fill(
+                      child: GoalDropLayer(
+                        controller: _drop,
+                        top: _stripBottom,
+                        level: drop.level,
+                        label: drop.label,
+                        rows: _dropRows(drop),
+                        onOpen: _openDrop,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (drop == null || docked)
+              _swiped(_foot(workspace))
+            else
+              Stack(
+                children: [
+                  _swiped(_foot(workspace)),
+                  Positioned.fill(child: DropScrim(controller: _drop)),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
     final screen = ColoredBox(
       color: AtColors.bg,
       // One column on a medium window, and room for a docked pane (decision BD).
       child: AtPaneSeat(
         localDocked: switcherDocked && switcherOpen,
-        child: AtColumn(
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _rail(workspace, dot, thread?.state),
-                Expanded(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: _swiped(_page(workspace, members, thread))),
-                      // Over the log, so its swipe is first in the arena, ahead of the
-                      // selection's own drag; the log below still gets every touch.
-                      Positioned.fill(
-                        child: SurfaceZone(
-                          dir: 1,
-                          begin: _beginBack,
-                          allow: _backAllowed,
-                          child: const SizedBox.expand(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                _swiped(_foot(workspace)),
-              ],
-            ),
-          ),
-        ),
+        child: _dropBeside(docked: docked, drop: drop, column: column),
       ),
     );
+    // Back shuts an open switcher first, as in zen; in a thread it then goes
+    // to the channel, as the rail's ← does.
     return PopScope(
-      canPop: thread == null && !switcherOpen,
+      canPop: thread == null && !switcherOpen && !_drop.open,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (switcherOpen) {
+        if (_drop.open) {
+          _drop.settle(false);
+        } else if (switcherOpen) {
           closeSwitcher();
         } else if (_thread != null) {
           _closeThread();
@@ -862,6 +984,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               builder: (context, room) => Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_goalThread) _memberStrip(members),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
                     child: _threadHead(thread),
@@ -1065,17 +1188,89 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// Home's tiles at 40, needs you first, the lead marked by a 2px ink bar
   /// under its tile, never a word. A worker the lead just started takes AE's
   /// light (decision BG) on a cell around its tile, with a 1px ink edge.
-  Widget _memberStrip(List<Pane> members) => Container(
-    padding: const EdgeInsets.fromLTRB(AtSpace.space5, 4, AtSpace.space5, 12),
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: AtColors.line)),
-    ),
-    child: Semantics(
-      container: true,
-      label: 'Members',
-      child: Wrap(spacing: 8, runSpacing: 8, children: [for (final pane in members) _member(pane)]),
-    ),
-  );
+  Widget _memberStrip(List<Pane> members) {
+    final drop = _dropLevel();
+    final shown = _goalThread ? _goalMembers(members) : members;
+    return MeasureHeight(
+      into: _stripBottom,
+      child: DropPull(
+        controller: _drop,
+        enabled: drop != null && !_docksBeside(),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(AtSpace.space5, 4, drop == null ? AtSpace.space5 : AtSpace.space2, 12),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: AtColors.line)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Semantics(
+                  container: true,
+                  label: 'Members',
+                  child: Wrap(spacing: 8, runSpacing: 8, children: [for (final pane in shown) _member(pane)]),
+                ),
+              ),
+              if (drop != null && !_docksBeside())
+                DropCount(controller: _drop, count: drop.count, needs: drop.needs, goals: drop.goals),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// On an expanded window the drop is a pane beside the log, always open,
+  /// to the left of the switcher's (decision BD); otherwise [column] alone.
+  Widget _dropBeside({
+    required bool docked,
+    required ({String level, String label, int count, int needs, bool goals, String? goal})? drop,
+    required Widget column,
+  }) {
+    if (!docked || drop == null) return column;
+    return Row(
+      children: [
+        Expanded(child: column),
+        SizedBox(
+          width: _dropPane,
+          child: SafeArea(
+            bottom: false,
+            child: GoalDropLayer(
+              controller: _drop,
+              top: _stripBottom,
+              level: drop.level,
+              label: drop.label,
+              rows: _dropRows(drop),
+              onOpen: _openDrop,
+              docked: true,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static const _dropPane = 320.0;
+
+  bool _docksBeside() {
+    final size = MediaQuery.sizeOf(context);
+    return atDocksBeside(size.width, size.height);
+  }
+
+  /// The agents a goal's thread holds in its strip: its lead and the holders
+  /// of its tasks.
+  List<Pane> _goalMembers(List<Pane> members) {
+    final goal = _thread?.id;
+    final named = <String>{
+      for (final entry in _log(widget.state))
+        if (entry is ChannelGoal && entry.id == goal)
+          if (entry.lead case AgentAuthor(:final pane?)) pane,
+      for (final entry in _log(widget.state))
+        if (entry is ChannelTask && entry.goal == goal)
+          if (entry.holder case AgentAuthor(:final pane?)) pane,
+    };
+    return [for (final pane in members) if (named.contains(pane.id)) pane];
+  }
 
   Widget _member(Pane pane) {
     Widget cell(double light) => Semantics(
@@ -1300,6 +1495,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         case ChannelTask(:final hold):
           flush();
           final drawn = hold != null && holds.add(entry.id) ? hold : null;
+          // A goal's chat draws no task line: the tasks live in the strip's
+          // drop (decision 72). A question held for you still stands here.
+          if (_goalThread) {
+            if (drawn != null) addHold(entry, drawn);
+            break;
+          }
           // Unanswered, the question sits under its line; answered, it stands
           // in the line's place as the record of the ask, and the task's own
           // line comes back done, with what it left, when it finished.
@@ -1725,6 +1926,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final since = _opened[task.id] ?? widget.readAt?.call(task.id) ?? _left;
     final seen = _seenUntil();
     if (seen != null) _opened[task.id] = seen;
+    _drop.snapClosed();
     setState(() {
       // A task opened from a goal's thread returns to it.
       _parent = _goalThread && !goal ? _thread : null;

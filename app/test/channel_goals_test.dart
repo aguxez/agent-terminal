@@ -271,7 +271,7 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets("a goal's thread: its head, its lead's run, its tasks inline, and the box writes into it",
+  testWidgets("a goal's thread: its head, its lead's run, its tasks in the drop, and the box writes into it",
       (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
@@ -294,12 +294,12 @@ void main() {
     expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
     expect(find.text('working · hermes 02'), findsOneWidget);
 
-    // Its lead's run with no `#`, its tasks inline, a task's reply with its number.
+    // Its lead's run with no `#`, no task lines, a task's reply with its number.
     expect(find.textContaining('Four tasks'), findsOneWidget);
     expect(find.text('#23 '), findsNothing);
-    expect(find.text('Add reminder_at to bookings'), findsOneWidget);
-    expect(find.text('Send the reminder 24 h before'), findsOneWidget);
-    expect(find.text('Review'), findsOneWidget);
+    expect(find.text('Add reminder_at to bookings'), findsNothing, reason: 'the goal draws no task lines (72)');
+    expect(find.text('Send the reminder 24 h before'), findsNothing);
+    expect(find.text('Review'), findsNothing);
     expect(find.textContaining(_update), findsOneWidget);
     expect(find.text('#26 '), findsOneWidget);
     // Nothing of the channel's other goals.
@@ -311,7 +311,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(posted, ['23'], reason: 'a reply in the goal, never another goal');
 
-    // A task opens its own thread, and Back returns to the goal's.
+    // A task opens its own thread from the strip's drop, and Back returns to the goal's.
+    await tester.tap(find.text('4 tasks'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Send the reminder 24 h before'));
     await tester.pumpAndSettle();
     expect(find.text('nails › #26'), findsOneWidget);

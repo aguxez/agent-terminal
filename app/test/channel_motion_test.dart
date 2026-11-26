@@ -107,10 +107,8 @@ Widget _screen(AppState state, {ChannelPost? onPost, Map<String?, DateTime> read
 
 Finder _line(String label) => find.bySemanticsLabel(label);
 
-const _title = 'Add reminder_at to bookings';
-
-/// The open thread's head: its title as the head draws it.
-Finder _inThread() => find.text(_title);
+/// The open goal thread: its lead's plan, which only that thread draws.
+Finder _inThread() => find.textContaining('Four tasks');
 
 Future<void> _openThread(WidgetTester tester) async {
   await tester.pumpWidget(_screen(_state(_goals)));
@@ -171,7 +169,7 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(_bodyLeft(tester), 0);
-    expect(find.text(_title), findsOneWidget, reason: 'the thread stays');
+    expect(_inThread(), findsOneWidget, reason: 'the thread stays');
   });
 
   testWidgets('past 40% the swipe goes back, with one tick, and the channel comes in from the left', (tester) async {
