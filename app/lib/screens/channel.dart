@@ -2231,6 +2231,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               attach: true,
               mic: widget.voice != null,
               onAttach: openAttach,
+              onInsert: insertContent,
               onMic: _live ? startVoice : null,
               onSubmitted: (_) => _submit(),
               // Taking a member keeps the keyboard up; a real send closes it, as zen's slash list does.

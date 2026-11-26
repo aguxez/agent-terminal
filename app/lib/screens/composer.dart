@@ -14,6 +14,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/media.dart';
+import '../state/paste_media.dart';
 import '../voice/voice_input.dart';
 import 'media_tiles.dart';
 
@@ -324,6 +325,7 @@ class ComposerRow extends StatelessWidget {
     this.onMic,
     this.onSubmitted,
     this.onEditingComplete,
+    this.onInsert,
     this.readOnly = false,
     this.textStyle,
     this.wrapper,
@@ -348,6 +350,10 @@ class ComposerRow extends StatelessWidget {
   final VoidCallback? onMic;
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onEditingComplete;
+
+  /// What the keyboard pastes that is not text (a copied photo, a GIF); null
+  /// and the box tells the keyboard it takes text only.
+  final ValueChanged<KeyboardInsertedContent>? onInsert;
 
   /// The box takes no typing while this is set (a raw question, a secret).
   final bool readOnly;
@@ -389,6 +395,10 @@ class ComposerRow extends StatelessWidget {
         textInputAction: TextInputAction.send,
         onEditingComplete: onEditingComplete,
         onSubmitted: onSubmitted,
+        contentInsertionConfiguration: switch (onInsert) {
+          final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
+          null => null,
+        },
         style: base.copyWith(color: Color.lerp(AtColors.mu, AtColors.ink, landed)),
         cursorColor: AtColors.ink,
         cursorWidth: 1.5,

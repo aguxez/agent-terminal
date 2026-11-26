@@ -16,6 +16,7 @@ import 'package:agent_terminal/screens/next_row.dart';
 import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
+import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/rendering.dart';
@@ -309,6 +310,9 @@ Finder _mentionRow(String name, {String state = 'needs you|working|finished|rest
         (w) => w is SuggestionRow && RegExp('^${RegExp.escape(name)}, ($state)\$').hasMatch(w.semanticsLabel ?? ''),
       ),
     );
+
+/// A 1x1 PNG.
+final _pastedPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
 
 void main() {
   group('opening an agent from the log (decision BW)', () {
@@ -690,6 +694,53 @@ void main() {
     expect(posted.first.text, 'Committed as a1c9e3. @[w17:pZ1] pull main.');
     expect(find.text('reply · #6 codex 01'), findsNothing, reason: 'the box went back to the channel');
     expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, '');
+    semantics.dispose();
+  });
+
+  testWidgets('a photo the keyboard pastes into the channel box joins it, and posts with the text, as in zen',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final posted = <({String text, List<Attachment> media})>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+        posted.add((text: text, media: media));
+        return true;
+      },
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'this one');
+    final box = tester.state<EditableTextState>(find.byType(EditableText));
+    await tester.runAsync(() async {
+      box.insertContent(KeyboardInsertedContent(mimeType: 'image/png', uri: 'content://keyboard/1', data: _pastedPng));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(AtButton, '↵'));
+    await tester.pumpAndSettle();
+    expect(posted.single.text, 'this one');
+    expect(posted.single.media.single.kind, MediaKind.photo);
+    expect(posted.single.media.single.ext, 'png');
+    semantics.dispose();
+  });
+
+  testWidgets('a paste over 25 MB stays out of the channel box with the ink line files get', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state()));
+    await tester.pumpAndSettle();
+    final box = tester.state<EditableTextState>(find.byType(EditableText));
+    await tester.runAsync(() async {
+      box.insertContent(
+          KeyboardInsertedContent(mimeType: 'video/mp4', uri: 'content://keyboard/2', data: Uint8List(61 * 1000000)));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('// pasted.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(find.bySemanticsLabel('Remove photo'), findsNothing);
     semantics.dispose();
   });
 

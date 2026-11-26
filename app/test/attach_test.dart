@@ -143,6 +143,16 @@ final _log = _file('crash-2026-11-17.log', 48000);
 final _pdf = _file('store-preview-brief.pdf', 1200000);
 final _movie = _file('screen-recording-full.mp4', 61 * 1000000);
 
+/// What a keyboard does when it pastes an image or clip into the box.
+Future<void> _paste(WidgetTester tester, String mimeType, Uint8List bytes) async {
+  final box = tester.state<EditableTextState>(find.byType(EditableText));
+  await tester.runAsync(() async {
+    box.insertContent(KeyboardInsertedContent(mimeType: mimeType, uri: 'content://keyboard/1', data: bytes));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+  await tester.pumpAndSettle();
+}
+
 Finder get _enter => find.widgetWithText(AtButton, '↵');
 
 void main() {
@@ -668,6 +678,66 @@ void main() {
     expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsNothing,
         reason: 'the line goes once the message is sent');
     semantics.dispose();
+  });
+
+  testWidgets('a photo the keyboard pastes joins the box as a photo, and Enter sends it with the text', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final sent = <(String, List<Attachment>)>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onSendMedia: (text, media) {
+        sent.add((text, media));
+        return true;
+      },
+    ));
+    await tester.enterText(find.byType(TextField), 'this one');
+    expect(tester.widget<TextField>(find.byType(TextField)).contentInsertionConfiguration?.allowedMimeTypes,
+        contains('image/png'));
+    await _paste(tester, 'image/png', _png);
+
+    expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+    expect(find.text('this one'), findsOneWidget, reason: 'the text stays in the box');
+    await tester.tap(_enter);
+    await tester.pumpAndSettle();
+    expect(sent.single.$1, 'this one');
+    expect(sent.single.$2.single.kind, MediaKind.photo);
+    expect(sent.single.$2.single.ext, 'png');
+    semantics.dispose();
+  });
+
+  testWidgets('a paste over 25 MB stays out with the ink line files get', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state()));
+    await _paste(tester, 'video/mp4', Uint8List(61 * 1000000));
+    expect(find.text('// pasted.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(_stripAdd, findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('without a media sender the box tells the keyboard it takes text only', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(MaterialApp(
+      home: Material(
+        child: TerminalScreen(
+          state: _state(),
+          paneId: 'w1:p1',
+          native: FakeAtNative(),
+          initialView: TerminalView.zen,
+          openRaw: (_) async => throw StateError('the zen view never opens a session'),
+          onSend: (_) => true,
+          pickFiles: _noFiles,
+          onResend: (_) {},
+          onAnswer: (_) {},
+          onStop: () {},
+          onBack: () {},
+          onRetry: () {},
+          onSwitch: (_) {},
+        ),
+      ),
+    ));
+    expect(tester.widget<TextField>(find.byType(TextField)).contentInsertionConfiguration, isNull);
   });
 
   testWidgets('the ink line goes once the strip changes: a ✕ on a file takes it away', (tester) async {

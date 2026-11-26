@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/tokens.dart';
 import '../state/attach_files.dart';
 import '../state/media.dart';
+import '../state/paste_media.dart';
 import 'attach_menu.dart';
 import 'composer.dart';
 import 'conversation.dart' show boxSwipe;
@@ -151,14 +152,40 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     final held = {for (final a in attached) a.id};
     setState(() {
       attached = [...attached, ...pick.attached.where((a) => held.add(a.id))];
-      fileNote = switch (pick.tooBig) {
+      fileNote = _tooBigNote(pick.tooBig);
+    });
+    boxFocus.requestFocus();
+  }
+
+  /// What the keyboard pasted into the box joins it as a pick would: photos
+  /// and videos before the files, files after, the same 25 MB note.
+  Future<void> insertContent(KeyboardInsertedContent content) async {
+    if (!canAttach) return;
+    final bytes = content.data;
+    if (bytes == null || bytes.isEmpty) {
+      setState(() => fileNote = '// that file could not be read · try again');
+      return;
+    }
+    final pick = await pastedAttachment(content.mimeType, bytes);
+    if (!mounted) return;
+    final held = {for (final a in attached) a.id};
+    final fresh = [...pick.attached.where((a) => held.add(a.id))];
+    setState(() {
+      attached = [
+        ...attached.where((a) => a.file == null),
+        ...fresh.where((a) => a.file == null),
+        ...attached.where((a) => a.file != null),
+        ...fresh.where((a) => a.file != null),
+      ];
+      fileNote = _tooBigNote(pick.tooBig);
+    });
+  }
+
+  String? _tooBigNote(PickedFile? big) => switch (big) {
         final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to '
             '${fileMax ~/ 1000000}\u00a0MB',
         null => null,
       };
-    });
-    boxFocus.requestFocus();
-  }
 
   void unattach(Attachment item) {
     setState(() {

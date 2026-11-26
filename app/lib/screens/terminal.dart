@@ -1296,6 +1296,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       attach: camera,
       mic: mic,
       onAttach: !camera || trouble ? null : openAttach,
+      onInsert: !camera || trouble ? null : insertContent,
       onMic: !mic || trouble ? null : startVoice,
       onSubmitted: (_) => _sendComposer(),
       // Nothing goes while devbox is away, so the keyboard stays up with the text.
