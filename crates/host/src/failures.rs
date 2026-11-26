@@ -99,7 +99,7 @@ fn squash(text: &str) -> String {
 }
 
 /// The screen wraps a prompt where it likes; compare without any whitespace.
-fn compact(text: &str) -> String {
+pub(crate) fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 

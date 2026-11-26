@@ -186,6 +186,41 @@ final class TerminateRefused extends Termination {
   final String reason;
 }
 
+/// Where this phone's push registration with the host stands (decision AL).
+sealed class PushState {
+  const PushState();
+}
+
+/// Nothing asked yet, or the host was never told.
+final class PushUnregistered extends PushState {
+  const PushUnregistered();
+}
+
+/// Sent; the host has not answered yet.
+final class PushRegistering extends PushState {
+  const PushRegistering(this.request);
+
+  /// The phone's own id, echoed by `push_registered` / `push_failed`.
+  final int request;
+}
+
+final class PushRegistered extends PushState {
+  const PushRegistered();
+}
+
+/// The host refused the registration, in its own words.
+final class PushFailed extends PushState {
+  const PushFailed(this.reason);
+
+  final String reason;
+}
+
+/// This host has no push support: nothing to fix on the phone, and no point
+/// asking again on this connection.
+final class PushUnsupported extends PushState {
+  const PushUnsupported();
+}
+
 /// A workspace closure keeps its name after the workspace leaves the fleet.
 sealed class WorkspaceClosure {
   const WorkspaceClosure({required this.workspace, required this.name});
@@ -535,6 +570,7 @@ final class AppState {
     this.creation,
     this.worktree,
     this.refused,
+    this.push = const PushUnregistered(),
     this.lastSeenAt,
     this.sessions,
     this.sessionSwitch,
@@ -610,6 +646,9 @@ final class AppState {
   /// The workspace menu's New worktree, until the next menu opens.
   final WorktreeCreation? worktree;
   final String? refused;
+
+  /// This phone's push registration with the host, until the next connection.
+  final PushState push;
 
   /// When the fleet was last applied, for `last seen …`.
   final DateTime? lastSeenAt;
@@ -743,6 +782,7 @@ final class AppState {
     bool clearWorktree = false,
     String? refused,
     bool clearRefused = false,
+    PushState? push,
     DateTime? lastSeenAt,
     List<SessionSummary>? sessions,
     SessionSwitch? sessionSwitch,
@@ -786,6 +826,7 @@ final class AppState {
         creation: clearCreation ? null : creation ?? this.creation,
         worktree: clearWorktree ? null : worktree ?? this.worktree,
         refused: clearRefused ? null : refused ?? this.refused,
+        push: push ?? this.push,
         lastSeenAt: lastSeenAt ?? this.lastSeenAt,
         sessions: sessions ?? this.sessions,
         sessionSwitch: clearSessionSwitch ? null : sessionSwitch ?? this.sessionSwitch,
@@ -864,6 +905,9 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
     clearNextTry: event.nextTry == null,
   );
   if (event.connection == Connection.live) return next;
+  // The host remembers no registration across connections: the next `Hello`
+  // re-registers, whatever the last answer was.
+  if (state.push is! PushUnregistered) next = next.copyWith(push: const PushUnregistered());
   final start = state.starting;
   if (start != null) {
     next = next.copyWith(
@@ -1065,9 +1109,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case RefusedMsg():
       final read = state.settingsRead;
+      final push = state.push;
+      // Only a registration the host could not read says this host has no
+      // notifications: a refusal about anything else leaves it in flight.
+      final unsupported = push is PushRegistering && pushRefused(msg.reason) is PushUnsupported;
       return state.copyWith(
         refused: msg.reason,
         settingsRead: read == null || read.failure != null ? null : SettingsRead(channel: read.channel, failure: msg.reason),
+        push: unsupported ? const PushUnsupported() : null,
       );
     // The controller paces uploads on these; the screens only see the progress it records.
     case ReceivedMsg():
@@ -1222,6 +1271,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         ...state.closes,
         close.goal: GoalClose(request: close.request, channel: close.channel, goal: close.goal, failure: msg.reason),
       });
+    case PushRegisteredMsg():
+      final push = state.push;
+      if (push is! PushRegistering || push.request != msg.request) return state;
+      return state.copyWith(push: const PushRegistered());
+    case PushFailedMsg():
+      final push = state.push;
+      if (push is! PushRegistering || push.request != msg.request) return state;
+      return state.copyWith(push: pushRefused(msg.reason));
   }
 }
 
@@ -1266,6 +1323,15 @@ AppState goalCloseCleared(AppState state, String goal) {
 /// Records a hold being lifted, so the hold's buttons wait for the answer.
 AppState resumeSent(AppState state, HoldResume resume) =>
     state.copyWith(resumes: {...state.resumes, resume.channel: resume});
+
+/// The host's answer to a registration, read for whether asking again could
+/// help: a host with no notifier says so, and one too old to read the message
+/// answers `unreadable message: <why>`.
+PushState pushRefused(String reason) => switch (reason) {
+      'refused' || 'this host does not send notifications yet' => const PushUnsupported(),
+      _ when reason.startsWith('unreadable message') => const PushUnsupported(),
+      _ => PushFailed(reason),
+    };
 
 /// Drops the prompts [turns] now shows; after a reconnect, the ones it doesn't
 /// show are no longer "sending".

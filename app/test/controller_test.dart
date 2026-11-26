@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:agent_terminal/app_controller.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/notify/key.dart';
+import 'package:agent_terminal/notify/registrar.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/messages.dart';
@@ -14,6 +16,8 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_gateway.dart';
+
+import 'support/push_token.dart';
 
 const _turns =
     r'{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"you","text":"build it","at":1762880000,"answered":false}]}';
@@ -32,8 +36,8 @@ String _started(int request) => '{"type":"started","request":$request,"pane":"w1
 String _startFailed(int request, String reason) =>
     '{"type":"start_failed","request":$request,"reason":"$reason"}';
 
-SavedPairing _pairing(int port) => SavedPairing(
-      host: 'devbox',
+SavedPairing _pairing(int port, {String host = 'devbox'}) => SavedPairing(
+      host: host,
       addr: '127.0.0.1:7322',
       serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
       session: 'pi',
@@ -57,8 +61,12 @@ bool _synced(AppController controller) => controller.state.synced.contains('w1:p
 
 Future<(AppController, FakeGateway, FakeAtNative)> _live({
   Duration uploadPatience = const Duration(seconds: 30),
+  PushTokenSource? pushTokens,
+  NotificationKeyStore? notificationKeys,
+  void Function(FakeGateway gateway)? prepare,
 }) async {
   final gw = await FakeGateway.start();
+  prepare?.call(gw);
   final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
   final controller = AppController(
     native: native,
@@ -66,6 +74,8 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live({
     settingsStore: MemorySettingsStore(),
     syncPatience: const Duration(milliseconds: 300),
     uploadPatience: uploadPatience,
+    pushTokens: pushTokens ?? const NoPushTokens(),
+    notificationKeys: notificationKeys,
   );
   await controller.boot();
   // The fake link comes up 40 ms in, after the gateway did; that first
@@ -324,7 +334,188 @@ void main() {
     expect(gw.received.whereType<SendMsg>(), isEmpty);
     await _close(controller, gw, native);
   });
+
+  test('a phone with a push token registers when the link comes up, with its kinds', () async {
+    final tokens = FakePushToken('fcm-1');
+    final (controller, gw, native) = await _live(
+      pushTokens: tokens,
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (register) => [_pushRegistered(register.request)],
+    );
+
+    await _until(() => controller.state.push is PushRegistered);
+    final sent = gw.received.whereType<RegisterPushMsg>().last;
+    expect(sent.push.token, 'fcm-1');
+    expect(sent.push.platform, PushPlatform.android);
+    expect(sent.push.kinds, [NotifyKind.approvals, NotifyKind.questions, NotifyKind.secrets, NotifyKind.failed, NotifyKind.holds]);
+    expect(base64Decode(sent.push.key), hasLength(32), reason: "the phone's own X25519 public half");
+    await _close(controller, gw, native);
+  });
+
+  test('turning a kind off tells the host again, with a new request', () async {
+    final tokens = FakePushToken('fcm-1');
+    final (controller, gw, native) = await _live(
+      pushTokens: tokens,
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (register) => [_pushRegistered(register.request)],
+    );
+    await _until(() => controller.state.push is PushRegistered);
+
+    final first = gw.received.whereType<RegisterPushMsg>().last;
+    await controller.setNotifyKind(NotifyKind.secrets, on: false);
+    // The startup redial can register once more first; wait for the one that carries the change.
+    bool withoutSecrets(RegisterPushMsg r) => !r.push.kinds.contains(NotifyKind.secrets);
+    await _until(() => gw.received.whereType<RegisterPushMsg>().any(withoutSecrets));
+    final second = gw.received.whereType<RegisterPushMsg>().firstWhere(withoutSecrets);
+    expect(second.push.kinds, contains(NotifyKind.approvals));
+    expect(second.request, isNot(first.request));
+    await _close(controller, gw, native);
+  });
+
+  test('a host with no notifier reads as unsupported, not as a failure to retry', () async {
+    final (controller, gw, native) = await _live(
+      pushTokens: FakePushToken('fcm-1'),
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (register) => [
+        '{"type":"push_failed","request":${register.request},'
+            '"reason":"this host does not send notifications yet"}',
+      ],
+    );
+    await _until(() => controller.state.push is PushUnsupported);
+    expect(controller.state.push, isA<PushUnsupported>());
+    await _close(controller, gw, native);
+  });
+
+  test('an older host that cannot read register_push reads as unsupported too', () async {
+    final (controller, gw, native) = await _live(
+      pushTokens: FakePushToken('fcm-1'),
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (_) => ['{"type":"refused","reason":"unreadable message"}'],
+    );
+    await _until(() => controller.state.push is PushUnsupported);
+    await _close(controller, gw, native);
+  });
+
+  test('a registration the host refuses keeps its reason', () async {
+    final (controller, gw, native) = await _live(
+      pushTokens: FakePushToken('fcm-1'),
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (register) => [
+        '{"type":"push_failed","request":${register.request},"reason":"token expired"}',
+      ],
+    );
+    await _until(() => controller.state.push is PushFailed);
+    expect((controller.state.push as PushFailed).reason, 'token expired');
+    await _close(controller, gw, native);
+  });
+
+  test('a token the OS rotates registers again', () async {
+    final tokens = FakePushToken('fcm-1');
+    final (controller, gw, native) = await _live(
+      pushTokens: tokens,
+      notificationKeys: MemoryNotificationKeyStore(),
+      prepare: (gw) => gw.registerFor = (register) => [_pushRegistered(register.request)],
+    );
+    await _until(() => controller.state.push is PushRegistered);
+
+    tokens.rotate('fcm-2');
+    await _until(() => gw.received.whereType<RegisterPushMsg>().any((r) => r.push.token == 'fcm-2'));
+    expect(gw.received.whereType<RegisterPushMsg>().last.push.token, 'fcm-2');
+    await _close(controller, gw, native);
+  });
+
+  test('without a token, nothing is registered at all', () async {
+    final (controller, gw, native) = await _live(notificationKeys: MemoryNotificationKeyStore());
+    await controller.setNotifyKind(NotifyKind.failed, on: false);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(gw.received.whereType<RegisterPushMsg>(), isEmpty);
+    expect(controller.state.push, isA<PushUnregistered>());
+    await _close(controller, gw, native);
+  });
+
+  group('a phone paired with two hosts', () {
+    Future<(AppController, FakeGateway, FakeGateway, FakeAtNative)> twoHosts() async {
+      final here = await FakeGateway.start();
+      final there = await FakeGateway.start();
+      for (final gateway in [here, there]) {
+        gateway.registerFor = (register) => [_pushRegistered(register.request)];
+      }
+      final native = FakeAtNative();
+      final store = MemoryPairStore();
+      await store.writeHosts([_pairing(here.port), _pairing(there.port, host: 'otherbox')]);
+      final controller = AppController(
+        native: native,
+        pairStore: store,
+        settingsStore: MemorySettingsStore(),
+        pushTokens: FakePushToken('fcm-1'),
+        notificationKeys: MemoryNotificationKeyStore(),
+      );
+      await controller.boot();
+      return (controller, here, there, native);
+    }
+
+    test('registers with the host that is not open, over a link of its own', () async {
+      final (controller, here, there, native) = await twoHosts();
+      await _until(() => there.received.whereType<RegisterPushMsg>().isNotEmpty, ms: 6000);
+      await _until(() => here.received.whereType<RegisterPushMsg>().isNotEmpty, ms: 6000);
+
+      expect(there.received.whereType<RegisterPushMsg>().first.push.device, 'ZmFrZQ==');
+      expect(controller.pairing!.host, 'devbox', reason: 'the open host did not change');
+      controller.dispose();
+      native.dispose();
+      await here.stop();
+      await there.stop();
+    });
+
+    test('a tapped note opens its own host, asking for its session first', () async {
+      final (controller, here, there, native) = await twoHosts();
+      await _until(() => controller.state.connection == Connection.live);
+
+      expect(await controller.showNoteOrigin(host: 'otherbox', session: 'at-work'), isTrue);
+      await _until(() => there.hellos.isNotEmpty && controller.pairing!.host == 'otherbox', ms: 6000);
+
+      expect(there.hellos.last.session, 'at-work');
+      controller.dispose();
+      native.dispose();
+      await here.stop();
+      await there.stop();
+    });
+
+    test('a tap that launched the app is read once the paired hosts are loaded', () async {
+      final here = await FakeGateway.start();
+      final native = FakeAtNative();
+      final store = MemoryPairStore();
+      await store.writeHosts([_pairing(here.port)]);
+      final controller = AppController(
+        native: native,
+        pairStore: store,
+        settingsStore: MemorySettingsStore(),
+        pushTokens: FakePushToken('fcm-1'),
+        notificationKeys: MemoryNotificationKeyStore(),
+      );
+      final booting = controller.boot();
+
+      expect(await controller.showNoteOrigin(host: 'devbox', session: 'pi'), isTrue);
+      await booting;
+      controller.dispose();
+      native.dispose();
+      await here.stop();
+    });
+
+    test('a note from a host it left opens nothing', () async {
+      final (controller, here, there, native) = await twoHosts();
+
+      expect(await controller.showNoteOrigin(host: 'gone', session: 'pi'), isFalse);
+      expect(controller.pairing!.host, 'devbox');
+      controller.dispose();
+      native.dispose();
+      await here.stop();
+      await there.stop();
+    });
+  });
 }
+
+String _pushRegistered(int request) => '{"type":"push_registered","request":$request}';
 
 String _received(UploadMsg chunk) =>
     '{"type":"received","name":"${chunk.name}","bytes":${chunk.offset + base64Decode(chunk.data).length}}';

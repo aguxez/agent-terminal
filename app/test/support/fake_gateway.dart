@@ -56,6 +56,8 @@ final class FakeGateway {
 
   /// The line to answer ListSessions with; null leaves it unanswered.
   String? sessionsLine;
+  /// The lines to answer a `register_push` with; null leaves it unanswered.
+  List<String> Function(RegisterPushMsg register)? registerFor;
   final hellos = <Hello>[];
   final received = <ClientMsg>[];
   final _sockets = <Socket>[];
@@ -110,6 +112,8 @@ final class FakeGateway {
           } else if (msg is ListSessions) {
             final sessions = sessionsLine;
             if (sessions != null) lines = [sessions];
+          } else if (msg is RegisterPushMsg) {
+            lines = registerFor?.call(msg);
           }
           for (final line in lines ?? const <String>[]) {
             socket.write('$line\n');

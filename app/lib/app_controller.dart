@@ -12,6 +12,8 @@ import 'package:flutter/foundation.dart';
 
 import 'gateway/gateway.dart';
 import 'native/phone_sized_session.dart';
+import 'notify/key.dart';
+import 'notify/registrar.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
@@ -36,6 +38,8 @@ final class AppController extends ChangeNotifier {
     this.uploadPatience = const Duration(seconds: 30),
     this.voiceEngine,
     this.captureRoot,
+    this.pushTokens = const NoPushTokens(),
+    this.notificationKeys,
   }) : _pairingService = PairingService(
           native: native,
           store: pairStore,
@@ -73,6 +77,13 @@ final class AppController extends ChangeNotifier {
 
   VoiceEngine? _voice;
   VoiceSession? get voice => _voice;
+  /// Where this phone's push token comes from; today nothing answers one, so
+  /// no registration leaves the phone.
+  final PushTokenSource pushTokens;
+
+  /// The phone's notification key; null leaves pushes unregistered.
+  final NotificationKeyStore? notificationKeys;
+
   final PairingService _pairingService;
 
   AppState _state = const AppState();
@@ -113,6 +124,16 @@ final class AppController extends ChangeNotifier {
   bool get ready => _started;
   bool get isPaired => _pairing != null;
 
+  /// What this phone last told the host about pushes, and one ask at a time.
+  final PushRegistrar _push = PushRegistrar();
+  bool _registeringPush = false;
+  bool _registerPushAgain = false;
+  StreamSubscription<String>? _tokenRefreshes;
+
+  /// Done once the settings and the paired hosts are read: a tap that launched
+  /// the app arrives before that, and would otherwise find no host.
+  final Completer<void> _booted = Completer<void>();
+
   Future<void> boot() async {
     _settings = await settingsStore.read();
     _hosts = await pairStore.readHosts();
@@ -125,8 +146,11 @@ final class AppController extends ChangeNotifier {
       }
     }
     _started = true;
+    if (!_booted.isCompleted) _booted.complete();
+    _tokenRefreshes = pushTokens.refreshes.listen((_) => unawaited(_registerPushIfDue()));
     if (_pairing != null) start();
     _notify();
+    unawaited(_registerPushIfDue());
   }
 
   /// Opens the link, the forward and the socket; safe to call twice.
@@ -234,6 +258,10 @@ final class AppController extends ChangeNotifier {
     if (msg is Welcome) {
       _askedAgain(_watched);
       _remember(msg.session);
+      // A new connection: tell the host again rather than trust a memo of the last one.
+      final active = _pairing;
+      if (active != null) _push.resetHost(active.id);
+      unawaited(_registerPushIfDue());
     }
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
@@ -499,6 +527,7 @@ final class AppController extends ChangeNotifier {
   /// Ask for every channel the phone has open again; the host forgets what it
   /// last sent on this connection.
   void resumed() {
+    unawaited(_registerPushIfDue());
     for (final pane in _watched) {
       _resync(pane);
     }
@@ -981,6 +1010,33 @@ final class AppController extends ChangeNotifier {
     }
   }
 
+  /// Brings the host and session a tapped note came from to the front: the
+  /// phone redials the host when another is open, and asks it for that session
+  /// when another is served. False when this phone is no longer paired with
+  /// the host, which a note posted before it left may still name.
+  Future<bool> showNoteOrigin({String? host, String? session}) async {
+    if (host == null) return true;
+    await _booted.future;
+    SavedPairing? target;
+    for (final paired in _hosts) {
+      if (paired.host == host) {
+        target = paired;
+        break;
+      }
+    }
+    if (target == null) return false;
+    if (target.id != _pairing?.id) {
+      if (session != null) {
+        _settings = _settings.withLastSession(target.id, session);
+        await settingsStore.write(_settings);
+      }
+      await switchHost(target);
+    } else if (session != null && session != _state.session) {
+      switchSession(session);
+    }
+    return true;
+  }
+
   Future<void> switchHost(SavedPairing host) async {
     if (_changingHost || host.id == _pairing?.id) return;
     _changingHost = true;
@@ -1006,6 +1062,8 @@ final class AppController extends ChangeNotifier {
     }
     _uploads.clear();
     mediaPreviews.clear();
+    final active = _pairing;
+    if (active != null) _push.resetHost(active.id);
     _state = const AppState();
     if (isPaired) {
       start();
@@ -1090,6 +1148,24 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// One notification kind on or off on this phone (decision AL). The host
+  /// filters before sending, so it hears about every change.
+  Future<void> setNotifyKind(NotifyKind kind, {required bool on}) async {
+    final kinds = {..._settings.notifyKinds};
+    if (!(on ? kinds.add(kind) : kinds.remove(kind))) return;
+    _settings = _settings.copyWith(notifyKinds: kinds);
+    _notify();
+    await settingsStore.write(_settings);
+    unawaited(_registerPushIfDue());
+  }
+
+  Future<void> setAnswerWhileLocked({required bool on}) async {
+    if (_settings.answerWhileLocked == on) return;
+    _settings = _settings.copyWith(answerWhileLocked: on);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   /// New worktree's last pick, which its form opens on next time.
   Future<void> setWorktreeStart(String kind) async {
     if (_settings.worktreeStart == kind) return;
@@ -1116,16 +1192,123 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// Tells the host what this phone takes, when it has not been told: on a
+  /// live link with a push token and a key, and again whenever the kinds change.
+  Future<void> _registerPushIfDue() async {
+    if (_disposed) return;
+    // A change that lands while a registration is being worked out (a token
+    // read, the key) must not be lost: run once more after it.
+    if (_registeringPush) {
+      _registerPushAgain = true;
+      return;
+    }
+    _registeringPush = true;
+    try {
+      do {
+        _registerPushAgain = false;
+        await _registerPushOnce();
+      } while (_registerPushAgain && !_disposed);
+    } finally {
+      _registeringPush = false;
+    }
+  }
+
+  Future<void> _registerPushOnce() async {
+    final token = await pushTokens.token();
+    if (token == null || token.isEmpty) {
+      _push.reset();
+      return;
+    }
+    final keys = notificationKeys;
+    if (keys == null) return;
+    final NotificationKeyPair key;
+    try {
+      key = await keys.read();
+    } on NotificationKeyError catch (error) {
+      debugPrint('notification key: ${error.reason}');
+      return;
+    }
+    final active = _pairing;
+    if (active != null) {
+      final message = _push.due(
+        hostId: active.id,
+        state: _state,
+        token: token,
+        key: key,
+        device: active.devicePublicKey,
+        kinds: _settings.notifyKinds,
+        platform: _pushPlatform,
+      );
+      if (message != null) {
+        if (!(_gateway?.send(message) ?? false)) {
+          _push.resetHost(active.id);
+          _update(_state.copyWith(push: const PushUnregistered()));
+        } else {
+          _update(_state.copyWith(push: PushRegistering(message.request)));
+        }
+      }
+    }
+    _registerOtherHosts(token: token, key: key);
+  }
+
+  /// Every other paired host hears about this phone too, over a link opened
+  /// for the purpose: a note from a host the app is not connected to needs the
+  /// host to know where to send it. A host that cannot be reached is tried again
+  /// at the next connection, resume or change.
+  void _registerOtherHosts({required String token, required NotificationKeyPair key}) {
+    for (final host in _hosts.skip(1)) {
+      final message = _push.dueOffline(
+        hostId: host.id,
+        token: token,
+        key: key,
+        device: host.devicePublicKey,
+        kinds: _settings.notifyKinds,
+        platform: _pushPlatform,
+      );
+      if (message == null) continue;
+      unawaited(() async {
+        final outcome = await registerOffline(pairing: host, message: message, native: native);
+        final why = outcome.failure;
+        if (why == null) return;
+        debugPrint('push registration with ${host.host}: $why');
+        _push.resetHost(host.id);
+      }());
+    }
+  }
+
+  /// FCM on Android, APNs everywhere else.
+  static PushPlatform get _pushPlatform =>
+      defaultTargetPlatform == TargetPlatform.android ? PushPlatform.android : PushPlatform.ios;
+
   Future<void> forget() async {
     if (_changingHost) return;
     _changingHost = true;
     try {
+      final gone = _pairing;
       final remaining = _hosts.skip(1).toList();
       await pairStore.writeHosts(remaining);
       _hosts = remaining;
+      if (gone != null) {
+        _push.forgetHost(gone.id);
+        unawaited(_unregisterPush(gone));
+      }
       _resetHost();
     } finally {
       _changingHost = false;
+    }
+  }
+
+  /// Tells a host this phone has left that it need not notify it: the host
+  /// would drop the registration anyway once the device is unenrolled, but not
+  /// until then. Best effort, and nobody waits on it.
+  Future<void> _unregisterPush(SavedPairing host) async {
+    final keys = notificationKeys;
+    if (keys == null) return;
+    try {
+      final key = await keys.read();
+      await unregisterOffline(pairing: host, key: key.publicKeyB64, native: native);
+    } on Object catch (error) {
+      debugPrint('push unregistration with ${host.host}: $error');
     }
   }
 
@@ -1154,6 +1337,8 @@ final class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _teardownLink();
+    unawaited(_tokenRefreshes?.cancel() ?? Future<void>.value());
+    _tokenRefreshes = null;
     super.dispose();
   }
 }

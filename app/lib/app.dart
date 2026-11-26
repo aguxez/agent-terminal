@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:app_links/app_links.dart';
 import 'package:at_native/at_native.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -14,6 +15,13 @@ import 'app_controller.dart';
 import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/tokens.dart';
+import 'notify/actions.dart';
+import 'notify/background.dart';
+import 'notify/inbox.dart';
+import 'notify/key.dart';
+import 'notify/permission.dart';
+import 'notify/post.dart';
+import 'notify/registrar.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/saved_pairing.dart';
 import 'pairing/pairing_service.dart';
@@ -48,6 +56,9 @@ class AgentTerminalApp extends StatefulWidget {
     required this.settingsStore,
     this.deviceName = 'Phone',
     this.screenLight,
+    this.notificationKeys,
+    this.pushTokens = const NoPushTokens(),
+    this.pushNotes = const Stream.empty(),
     super.key,
   });
 
@@ -55,6 +66,11 @@ class AgentTerminalApp extends StatefulWidget {
   final PairStore pairStore;
   final SettingsStore settingsStore;
   final String deviceName;
+  final NotificationKeyStore? notificationKeys;
+  final PushTokenSource pushTokens;
+
+  /// The sealed envelopes the push service hands over while the app is open.
+  final Stream<String> pushNotes;
 
   /// Keeps the screen on; the platform's unless a test hands in its own.
   final ScreenLight? screenLight;
@@ -81,6 +97,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             )
         : null,
     captureRoot: Platform.isAndroid ? () async => Directory('${(await getApplicationCacheDirectory()).path}/voice-capture') : null,
+    notificationKeys: widget.notificationKeys,
+    pushTokens: widget.pushTokens,
   );
   final _navigator = GlobalKey<NavigatorState>();
 
@@ -94,6 +112,19 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   late final AppLifecycleListener _lifecycle;
   final _pages = PageWatch();
   late final _awake = ScreenAwake(widget.screenLight ?? PlatformScreenLight());
+
+  /// The shade: one plugin behind the poster and the OS's permission, and the
+  /// one consumer every push receiver (FCM today, APNs later) hands a note to.
+  final _plugin = FlutterLocalNotificationsPlugin();
+  late final _poster = PluginPoster(plugin: _plugin, answerHandler: notifyActionMain);
+  late final _notifications = AppNotifications(plugin: _plugin);
+  late final _inbox = NotifyInbox(
+    keys: widget.notificationKeys ?? SecureNotificationKeyStore(),
+    poster: _poster,
+    answerWhileLocked: () => _controller.settings.answerWhileLocked,
+  );
+  StreamSubscription<NotifyPayload>? _taps;
+  StreamSubscription<String>? _pushes;
 
   /// Voice input's models and the loaded one (decision AF); they outlive any
   /// one screen, so a download keeps going after Settings closes.
@@ -113,7 +144,80 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     unawaited(_models.load());
     // uriLinkStream also replays the link that launched the app.
     _links = _appLinks.uriLinkStream.listen(_onLink);
-    _lifecycle = AppLifecycleListener(onResume: _controller.resumed);
+    _lifecycle = AppLifecycleListener(onResume: _resumed);
+    // Subscribed before the plugin is initialised: the launch tap is one of its
+    // first events, and it is the one that opened this window.
+    _taps = _poster.taps.listen(_openNotified);
+    _pushes = widget.pushNotes.listen((envelope) => unawaited(_inbox.receive(envelope)));
+    _notifications.addListener(_onChange);
+    unawaited(_startNotifications());
+  }
+
+  /// The channels exist and the OS's answer is known before any note arrives.
+  /// Nothing here asks for permission: the OS asks after a pairing.
+  Future<void> _startNotifications() async {
+    await _poster.init();
+    await _poster.ensureChannels();
+    await _notifications.refresh();
+  }
+
+  void _resumed() {
+    _controller.resumed();
+    unawaited(_notifications.refresh());
+  }
+
+  /// Pairing asks the OS for notifications (exec plan: after pairing, not at
+  /// launch), and drops the notes the last host left.
+  Future<PairOutcome> _pair(String link) async {
+    final outcome = await _controller.pairFromLink(link);
+    if (outcome is PairSucceeded) {
+      await _inbox.forgetHost(outcome.pairing.host);
+      await _notifications.request();
+    }
+    return outcome;
+  }
+
+  /// A tapped notification opens Home on that agent's sheet (the design's
+  /// `open=<pane id>`), whether the app was running or the tap launched it.
+  void _openNotified(NotifyPayload tapped) => unawaited(_openNotifiedPane(tapped));
+
+  Future<void> _openNotifiedPane(NotifyPayload tapped) async {
+    final paneId = tapped.pane;
+    // The note's host and session first: its pane id means nothing on another.
+    if (!await _controller.showNoteOrigin(host: tapped.host, session: tapped.session)) return;
+    bool here() =>
+        (tapped.host == null || _controller.state.host == tapped.host) &&
+        (tapped.session == null || _controller.state.session == tapped.session) &&
+        _controller.state.connection == Connection.live;
+    // A hold or a failed goal opens its channel at the task, as Next does.
+    if (tapped.channel case final channel?) {
+      Workspace? owner() => here()
+          ? _controller.state.workspaces.where((workspace) => workspace.channel?.id == channel).firstOrNull
+          : null;
+      var workspace = owner();
+      for (var attempt = 0; workspace == null && attempt < 50; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (!mounted) return;
+        workspace = owner();
+      }
+      if (workspace == null || !mounted) return;
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+      if (_settingsOpen) setState(() => _settingsOpen = false);
+      _openChannel(workspace, focusTask: tapped.task);
+      return;
+    }
+    var pane = here() ? _controller.state.paneById(paneId) : null;
+    // The tap can arrive before the fleet that holds the pane does.
+    for (var attempt = 0; pane == null && attempt < 50; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
+      pane = here() ? _controller.state.paneById(paneId) : null;
+    }
+    if (pane == null || !mounted) return;
+    // Home, not whatever terminal was open when the phone was put down.
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    if (_settingsOpen) setState(() => _settingsOpen = false);
+    await _openAgent(pane);
   }
 
   void _onLink(Uri uri) {
@@ -127,7 +231,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _push(
       ConnectScreen(
         key: ValueKey(link),
-        pair: _controller.pairFromLink,
+        pair: _pair,
         initial: ConnectState.scan,
         autoLink: link,
         onBack: () => _navigator.currentState?.maybePop(),
@@ -147,6 +251,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   @override
   void dispose() {
     _links?.cancel();
+    _taps?.cancel();
+    _pushes?.cancel();
+    _notifications.removeListener(_onChange);
+    _notifications.dispose();
     _lifecycle.dispose();
     _pages.front.removeListener(_syncAwake);
     _pages.front.dispose();
@@ -184,7 +292,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                 : !_controller.isPaired
                 ? ConnectScreen(
                     key: ValueKey(_incomingLink),
-                    pair: _controller.pairFromLink,
+                    pair: _pair,
                     initial: ConnectState.scan,
                     autoLink: _incomingLink,
                   )
@@ -210,7 +318,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onPairAgain: () {
                       _push(
                         ConnectScreen(
-                          pair: _controller.pairFromLink,
+                          pair: _pair,
                           initial: ConnectState.lost,
                           lastHost: _controller.pairing?.host,
                           lastSession: _controller.pairing?.session,
@@ -237,7 +345,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           setState(() => _settingsOpen = false);
           _push(
             ConnectScreen(
-              pair: _controller.pairFromLink,
+              pair: _pair,
               initial: ConnectState.lost,
               fromSettings: true,
               lastHost: _controller.pairing?.host,
@@ -250,17 +358,26 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         onForget: () async {
           setState(() => _settingsOpen = false);
           if (pushed) _navigator.currentState?.popUntil((route) => route.isFirst);
+          final leaving = _controller.pairing?.host;
+          if (leaving != null) await _inbox.forgetHost(leaving);
           await _controller.forget();
         },
         onLabels: (on) => _controller.setLabels(on: on),
         onTerminalView: _controller.setTerminalView,
         onKeepAwake: (on) => _controller.setKeepAwake(on: on),
+        onNotifyKind: (kind, on) => _controller.setNotifyKind(kind, on: on),
+        onAnswerWhileLocked: (on) async {
+          await _controller.setAnswerWhileLocked(on: on);
+          // The buttons in the shade are what the switch is about: post again.
+          await _inbox.answerWhileLockedChanged();
+        },
         onDictation: (on) => _controller.setDictation(on: on),
         captures: _controller.captures?.status,
         onCaptureArmed: (on) => _controller.setCaptureArmed(on: on),
         onCaptureRaw: (on) => _controller.setCaptureRaw(on: on),
         onCaptureUpload: _controller.uploadCaptures,
         models: _models,
+        notification: _notifications,
       );
 
   void _openSettingsOver() => _push(
@@ -618,7 +735,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       return;
     }
     _push(ConnectScreen(
-      pair: _controller.pairFromLink,
+      pair: _pair,
       initial: ConnectState.scan,
       onBack: () => _navigator.currentState?.maybePop(),
       onPaired: _returnHome,

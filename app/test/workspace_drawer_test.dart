@@ -6,6 +6,12 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
+/// The drawer as the app opens it: a phone's width, at the bottom of the page.
+Widget _narrow(Widget child) =>
+    frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -32,15 +38,6 @@ WorkspaceDrawer _drawer(AppState state, List<String> opened) => WorkspaceDrawer(
       state: state,
       workspace: state.workspaceById('w1')!,
       onOpenTerminal: (p) => opened.add(p.id),
-    );
-
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(
-        color: AtColors.bg,
-        child: Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)),
-      ),
     );
 
 /// The drawer as the app opens it: a modal sheet over a page, so Back is real.
@@ -71,7 +68,7 @@ void main() {
   setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
 
   testWidgets('names every agent, needs-you first, then the shells', (tester) async {
-    await tester.pumpWidget(_frame(_drawer(_state(), [])));
+    await tester.pumpWidget(_narrow(_drawer(_state(), [])));
     await tester.pumpAndSettle();
 
     expect(find.text('~/workspace/nails'), findsNWidgets(2), reason: 'over the list, and as the shell\'s folder');
@@ -93,7 +90,7 @@ void main() {
     for (final (revision, status, subagents) in [(4, 'done', 6), (5, 'idle', 1)]) {
       state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
           '{"type":"changed","revision":$revision,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"$status","completion_seq":2,"state_change_seq":4},"title":"Booking copy","size":null,"seen":false,"subagents":$subagents}}'))));
-      await tester.pumpWidget(_frame(_drawer(state, [])));
+      await tester.pumpWidget(_narrow(_drawer(state, [])));
       await tester.pumpAndSettle();
       expect(_row('hermes 01, tab 1, Booking copy, working, ${subagents == 1 ? '1 subagent' : '$subagents subagents'}'),
           findsOneWidget, reason: '$status with subagents');
@@ -102,14 +99,14 @@ void main() {
 
     state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
         r'{"type":"changed","revision":6,"workspace":"w1","pane":{"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"done","completion_seq":2,"state_change_seq":4},"title":"Booking copy","size":null,"seen":false}}'))));
-    await tester.pumpWidget(_frame(_drawer(state, [])));
+    await tester.pumpWidget(_narrow(_drawer(state, [])));
     await tester.pumpAndSettle();
     expect(_row('hermes 01, tab 1, Booking copy, finished'), findsOneWidget, reason: 'finished once the last subagent ends');
   });
 
   testWidgets('a row opens its terminal straight away, agent or shell', (tester) async {
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_drawer(_state(), opened)));
+    await tester.pumpWidget(_narrow(_drawer(_state(), opened)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('hermes 03'));
@@ -124,7 +121,7 @@ void main() {
 
   testWidgets('holding an agent row opens its options, as holding its tile on Home does', (tester) async {
     final opened = <String>[], held = <String>[];
-    await tester.pumpWidget(_frame(WorkspaceDrawer(
+    await tester.pumpWidget(_narrow(WorkspaceDrawer(
       state: _state(),
       workspace: _state().workspaceById('w1')!,
       onOpenTerminal: (p) => opened.add(p.id),
@@ -164,21 +161,21 @@ void main() {
   });
 
   testWidgets('offline: last seen per agent, hollow dots, and one line under the list', (tester) async {
-    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.offline), [])));
+    await tester.pumpWidget(_narrow(_drawer(_state(connection: Connection.offline), [])));
     await tester.pumpAndSettle();
     expect(find.text('last seen needs you'), findsOneWidget);
     expect(find.text('last seen resting'), findsOneWidget);
     expect(find.text('2 subagents'), findsNothing, reason: 'nothing may claim to be running');
     expect(find.text('// devbox is offline, so this is the last snapshot'), findsOneWidget);
 
-    await tester.pumpWidget(_frame(_drawer(_state(connection: Connection.reconnecting), [])));
+    await tester.pumpWidget(_narrow(_drawer(_state(connection: Connection.reconnecting), [])));
     await tester.pumpAndSettle();
     expect(find.text('// reconnecting to devbox'), findsOneWidget);
   });
 
   testWidgets('a worker the lead just started lights its drawer row once', (tester) async {
     final state = _state().copyWith(joined: {'w1:p2': DateTime.now()});
-    await tester.pumpWidget(_frame(_drawer(state, [])));
+    await tester.pumpWidget(frame(_drawer(state, [])));
     Finder lit(String pane) => find.byWidgetPredicate(
           (w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('join-$pane-'),
         );

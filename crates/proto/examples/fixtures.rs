@@ -196,6 +196,9 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::Models { harness: "codex".into(), models: vec![Model { provider: None, id: "gpt-6.2-sol".into() }], failed: None },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
+    for m in [ServerMsg::PushRegistered { request: 14 }, ServerMsg::PushFailed { request: 15, reason: "not a 32-byte X25519 key".into() }] {
+        print!("{}", encode_line(&m)?);
+    }
     let p = || PaneId("w1:p1".into());
     let client = vec![
         ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: None },
@@ -250,6 +253,8 @@ fn main() -> serde_json::Result<()> {
         },
         ClientMsg::SetChannelSettings { request: 28, channel: ChannelId("nails".into()), role: AgentRole::Workers, choice: None },
         ClientMsg::ReadModels { harness: "hermes".into() },
+        ClientMsg::RegisterPush { request: 14, push: PushRegistration { platform: PushPlatform::Android, token: "fcm-token".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] } },
+        ClientMsg::UnregisterPush { request: 15, key: "AAAA".into() },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };
@@ -258,5 +263,19 @@ fn main() -> serde_json::Result<()> {
     for r in [PairResponse::Paired { server_key: "k4q...".into(), port: 7322 }, PairResponse::Expired, PairResponse::Refused { reason: "used".into() }] {
         print!("{}", encode_line(&r)?);
     }
+    let asked = |kind| PushNote::Asked { host: "devbox".into(), session: "pi".into(), at: 1_795_340_000, harness: Harness::Claude, agent: "claude 01".into(), place: "screens › tab 1".into(), question: q(kind) };
+    for n in [
+        asked(QuestionKind::Approve { command: Some("git push origin feat/zen-notify".into()), more: Vec::new() }),
+        asked(QuestionKind::Secret { need: "your sudo password".into(), lines: vec!["[sudo] password for u".into()] }),
+        PushNote::Resolved { host: "devbox".into(), session: "pi".into(), at: 1_795_340_001, pane: p(), episode: 40 },
+        PushNote::Failed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_002, harness: Harness::Hermes, agent: "hermes 03".into(), place: "nails › tab 2".into(), pane: PaneId("w2:p2".into()), text: Some("No API key for provider zai.".into()) },
+        PushNote::Held { host: "devbox".into(), session: "pi".into(), at: 1_795_340_003, channel: ChannelId("nails".into()), task: TaskId("6".into()), goal: false, harness: Harness::Hermes, agent: "hermes-8".into(), place: "nails › #6".into(), text: "commit it?".into() },
+        PushNote::Held { host: "devbox".into(), session: "pi".into(), at: 1_795_340_004, channel: ChannelId("nails".into()), task: TaskId("23".into()), goal: true, harness: Harness::Claude, agent: "claude-2".into(), place: "nails › #23".into(), text: "ship it?".into() },
+        PushNote::HoldLifted { host: "devbox".into(), session: "pi".into(), at: 1_795_340_005, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
+        PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_006, channel: ChannelId("nails".into()), goal: TaskId("30".into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed: 3 of 41".into()) },
+    ] {
+        print!("{}", encode_line(&n)?);
+    }
+    print!("{}", encode_line(&PushEnvelope { v: PUSH_VERSION, epk: "AAAA".into(), nonce: "AAAA".into(), ct: "AAAA".into() })?);
     Ok(())
 }

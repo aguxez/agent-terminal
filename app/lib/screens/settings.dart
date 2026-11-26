@@ -1,5 +1,6 @@
 /// Settings: the paired machine, the labels toggle, which view Terminal opens
-/// in, keep screen on, voice input and its model, and what osewa build the app is running.
+/// in, keep screen on, which notifications reach this phone, voice input and its model, and
+/// what osewa build the app is running.
 library;
 
 import 'dart:async';
@@ -10,7 +11,10 @@ import 'package:flutter/widgets.dart';
 import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
+import '../notify/actions.dart';
+import '../notify/permission.dart';
 import '../pairing/saved_pairing.dart';
+import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/settings.dart';
 import '../voice/model_shelf.dart';
@@ -29,8 +33,11 @@ class SettingsScreen extends StatefulWidget {
     required this.onLabels,
     required this.onTerminalView,
     required this.onKeepAwake,
+    required this.onNotifyKind,
+    required this.onAnswerWhileLocked,
     this.onDictation,
     this.models,
+    this.notification = const AllowedNotifications(),
     this.captures,
     this.onCaptureArmed,
     this.onCaptureRaw,
@@ -48,12 +55,17 @@ class SettingsScreen extends StatefulWidget {
   final ValueChanged<bool> onLabels;
   final ValueChanged<TerminalView> onTerminalView;
   final ValueChanged<bool> onKeepAwake;
+  final void Function(NotifyKind kind, bool on) onNotifyKind;
+  final ValueChanged<bool> onAnswerWhileLocked;
 
   /// Voice input on or off; without it Settings has no `// voice`.
   final ValueChanged<bool>? onDictation;
 
   /// The transcription models on the phone, listed under the switch.
   final ModelShelf? models;
+
+  /// The OS's notification permission; blocked folds `// notifications` to one row.
+  final NotificationPermission notification;
 
   /// Recorded voice sessions still on the phone; without it Settings has no
   /// `// diagnostics`.
@@ -229,6 +241,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ],
                       ),
+                      _section(
+                        label: '// notifications',
+                        children: widget.notification.status == NotificationPermissionStatus.blocked
+                            ? [
+                                _row(
+                                  name: 'Off for this app',
+                                  help: "The phone's own settings block notifications from agent terminal.",
+                                  control: _MonoButton(
+                                    label: 'Open settings',
+                                    semantics: "Open the phone's notification settings for agent terminal",
+                                    onPressed: () => unawaited(widget.notification.openSettings()),
+                                  ),
+                                ),
+                              ]
+                            : [
+                                for (final kind in settingsKindOrder) _kindRow(kind),
+                                _row(
+                                  name: 'Answer while locked',
+                                  help: 'Approvals, options, replies and holds work from the lock screen. '
+                                      'Passwords always open the app.',
+                                  control: AtSwitch(
+                                    label: 'Answer while locked',
+                                    value: widget.settings.answerWhileLocked,
+                                    onChanged: widget.onAnswerWhileLocked,
+                                  ),
+                                ),
+                              ],
+                      ),
                       if (widget.onDictation case final onDictation?)
                         _section(
                           label: '// voice',
@@ -360,6 +400,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 16),
             control,
           ],
+        ),
+      );
+
+  /// One kind's row: the channel's name, and what its switch does.
+  Widget _kindRow(NotifyKind kind) {
+    final copy = settingsCopyFor(kind);
+    return _row(
+      name: copy.name,
+      help: copy.help,
+      control: AtSwitch(
+        label: copy.name,
+        value: widget.settings.notifyKinds.contains(kind),
+        onChanged: (on) => widget.onNotifyKind(kind, on),
+      ),
+    );
+  }
+}
+
+/// `.mbtn`: one mono word in a hairline box, 44px tall, as Open Design draws
+/// the small row actions.
+class _MonoButton extends StatelessWidget {
+  const _MonoButton({required this.label, required this.semantics, required this.onPressed});
+
+  final String label;
+  final String semantics;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: semantics,
+        excludeSemantics: true,
+        child: Pressable(
+          onTap: onPressed,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: AtSizes.hit, minHeight: AtSizes.hit),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+            child: Text(label, style: AtText.mono),
+          ),
         ),
       );
 }

@@ -282,11 +282,13 @@ class AgentLogo extends StatelessWidget {
   final double size;
   final Color? color;
 
+  /// The SVG that draws [harness]; anything without its own gets the generic mark.
+  static String assetFor(String harness) => _assets[harness.toLowerCase()] ?? 'assets/logos/generic.svg';
+
   @override
   Widget build(BuildContext context) {
-    final asset = _assets[harness.toLowerCase()] ?? 'assets/logos/generic.svg';
     return SvgPicture.asset(
-      asset,
+      assetFor(harness),
       width: size,
       height: size,
       colorFilter: ColorFilter.mode(color ?? AtColors.ink, BlendMode.srcIn),

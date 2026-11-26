@@ -6,16 +6,19 @@ plugins {
 
 android {
     namespace = "dev.aguxez.agent_terminal"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications 23 needs 37; Flutter's default lags it.
+    compileSdk = 37
     ndkVersion = "28.2.13676358"
 
     compileOptions {
+        // flutter_local_notifications needs core library desugaring.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        applicationId = "dev.aguxez.agentterminal"
+        applicationId = "com.redil.mobile"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
@@ -59,6 +62,10 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 
 flutter {

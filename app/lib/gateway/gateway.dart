@@ -73,6 +73,17 @@ final class GatewayClosed extends GatewayStatus {
   const GatewayClosed();
 }
 
+/// One gateway line as a message, or null when this build cannot read it: a
+/// message nobody knows is not a reason to drop the link.
+ServerMsg? decodeServerLine(String line) {
+  if (line.trim().isEmpty) return null;
+  try {
+    return ServerMsg.fromJson(jsonObject(line));
+  } on FormatException {
+    return null;
+  }
+}
+
 /// Reconnect delays, in order, the last repeating.
 const gatewayBackoff = [
   Duration(seconds: 5),
@@ -203,12 +214,8 @@ final class GatewayClient {
   }
 
   void _onLine(String line) {
-    if (line.trim().isEmpty) return;
-    try {
-      _messages.add(ServerMsg.fromJson(jsonObject(line)));
-    } on FormatException {
-      // A message this build doesn't know is not a reason to drop the link.
-    }
+    final msg = decodeServerLine(line);
+    if (msg != null) _messages.add(msg);
   }
 
   void _stopWaiting() {

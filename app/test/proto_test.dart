@@ -29,7 +29,7 @@ void main() {
       'received', 'upload_failed', 'send_failed', 'workspace_created', 'create_workspace_failed',
       'worktree_created', 'create_worktree_failed', 'create_worktree',
       'hello', 'watch', 'unwatch', 'answer', 'send', 'upload', 'opened', 'start', 'stop', 'terminate',
-      'create_workspace', 'close_workspace', 'list_sessions', 'sessions',
+      'create_workspace', 'close_workspace', 'register_push', 'unregister_push', 'push_registered', 'push_failed', 'list_sessions', 'sessions',
       'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'read_older', 'posted', 'post_failed', 'resumed', 'resume_failed',
       'watch_channel', 'unwatch_channel', 'post', 'resume',
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
@@ -60,6 +60,25 @@ void main() {
         expect(msg.toJson(), equals(json));
       });
     }
+  });
+
+  group('push notes round-trip through the typed models', () {
+    final notes = lines.where((l) => l['note'] is String).toList();
+
+    test('every note is in the fixtures', () {
+      expect(notes.map((n) => n['note']).toSet(), {'asked', 'resolved', 'failed', 'held', 'hold_lifted', 'goal_failed'});
+    });
+
+    for (final json in notes) {
+      test('${json['note']}', () {
+        expect(PushNote.fromJson(json).toJson(), equals(json));
+      });
+    }
+
+    test('envelope', () {
+      final json = lines.firstWhere((l) => l.containsKey('epk'));
+      expect(PushEnvelope.fromJson(json).toJson(), equals(json));
+    });
   });
 
   group('pair shapes', () {
@@ -298,6 +317,7 @@ const _serverTypes = {
   'worktree_created', 'create_worktree_failed', 'sessions',
   'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
   'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
+  'push_registered', 'push_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

@@ -1,0 +1,30 @@
+{
+  "envelope": {
+    "ct": "onFLVnVal7PlKrQyF5Qz8l6GNAhSIuGmxc7ltgDpZOxeBGZ8Pi0cwEb9q7feAN4RyZ9FtL3K6RWGxFEf08mvl97IpTflhqCQVB0fAmgyOqFshdS8n1Pe0ldE8DgUV3wwD2bbNzb3EiBRmS9sRmPKKWipnn8XI2Cx3lvoE+iTkfniCyBDkJvMUxkLm3FoCtPTtHGaT8sxUYMi1I1MsBTlrSDWSIRdwp2fw1GBKAx6i33uovKI4LOXdVwYvB0qjm9Gvb93amzo1XmgZigjtmXUTAX6ue81QdgWzd9sFz8SDqQ//x1SdliHBXmEHP9I8Re3SScPbltZpUPL/wPJpSBUDrZrslur7NwQ2ETg8mX8xM9KCzPHDEGwDfnEpo/JhEDm5S46kko7Sw==",
+    "epk": "viP9pFXDlkj1IvbOiz/Ppt425YLaf+64Tc+tkWi9YFw=",
+    "nonce": "LAwY4Xb1YV13W1Ch",
+    "v": 1
+  },
+  "note": {
+    "agent": "claude 01",
+    "at": 1,
+    "harness": {
+      "name": "claude"
+    },
+    "host": "devbox",
+    "note": "asked",
+    "place": "screens › tab 1",
+    "question": {
+      "episode": 7,
+      "kind": {
+        "command": "cargo sqlx migrate run",
+        "kind": "approve"
+      },
+      "pane": "w1:p1",
+      "text": "Run the migration on the dev database?"
+    },
+    "session": "pi"
+  },
+  "phone_private": "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+  "phone_public": "B6r/Pp/BZydVRPTDpqF82Dfy7G54zYpXsePfs8wDWnY="
+}

@@ -188,6 +188,12 @@ impl Shared {
         self.read().tasks(channel)
     }
 
+    /// The channels the glue has read, so a reader of every channel's tasks
+    /// (the notifier) asks for no channel the host does not serve.
+    pub fn channel_names(&self) -> Vec<String> {
+        self.read().channels.keys().cloned().collect()
+    }
+
     pub fn stale(&self, channel: &str) -> bool {
         self.read().stale(channel)
     }

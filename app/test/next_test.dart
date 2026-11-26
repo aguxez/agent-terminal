@@ -1,4 +1,3 @@
-import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
@@ -9,6 +8,8 @@ import 'package:agent_terminal/state/derive.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/frame.dart';
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
@@ -57,12 +58,6 @@ AppState _state({List<String> extra = const [], String fleet = _fleet}) {
 }
 
 List<String> _ids(List<Pane> queue) => [for (final pane in queue) pane.id];
-
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
 
 Widget _home(AppState state, {ValueChanged<Pane>? onNext}) => HomeScreen(
       state: state,
@@ -149,7 +144,7 @@ void main() {
   group('Home foot', () {
     testWidgets('counts who waits and opens the first one', (tester) async {
       final opened = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onNext: (pane) => opened.add(pane.id))));
+      await tester.pumpWidget(frame(_home(_state(), onNext: (pane) => opened.add(pane.id))));
       await tester.pumpAndSettle();
 
       expect(find.text('3 ready'), findsOneWidget);
@@ -159,7 +154,7 @@ void main() {
     });
 
     testWidgets('is not there when nobody waits', (tester) async {
-      await tester.pumpWidget(_frame(_home(_state(fleet: _quiet), onNext: (_) {})));
+      await tester.pumpWidget(frame(_home(_state(fleet: _quiet), onNext: (_) {})));
       await tester.pumpAndSettle();
 
       expect(find.text('Next'), findsNothing);
@@ -170,7 +165,7 @@ void main() {
   group('terminal next row', () {
     testWidgets('names the agent waiting after this one, and switches to it', (tester) async {
       final opened = <String>[];
-      await tester.pumpWidget(_frame(_terminal(_state(), onNext: (pane) => opened.add(pane.id))));
+      await tester.pumpWidget(frame(_terminal(_state(), onNext: (pane) => opened.add(pane.id))));
       await tester.pumpAndSettle();
 
       expect(find.text('next'), findsOneWidget);
@@ -182,18 +177,18 @@ void main() {
     });
 
     testWidgets('is not there when the queue is empty', (tester) async {
-      await tester.pumpWidget(_frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
       await tester.pumpAndSettle();
 
       expect(find.text('next'), findsNothing);
     });
 
     testWidgets('is simply there when the terminal opens, and grows in when one turns ready', (tester) async {
-      await tester.pumpWidget(_frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
       await tester.pumpAndSettle();
       expect(find.text('next'), findsNothing);
 
-      await tester.pumpWidget(_frame(_terminal(_state(extra: const [_claudeFinishes]), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(extra: const [_claudeFinishes]), onNext: (_) {})));
       final closed = tester.getTopLeft(find.text('next')).dy;
       await tester.pumpAndSettle();
       final open = tester.getTopLeft(find.text('next')).dy;
@@ -202,9 +197,9 @@ void main() {
     });
 
     testWidgets('folds shut over time when the last one is answered elsewhere', (tester) async {
-      await tester.pumpWidget(_frame(_terminal(_state(), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(), onNext: (_) {})));
       await tester.pumpAndSettle();
-      await tester.pumpWidget(_frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(fleet: _quiet), onNext: (_) {})));
       await tester.pump(const Duration(milliseconds: 110));
       final slot = find.ancestor(of: find.text('next'), matching: find.byType(SizeTransition)).first;
       expect(tester.getSize(slot).height, inExclusiveRange(4, 48), reason: 'half way, not a snap');
@@ -213,7 +208,7 @@ void main() {
     });
 
     testWidgets('a terminal that opens with a row does not animate it', (tester) async {
-      await tester.pumpWidget(_frame(_terminal(_state(), onNext: (_) {})));
+      await tester.pumpWidget(frame(_terminal(_state(), onNext: (_) {})));
       final first = tester.getTopLeft(find.text('next')).dy;
       await tester.pumpAndSettle();
 

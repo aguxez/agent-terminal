@@ -1448,6 +1448,10 @@ sealed class ClientMsg {
         );
       case 'read_models':
         return ReadModelsMsg(jsonStr(m, 'harness'));
+      case 'register_push':
+        return RegisterPushMsg(request: jsonInt(m, 'request'), push: PushRegistration.fromJson(jsonMap(m, 'push')));
+      case 'unregister_push':
+        return UnregisterPushMsg(request: jsonInt(m, 'request'), key: jsonStr(m, 'key'));
       default:
         throw FormatException('unknown client message: $type');
     }
@@ -1941,6 +1945,10 @@ sealed class ServerMsg {
           models: jsonObjectList(m, 'models').map(HarnessModel.fromJson).toList(growable: false),
           failed: jsonOptStr(m, 'failed'),
         );
+      case 'push_registered':
+        return PushRegisteredMsg(jsonInt(m, 'request'));
+      case 'push_failed':
+        return PushFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       default:
         throw FormatException('unknown server message: $type');
     }
@@ -2499,3 +2507,418 @@ final class ModelsMsg extends ServerMsg {
         'failed': ?failed,
       };
 }
+
+/// What may reach the phone while the app is closed (decision AL), one switch each.
+enum NotifyKind {
+  approvals,
+  questions,
+  secrets,
+  failed,
+
+  /// A task or goal an agent holds for you in a channel (goal #1488's redraw).
+  holds;
+
+  static NotifyKind fromJson(Object? v) =>
+      tryFromJson(v) ?? (throw FormatException('unknown notify kind: $v'));
+
+  /// The kind [v] names, or null when this build knows no such kind.
+  static NotifyKind? tryFromJson(Object? v) {
+    for (final kind in values) {
+      if (kind.name == v) return kind;
+    }
+    return null;
+  }
+}
+
+enum PushPlatform {
+  android,
+  ios;
+
+  static PushPlatform fromJson(Object? v) => switch (v) {
+        'android' => android,
+        'ios' => ios,
+        _ => throw FormatException('unknown push platform: $v'),
+      };
+}
+
+/// This phone's notification setup as the host stores it, keyed by [key].
+final class PushRegistration {
+  const PushRegistration({
+    required this.platform,
+    required this.token,
+    required this.key,
+    required this.device,
+    required this.kinds,
+  });
+
+  factory PushRegistration.fromJson(Map<String, Object?> m) => PushRegistration(
+        platform: PushPlatform.fromJson(m['platform']),
+        token: jsonStr(m, 'token'),
+        key: jsonStr(m, 'key'),
+        device: jsonStr(m, 'device'),
+        kinds: jsonList(m, 'kinds').map(NotifyKind.fromJson).toList(growable: false),
+      );
+
+  final PushPlatform platform;
+
+  /// The FCM registration token, or the APNs device token in hex.
+  final String token;
+
+  /// The phone's X25519 public key for notifications, base64 of the raw 32 bytes.
+  final String key;
+
+  /// This phone's osewa public key, base64: the line of the host's devices file
+  /// the registration belongs to, which takes it away when the phone is unpaired.
+  final String device;
+  final List<NotifyKind> kinds;
+
+  Map<String, Object?> toJson() => {
+        'platform': platform.name,
+        'token': token,
+        'key': key,
+        'device': device,
+        'kinds': kinds.map((k) => k.name).toList(growable: false),
+      };
+}
+
+final class RegisterPushMsg extends ClientMsg {
+  const RegisterPushMsg({required this.request, required this.push});
+
+  final int request;
+  final PushRegistration push;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'register_push', 'request': request, 'push': push.toJson()};
+}
+
+final class UnregisterPushMsg extends ClientMsg {
+  const UnregisterPushMsg({required this.request, required this.key});
+
+  final int request;
+  final String key;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'unregister_push', 'request': request, 'key': key};
+}
+
+final class PushRegisteredMsg extends ServerMsg {
+  const PushRegisteredMsg(this.request);
+
+  final int request;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'push_registered', 'request': request};
+}
+
+final class PushFailedMsg extends ServerMsg {
+  const PushFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'push_failed', 'request': request, 'reason': reason};
+}
+
+/// The plaintext of one notification, opened from a [PushEnvelope].
+sealed class PushNote {
+  const PushNote();
+
+  factory PushNote.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'note')) {
+        'asked' => AskedNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            harness: Harness.fromJson(jsonMap(m, 'harness')),
+            agent: jsonStr(m, 'agent'),
+            place: jsonStr(m, 'place'),
+            question: Question.fromJson(jsonMap(m, 'question')),
+          ),
+        'resolved' => ResolvedNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            pane: jsonStr(m, 'pane'),
+            episode: jsonInt(m, 'episode'),
+          ),
+        'failed' => FailedNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            harness: Harness.fromJson(jsonMap(m, 'harness')),
+            agent: jsonStr(m, 'agent'),
+            place: jsonStr(m, 'place'),
+            pane: jsonStr(m, 'pane'),
+            text: jsonOptStr(m, 'text'),
+          ),
+        'held' => HeldNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            channel: jsonStr(m, 'channel'),
+            task: jsonStr(m, 'task'),
+            goal: m['goal'] == true,
+            harness: Harness.fromJson(jsonMap(m, 'harness')),
+            agent: jsonStr(m, 'agent'),
+            place: jsonStr(m, 'place'),
+            text: jsonStr(m, 'text'),
+          ),
+        'hold_lifted' => HoldLiftedNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            channel: jsonStr(m, 'channel'),
+            task: jsonStr(m, 'task'),
+          ),
+        'goal_failed' => GoalFailedNote(
+            host: jsonStr(m, 'host'),
+            session: jsonStr(m, 'session'),
+            at: jsonInt(m, 'at'),
+            channel: jsonStr(m, 'channel'),
+            goal: jsonStr(m, 'goal'),
+            agent: jsonOptStr(m, 'agent'),
+            place: jsonStr(m, 'place'),
+            reason: jsonOptStr(m, 'reason'),
+          ),
+        final note => throw FormatException('unknown push note: $note'),
+      };
+
+  /// The host the note came from, and the herdr session its pane is in: a
+  /// phone paired with several hosts sees the same pane ids on each.
+  String get host;
+  String get session;
+
+  /// When the host sealed it, in Unix seconds.
+  int get at;
+
+  Map<String, Object?> toJson();
+}
+
+/// An agent waits on you; [agent] and [place] are the app's names (`claude 01`, `screens › tab 1`).
+final class AskedNote extends PushNote {
+  const AskedNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.harness,
+    required this.agent,
+    required this.place,
+    required this.question,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final Harness harness;
+  final String agent;
+  final String place;
+  final Question question;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'note': 'asked',
+        'host': host,
+        'session': session,
+        'at': at,
+        'harness': harness.toJson(),
+        'agent': agent,
+        'place': place,
+        'question': question.toJson(),
+      };
+}
+
+/// The episode was answered anywhere, or moved on: its notification goes.
+final class ResolvedNote extends PushNote {
+  const ResolvedNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.pane,
+    required this.episode,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final String pane;
+  final int episode;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'note': 'resolved', 'host': host, 'session': session, 'at': at, 'pane': pane, 'episode': episode};
+}
+
+final class FailedNote extends PushNote {
+  const FailedNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.harness,
+    required this.agent,
+    required this.place,
+    required this.pane,
+    required this.text,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final Harness harness;
+  final String agent;
+  final String place;
+  final String pane;
+
+  /// The harness's reason, when it gave one.
+  final String? text;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'note': 'failed',
+        'host': host,
+        'session': session,
+        'at': at,
+        'harness': harness.toJson(),
+        'agent': agent,
+        'place': place,
+        'pane': pane,
+        'text': text,
+      };
+}
+
+/// An agent put a task (or, with [goal], a goal) on hold for you in [channel]:
+/// [agent] is its board profile, [place] `<workspace> › #6`, [text] the question.
+final class HeldNote extends PushNote {
+  const HeldNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.channel,
+    required this.task,
+    required this.goal,
+    required this.harness,
+    required this.agent,
+    required this.place,
+    required this.text,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final String channel;
+  final String task;
+  final bool goal;
+  final Harness harness;
+  final String agent;
+  final String place;
+  final String text;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'note': 'held',
+        'host': host,
+        'session': session,
+        'at': at,
+        'channel': channel,
+        'task': task,
+        if (goal) 'goal': true,
+        'harness': harness.toJson(),
+        'agent': agent,
+        'place': place,
+        'text': text,
+      };
+}
+
+/// That hold was lifted anywhere, or its task moved on: its notification goes.
+final class HoldLiftedNote extends PushNote {
+  const HoldLiftedNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.channel,
+    required this.task,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final String channel;
+  final String task;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'note': 'hold_lifted', 'host': host, 'session': session, 'at': at, 'channel': channel, 'task': task};
+}
+
+/// A goal failed, or its lead did not start; [reason] is the board's, [agent]
+/// its lead's profile when it had one, [place] `<workspace> › #30`.
+final class GoalFailedNote extends PushNote {
+  const GoalFailedNote({
+    required this.host,
+    required this.session,
+    required this.at,
+    required this.channel,
+    required this.goal,
+    required this.agent,
+    required this.place,
+    required this.reason,
+  });
+
+  @override
+  final String host;
+  @override
+  final String session;
+  @override
+  final int at;
+  final String channel;
+  final String goal;
+  final String? agent;
+  final String place;
+  final String? reason;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'note': 'goal_failed',
+        'host': host,
+        'session': session,
+        'at': at,
+        'channel': channel,
+        'goal': goal,
+        'agent': ?agent,
+        'place': place,
+        'reason': reason,
+      };
+}
+
+/// A [PushNote] sealed to this phone's notification key; see `PushEnvelope` in at-proto
+/// for the construction (X25519, HKDF-SHA256, ChaCha20-Poly1305).
+final class PushEnvelope {
+  const PushEnvelope({required this.v, required this.epk, required this.nonce, required this.ct});
+
+  factory PushEnvelope.fromJson(Map<String, Object?> m) =>
+      PushEnvelope(v: jsonInt(m, 'v'), epk: jsonStr(m, 'epk'), nonce: jsonStr(m, 'nonce'), ct: jsonStr(m, 'ct'));
+
+  final int v;
+  final String epk;
+  final String nonce;
+  final String ct;
+
+  Map<String, Object?> toJson() => {'v': v, 'epk': epk, 'nonce': nonce, 'ct': ct};
+}
+
+const pushVersion = 1;
+const pushInfo = 'agent-terminal push v1';

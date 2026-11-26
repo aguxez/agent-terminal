@@ -1,5 +1,6 @@
 /// Display settings: the labels toggle, which view Terminal opens in, whether
-/// an open terminal keeps the screen on and whether the message box takes
+/// an open terminal keeps the screen on, which notifications reach this phone,
+/// whether it answers them while locked, and whether the message box takes
 /// dictation, the pane switcher's filter, plus the slash commands used last
 /// per harness, which head the slash list, the workspaces marked priority, and
 /// when each channel and thread was last open.
@@ -10,6 +11,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../proto/messages.dart';
 import '../secure_storage.dart';
 
 enum TerminalView { zen, raw }
@@ -31,7 +33,15 @@ final class Settings {
     this.lastSession = const {},
     this.switcherActive = false,
     this.channelReads = const {},
-  });
+    Set<NotifyKind>? notifyKinds,
+    this.answerWhileLocked = true,
+  }) : _kinds = notifyKinds;
+
+  final Set<NotifyKind>? _kinds;
+
+  /// Every kind a notification may carry; finished agents never notify, so
+  /// there is no switch for them.
+  static Set<NotifyKind> get allNotifyKinds => NotifyKind.values.toSet();
 
   /// Names under the agent icons on Home. Off is the calm default.
   final bool labelsOn;
@@ -96,6 +106,13 @@ final class Settings {
   }
 
   static String _where(String host, String session) => '$host/$session';
+  /// The notification kinds this phone takes (decision AL), all on by default.
+  /// The host keeps them too and filters before sending.
+  Set<NotifyKind> get notifyKinds => _kinds ?? allNotifyKinds;
+
+  /// Allow / Deny, options and replies work from the lock screen. Passwords and
+  /// codes always open the app, whatever this says.
+  final bool answerWhileLocked;
 
   Settings copyWith({
     bool? labelsOn,
@@ -110,6 +127,8 @@ final class Settings {
     Map<String, String>? lastSession,
     bool? switcherActive,
     Map<String, int>? channelReads,
+    Set<NotifyKind>? notifyKinds,
+    bool? answerWhileLocked,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -124,6 +143,8 @@ final class Settings {
         lastSession: lastSession ?? this.lastSession,
         switcherActive: switcherActive ?? this.switcherActive,
         channelReads: channelReads ?? this.channelReads,
+        notifyKinds: notifyKinds ?? _kinds,
+        answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -148,6 +169,8 @@ final class Settings {
         'last_session': lastSession,
         'switcher_active': switcherActive,
         'channel_reads': channelReads,
+        'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
+        'answer_while_locked': answerWhileLocked,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -175,7 +198,18 @@ final class Settings {
             },
           _ => const {},
         },
+        notifyKinds: _kindsOf(m['notify']),
+        answerWhileLocked: m['answer_while_locked'] != false,
       );
+
+  /// A settings file written before the section existed has no `notify` list,
+  /// and then every kind is on.
+  static Set<NotifyKind> _kindsOf(Object? raw) {
+    if (raw is! List<Object?>) return allNotifyKinds;
+    return {
+      for (final name in raw) ?NotifyKind.tryFromJson(name),
+    };
+  }
 
   /// A map of string lists; anything else in it is dropped.
   static Map<String, List<String>> _recent(Object? raw) {

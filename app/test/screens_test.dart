@@ -1431,6 +1431,8 @@ void main() {
         onLabels: (_) {},
         onTerminalView: (_) {},
         onKeepAwake: (_) {},
+        onNotifyKind: (_, _) {},
+        onAnswerWhileLocked: (_) {},
         onDictation: (_) {},
         models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
       ),

@@ -2,15 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_harness::{with_hints, Adapter, AnswerError, KeyAction, PaneView};
+use at_harness::{with_hints, Adapter, AnswerError, Failure, KeyAction, PaneView};
 use at_proto::{
-    encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, Pane, PaneId, PaneKind,
-    Processes, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
+    Author, TaskState,
+    encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, NotifyKind, Pane, PaneId,
+    PaneKind, Processes, PushNote, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,8 +28,9 @@ use crate::runtime::core::{hc, CoreRuntime};
 use crate::runtime::tui::TuiRuntime;
 use crate::runtime::{code_of, Refusal, Runtime, RuntimeAgent, RuntimeFleet, Status};
 use crate::pairing::{HostIdentity, Pairing};
+use crate::push::{self, Delivery, Event, Notifier, Outbox, Push, Settle};
 use crate::sent_media::SentMedia;
-use crate::failures::{Failures, Read};
+use crate::failures::{self, Failures, Read};
 use crate::follow::Follow;
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
@@ -83,6 +85,9 @@ type Background = (Subagents, Processes);
 
 /// How often every agent pane is read for its subagents, which no herdr event announces.
 const SUBAGENTS_INTERVAL: Duration = Duration::from_secs(3);
+/// How often a pane is read for a failed turn, and only while some phone asked
+/// for them: a failure is a line on the screen, which no herdr event reports.
+const PUSH_FAILURE_INTERVAL: Duration = Duration::from_secs(3);
 /// A gateway line is one message, and the largest message the contract has is
 /// an `Upload` carrying a whole `UPLOAD_CHUNK` as base64 (4 bytes per 3) plus
 /// its JSON. Anything longer is not a message and is never buffered.
@@ -129,6 +134,12 @@ pub struct ServeOptions {
     pub agents_config: Option<PathBuf>,
     /// The Hermes home and gateway lock directory core starts Hermes agents on.
     pub hermes_home: Option<hc::HermesHome>,
+    /// Folder every sealed notification is written to, instead of a push
+    /// service: what a dev host and the tests use, with no credentials.
+    pub push_outbox: Option<PathBuf>,
+    /// The Firebase service account file FCM notes are sent with. Only its
+    /// path is configuration: the key inside is read at start and goes nowhere.
+    pub fcm_service_account: Option<PathBuf>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -220,6 +231,13 @@ pub struct Host {
     channel_settings: Arc<crate::channel_settings::Store>,
     /// The models each harness lists, one set for every session served.
     model_lists: Arc<crate::model_lists::ModelLists>,
+    /// the phones this host notifies, and where a sealed note goes; one for
+    /// every session a host serves
+    push: Arc<Push>,
+    /// gateway clients connected right now. The notifier keeps a receiver on
+    /// `events` whether or not one is, so "a phone is connected" cannot be
+    /// read from the channel's subscriber count any more.
+    clients: AtomicU32,
 }
 
 /// A goal's lead the host started: its terminal, the profile it writes as,
@@ -282,6 +300,8 @@ impl Host {
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
             channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
             model_lists: Arc::default(),
+            push: Arc::new(Push::none()),
+            clients: AtomicU32::new(0),
         }
     }
 
@@ -293,6 +313,22 @@ impl Host {
 
     pub(crate) fn model_lists(&self) -> &Arc<crate::model_lists::ModelLists> {
         &self.model_lists
+    }
+
+    /// Notify the phones `push` keeps, which outlives this run.
+    pub(crate) fn with_push(mut self, push: Arc<Push>) -> Self {
+        self.push = push;
+        self
+    }
+
+    /// Count one gateway client for as long as the returned guard lives.
+    fn serving(self: &Arc<Self>) -> Serving {
+        self.clients.fetch_add(1, Ordering::Relaxed);
+        Serving(self.clone())
+    }
+
+    fn clients_connected(&self) -> bool {
+        self.clients.load(Ordering::Relaxed) > 0
     }
 
     /// Keep each channel's settings in `store`, which outlives this run.
@@ -364,6 +400,7 @@ impl Host {
         .with_ended(self.ended.clone())
         .with_channel_settings(self.channel_settings.clone())
         .with_model_lists(self.model_lists.clone())
+        .with_push(self.push.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -426,6 +463,20 @@ impl Host {
         let cwd = pane.foreground_cwd.or(pane.cwd).unwrap_or_default();
         let title = pane.title.or(pane.raw_title).or(pane.label).unwrap_or_default();
         Ok(Screen { herdr_session: self.runtime.scope(&self.session), pane_id: pane.id, cwd, agent_name, session, title, text })
+    }
+
+    /// The fleet's names as the notifier writes them: a board agent by its
+    /// profile, the rest numbered.
+    pub(crate) async fn push_names(&self) -> push::Names {
+        let fleet = self.fleet().await;
+        let profiles: Vec<(PaneId, String)> = match self.board.as_ref() {
+            Some(board) => {
+                let state = self.state.read().await;
+                channels::bound(&state.snapshot, board.url()).into_iter().map(|bound| (bound.pane, bound.profile)).collect()
+            }
+            None => Vec::new(),
+        };
+        push::Names::of(&fleet).with_profiles(profiles)
     }
 
     pub(crate) async fn fleet(&self) -> Fleet {
@@ -1214,21 +1265,31 @@ impl Host {
         self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Every agent pane's failure as its screen shows it. The zen view makes
+    /// this read while a client watches the pane; the notifier needs it with
+    /// no client at all, because a failed turn must reach the phone too.
+    async fn scan_failures(&self) -> Vec<(PaneId, Option<Failure>)> {
+        let panes = {
+            let state = self.state.read().await;
+            agent_panes(&state.fleet)
+        };
+        let mut failures = Vec::with_capacity(panes.len());
+        for (pane, adapter) in panes {
+            let Ok(screen) = self.screen(&pane.0).await else { continue };
+            failures.push((pane, adapter.failure(&screen.view())));
+        }
+        failures
+    }
+
     fn lock_subagents(&self) -> std::sync::MutexGuard<'_, HashMap<PaneId, u32>> {
         self.subagents.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Read every agent pane's subagents; refresh the fleet when a count moved.
     async fn read_subagents(&self) -> Result<()> {
-        let panes: Vec<(PaneId, &'static dyn Adapter)> = {
+        let panes = {
             let state = self.state.read().await;
-            state
-                .fleet
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.panes)
-                .filter_map(|pane| Some((pane.id.clone(), adapters::for_pane(&pane.kind)?)))
-                .collect()
+            agent_panes(&state.fleet)
         };
         let mut counts = HashMap::new();
         for (pane, adapter) in panes {
@@ -1919,6 +1980,16 @@ fn terminable(kind: Option<&PaneKind>, pane: &PaneId) -> Result<(), String> {
     }
 }
 
+/// Every agent pane the fleet holds, with the adapter that reads it.
+fn agent_panes(fleet: &Fleet) -> Vec<(PaneId, &'static dyn Adapter)> {
+    fleet
+        .workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.panes)
+        .filter_map(|pane| Some((pane.id.clone(), adapters::for_pane(&pane.kind)?)))
+        .collect()
+}
+
 fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
     matches!(
         kind,
@@ -2012,6 +2083,23 @@ impl Reconnect {
     }
 }
 
+/// Holds one gateway client's place in [`Host::clients`] until it is dropped,
+/// however its handler ends.
+struct Serving(Arc<Host>);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// One failure as the notifier tells two of them apart: the same prompt failing
+/// the same way. The screen wraps both where the pane is narrow, and the notice
+/// is the tail of `text`, so the key is compared with no whitespace in it.
+fn failure_key(failure: &Failure) -> String {
+    format!("{}|{}", failures::compact(&failure.prompt), failures::compact(&failure.text))
+}
+
 /// Keep one event subscription alive and resync when the pane set changes.
 async fn pump_events(host: Arc<Host>) {
     let mut reconnect = Reconnect::new();
@@ -2091,6 +2179,363 @@ async fn pump_waiting(host: Arc<Host>) {
     }
 }
 
+/// The needs-you notifier (decision AL). It reads the host's own `Asked` and
+/// `Resolved` — the same messages a gateway client gets — and the failures its
+/// adapters read off a pane, so a phone hears about an agent waiting on you
+/// while the app is closed and no client is attached.
+async fn pump_push(host: Arc<Host>) {
+    let mut notifier = Notifier::default();
+    let mut settle = Settle::default();
+    let mut events = host.events.subscribe();
+    // A pane already blocked when the host starts was published before this pump
+    // subscribed, and the host publishes an episode only once: the questions the
+    // fleet shows now are seeded, so a host that starts mid-question still tells
+    // a phone. They settle like any other read.
+    for note in current_asks(&host).await {
+        for event in settle.push(Event::Asked(note), Instant::now()) {
+            deliver(&host, &mut notifier, event).await;
+        }
+    }
+    let mut failures = tokio::time::interval(PUSH_FAILURE_INTERVAL);
+    failures.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first scan is what the host can see, not what it watched happen.
+    let mut primed = false;
+    let mut marks = BoardMarks::new();
+    let mut board = host.board_feed();
+    loop {
+        tokio::select! {
+            changed = async {
+                match board.as_mut() {
+                    Some(feed) => feed.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if !changed {
+                    board = None;
+                    continue;
+                }
+                tell_board(&host, &mut notifier, &mut marks).await;
+            }
+            event = events.recv() => match event {
+                Ok(ServerMsg::Asked(question)) => {
+                    let names = host.push_names().await;
+                    let Some(note) = asked_note(&host, &names, question) else { continue };
+                    for event in settle.push(Event::Asked(note), Instant::now()) {
+                        deliver(&host, &mut notifier, event).await;
+                    }
+                }
+                Ok(ServerMsg::Resolved { pane, episode }) => {
+                    let resolved = Event::Resolved(resolved_note(&host, pane, episode));
+                    for event in settle.push(resolved, Instant::now()) {
+                        deliver(&host, &mut notifier, event).await;
+                    }
+                }
+                Ok(_) => {}
+                // A lagged receiver lost messages, not the fleet, and a lost
+                // Resolved would leave a phone's notification up for good: the
+                // fleet is the difference between what was told and what is.
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!("push: {skipped} events were lost; resyncing from the fleet");
+                    for event in lost_events(&host, &notifier).await {
+                        for event in settle.push(event, Instant::now()) {
+                            deliver(&host, &mut notifier, event).await;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            () = settled(settle.next()) => {
+                for event in settle.due(Instant::now()) {
+                    deliver(&host, &mut notifier, event).await;
+                }
+            }
+            _ = failures.tick() => {
+                // No phone, no reads: the first scan after one registers primes.
+                if host.push.with_phones(|phones| phones.is_empty()) {
+                    continue;
+                }
+                let tell_phones = primed && host.push.wants(NotifyKind::Failed);
+                tell_failures(&host, &mut notifier, tell_phones).await;
+                primed = true;
+                // A phone that registered since the board last moved hears of
+                // the holds already open.
+                tell_board(&host, &mut notifier, &mut marks).await;
+            }
+        }
+    }
+}
+
+/// What the notifier last saw of each channel's tasks: the ones on hold or
+/// failed, with their state and claim count. Only a channel whose marks moved
+/// is read in full, since that read goes to the board.
+type BoardMarks = BTreeMap<String, BTreeSet<(String, String, u64)>>;
+
+fn board_marks(tasks: &[crate::board::client::TaskThread]) -> BTreeSet<(String, String, u64)> {
+    tasks
+        .iter()
+        .filter_map(|thread| {
+            let task = thread.message.task.as_ref()?;
+            matches!(task.state.as_str(), "blocked" | "failed").then(|| (thread.message.id.clone(), task.state.clone(), task.epoch))
+        })
+        .collect()
+}
+
+/// A channel's holds and failed goals, as its log says them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BoardNeeds {
+    /// (task, goal, who holds it, the question)
+    holds: Vec<(TaskId, bool, Author, String)>,
+    /// (goal, its lead, the board's reason)
+    failed_goals: Vec<(TaskId, Option<Author>, Option<String>)>,
+}
+
+fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
+    let mut needs = BoardNeeds::default();
+    for entry in entries {
+        match entry {
+            ChannelEntry::Task { id, state: TaskState::Blocked, hold: Some(hold), .. } if !hold.answered => {
+                needs.holds.push((id.clone(), false, hold.by.clone(), hold.text.clone()));
+            }
+            ChannelEntry::Goal(goal) => match (&goal.state, &goal.hold) {
+                (TaskState::Blocked, Some(hold)) if !hold.answered => {
+                    needs.holds.push((goal.id.clone(), true, hold.by.clone(), hold.text.clone()));
+                }
+                (TaskState::Failed, _) => needs.failed_goals.push((goal.id.clone(), goal.lead.clone(), goal.result.clone())),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    needs
+}
+
+/// Tell the phones about channel holds and failed goals (goal #1488's
+/// redraw): every hold notifies until it is lifted, a lifted one clears, and
+/// a goal that fails notifies once. A channel seen for the first time primes
+/// its failed goals, so an old failure is never announced.
+async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks) {
+    if host.board.is_none() || host.push.with_phones(|phones| phones.is_empty()) {
+        return;
+    }
+    if !host.push.wants(NotifyKind::Holds) && !host.push.wants(NotifyKind::Failed) {
+        return;
+    }
+    let directory = host.directory();
+    for channel in directory.channel_names() {
+        let now = board_marks(&directory.tasks(&channel));
+        let first = !marks.contains_key(&channel);
+        if marks.get(&channel) == Some(&now) {
+            continue;
+        }
+        let entries = match host.channel_log(&channel).await {
+            Ok(page) => page.entries,
+            Err(error) => {
+                eprintln!("push: {channel}'s holds could not be read: {error}");
+                continue;
+            }
+        };
+        marks.insert(channel.clone(), now);
+        let needs = board_needs(&entries);
+        let id = ChannelId(channel.clone());
+        let (fleet, names) = (host.fleet().await, host.push_names().await);
+        let label = fleet
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.channel.as_ref().is_some_and(|summary| summary.id == id))
+            .map_or(channel.clone(), |workspace| workspace.label.clone());
+        let held: Vec<TaskId> = needs.holds.iter().map(|(task, ..)| task.clone()).collect();
+        for (task, goal, by, text) in needs.holds {
+            let (harness, agent) = match &by {
+                Author::Agent { pane: Some(pane), profile } => {
+                    (names.get(pane).map_or_else(|| push::harness_of_profile(profile), |named| named.harness.clone()), profile.clone())
+                }
+                Author::Agent { pane: None, profile } => (push::harness_of_profile(profile), profile.clone()),
+                Author::Someone { handle } => (push::harness_of_profile(handle), handle.clone()),
+                Author::You => continue,
+            };
+            let note = PushNote::Held {
+                host: host.host_name.clone(),
+                session: host.session.clone(),
+                at: push::now(),
+                channel: id.clone(),
+                place: format!("{label} › #{}", task.0),
+                task,
+                goal,
+                harness,
+                agent,
+                text,
+            };
+            deliver(host, notifier, Event::Held(note)).await;
+        }
+        for (gone_channel, task) in notifier.holds() {
+            if gone_channel != id || held.contains(&task) {
+                continue;
+            }
+            let note = PushNote::HoldLifted { host: host.host_name.clone(), session: host.session.clone(), at: push::now(), channel: id.clone(), task };
+            deliver(host, notifier, Event::HoldLifted(note)).await;
+        }
+        for (goal, lead, reason) in needs.failed_goals {
+            if notifier.knows_goal_failed(&id, &goal) {
+                continue;
+            }
+            if first {
+                deliver(host, notifier, Event::GoalFailedBefore { channel: id.clone(), goal }).await;
+                continue;
+            }
+            let agent = match lead {
+                Some(Author::Agent { profile, .. }) => Some(profile),
+                Some(Author::Someone { handle }) => Some(handle),
+                Some(Author::You) | None => None,
+            };
+            let note = PushNote::GoalFailed {
+                host: host.host_name.clone(),
+                session: host.session.clone(),
+                at: push::now(),
+                channel: id.clone(),
+                place: format!("{label} › #{}", goal.0),
+                goal,
+                agent,
+                reason,
+            };
+            deliver(host, notifier, Event::GoalFailed(note)).await;
+        }
+    }
+}
+
+/// Read every agent pane's failure once, and either tell the phones or prime
+/// the notifier so an old failure is not announced when they start wanting them.
+async fn tell_failures(host: &Host, notifier: &mut Notifier, tell_phones: bool) {
+    let names = host.push_names().await;
+    for (pane, failure) in host.scan_failures().await {
+        let event = match failure {
+            Some(failure) => {
+                let Some(named) = names.get(&pane) else { continue };
+                Event::Failed {
+                    note: PushNote::Failed {
+                        host: host.host_name.clone(),
+                        session: host.session.clone(),
+                        at: push::now(),
+                        harness: named.harness.clone(),
+                        agent: named.agent.clone(),
+                        place: named.place.clone(),
+                        pane: pane.clone(),
+                        text: (!failure.text.is_empty()).then(|| failure.text.clone()),
+                    },
+                    key: failure_key(&failure),
+                }
+            }
+            // Nothing is held for this pane, so there is nothing to forget.
+            None if notifier.knows_failure(&pane) => Event::FailureGone(pane),
+            None => continue,
+        };
+        tell(host, notifier, event, tell_phones).await;
+    }
+}
+
+/// What a lagged receiver lost, read from the fleet instead of the channel: the
+/// episodes it had told the phones about that are over, and the questions the
+/// fleet shows that nobody was told.
+async fn lost_events(host: &Host, notifier: &Notifier) -> Vec<Event> {
+    let mut lost = Vec::new();
+    for (pane, episode) in notifier.asked_episodes() {
+        let still_blocked = host
+            .pane(&pane)
+            .await
+            .is_some_and(|(pane, _)| is_blocked_episode(&pane.kind, episode));
+        if !still_blocked {
+            lost.push(Event::Resolved(resolved_note(host, pane, episode)));
+        }
+    }
+    for note in current_asks(host).await {
+        if let PushNote::Asked { question, .. } = &note {
+            if !notifier.told_about(&question.pane, question.episode) {
+                lost.push(Event::Asked(note));
+            }
+        }
+    }
+    lost
+}
+
+/// The questions the fleet shows right now, as the notes a phone is told.
+async fn current_asks(host: &Host) -> Vec<PushNote> {
+    let names = host.push_names().await;
+    host.current_questions().await.into_iter().filter_map(|question| asked_note(host, &names, question)).collect()
+}
+
+/// The end of one episode, as the note that clears its notification.
+fn resolved_note(host: &Host, pane: PaneId, episode: u64) -> PushNote {
+    PushNote::Resolved { host: host.host_name.clone(), session: host.session.clone(), at: push::now(), pane, episode }
+}
+
+/// One question as its note, or None when the fleet no longer names its pane.
+fn asked_note(host: &Host, names: &push::Names, question: Question) -> Option<PushNote> {
+    let named = names.get(&question.pane)?;
+    Some(PushNote::Asked {
+        host: host.host_name.clone(),
+        session: host.session.clone(),
+        at: push::now(),
+        harness: named.harness.clone(),
+        agent: named.agent.clone(),
+        place: named.place.clone(),
+        question,
+    })
+}
+
+/// Decide this event, but hand it to a phone only when `tell_phones`: otherwise
+/// it is primed, so a failure the host read before anyone wanted it (a restart,
+/// a kind switched on) is never announced as if it just happened.
+async fn tell(host: &Host, notifier: &mut Notifier, event: Event, tell_phones: bool) {
+    if tell_phones {
+        deliver(host, notifier, event).await;
+    } else {
+        let _ = notifier.decide(event, &[]);
+    }
+}
+
+/// Waits until `at`, or forever when nothing is held.
+async fn settled(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Decide who hears this, then seal and hand each copy over. A line names the
+/// kind and the pane; the note's own text never reaches the log.
+async fn deliver(host: &Host, notifier: &mut Notifier, event: Event) {
+    match host.push.drop_unenrolled().await {
+        Ok(0) => {}
+        Ok(gone) => eprintln!("push: {gone} phone(s) no longer enrolled with this host were forgotten"),
+        Err(error) => eprintln!("push: phones no longer enrolled could not be forgotten: {error}"),
+    }
+    let outgoing = host.push.with_phones(|phones| notifier.decide(event, phones));
+    for outgoing in outgoing {
+        let crate::push::Outgoing { registration, note, kind } = outgoing;
+        let pane = push::note_pane(&note);
+        let envelope = match push::seal(&note, &registration.key) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                eprintln!("push: {} for {} was not sealed: {error}", kind.as_str(), pane.0);
+                continue;
+            }
+        };
+        let delivery = Delivery {
+            kind,
+            pane: pane.clone(),
+            registration,
+            envelope,
+            collapse: push::collapse(&note),
+            // One group (Android) / thread (iOS) per host and session, named
+            // as the rail names them.
+            thread: format!("{} [ {} ]", host.host_name, host.session),
+        };
+        if !host.push.enqueue(delivery) {
+            let why = if host.push.sends() { "the queue is full" } else { "no sender configured" };
+            eprintln!("push: {} for {}: {why}, nothing sent", kind.as_str(), pane.0);
+        }
+    }
+}
+
 /// Subagents change with no herdr event (the parent may sit idle), so poll them.
 async fn pump_subagents(host: Arc<Host>) {
     let mut ticker = tokio::time::interval(SUBAGENTS_INTERVAL);
@@ -2125,7 +2570,7 @@ async fn pump_commands(sessions: Arc<Sessions>) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        let connected = sessions.served().iter().any(|host| host.events.receiver_count() > 0);
+        let connected = sessions.served().iter().any(|host| host.clients_connected());
         let dated = catalog.at.elapsed() >= COMMANDS_STALE && connected;
         if !dated && crate::commands::inputs() == catalog.inputs {
             continue;
@@ -2241,6 +2686,36 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     let uploads = Uploads::new(Uploads::default_dir()?);
     tokio::spawn(uploads.clone().prune_forever());
     let channel_settings = Arc::new(crate::channel_settings::Store::at(crate::channel_settings::Store::default_path()?));
+    let mut senders: Vec<Box<dyn crate::push::PushSender>> = Vec::new();
+    if let Some(folder) = &options.push_outbox {
+        senders.push(Box::new(
+            Outbox::new(folder.clone()).with_context(|| format!("making the push outbox {}", folder.display()))?,
+        ));
+    }
+    if let Some(path) = &options.fcm_service_account {
+        senders.push(Box::new(crate::push::fcm::FcmSender::open(path)?));
+    }
+    let sender: Option<Box<dyn crate::push::PushSender>> = match senders.len() {
+        0 => {
+            eprintln!("push: no outbox or FCM account configured; notifications are decided and logged, never sent");
+            None
+        }
+        1 => senders.pop(),
+        _ => Some(Box::new(crate::push::sender::Fanout(senders))),
+    };
+    if let Some(sender) = &sender {
+        eprintln!("push: notes go to {}", sender.describe());
+    }
+    let store = match crate::push::Store::default_path() {
+        Some(path) => crate::push::Store::open_or_set_aside(path),
+        None => crate::push::Store::in_memory(),
+    };
+    let mut push = Push::new(store, sender);
+    match crate::enroll_name::devices_path() {
+        Ok(devices) => push = push.with_devices(devices),
+        Err(error) => eprintln!("push: registrations are not bound to osewa's devices: {error:#}"),
+    }
+    let push = Arc::new(push);
     let named = runtime.named_sessions();
     let host = Arc::new(Host::new(
         runtime,
@@ -2252,7 +2727,8 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     )
     .with_agents(agents.clone())
     .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?)))
-    .with_channel_settings(channel_settings.clone()));
+    .with_channel_settings(channel_settings.clone())
+    .with_push(push));
     let warmed = host.clone();
     tokio::spawn(async move {
         for (kind, offer) in warmed.model_offers().await {
@@ -2309,6 +2785,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
 
     // the host's own session is read for as long as it runs
     drop(spawn_pumps(&host));
+    // Only the session the host was started for notifies: any other is read
+    // only while a phone has it open, which is when it needs no push.
+    tokio::spawn(pump_push(host.clone()));
     tokio::spawn(pump_commands(sessions.clone()));
     if let Some(glue) = glue {
         tokio::spawn(glue.run(host.clone(), stopping.clone()));
@@ -2592,6 +3071,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
     // held until the connection ends: the session's reads stop once nobody holds it
     let lease = sessions.attach(asked.as_deref()).await;
     let host = lease.host.clone();
+    let _served = host.serving();
 
     write_message(&mut write, &host.welcome()).await?;
     write_message(&mut write, &ServerMsg::Fleet(host.fleet().await)).await?;
@@ -2828,6 +3308,20 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         }
                         Err(reason) => write_message(&mut write, &ServerMsg::Refused { reason }).await?,
                     },
+                    ClientMsg::RegisterPush { request, push: phone } => {
+                        let answered = match host.push.register(phone).await {
+                            Ok(()) => ServerMsg::PushRegistered { request },
+                            Err(reason) => ServerMsg::PushFailed { request, reason },
+                        };
+                        write_message(&mut write, &answered).await?;
+                    }
+                    ClientMsg::UnregisterPush { request, key } => {
+                        let answered = match host.push.unregister(&key).await {
+                            Ok(()) => ServerMsg::PushRegistered { request },
+                            Err(reason) => ServerMsg::PushFailed { request, reason },
+                        };
+                        write_message(&mut write, &answered).await?;
+                    }
                 }
             }
             Some((request, result)) = started_rx.recv() => {
@@ -2926,6 +3420,9 @@ mod tests {
     use crate::runtime::{Episode, RuntimeAgent, RuntimePane, RuntimeWorkspace, RuntimeWorktree};
     use std::sync::atomic::AtomicBool;
     use serde_json::{json, Value};
+    use crate::push::sender::Recorder;
+    use crate::push::Store;
+    use at_proto::PushRegistration;
 
     fn host_with(fake: &FakeHerdr) -> Host {
         host_with_runtime(Arc::new(TuiRuntime::at(fake.client().socket().to_owned())))
@@ -2965,6 +3462,295 @@ mod tests {
 
     fn pane() -> PaneId {
         PaneId("w1:p1".into())
+    }
+
+    fn recording(fake: &FakeHerdr, recorder: &Arc<Recorder>) -> Arc<Host> {
+        let push = Arc::new(Push::new(Store::in_memory(), Some(Box::new(Arc::clone(recorder)))));
+        Arc::new(host_with(fake).with_push(push))
+    }
+
+    fn registration(key: u8, kinds: &[NotifyKind]) -> PushRegistration {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use base64::Engine;
+        PushRegistration {
+            platform: at_proto::PushPlatform::Android,
+            token: format!("token-{key}"),
+            key: BASE64.encode([key; 32]),
+            device: "device-key".into(),
+            kinds: kinds.to_vec(),
+        }
+    }
+
+    fn ask(episode: u64) -> PushNote {
+        PushNote::Asked {
+            host: "devbox".into(),
+            session: "pi".into(),
+            at: 1,
+            harness: Harness::Hermes,
+            agent: "hermes 01".into(),
+            place: "screens › tab 1".into(),
+            question: Question {
+                pane: pane(),
+                episode,
+                text: "Run it?".into(),
+                kind: at_proto::QuestionKind::Approve { command: Some("make test".into()), more: Vec::new() },
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ask_is_sealed_once_for_each_phone_that_switched_its_kind_on() {
+        let fake = FakeHerdr::start(Arc::new(|_, _| Reply::Result(json!({}))));
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        host.push.register(registration(1, &[NotifyKind::Approvals])).await.expect("kept");
+        host.push.register(registration(2, &[NotifyKind::Questions])).await.expect("kept");
+        let mut notifier = Notifier::default();
+        deliver(&host, &mut notifier, Event::Asked(ask(7))).await;
+        host.push.drain().await;
+        let sent = recorder.sent();
+        assert_eq!(sent.len(), 1, "only the phone with Approvals on hears an approval");
+        assert_eq!(sent[0].registration.token, "token-1");
+        assert_eq!(sent[0].kind, NotifyKind::Approvals);
+        assert_eq!(sent[0].pane, pane());
+        assert_eq!(sent[0].collapse, push::collapse(&ask(7)));
+        assert_eq!(sent[0].thread, "devbox [ at-hh ]", "one thread per host and session, named as the rail names them");
+        assert_eq!(sent[0].envelope.v, at_proto::PUSH_VERSION);
+        assert!(!sent[0].envelope.ct.is_empty() && !sent[0].envelope.epk.is_empty() && !sent[0].envelope.nonce.is_empty());
+        assert_ne!(sent[0].envelope.ct, sent[0].envelope.epk, "the note is not the key");
+    }
+
+    #[tokio::test]
+    async fn a_resolution_reaches_the_phone_that_was_told_and_no_other() {
+        let fake = FakeHerdr::start(Arc::new(|_, _| Reply::Result(json!({}))));
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        host.push.register(registration(1, &[NotifyKind::Approvals])).await.expect("kept");
+        host.push.register(registration(9, &[NotifyKind::Questions])).await.expect("kept");
+        let mut notifier = Notifier::default();
+        deliver(&host, &mut notifier, Event::Asked(ask(7))).await;
+        deliver(&host, &mut notifier, Event::Resolved(PushNote::Resolved { host: "devbox".into(), session: "pi".into(), at: 1, pane: pane(), episode: 7 })).await;
+        host.push.drain().await;
+        let sent = recorder.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].registration.token, "token-1");
+        assert!(matches!(sent[1].envelope.v, 1), "a resolution is sealed like any other note");
+        assert_eq!(sent[1].collapse, push::collapse(&ask(7)), "the same id, so answering replaces the notification");
+    }
+
+    #[test]
+    fn one_failure_twice_is_one_key_and_another_reason_is_another() {
+        let failure = Failure { prompt: "go".into(), photos: 0, text: "⚠️ No key.".into(), notice: "Your request was not processed.".into() };
+        assert_eq!(failure_key(&failure), failure_key(&failure.clone()));
+        let mut other = failure.clone();
+        other.text = "⚠️ Refused.".into();
+        assert_ne!(failure_key(&failure), failure_key(&other));
+    }
+
+    #[test]
+    fn a_channel_needs_its_open_holds_and_failed_goals_and_nothing_else() {
+        use at_proto::{ChannelGoal, Hold};
+        let agent = Author::Agent { pane: Some(PaneId("t4".into())), profile: "hermes-8".into() };
+        let hold = |text: &str, answered| Hold { by: agent.clone(), text: text.into(), answered };
+        let task = |id: &str, state, hold| ChannelEntry::Task {
+            id: TaskId(id.into()),
+            by: Author::You,
+            at: 1,
+            title: "t".into(),
+            detail: String::new(),
+            state,
+            holder: None,
+            needs: Vec::new(),
+            hold,
+            result: None,
+            finished_at: None,
+            goal: None,
+        };
+        let goal = |id: &str, state, hold, result: Option<&str>| {
+            ChannelEntry::Goal(ChannelGoal {
+                id: TaskId(id.into()),
+                by: Author::You,
+                at: 1,
+                text: "g".into(),
+                media: Vec::new(),
+                state,
+                lead: None,
+                tasks: 0,
+                waiting: None,
+                hold,
+                result: result.map(str::to_owned),
+                closed: None,
+                finished_at: None,
+            })
+        };
+        let entries = [
+            task("6", TaskState::Blocked, Some(hold("commit it?", false))),
+            task("7", TaskState::Blocked, Some(hold("old", true))),
+            task("8", TaskState::Working, None),
+            task("9", TaskState::Failed, None),
+            goal("23", TaskState::Blocked, Some(hold("ship it?", false)), None),
+            // a goal blocked only because one of its tasks is on hold has no hold of its own
+            goal("24", TaskState::Blocked, None, None),
+            goal("30", TaskState::Failed, None, Some("tests failed")),
+            goal("31", TaskState::Done, None, Some("shipped")),
+        ];
+        let needs = board_needs(&entries);
+        assert_eq!(
+            needs.holds,
+            vec![
+                (TaskId("6".into()), false, agent.clone(), "commit it?".into()),
+                (TaskId("23".into()), true, agent.clone(), "ship it?".into()),
+            ]
+        );
+        assert_eq!(needs.failed_goals, vec![(TaskId("30".into()), None, Some("tests failed".into()))], "a failed task is not a failed goal, and a closed goal never notifies");
+    }
+
+    #[test]
+    fn a_channel_is_read_again_only_when_a_hold_or_a_failure_moves() {
+        let thread = |id: &str, state: &str, epoch: u64| -> crate::board::client::TaskThread {
+            serde_json::from_value(serde_json::json!({ "message": { "id": id, "task": { "state": state, "epoch": epoch } } })).expect("a task thread")
+        };
+        let before = board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)]);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "completed", 1), thread("9", "failed", 2)]), "work moving elsewhere reads nothing");
+        assert_ne!(before, board_marks(&[thread("6", "blocked", 2), thread("9", "failed", 2)]), "a lift and a new hold on the same task is a change");
+    }
+
+    #[test]
+    fn a_board_agent_is_named_by_its_profile_and_its_harness_read_from_it() {
+        assert_eq!(push::harness_of_profile("hermes-8"), Harness::Hermes);
+        assert_eq!(push::harness_of_profile("claude"), Harness::Claude);
+        assert_eq!(push::harness_of_profile("agy-2"), Harness::Antigravity);
+        assert_eq!(push::harness_of_profile("pi-mono"), Harness::Other("pi-mono".into()));
+    }
+
+    #[test]
+    fn a_failure_key_ignores_where_the_screen_wrapped_it() {
+        let failure = Failure {
+            prompt: "change the role of the guard".into(),
+            photos: 0,
+            text: "⚠️ No key.\n\nYour request was not processed.".into(),
+            notice: "Your request was not processed.".into(),
+        };
+        let mut wrapped = failure.clone();
+        wrapped.prompt = "change the role of\nthe guard".into();
+        wrapped.text = "⚠️ No\nkey.\n\nYour request was not\nprocessed.".into();
+        assert_eq!(failure_key(&failure), failure_key(&wrapped), "a narrower pane moves the wraps, not the turn");
+    }
+
+    /// A classic-CLI approval panel, the shape `Hermes::question` reads.
+    const APPROVAL: &str = "╭───────────────────────────────╮\n│ ⚠️  Dangerous Command         │\n│ git push origin main          │\n│ ❯ 1. Allow once               │\n│   2. Allow for this session   │\n│   3. Deny                     │\n╰───────────────────────────────╯\n\n  ↑/↓ to select, Enter to confirm  (117s)\n";
+
+    /// A TUI turn the gateway gave up on, its notice included.
+    const FAILED: &str = " ❯ say hi\n\n ┊  ⚠️ No usable credentials found for provider 'zai'.\n\n     Your request was not processed. Send it again if\n     you still want me to carry it out.\n\n ─ ready │ glm 4.6         ─ …/work\n attf ❯\n";
+
+    /// The same pane after another failed turn, with another reason.
+    const FAILED_AGAIN: &str = " ❯ say hi\n\n ┊  ⚠️ Something went wrong and I couldn't finish this reply.\n\n     Your request was not processed. Send it again if\n     you still want me to carry it out.\n\n ─ ready │ glm 4.6         ─ …/work\n attf ❯\n";
+
+    /// A TUI pane sitting at its prompt.
+    const IDLE: &str = " ❯ say hi\n\n ┊  Hi!\n\n ─ ready │ glm 4.6         ─ …/work\n attf ❯\n";
+
+    /// A herdr with one pane, whose status and screen the test may change.
+    fn herdr_showing(status: &'static str, screen: &'static str) -> (FakeHerdr, Arc<Mutex<(&'static str, &'static str)>>) {
+        let changing = Arc::new(Mutex::new((status, screen)));
+        let shown = Arc::clone(&changing);
+        let fake = FakeHerdr::start(Arc::new(move |method, _| match method {
+            "session.snapshot" => {
+                let (status, _) = *shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                Reply::Result(snapshot_with(Some(hermes_agent(status, 5))))
+            }
+            "pane.get" => Reply::Result(json!({ "pane": { "pane_id": "w1:p1" } })),
+            "pane.read" => {
+                let (_, screen) = *shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                Reply::Result(json!({ "read": { "text": screen } }))
+            }
+            _ => Reply::Result(json!({})),
+        }));
+        (fake, changing)
+    }
+
+    /// What the recorder holds once it has `count` notes, or when time is up.
+    async fn delivered(recorder: &Arc<Recorder>, count: usize) -> Vec<Delivery> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let sent = recorder.sent();
+            if sent.len() >= count || Instant::now() >= deadline {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_already_open_when_the_host_starts_is_still_told() {
+        let (fake, _) = herdr_showing("blocked", APPROVAL);
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        host.push.register(registration(1, &[NotifyKind::Approvals])).await.expect("kept");
+        // what run() does before it spawns the notifier: the first fleet read
+        // publishes the ask to a channel that has no receiver yet
+        host.refresh().await.expect("the pane reads as blocked");
+        let pump = tokio::spawn(pump_push(Arc::clone(&host)));
+        let sent = delivered(&recorder, 1).await;
+        pump.abort();
+        assert_eq!(sent.len(), 1, "the question that was open at start never reached the phone");
+        assert_eq!(sent[0].kind, NotifyKind::Approvals);
+        assert_eq!(sent[0].pane, pane());
+    }
+
+    #[tokio::test]
+    async fn a_failure_the_host_never_saw_happen_is_not_announced_later() {
+        let (fake, showing) = herdr_showing("idle", IDLE);
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        host.refresh().await.expect("the pane is in the fleet");
+        let mut notifier = Notifier::default();
+        tell_failures(&host, &mut notifier, false).await;
+        *showing.lock().expect("the screen") = ("idle", FAILED);
+        // nobody has Failed switched on, so the scan primes and never tells
+        tell_failures(&host, &mut notifier, false).await;
+        host.push.register(registration(1, &[NotifyKind::Failed])).await.expect("kept");
+        tell_failures(&host, &mut notifier, true).await;
+        host.push.drain().await;
+        assert!(recorder.sent().is_empty(), "a turn that failed before the host could tell anyone is not news");
+
+        *showing.lock().expect("the screen") = ("idle", FAILED_AGAIN);
+        tell_failures(&host, &mut notifier, true).await;
+        host.push.drain().await;
+        assert_eq!(recorder.sent().len(), 1, "the next failed turn is");
+    }
+
+    #[tokio::test]
+    async fn a_lost_resolution_is_read_back_from_the_fleet() {
+        let (fake, showing) = herdr_showing("blocked", APPROVAL);
+        let recorder = Arc::new(Recorder::default());
+        let host = recording(&fake, &recorder);
+        host.push.register(registration(1, &[NotifyKind::Approvals])).await.expect("kept");
+        host.refresh().await.expect("the pane is blocked");
+        let mut notifier = Notifier::default();
+        deliver(&host, &mut notifier, Event::Asked(ask(5))).await;
+        host.push.drain().await;
+        assert_eq!(recorder.sent().len(), 1, "the phone was told");
+
+        // herdr moves on while the notifier lags, so its Resolved never arrives
+        *showing.lock().expect("the screen") = ("idle", IDLE);
+        host.refresh().await.expect("the pane moved on");
+        let lost = lost_events(&host, &notifier).await;
+        assert!(
+            matches!(lost.as_slice(), [Event::Resolved(PushNote::Resolved { episode: 5, .. })]),
+            "the fleet says the episode the phone was told about is over"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_client_count_is_what_a_connected_phone_means_now_that_the_notifier_subscribes() {
+        let fake = FakeHerdr::start(Arc::new(|_, _| Reply::Result(json!({}))));
+        let host = Arc::new(host_with(&fake));
+        assert!(!host.clients_connected(), "no phone yet");
+        let served = host.serving();
+        assert!(host.clients_connected());
+        drop(served);
+        assert!(!host.clients_connected(), "a handler that ends gives its place back");
     }
 
     /// One page a stub board answers: a method and path it serves, as itself.

@@ -450,6 +450,24 @@ void main() {
       state = state.copyWith(clearRefused: true);
       expect(state.refused, isNull);
     });
+
+    test('a refusal about something else leaves a registration in flight', () {
+      const registering = AppState(push: PushRegistering(4));
+      final state = reduce(
+        registering,
+        const ServerEvent(RefusedMsg('w1:p1 is not in this session')),
+      );
+      expect(state.push, isA<PushRegistering>());
+      expect((state.push as PushRegistering).request, 4);
+      expect(state.refused, 'w1:p1 is not in this session');
+    });
+
+    test('a host too old to read register_push reads as unsupported', () {
+      for (final reason in ['unreadable message: unknown variant `register_push`', 'unreadable message']) {
+        final state = reduce(const AppState(push: PushRegistering(4)), ServerEvent(RefusedMsg(reason)));
+        expect(state.push, isA<PushUnsupported>(), reason: reason);
+      }
+    });
   });
 
   group('opening an agent', () {

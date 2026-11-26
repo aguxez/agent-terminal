@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 
 import 'app.dart';
 import 'native/fake_at_native.dart';
+import 'notify/fcm.dart';
+import 'notify/key.dart';
+import 'notify/registrar.dart';
 import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'state/settings.dart';
@@ -18,8 +21,9 @@ const _useFake = bool.fromEnvironment('AT_FAKE');
 const _fakeHost = String.fromEnvironment('AT_FAKE_HOST', defaultValue: '');
 const _fakePort = int.fromEnvironment('AT_FAKE_GATEWAY_PORT', defaultValue: 7461);
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final fcm = await FcmPush.start();
   final native = _useFake
       ? FakeAtNative(
           forwardTarget: _fakeHost.isEmpty ? null : (_fakeHost, _fakePort),
@@ -30,5 +34,8 @@ void main() {
     pairStore: SecurePairStore(),
     settingsStore: SecureSettingsStore(),
     deviceName: defaultDeviceName(),
+    notificationKeys: SecureNotificationKeyStore(),
+    pushTokens: fcm ?? const NoPushTokens(),
+    pushNotes: fcm?.notes ?? const Stream.empty(),
   ));
 }

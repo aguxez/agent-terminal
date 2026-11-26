@@ -60,6 +60,8 @@ void main() {
           onLabels: (_) {},
           onTerminalView: (_) {},
           onKeepAwake: (on) => setState(() => settings = settings.copyWith(keepAwake: on)),
+          onNotifyKind: (_, _) {},
+          onAnswerWhileLocked: (_) {},
         ),
       ),
     ));

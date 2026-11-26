@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- The app mark, `//`, as one colour: the OS tints the small icon. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.4,4.5H13.2L8.9,20.5H5.1Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.7,4.5H21.5L17.2,20.5H13.4Z" />
+</vector>

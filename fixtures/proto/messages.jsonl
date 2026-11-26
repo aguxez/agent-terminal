@@ -54,6 +54,8 @@
 {"type":"models","harness":"hermes","models":[{"provider":"anthropic","id":"claude-opus-5-5"},{"provider":"copilot","id":"gpt-6.2-sol"}]}
 {"type":"models","harness":"hermes","models":[{"provider":"anthropic","id":"claude-opus-5-5"}],"failed":"provider_models_cache.json: no such file"}
 {"type":"models","harness":"codex","models":[{"id":"gpt-6.2-sol"}]}
+{"type":"push_registered","request":14}
+{"type":"push_failed","request":15,"reason":"not a 32-byte X25519 key"}
 {"type":"hello","proto":1,"client":"phone"}
 {"type":"hello","proto":1,"client":"phone","session":"at-voice-lab"}
 {"type":"list_sessions"}
@@ -86,8 +88,19 @@
 {"type":"set_channel_settings","request":26,"channel":"nails","role":"lead","choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"}}}
 {"type":"set_channel_settings","request":28,"channel":"nails","role":"workers"}
 {"type":"read_models","harness":"hermes"}
+{"type":"register_push","request":14,"push":{"platform":"android","token":"fcm-token","key":"AAAA","device":"BBBB","kinds":["approvals","questions","secrets","failed","holds"]}}
+{"type":"unregister_push","request":15,"key":"AAAA"}
 {"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}
 {"result":"expired"}
 {"result":"refused","reason":"used"}
+{"note":"asked","host":"devbox","session":"pi","at":1795340000,"harness":{"name":"claude"},"agent":"claude 01","place":"screens › tab 1","question":{"pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"approve","command":"git push origin feat/zen-notify"}}}
+{"note":"asked","host":"devbox","session":"pi","at":1795340000,"harness":{"name":"claude"},"agent":"claude 01","place":"screens › tab 1","question":{"pane":"w1:p1","episode":40,"text":"Run this command?","kind":{"kind":"secret","need":"your sudo password","lines":["[sudo] password for u"]}}}
+{"note":"resolved","host":"devbox","session":"pi","at":1795340001,"pane":"w1:p1","episode":40}
+{"note":"failed","host":"devbox","session":"pi","at":1795340002,"harness":{"name":"hermes"},"agent":"hermes 03","place":"nails › tab 2","pane":"w2:p2","text":"No API key for provider zai."}
+{"note":"held","host":"devbox","session":"pi","at":1795340003,"channel":"nails","task":"6","harness":{"name":"hermes"},"agent":"hermes-8","place":"nails › #6","text":"commit it?"}
+{"note":"held","host":"devbox","session":"pi","at":1795340004,"channel":"nails","task":"23","goal":true,"harness":{"name":"claude"},"agent":"claude-2","place":"nails › #23","text":"ship it?"}
+{"note":"hold_lifted","host":"devbox","session":"pi","at":1795340005,"channel":"nails","task":"6"}
+{"note":"goal_failed","host":"devbox","session":"pi","at":1795340006,"channel":"nails","goal":"30","agent":"hermes-3","place":"nails › #30","reason":"tests failed: 3 of 41"}
+{"v":1,"epk":"AAAA","nonce":"AAAA","ct":"AAAA"}

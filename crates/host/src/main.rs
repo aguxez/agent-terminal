@@ -82,6 +82,15 @@ struct ServeArgs {
     /// HERMES_GATEWAY_LOCK_DIR for those Hermes agents.
     #[arg(long = "hermes-gateway-lock-dir", value_name = "DIR", requires = "hermes_home")]
     hermes_gateway_lock_dir: Option<PathBuf>,
+    /// Write every sealed notification into this folder instead of sending it.
+    /// Env: AT_PUSH_OUTBOX.
+    #[arg(long = "push-outbox", env = "AT_PUSH_OUTBOX", value_name = "DIR")]
+    push_outbox: Option<PathBuf>,
+    /// Firebase service account JSON the host sends FCM notes with. Env:
+    /// AT_FCM_SERVICE_ACCOUNT. The file is read at start; the key in it is
+    /// never printed.
+    #[arg(long = "fcm-service-account", env = "AT_FCM_SERVICE_ACCOUNT", value_name = "JSON")]
+    fcm_service_account: Option<PathBuf>,
 }
 
 impl ServeArgs {
@@ -177,6 +186,8 @@ fn main() -> Result<()> {
                 board_cli: Some(args.board_cli),
                 hermes_home,
                 agents_config: args.agents_config,
+                push_outbox: args.push_outbox,
+                fcm_service_account: args.fcm_service_account,
             }))
         }
         Command::Pair(args) => {

@@ -14,6 +14,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 const _hermes = Launcher(kind: 'hermes', args: ['--tui']);
 
 Pane _pane(String id) => Pane(
@@ -58,14 +60,8 @@ AppState _state({
       startedPane: startedPane,
     );
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _sheet(Widget child) =>
-    _frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
+    frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
 
 Widget _home(
   AppState state, {
@@ -145,7 +141,7 @@ void main() {
     testWidgets('a tap opens the drawer, not the menu; a 450 ms hold opens the menu', (tester) async {
       final opened = <String>[];
       final drawers = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
 
       await tester.tap(find.text('datfit'));
       await tester.pumpAndSettle();
@@ -174,7 +170,7 @@ void main() {
     testWidgets('a tap anywhere on the row opens the drawer and presses the name in; a tile keeps its tap', (tester) async {
       final drawers = <String>[];
       final agents = <String>[];
-      await tester.pumpWidget(_frame(_home(
+      await tester.pumpWidget(frame(_home(
         _state(),
         onOpen: (_) {},
         onDrawer: (w) => drawers.add(w.id),
@@ -203,7 +199,7 @@ void main() {
 
     testWidgets('moving the finger cancels the hold', (tester) async {
       final opened = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
 
       final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
       await tester.pump(const Duration(milliseconds: 100));
@@ -218,7 +214,7 @@ void main() {
       final handle = tester.ensureSemantics();
       final opened = <String>[];
       final drawers = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
 
       final node = tester.getSemantics(find.bySemanticsLabel('datfit, 1 agent'));
       final data = node.getSemanticsData();
@@ -663,7 +659,7 @@ void main() {
             Pane(id: 'w9:p1', tab: 1, kind: const ShellKind(), title: '', size: null, seen: true),
           ],
         );
-        await tester.pumpWidget(_frame(HomeScreen(
+        await tester.pumpWidget(frame(HomeScreen(
           state: _state(workspace: main()).copyWith(workspaces: [main(), made]),
           settings: const Settings(),
           onOpenAgent: (_) {},
@@ -687,7 +683,7 @@ void main() {
   });
 
   testWidgets('a just-started agent says where it runs, composer ready', (tester) async {
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: _state(),
       paneId: 'w1:p1',
       native: FakeAtNative(),

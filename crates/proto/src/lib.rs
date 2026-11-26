@@ -572,6 +572,131 @@ pub struct Busy {
     pub extras: Vec<String>,
 }
 
+/// What may reach a phone while the app is closed (decision AL), one switch
+/// each per phone. Finished agents never notify, so there is no kind for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyKind {
+    /// `QuestionKind::Approve`.
+    Approvals,
+    /// `Choose`, `Text` and `Unreadable`.
+    Questions,
+    /// `Secret`: says what is needed; the value is only typed in the app.
+    Secrets,
+    /// A turn that stopped with an error, or a goal that failed.
+    Failed,
+    /// A task or goal an agent put on hold for the person (Open Design AL's redraw,
+    /// goal #1488): Reply or Resume from the shade.
+    Holds,
+}
+
+impl NotifyKind {
+    /// The word on the wire, which is also the channel's name in a log line and
+    /// in the dev outbox's file names. One source, so the two cannot drift.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotifyKind::Approvals => "approvals",
+            NotifyKind::Questions => "questions",
+            NotifyKind::Secrets => "secrets",
+            NotifyKind::Failed => "failed",
+            NotifyKind::Holds => "holds",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushPlatform {
+    /// Firebase Cloud Messaging data messages.
+    Android,
+    /// APNs alerts with `mutable-content`, opened by the Notification Service Extension.
+    Ios,
+}
+
+/// One phone's notification setup. A registration with the same `key`
+/// replaces the old one (a new token, changed switches).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushRegistration {
+    pub platform: PushPlatform,
+    /// The FCM registration token, or the APNs device token in hex.
+    pub token: String,
+    /// The phone's X25519 public key for notifications, base64 of the raw 32
+    /// bytes. Separate from its osewa key, which only signs.
+    pub key: String,
+    /// The phone's osewa public key, base64 of the raw 32 bytes: the line of
+    /// the host's devices file this registration belongs to. A registration
+    /// whose device is no longer enrolled is dropped (unpair, forget).
+    pub device: String,
+    /// The kinds switched on; anything else is never sent to this phone.
+    pub kinds: Vec<NotifyKind>,
+}
+
+/// The plaintext of one notification, JSON, sealed into a `PushEnvelope`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "note")]
+pub enum PushNote {
+    /// An agent waits on you. `agent` and `place` are the app's own names
+    /// (`claude 01`, `screens › tab 1`), so the shade matches the sheet.
+    /// `host` and `session` say which herdr session the pane is in, because a
+    /// phone paired with several hosts sees the same pane ids on each; `at` is
+    /// when the host sealed it, in Unix seconds, so a captured note is stale.
+    Asked { host: String, session: String, at: u64, harness: Harness, agent: String, place: String, question: Question },
+    /// The episode was answered (anywhere) or moved on: drop its notification.
+    Resolved { host: String, session: String, at: u64, pane: PaneId, episode: u64 },
+    /// The agent's turn stopped with an error; `text` is the harness's reason when it gave one.
+    Failed { host: String, session: String, at: u64, harness: Harness, agent: String, place: String, pane: PaneId, text: Option<String> },
+    /// An agent put a task, or a goal (`goal`), on hold for the person in
+    /// `channel`. `agent` is its board profile (`hermes-8`), `place` is
+    /// `<workspace> › #6`, `text` the hold's question. Reply posts to the
+    /// task's thread and lifts the hold; Resume lifts it with no words.
+    Held {
+        host: String,
+        session: String,
+        at: u64,
+        channel: ChannelId,
+        task: TaskId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        goal: bool,
+        harness: Harness,
+        agent: String,
+        place: String,
+        text: String,
+    },
+    /// That hold was lifted (anywhere) or its task moved on: drop its notification.
+    HoldLifted { host: String, session: String, at: u64, channel: ChannelId, task: TaskId },
+    /// A goal failed, or its lead did not start; `reason` is the board's.
+    /// `agent` is its lead's board profile when it had one, `place`
+    /// `<workspace> › #30`.
+    GoalFailed {
+        host: String,
+        session: String,
+        at: u64,
+        channel: ChannelId,
+        goal: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        place: String,
+        reason: Option<String>,
+    },
+}
+
+/// A `PushNote` sealed to one phone, so Google and Apple carry only ciphertext.
+/// X25519 between a fresh host key (`epk`) and the phone's `PushRegistration::key`;
+/// HKDF-SHA256 over the shared secret, salt `epk ‖ phone key`, info
+/// `PUSH_INFO`, gives a 32-byte key; ChaCha20-Poly1305 with `nonce` and
+/// `PUSH_INFO` as associated data seals the note's JSON (`ct` holds the tag).
+/// Every field is standard base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushEnvelope {
+    pub v: u16,
+    pub epk: String,
+    pub nonce: String,
+    pub ct: String,
+}
+
+pub const PUSH_VERSION: u16 = 1;
+pub const PUSH_INFO: &[u8] = b"agent-terminal push v1";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ClientMsg {
@@ -683,6 +808,11 @@ pub enum ClientMsg {
     },
     /// The models a harness offers: answered by `Models`.
     ReadModels { harness: String },
+    /// Store or replace this phone's notification setup. An older host answers
+    /// `Refused`: it has no notifications yet.
+    RegisterPush { request: u32, push: PushRegistration },
+    /// Stop notifying the phone whose `PushRegistration::key` this is.
+    UnregisterPush { request: u32, key: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -802,6 +932,9 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
     },
+    /// The `RegisterPush` or `UnregisterPush` with this `request` is stored.
+    PushRegistered { request: u32 },
+    PushFailed { request: u32, reason: String },
 }
 
 /// One running herdr session, counted the way Home counts its own.
@@ -873,6 +1006,60 @@ mod tests {
     }
 
     #[test]
+    fn push_registrations_and_notes_round_trip() {
+        let registrations = [
+            ClientMsg::RegisterPush {
+                request: 12,
+                push: PushRegistration {
+                    platform: PushPlatform::Android,
+                    token: "fcm-token".into(),
+                    key: "AAAA".into(),
+                    device: "BBBB".into(),
+                    kinds: vec![NotifyKind::Approvals, NotifyKind::Secrets],
+                },
+            },
+            ClientMsg::UnregisterPush { request: 13, key: "AAAA".into() },
+        ];
+        for push in registrations {
+            assert_eq!(decode_line::<ClientMsg>(&encode_line(&push).expect("encode")).expect("decode"), push);
+        }
+        let replies = [ServerMsg::PushRegistered { request: 12 }, ServerMsg::PushFailed { request: 13, reason: "not a 32-byte X25519 key".into() }];
+        for reply in replies {
+            assert_eq!(decode_line::<ServerMsg>(&encode_line(&reply).expect("encode")).expect("decode"), reply);
+        }
+        let notes = [
+            PushNote::Asked {
+                host: "devbox".into(),
+                session: "pi".into(),
+                at: 1_795_340_000,
+                harness: Harness::Claude,
+                agent: "claude 01".into(),
+                place: "screens › tab 1".into(),
+                question: Question { pane: PaneId("w1:p1".into()), episode: 7, text: "Allow?".into(), kind: QuestionKind::Approve { command: Some("git push".into()), more: Vec::new() } },
+            },
+            PushNote::Resolved { host: "devbox".into(), session: "pi".into(), at: 1_795_340_001, pane: PaneId("w1:p1".into()), episode: 7 },
+            PushNote::Failed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_002, harness: Harness::Hermes, agent: "hermes 03".into(), place: "nails › tab 2".into(), pane: PaneId("w2:p2".into()), text: None },
+            PushNote::Held {
+                host: "devbox".into(),
+                session: "pi".into(),
+                at: 1_795_340_003,
+                channel: ChannelId("nails".into()),
+                task: TaskId("6".into()),
+                goal: false,
+                harness: Harness::Hermes,
+                agent: "hermes-8".into(),
+                place: "nails › #6".into(),
+                text: "commit it?".into(),
+            },
+            PushNote::HoldLifted { host: "devbox".into(), session: "pi".into(), at: 1_795_340_004, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
+            PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 1_795_340_005, channel: ChannelId("nails".into()), goal: TaskId("30".into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed".into()) },
+        ];
+        for n in notes {
+            assert_eq!(serde_json::from_str::<PushNote>(&serde_json::to_string(&n).expect("encode")).expect("decode"), n);
+        }
+    }
+
+    #[test]
     fn a_hello_without_a_session_keeps_its_old_shape() {
         let hello = ClientMsg::Hello { proto: 1, client: "phone".into(), session: None };
         assert_eq!(encode_line(&hello).expect("encode"), "{\"type\":\"hello\",\"proto\":1,\"client\":\"phone\"}\n");
@@ -906,6 +1093,13 @@ mod tests {
         let short = &id[..63];
         for bad in ["../etc/passwd.jpg".to_owned(), format!("{upper}.jpg"), format!("{short}.jpg"), format!("{id}.sh"), id.clone(), format!("{id}.jpg.sh"), format!("{short}/.jpg")] {
             assert_eq!(upload_kind(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_notify_kind_reads_as_its_wire_word() {
+        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] {
+            assert_eq!(serde_json::to_value(kind).expect("encode"), serde_json::json!(kind.as_str()), "{kind:?}");
         }
     }
 

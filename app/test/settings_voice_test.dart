@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
@@ -9,14 +8,10 @@ import 'package:agent_terminal/voice/voice_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
+import 'support/frame.dart';
 
 /// One model row in [state], recording what its action asked for.
-Widget _row(ModelState state, List<String> asked) => _frame(Center(
+Widget _row(ModelState state, List<String> asked) => frame(Center(
       child: ModelRow(
         model: parakeet,
         state: state,
@@ -97,7 +92,7 @@ void main() {
     final shelf = ModelShelf(root: () async => root, models: voiceModels);
     var settings = const Settings();
     late StateSetter set;
-    await tester.pumpWidget(_frame(StatefulBuilder(builder: (context, setState) {
+    await tester.pumpWidget(frame(StatefulBuilder(builder: (context, setState) {
       set = setState;
       return SettingsScreen(
         pairing: null,
@@ -110,6 +105,8 @@ void main() {
         onLabels: (_) {},
         onTerminalView: (_) {},
         onKeepAwake: (_) {},
+        onNotifyKind: (_, _) {},
+        onAnswerWhileLocked: (_) {},
         onDictation: (on) => set(() => settings = settings.copyWith(dictation: on)),
         models: shelf,
       );

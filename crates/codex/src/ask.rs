@@ -260,8 +260,8 @@ mod tests {
         assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 
-    /// Two choices painted the same answer the row each one sits on: a pick
-    /// is a row, never a label the reader found again.
+    /// Two choices painted with the same words each answer by their own row:
+    /// a pick is a row, never a label the reader found again.
     #[test]
     fn a_choice_with_a_twin_label_answers_by_its_row() {
         let screen = "• Ran a command\n\n  Which colour?\n› 1. Blue\n  2. Blue\n\n  Press enter to confirm or esc to cancel";

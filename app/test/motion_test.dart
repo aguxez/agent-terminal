@@ -18,6 +18,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -42,16 +44,6 @@ SavedPairing _pairing() => SavedPairing(
       clientId: 'client',
       deviceName: 'Pixel',
       pairedAt: DateTime.now().subtract(const Duration(days: 2)),
-    );
-
-Widget _frame(Widget child, {bool still = false}) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      builder: (context, app) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(disableAnimations: still),
-        child: app!,
-      ),
-      home: Material(color: AtColors.bg, child: child),
     );
 
 void _phone(WidgetTester tester) {
@@ -106,6 +98,8 @@ Widget _settings(void Function() onForget) => SettingsScreen(
       onLabels: (_) {},
       onTerminalView: (_) {},
         onKeepAwake: (_) {},
+      onNotifyKind: (_, _) {},
+      onAnswerWhileLocked: (_) {},
     );
 
 /// Drags slowly enough that only the distance can count.
@@ -116,7 +110,7 @@ void main() {
   testWidgets('a sheet is mostly gone a fifth of the way into its exit', (tester) async {
     _phone(tester);
     const sheet = Key('sheet');
-    await tester.pumpWidget(_frame(Builder(
+    await tester.pumpWidget(frame(Builder(
       builder: (context) => Center(
         child: GestureDetector(
           onTap: () => showModalBottomSheet<void>(
@@ -142,7 +136,7 @@ void main() {
   testWidgets('a slow, firm swipe up opens the key tray, and the tray makes room over time', (tester) async {
     _phone(tester);
     final session = await _session();
-    await tester.pumpWidget(_frame(_raw(session)));
+    await tester.pumpWidget(frame(_raw(session)));
     await tester.pumpAndSettle();
     expect(find.text('Esc'), findsNothing);
 
@@ -168,7 +162,7 @@ void main() {
   testWidgets('reduced motion: the key tray opens at once', (tester) async {
     _phone(tester);
     final session = await _session();
-    await tester.pumpWidget(_frame(_raw(session), still: true));
+    await tester.pumpWidget(frame(_raw(session), still: true));
     await tester.pumpAndSettle();
     await _slowSwipe(tester, -80);
     await tester.pump();
@@ -181,7 +175,7 @@ void main() {
   testWidgets('Forget slides up; the scrim and a drag down cancel, Forget confirms', (tester) async {
     _phone(tester);
     var forgot = 0;
-    await tester.pumpWidget(_frame(_settings(() => forgot++)));
+    await tester.pumpWidget(frame(_settings(() => forgot++)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Forget this machine'));
@@ -211,7 +205,7 @@ void main() {
 
   Future<double> pairingDot(WidgetTester tester, {required bool still}) async {
     _phone(tester);
-    await tester.pumpWidget(_frame(
+    await tester.pumpWidget(frame(
       ConnectScreen(pair: (_) async => const PairFailed(PairProblemKind.notACode), initial: ConnectState.pairing),
       still: still,
     ));
@@ -229,7 +223,7 @@ void main() {
   });
 
   const sentAt = 1762880000;
-  Widget zen(AppState state, {required bool still}) => _frame(_terminal(state: state), still: still);
+  Widget zen(AppState state, {required bool still}) => frame(_terminal(state: state), still: still);
   AppState withTurns(AppState state, List<Turn> turns) =>
       reduce(state, ServerEvent(TurnsMsg(pane: 'w1:p1', from: 0, turns: turns)));
   ScrollPosition log(WidgetTester tester) =>

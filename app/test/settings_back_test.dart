@@ -15,6 +15,8 @@ Widget _settings(VoidCallback onBack) => SettingsScreen(
       onLabels: (_) {},
       onTerminalView: (_) {},
       onKeepAwake: (_) {},
+      onNotifyKind: (_, _) {},
+      onAnswerWhileLocked: (_) {},
     );
 
 void main() {

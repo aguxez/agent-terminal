@@ -13,6 +13,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 const _cmd = SlashKind.command;
 const _skill = SlashKind.skill;
 
@@ -47,12 +49,6 @@ AppState _state() {
   }
   return reduce(state, const ConnectionEvent(Connection.live));
 }
-
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
 
 void _phone(WidgetTester tester) {
   tester.view.physicalSize = const Size(412, 915);
@@ -144,7 +140,7 @@ void main() {
   testWidgets('a slash opens the list above the message box and typing filters it', (tester) async {
     _phone(tester);
     final sent = <String>[], used = <String>[];
-    await tester.pumpWidget(_frame(_terminal(sent: sent, used: used)));
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.pump();
     expect(_list, findsNothing);
 
@@ -170,7 +166,7 @@ void main() {
 
   testWidgets('while the agent works, the list sits between the working line and the box', (tester) async {
     _phone(tester);
-    await tester.pumpWidget(_frame(_terminal(sent: [], used: [])));
+    await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.enterText(find.byType(TextField), '/');
     await tester.pump();
     final line = find.textContaining('contemplating');
@@ -182,7 +178,7 @@ void main() {
   testWidgets('a tap puts the command in the box and sends nothing', (tester) async {
     _phone(tester);
     final sent = <String>[], used = <String>[];
-    await tester.pumpWidget(_frame(_terminal(sent: sent, used: used)));
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.enterText(find.byType(TextField), '/re');
     await tester.pump();
     await tester.tap(find.bySemanticsLabel(RegExp(r'^/review,')));
@@ -197,7 +193,7 @@ void main() {
   testWidgets('Enter picks the highlighted row, the next Enter sends it', (tester) async {
     _phone(tester);
     final sent = <String>[], used = <String>[];
-    await tester.pumpWidget(_frame(_terminal(sent: sent, used: used)));
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.tap(find.byType(TextField));
     await tester.enterText(find.byType(TextField), '/compress');
     await tester.pump();
@@ -216,7 +212,7 @@ void main() {
   testWidgets('arrow keys move the highlight, Tab picks, Escape closes', (tester) async {
     _phone(tester);
     final sent = <String>[], used = <String>[];
-    await tester.pumpWidget(_frame(_terminal(sent: sent, used: used)));
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.tap(find.byType(TextField));
     await tester.enterText(find.byType(TextField), '/re');
     await tester.pump();
@@ -251,7 +247,7 @@ void main() {
       deviceName: 'Pixel',
     ));
     final session = await link.openSession(argv: const ['mirror'], tag: 'pane:w1:p1', cols: 100, rows: 40);
-    await tester.pumpWidget(_frame(_terminal(
+    await tester.pumpWidget(frame(_terminal(
       sent: sent,
       used: used,
       view: TerminalView.raw,
@@ -270,7 +266,7 @@ void main() {
 
   testWidgets('terminal slash list', (tester) async {
     _phone(tester);
-    await tester.pumpWidget(_frame(_terminal(sent: [], used: [])));
+    await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.enterText(find.byType(TextField), '/re');
     await tester.pumpAndSettle();
     FocusManager.instance.primaryFocus?.unfocus();
@@ -280,7 +276,7 @@ void main() {
 
   testWidgets('a sent command shows in mono', (tester) async {
     _phone(tester);
-    await tester.pumpWidget(_frame(_terminal(sent: [], used: [])));
+    await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.pump();
     final rich = tester.widget<RichText>(find.byWidgetPredicate(
       (w) => w is RichText && w.text.toPlainText() == '/review the herdr bridge',

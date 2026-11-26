@@ -375,8 +375,8 @@ mod tests {
         assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
     }
 
-    /// Two options whose painted first row reads the same answer by their
-    /// row, not by their words: a pick is the row it was read from.
+    /// Two options painted with the same words each answer by their own row:
+    /// a pick is the row it was read from, never a label found again.
     #[test]
     fn a_choice_with_a_twin_label_answers_by_its_row() {
         let screen = "────────────────────\n Which label?\n ❯ 1. Team\n   2. Team\n\n Esc to cancel";
