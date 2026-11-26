@@ -476,10 +476,13 @@ void main() {
         const AppState(),
         ServerEvent(_fleet(3, [_ws('w1', [_pane('w1:p1', status: AgentStatus.done, seen: false)])])),
       );
+      final server = state;
       state = markOpened(state, 'w1:p1');
-      expect(state.paneById('w1:p1')!.seen, isTrue);
-      final again = markOpened(state, 'w1:p1');
-      expect(identical(again.workspaces, state.workspaces), isTrue);
+      expect(state.paneById('w1:p1')!.seen, isFalse, reason: 'the fleet stays what the host said');
+      expect(viewOf(state).paneById('w1:p1')!.seen, isTrue);
+      final again = markOpened(viewOf(state), 'w1:p1');
+      expect(identical(again, viewOf(state)), isTrue, reason: 'seen already: nothing more to draw');
+      expect(identical(state.workspaces, server.workspaces), isTrue);
     });
 
     test('reducing leaves the state it was given untouched', () {
@@ -533,7 +536,7 @@ void main() {
       state = turns(state, const [AgentTurn(text: 'done', complete: true)]);
       expect(deliveries(state), [Delivery.unconfirmed]);
 
-      state = dropPending(state, 'p', state.pending['p']!.single);
+      state = dropPending(state, state.pending['p']!.single);
       expect(deliveries(state), isEmpty);
     });
 

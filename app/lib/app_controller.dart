@@ -37,6 +37,7 @@ final class AppController extends ChangeNotifier {
     this.deviceName = 'Phone',
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
+    this.answerPatience = const Duration(seconds: 10),
     this.voiceEngine,
     this.captureRoot,
     this.pushTokens = const NoPushTokens(),
@@ -92,7 +93,8 @@ final class AppController extends ChangeNotifier {
   final PairingService _pairingService;
 
   AppState _state = const AppState();
-  AppState get state => _state;
+  /// The host's state with this phone's pending mutations drawn on it.
+  AppState get state => viewOf(_state);
 
   Settings _settings = const Settings();
   Settings get settings => _settings;
@@ -115,6 +117,11 @@ final class AppController extends ChangeNotifier {
   /// asks again, and then once more before it redials.
   final Duration syncPatience;
   Timer? _syncTimer;
+
+  /// How long an answer's question stays hidden with no `resolved`: then the
+  /// question shows again, to be answered again.
+  final Duration answerPatience;
+  final Set<Timer> _answerTimers = {};
   final Map<String, DateTime> _syncAsked = {};
   final Set<String> _syncRetried = {};
   // One redial per stuck spell: a Hermes pane the host can't map to a session
@@ -269,6 +276,10 @@ final class AppController extends ChangeNotifier {
       final active = _pairing;
       if (active != null) _push.resetHost(active.id);
       unawaited(_registerPushIfDue());
+      // Opening is idempotent: what the last link may not have carried goes again.
+      for (final opened in _state.mutations.of<Opened>()) {
+        _gateway?.send(OpenedMsg(pane: opened.pane, completionSeq: opened.completionSeq));
+      }
     }
     if (msg is ReceivedMsg) _uploads[msg.name]?.acked(msg.bytes);
     if (msg is UploadFailedMsg) _uploads[msg.name]?.fail(msg.reason);
@@ -341,8 +352,6 @@ final class AppController extends ChangeNotifier {
       for (final upload in _uploads.values) {
         upload.fail('the link to ${_state.host} dropped');
       }
-      // A SendFailed never crosses connections; those messages are checked on the next Turns.
-      _sends.clear();
       _previews.clear();
     }
     _onConnection(status);
@@ -548,8 +557,7 @@ final class AppController extends ChangeNotifier {
     if (agent == null) return;
     if (!pane.seen) {
       _gateway?.send(OpenedMsg(pane: pane.id, completionSeq: agent.completionSeq));
-      _state = markOpened(_state, pane.id);
-      _notify();
+      _update(markOpened(_state, pane.id, id: ++_mutationId));
     }
   }
 
@@ -702,7 +710,9 @@ final class AppController extends ChangeNotifier {
     readOlder(channel);
   }
 
-  int _postRequest = 0;
+  /// One id per mutation, of every kind, for this run of the app: the
+  /// request the host echoes, so an answer finds its mutation in the queue.
+  int _mutationId = 0;
 
   /// Posts to [channel] as the person: at the top level, in [thread], or as
   /// the reply that lifts the hold of [thread] when [resume] is set.
@@ -719,7 +729,7 @@ final class AppController extends ChangeNotifier {
   }) {
     if (_gateway == null || _state.connection != Connection.live) return false;
     if (text.trim().isEmpty && media.isEmpty) return false;
-    final request = ++_postRequest;
+    final request = ++_mutationId;
     for (final item in media) {
       if (item.preview case final preview?) mediaPreviews[item.id] = preview;
     }
@@ -760,10 +770,8 @@ final class AppController extends ChangeNotifier {
         final bytes = await item.read();
         if (!identical(gateway, _gateway)) return;
         await _upload(item.name, bytes, (acked) {
-          final now = _state.posts[post.request];
-          if (now == null || total == 0) return;
-          _state = _state.copyWith(posts: {..._state.posts, post.request: now.withUploaded((before + acked) / total)});
-          _notify();
+          if (total == 0) return;
+          _update(updatePost(_state, post.request, (now) => now.withUploaded((before + acked) / total)));
         }, file: item.kind == MediaKind.file);
         done += item.size;
       }
@@ -794,24 +802,20 @@ final class AppController extends ChangeNotifier {
   }
 
   void _failPost(int request, String reason) {
-    final post = _state.posts[request];
-    if (post == null) return;
-    _update(_state.copyWith(posts: {..._state.posts, request: post.failed(reason)}));
+    _update(updatePost(_state, request, (post) => post.failed(reason)));
   }
 
   /// Sends a failed or unconfirmed post again, in place of the old block.
   void retryPost(PendingPost failed) {
     if (_state.connection != Connection.live) return;
-    _update(_state.copyWith(posts: {..._state.posts}..remove(failed.request)));
+    _update(dropPost(_state, failed.request));
     post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume);
   }
-
-  int _resumeRequest = 0;
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
   bool resumeHold(String channel, String task) {
     if (_gateway == null || _state.connection != Connection.live) return false;
-    final request = ++_resumeRequest;
+    final request = ++_mutationId;
     final sent =
         _gateway?.send(ResumeMsg(request: request, channel: channel, task: task)) ?? false;
     _update(resumeSent(
@@ -826,9 +830,6 @@ final class AppController extends ChangeNotifier {
     return sent;
   }
 
-  int _closeRequest = 0;
-  int _settingRequest = 0;
-
   /// Asks the host what [channel]'s roles start on (decision BO).
   void readChannelSettings(String channel) {
     if (_gateway?.send(ReadChannelSettingsMsg(channel)) ?? false) _update(settingsReadSent(_state, channel));
@@ -841,7 +842,7 @@ final class AppController extends ChangeNotifier {
   /// [choice] goes back to the host default. False when the link cannot carry it.
   bool setChannelRole(String channel, AgentRole role, RoleChoice? choice) {
     if (_gateway == null || _state.connection != Connection.live) return false;
-    final request = ++_settingRequest;
+    final request = ++_mutationId;
     final sent =
         _gateway?.send(SetChannelSettingsMsg(request: request, channel: channel, role: role, choice: choice)) ?? false;
     _update(roleSetSent(
@@ -850,6 +851,7 @@ final class AppController extends ChangeNotifier {
         request: request,
         channel: channel,
         role: role,
+        choice: choice,
         failure: sent ? null : 'the link to ${_state.host} is not open',
       ),
     ));
@@ -862,7 +864,7 @@ final class AppController extends ChangeNotifier {
   /// Closes [goal] as the person (decision BO). False when the link cannot carry it.
   bool closeGoal(String channel, String goal) {
     if (_gateway == null || _state.connection != Connection.live) return false;
-    final request = ++_closeRequest;
+    final request = ++_mutationId;
     final sent = _gateway?.send(CloseGoalMsg(request: request, channel: channel, goal: goal)) ?? false;
     _update(closeGoalSent(
       _state,
@@ -878,8 +880,15 @@ final class AppController extends ChangeNotifier {
 
   void answer(String paneId, Answer answer) {
     final msg = answerMessage(_state, paneId, answer);
-    if (msg == null) return;
-    _gateway?.send(msg);
+    if (msg == null || !(_gateway?.send(msg) ?? false)) return;
+    final id = ++_mutationId;
+    _update(answerSent(_state, msg, id: id));
+    late final Timer timer;
+    timer = Timer(answerPatience, () {
+      _answerTimers.remove(timer);
+      _update(answerLapsed(_state, id));
+    });
+    _answerTimers.add(timer);
   }
 
   void stop(String paneId) {
@@ -890,38 +899,20 @@ final class AppController extends ChangeNotifier {
   bool sendPrompt(String paneId, String text) {
     if (text.trim().isEmpty) return false;
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (!_sendTracked(paneId, text, at)) return false;
-    _state = promptSent(_state, paneId, text, at);
-    _notify();
+    final id = ++_mutationId;
+    if (!_sendAs(id, paneId, text)) return false;
+    _update(promptSent(_state, paneId, text, at, id: id));
     return true;
   }
 
-  int _sendRequest = 0;
-
-  /// Sends in flight on this connection, by request, so a `SendFailed` finds its message.
-  final Map<int, ({String pane, int at, String text})> _sends = {};
-
-  bool _sendTracked(
-    String paneId,
-    String text,
-    int at, {
-    List<String> media = const [],
-    List<SentFile> files = const [],
-  }) {
-    final request = ++_sendRequest;
-    final sent = _gateway?.send(SendMsg(pane: paneId, text: text, media: media, files: files, request: request)) ?? false;
-    if (!sent) return false;
-    _sends[request] = (pane: paneId, at: at, text: text);
-    // A send that went through is never answered; the oldest ones are long settled.
-    if (_sends.length > 64) _sends.remove(_sends.keys.first);
-    return true;
-  }
+  /// Sends [text] to [paneId] as request [id], the prompt's mutation id, so a
+  /// `SendFailed` finds it in the queue.
+  bool _sendAs(int id, String paneId, String text, {List<String> media = const [], List<SentFile> files = const []}) =>
+      _gateway?.send(SendMsg(pane: paneId, text: text, media: media, files: files, request: id)) ?? false;
 
   void _sendFailed(SendFailedMsg msg) {
-    final send = _sends.remove(msg.request);
-    if (send == null) return;
-    debugPrint('send to ${send.pane} failed: ${msg.reason}');
-    _update(sendFailed(_state, send.pane, send.at, send.text, msg.reason));
+    debugPrint('send ${msg.request} failed: ${msg.reason}');
+    _update(sendFailed(_state, msg.request, msg.reason));
   }
 
   /// A message with photos, videos or files: shown at once, uploaded, then sent.
@@ -932,13 +923,13 @@ final class AppController extends ChangeNotifier {
       if (item.preview case final preview?) mediaPreviews[item.id] = preview;
     }
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    _state = promptSent(_state, paneId, text, at, media: media);
-    _notify();
-    unawaited(_deliver(paneId, text, media, at));
+    final id = ++_mutationId;
+    _update(promptSent(_state, paneId, text, at, media: media, id: id));
+    unawaited(_deliver(id, paneId, text, media));
     return true;
   }
 
-  Future<void> _deliver(String paneId, String text, List<Attachment> media, int at) async {
+  Future<void> _deliver(int id, String paneId, String text, List<Attachment> media) async {
     final gateway = _gateway;
     try {
       final total = media.fold<int>(0, (sum, item) => sum + item.size);
@@ -948,8 +939,7 @@ final class AppController extends ChangeNotifier {
         final bytes = await item.read();
         if (!identical(gateway, _gateway)) return;
         await _upload(item.name, bytes, (acked) {
-          _state = updatePending(_state, paneId, at, (p) => p.withUploaded((before + acked) / total));
-          _notify();
+          _update(updatePending(_state, id, (p) => p.withUploaded((before + acked) / total)));
         }, file: item.kind == MediaKind.file);
         done += item.size;
       }
@@ -958,7 +948,7 @@ final class AppController extends ChangeNotifier {
         for (final m in media)
           if (m.file case final file?) SentFile(upload: m.name, name: file.name),
       ];
-      if (!_sendTracked(paneId, text, at, media: [for (final m in media) m.name], files: files)) {
+      if (!_sendAs(id, paneId, text, media: [for (final m in media) m.name], files: files)) {
         throw UploadError('the link to ${_state.host} dropped');
       }
     } on Object catch (error) {
@@ -966,8 +956,7 @@ final class AppController extends ChangeNotifier {
       // Anything else (a video gone from the gallery) would leave it sending forever.
       final reason = error is UploadError ? error.reason : '$error';
       debugPrint('upload for $paneId failed: $reason');
-      _state = updatePending(_state, paneId, at, (p) => p.failed(reason));
-      _notify();
+      _update(updatePending(_state, id, (p) => p.failed(reason)));
     }
   }
 
@@ -1012,14 +1001,14 @@ final class AppController extends ChangeNotifier {
   void resendPrompt(String paneId, PendingPrompt prompt) {
     if (prompt.media.isNotEmpty) {
       if (_gateway == null || _state.connection != Connection.live) return;
-      _state = dropPending(_state, paneId, prompt);
+      _state = dropPending(_state, prompt);
       sendMedia(paneId, prompt.text, prompt.media);
       return;
     }
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (!_sendTracked(paneId, prompt.text, at)) return;
-    _state = promptSent(dropPending(_state, paneId, prompt), paneId, prompt.text, at);
-    _notify();
+    final id = ++_mutationId;
+    if (!_sendAs(id, paneId, prompt.text)) return;
+    _update(promptSent(dropPending(_state, prompt), paneId, prompt.text, at, id: id));
   }
 
   /// The raw view's osewa session: the mirror command with this pane filled in.
@@ -1118,7 +1107,6 @@ final class AppController extends ChangeNotifier {
     _syncAsked.clear();
     _syncRetried.clear();
     _syncRedialed = false;
-    _sends.clear();
     for (final upload in _uploads.values) {
       upload.fail('the link to ${_state.host} dropped');
     }
@@ -1407,6 +1395,9 @@ final class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final timer in _answerTimers) {
+      timer.cancel();
+    }
     if (mediaPreviews.fetcher == _fetchPreview) mediaPreviews.fetcher = null;
     _teardownLink();
     unawaited(_tokenRefreshes?.cancel() ?? Future<void>.value());

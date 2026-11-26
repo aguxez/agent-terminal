@@ -44,7 +44,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 ## App (Flutter)
 
-- `app/`: the Flutter app. Dart state and reducer over `at-proto` messages (the JSON shapes are mirrored in Dart, tested against fixtures produced by the Rust crate), gateway client, pairing, screens following the Open Design project's design system.
+- `app/`: the Flutter app. Dart state and reducer over `at-proto` messages, with what the phone asked and the host does not show yet kept apart as a mutation queue the screens draw on top (decision 74) (the JSON shapes are mirrored in Dart, tested against fixtures produced by the Rust crate), gateway client, pairing, screens following the Open Design project's design system.
 - `packages/at_native/`: a Dart package with the `dart:ffi` bindings. `libosewa.so` (osewa's C API, `osewa.h`) and `libghostty-vt.so` (Ghostty's stable C API) are loaded with `DynamicLibrary.open`. osewa callbacks arrive on osewa's threads and cross into Dart with `NativeCallable.listener`. The raw view is a `CustomPainter` over libghostty-vt's render state.
 - `app/lib/voice/`: dictation for the zen message box (decision 32). The mic is read with `record` (16 kHz PCM) and transcribed on the phone by sherpa-onnx's Parakeet TDT 0.6B v3 (int8), which Settings downloads into the app's support folder. Nothing about voice reaches the host.
 - Android first. iOS later from the same code: osewa ships an iOS framework, libghostty-vt builds for iOS.

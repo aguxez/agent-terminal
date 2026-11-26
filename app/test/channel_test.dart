@@ -1080,16 +1080,13 @@ void main() {
     _phone(tester, height: 3000);
     final semantics = tester.ensureSemantics();
     PendingPost? retried;
-    final state = _state().copyWith(posts: {
-      41: const PendingPost(request: 41, channel: 'nails', text: 'Committed as a1c9e3.'),
-      42: const PendingPost(
+    final state = _state().copyWith(mutations: Mutations.empty.add(const PendingPost(request: 41, channel: 'nails', text: 'Committed as a1c9e3.')).add(const PendingPost(
         request: 42,
         channel: 'nails',
         text: 'Pushed and released.',
         delivery: Delivery.failed,
         reason: 'board unavailable',
-      ),
-    });
+      )));
     await tester.pumpWidget(_screen(state, onRetryPost: (post) => retried = post));
 
     expect(find.text('you · sending …'), findsOneWidget);
@@ -1243,9 +1240,7 @@ void main() {
 
     testWidgets('a post goes out outlined and turns ink when the board has it', (tester) async {
       _phone(tester);
-      var state = _state().copyWith(posts: {
-        41: const PendingPost(request: 41, channel: 'nails', text: 'Ship it.'),
-      });
+      var state = _state().copyWith(mutations: Mutations.empty.add(const PendingPost(request: 41, channel: 'nails', text: 'Ship it.')));
       await tester.pumpWidget(_screen(state));
       await tester.pumpAndSettle();
       expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'you · sending …')).outlined, isTrue);
@@ -1324,9 +1319,7 @@ void main() {
     testWidgets('a post with a file shows it in its outlined block, and how much has gone', (tester) async {
       _phone(tester, height: 3000);
       final file = fileAttachment(name: 'crash.log', bytes: Uint8List.fromList(utf8.encode('boom\n')));
-      await tester.pumpWidget(_screen(_state().copyWith(posts: {
-        41: PendingPost(request: 41, channel: 'nails', text: '', media: [file], uploaded: 0.5),
-      })));
+      await tester.pumpWidget(_screen(_state().copyWith(mutations: Mutations.empty.add(PendingPost(request: 41, channel: 'nails', text: '', media: [file], uploaded: 0.5)))));
       expect(find.text('you · sending 50%'), findsOneWidget);
       expect(find.descendant(of: find.byType(YouBlock), matching: find.byType(MessageMedia)), findsOneWidget);
     });

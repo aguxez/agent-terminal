@@ -8,6 +8,11 @@ import 'dart:math' as math;
 
 import '../proto/messages.dart';
 import 'media.dart';
+import 'mutations.dart';
+import 'optimistic.dart';
+
+export 'mutations.dart';
+export 'optimistic.dart';
 
 /// How the link to the host is doing, in the words the design uses.
 enum Connection {
@@ -59,38 +64,61 @@ enum Delivery {
   failed,
 }
 
-/// A prompt the user sent that the host's turns do not show yet.
-final class PendingPrompt {
+/// A prompt the user sent that the host's turns do not show yet: a mutation
+/// drawn as its own block after the turns, never written into them.
+final class PendingPrompt extends Mutation {
   const PendingPrompt({
+    required super.id,
+    required this.pane,
     required this.text,
     required this.at,
-    this.delivery = Delivery.sending,
+    super.delivery,
     this.media = const [],
     this.uploaded = 0,
-    this.reason,
+    super.reason,
   });
 
+  final String pane;
   final String text;
 
   /// Unix seconds, the phone's clock.
   final int at;
-  final Delivery delivery;
   final List<Attachment> media;
 
   /// Share of the media's bytes the host has, 0 to 1.
   final double uploaded;
 
-  /// Why a [Delivery.failed] message was not sent, when something said.
-  final String? reason;
+  PendingPrompt _with({Delivery? delivery, double? uploaded, String? reason}) => PendingPrompt(
+        id: id,
+        pane: pane,
+        text: text,
+        at: at,
+        delivery: delivery ?? this.delivery,
+        media: media,
+        uploaded: uploaded ?? this.uploaded,
+        reason: reason ?? this.reason,
+      );
 
-  PendingPrompt withDelivery(Delivery delivery) =>
-      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded, reason: reason);
+  @override
+  PendingPrompt withDelivery(Delivery delivery, {String? reason}) => _with(delivery: delivery, reason: reason);
 
-  PendingPrompt withUploaded(double uploaded) =>
-      PendingPrompt(text: text, at: at, delivery: delivery, media: media, uploaded: uploaded, reason: reason);
+  PendingPrompt withUploaded(double uploaded) => _with(uploaded: uploaded);
 
-  PendingPrompt failed(String reason) =>
-      PendingPrompt(text: text, at: at, delivery: Delivery.failed, media: media, uploaded: uploaded, reason: reason);
+  PendingPrompt failed(String reason) => _with(delivery: Delivery.failed, reason: reason);
+
+  /// A failed message stays in the log with its retry.
+  @override
+  bool get appliesWhenFailed => true;
+
+  @override
+  bool settledBy(AppState server) {
+    final turns = server.turns[pane];
+    return turns != null && shownIn(turns);
+  }
+
+  /// The link dropping decides nothing: the next `welcome` makes it checking.
+  @override
+  Mutation? dropped() => this;
 
   /// The host shows this prompt: queued, or stored no earlier than it was sent.
   /// Matched by time, not by count: the host sends a sliding window, so an
@@ -407,22 +435,24 @@ final class ChannelLog {
       entry is ChannelTask ? entry.finishedAt ?? entry.at : entry.at;
 }
 
-/// A message this phone posted to a channel, until the board shows it.
-final class PendingPost {
+/// A message this phone posted to a channel, until the board shows it: a
+/// mutation drawn as its own block in the log, never written into it.
+final class PendingPost extends Mutation {
   const PendingPost({
-    required this.request,
+    required int request,
     required this.channel,
     required this.text,
     this.thread,
     this.resume = false,
-    this.delivery = Delivery.sending,
-    this.reason,
+    super.delivery,
+    super.reason,
     this.postedId,
     this.media = const [],
     this.uploaded = 0,
-  });
+  }) : super(id: request);
 
-  final int request;
+  /// The phone's own id, echoed by `posted` / `post_failed`.
+  int get request => id;
   final String channel;
   final String text;
 
@@ -431,10 +461,6 @@ final class PendingPost {
 
   /// The reply lifts the hold of [thread].
   final bool resume;
-  final Delivery delivery;
-
-  /// Why a [Delivery.failed] post never reached the board.
-  final String? reason;
 
   /// The board's id once `Posted` named it: the block stays until the log has it.
   final String? postedId;
@@ -458,26 +484,46 @@ final class PendingPost {
         uploaded: uploaded ?? this.uploaded,
       );
 
-  PendingPost withDelivery(Delivery delivery) => _with(delivery: delivery);
+  @override
+  PendingPost withDelivery(Delivery delivery, {String? reason}) => _with(delivery: delivery, reason: reason);
 
   PendingPost failed(String reason) => _with(delivery: Delivery.failed, reason: reason);
 
   PendingPost posted(String id) => _with(postedId: id);
 
   PendingPost withUploaded(double uploaded) => _with(uploaded: uploaded);
-}
 
-/// A hold being lifted with no words, until the board answers.
-final class HoldResume {
-  const HoldResume({required this.request, required this.channel, required this.task, this.failure});
+  /// A failed post stays in the log with its retry.
+  @override
+  bool get appliesWhenFailed => true;
 
-  /// The phone's own id, echoed by `resumed` / `resume_failed`.
-  final int request;
-  final String channel;
-  final String task;
+  /// The reply that lifts [thread]'s hold draws it answered, as a resume does,
+  /// until it fails.
+  @override
+  AppState apply(AppState state) {
+    final task = thread;
+    if (!resume || task == null || delivery == Delivery.failed) return state;
+    return holdLifted(this, state, channel, task);
+  }
 
-  /// Why it was not lifted, shown under the hold.
-  final String? failure;
+  /// A top-level post the host made a goal comes back as a task with the
+  /// post's id, not a message (goal-threads plan); either one lands it.
+  @override
+  bool settledBy(AppState server) {
+    final id = postedId;
+    if (id == null) return false;
+    final entries = server.channels[channel]?.entries ?? const <ChannelEntry>[];
+    return entries.any((e) => switch (e) {
+          ChannelMessage() => e.id == id,
+          ChannelTask() => e.id == id,
+          ChannelGoal() => e.id == id,
+          ChannelHost() || ChannelUnknown() => false,
+        });
+  }
+
+  /// What was sending may or may not have reached the board.
+  @override
+  Mutation? dropped() => delivery == Delivery.sending ? withDelivery(Delivery.unconfirmed) : this;
 }
 
 /// What each role of a channel starts on from its next goal (decision BO),
@@ -515,33 +561,6 @@ final class SettingsRead {
   final String? failure;
 }
 
-/// A channel setting this phone sent, until the host answers.
-final class RoleSet {
-  const RoleSet({required this.request, required this.channel, required this.role, this.failure});
-
-  /// The phone's own id, echoed by `channel_settings_set` / `set_channel_settings_failed`.
-  final int request;
-  final String channel;
-  final AgentRole role;
-
-  /// Why the host did not take it.
-  final String? failure;
-}
-
-/// A goal this phone asked to close (decision BO), until the host answers.
-/// Once closed it leaves; the log's line turns `canceled` when the feed says so.
-final class GoalClose {
-  const GoalClose({required this.request, required this.channel, required this.goal, this.failure});
-
-  /// The phone's own id, echoed by `goal_closed` / `close_goal_failed`.
-  final int request;
-  final String channel;
-  final String goal;
-
-  /// Why it was not closed.
-  final String? failure;
-}
-
 final class AppState {
   const AppState({
     this.connection = Connection.connecting,
@@ -551,7 +570,6 @@ final class AppState {
     this.workspaces = const [],
     this.questions = const {},
     this.turns = const {},
-    this.pending = const {},
     this.synced = const {},
     this.working = const {},
     this.subagents = const {},
@@ -575,14 +593,11 @@ final class AppState {
     this.sessions,
     this.sessionSwitch,
     this.channels = const {},
-    this.posts = const {},
-    this.resumes = const {},
-    this.closes = const {},
     this.channelRoles = const {},
     this.harnessModels = const {},
-    this.roleSet,
     this.settingsRead,
     this.joined = const {},
+    this.mutations = Mutations.empty,
   });
 
   final Connection connection;
@@ -604,8 +619,9 @@ final class AppState {
   /// Zen turns per pane.
   final Map<String, List<Turn>> turns;
 
-  /// Prompts sent per pane that [turns] does not show yet, oldest first.
-  final Map<String, List<PendingPrompt>> pending;
+  /// Prompts sent per pane that [turns] does not show yet, oldest first: the
+  /// [PendingPrompt]s in [mutations], the same map while they are the same.
+  Map<String, List<PendingPrompt>> get pending => mutations.derive(#pending, _pendingOf, _samePending);
 
   /// Panes whose turns arrived on the current connection since they were last
   /// asked for. A watched pane outside it is syncing: what it shows may be stale.
@@ -662,14 +678,22 @@ final class AppState {
   /// Each channel's log, keyed by channel id (decision BG).
   final Map<String, ChannelLog> channels;
 
-  /// Messages this phone posted that the board does not show yet, by request, oldest first.
-  final Map<int, PendingPost> posts;
+  /// Messages this phone posted that the board does not show yet, by request,
+  /// oldest first: the [PendingPost]s in [mutations], the same map while they
+  /// are the same.
+  Map<int, PendingPost> get posts => mutations.derive(#posts, _postsOf, _samePosts);
 
-  /// Holds being lifted with no words, keyed by channel.
-  final Map<String, HoldResume> resumes;
+  /// Holds being lifted with no words that the host has not answered, keyed by channel.
+  Map<String, HoldResume> get resumes => {
+        for (final resume in mutations.of<HoldResume>())
+          if (!resume.acked) resume.channel: resume,
+      };
 
-  /// Goals this phone asked to close, keyed by goal id.
-  final Map<String, GoalClose> closes;
+  /// Goals this phone asked to close that the host has not answered, keyed by goal id.
+  Map<String, GoalClose> get closes => {
+        for (final close in mutations.of<GoalClose>())
+          if (!close.acked) close.goal: close,
+      };
 
   /// Each channel's settings as the host last sent them, keyed by channel id.
   final Map<String, ChannelRoles> channelRoles;
@@ -678,7 +702,7 @@ final class AppState {
   final Map<String, HarnessModels> harnessModels;
 
   /// The channel setting on its way, or the one the host refused.
-  final RoleSet? roleSet;
+  RoleSet? get roleSet => mutations.of<RoleSet>().where((set) => !set.acked).lastOrNull;
 
   /// The settings read on its way, or the one the host could not answer.
   final SettingsRead? settingsRead;
@@ -687,6 +711,11 @@ final class AppState {
   /// (decision BG), pane id to the moment each joined: their row takes decision
   /// AE's light once (see `joining` in `derive.dart`).
   final Map<String, DateTime> joined;
+
+  /// What this phone asked of the host that the host's state does not show
+  /// yet. The rest of this state is only ever what the host said; the screens
+  /// draw it with these replayed on top ([viewOf]).
+  final Mutations mutations;
 
   /// The channel with [id], or null before the host sent it.
   ChannelLog? channelById(String id) => channels[id];
@@ -755,7 +784,6 @@ final class AppState {
     List<Workspace>? workspaces,
     Map<String, Question>? questions,
     Map<String, List<Turn>>? turns,
-    Map<String, List<PendingPrompt>>? pending,
     Set<String>? synced,
     Map<String, Working>? working,
     Map<String, Subagents>? subagents,
@@ -788,16 +816,12 @@ final class AppState {
     SessionSwitch? sessionSwitch,
     bool clearSessionSwitch = false,
     Map<String, ChannelLog>? channels,
-    Map<int, PendingPost>? posts,
-    Map<String, HoldResume>? resumes,
-    Map<String, GoalClose>? closes,
     Map<String, ChannelRoles>? channelRoles,
     Map<String, HarnessModels>? harnessModels,
-    RoleSet? roleSet,
-    bool clearRoleSet = false,
     SettingsRead? settingsRead,
     bool clearSettingsRead = false,
     Map<String, DateTime>? joined,
+    Mutations? mutations,
   }) =>
       AppState(
         connection: connection ?? this.connection,
@@ -807,7 +831,6 @@ final class AppState {
         workspaces: workspaces ?? this.workspaces,
         questions: questions ?? this.questions,
         turns: turns ?? this.turns,
-        pending: pending ?? this.pending,
         synced: synced ?? this.synced,
         working: working ?? this.working,
         subagents: subagents ?? this.subagents,
@@ -831,14 +854,11 @@ final class AppState {
         sessions: sessions ?? this.sessions,
         sessionSwitch: clearSessionSwitch ? null : sessionSwitch ?? this.sessionSwitch,
         channels: channels ?? this.channels,
-        posts: posts ?? this.posts,
-        resumes: resumes ?? this.resumes,
-        closes: closes ?? this.closes,
         channelRoles: channelRoles ?? this.channelRoles,
         harnessModels: harnessModels ?? this.harnessModels,
-        roleSet: clearRoleSet ? null : roleSet ?? this.roleSet,
         settingsRead: clearSettingsRead ? null : settingsRead ?? this.settingsRead,
         joined: joined ?? this.joined,
+        mutations: mutations ?? this.mutations,
       );
 }
 
@@ -873,10 +893,18 @@ AppState _leftSession(AppState state) => AppState(
     );
 
 /// Applies one event. Pure: same state and event, same result.
-AppState reduce(AppState state, AppEvent event) => switch (event) {
-      ConnectionEvent() => _reduceConnection(state, event),
-      ServerEvent() => _reduceMsg(state, event.msg),
-    };
+/// The mutations the host's state now shows leave the queue; a dropped link
+/// asks each what it is now.
+AppState reduce(AppState state, AppEvent event) {
+  final next = switch (event) {
+    ConnectionEvent() => _reduceConnection(state, event),
+    ServerEvent() => _reduceMsg(state, event.msg),
+  };
+  if (identical(next, state) || next.mutations.isEmpty) return next;
+  final dropped = event is ConnectionEvent && event.connection != Connection.live;
+  final mutations = (dropped ? next.mutations.dropAll() : next.mutations).settle(next);
+  return identical(mutations, next.mutations) ? next : next.copyWith(mutations: mutations);
+}
 
 /// The panes [after] gained that a lead started, by pane id, with the moment
 /// they joined (decision BG): their row, drawer row and strip cell take
@@ -938,28 +966,6 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
       ),
     );
   }
-  if (state.posts.values.any((post) => post.delivery == Delivery.sending)) {
-    next = next.copyWith(posts: {
-      for (final MapEntry(:key, :value) in state.posts.entries)
-        key: value.delivery == Delivery.sending
-            ? value.withDelivery(Delivery.unconfirmed)
-            : value,
-    });
-  }
-  if (state.resumes.isNotEmpty) {
-    next = next.copyWith(resumes: const {});
-  }
-  if (state.closes.values.any((close) => close.failure == null)) {
-    next = next.copyWith(closes: {
-      for (final MapEntry(:key, :value) in state.closes.entries)
-        key: value.failure != null
-            ? value
-            : GoalClose(request: value.request, channel: value.channel, goal: value.goal, failure: 'the connection dropped'),
-    });
-  }
-  if (state.roleSet case final set? when set.failure == null) {
-    next = next.copyWith(clearRoleSet: true);
-  }
   if (state.settingsRead case final read? when read.failure == null) {
     next = next.copyWith(clearSettingsRead: true);
   }
@@ -969,7 +975,11 @@ AppState _reduceConnection(AppState state, ConnectionEvent event) {
 AppState _reduceMsg(AppState state, ServerMsg msg) {
   switch (msg) {
     case ChannelSettingsMsg():
-      return state.copyWith(clearSettingsRead: state.settingsRead?.channel == msg.channel, channelRoles: {
+      return state.copyWith(
+          clearSettingsRead: state.settingsRead?.channel == msg.channel,
+          // The settings after a set's ack say what took: the set is done.
+          mutations: state.mutations.where((m) => m is! RoleSet || !m.acked || m.channel != msg.channel),
+          channelRoles: {
         ...state.channelRoles,
         msg.channel: ChannelRoles(lead: msg.lead, workers: msg.workers),
       });
@@ -979,14 +989,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         msg.harness: HarnessModels(models: msg.models, failed: msg.failed),
       });
     case ChannelSettingsSetMsg():
-      if (state.roleSet?.request != msg.request) return state;
-      return state.copyWith(clearRoleSet: true);
+      return _updateMutation<RoleSet>(state, msg.request, (set) => set.taken);
     case SetChannelSettingsFailedMsg():
-      final set = state.roleSet;
-      if (set == null || set.request != msg.request) return state;
-      return state.copyWith(
-        roleSet: RoleSet(request: set.request, channel: set.channel, role: set.role, failure: msg.reason),
-      );
+      return _updateMutation<RoleSet>(state, msg.request, (set) => set.withDelivery(Delivery.failed, reason: msg.reason));
     case Welcome():
       final asked = state.sessionSwitch;
       final landed = switch (asked) {
@@ -1014,15 +1019,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         subagents: const {},
         processes: const {},
         // Anything sent before the drop may or may not have reached the host.
-        pending: {
-          for (final MapEntry(:key, :value) in from.pending.entries)
-            key: [
-              for (final prompt in value)
-                prompt.delivery == Delivery.sending
-                    ? prompt.withDelivery(Delivery.checking)
-                    : prompt,
-            ],
-        },
+        mutations: from.mutations.map(
+          (m) => m is PendingPrompt && m.delivery == Delivery.sending ? m.withDelivery(Delivery.checking) : m,
+        ),
       );
     case FleetMsg():
       if (msg.fleet.revision < state.revision) return state;
@@ -1058,13 +1057,12 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       ];
       final questions = {...state.questions}..remove(msg.pane);
       final turns = {...state.turns}..remove(msg.pane);
-      final pending = {...state.pending}..remove(msg.pane);
       return state.copyWith(
         revision: msg.revision,
         workspaces: workspaces,
         questions: questions,
         turns: turns,
-        pending: pending,
+        mutations: state.mutations.where((m) => m is! PendingPrompt || m.pane != msg.pane),
         joined: {...state.joined}..remove(msg.pane),
         synced: {...state.synced}..remove(msg.pane),
         working: {...state.working}..remove(msg.pane),
@@ -1085,10 +1083,14 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final next = [...kept, ...msg.turns];
       return state.copyWith(
         turns: {...state.turns, msg.pane: next},
-        pending: {
-          ...state.pending,
-          msg.pane: _stillPending(state.pending[msg.pane] ?? const [], next),
-        },
+        // After a reconnect, a prompt these turns don't show is no longer
+        // "checking"; one they show leaves the queue as the reducer settles it.
+        mutations: state.mutations.map((m) => m is PendingPrompt &&
+                m.pane == msg.pane &&
+                m.delivery == Delivery.checking &&
+                !m.shownIn(next)
+            ? m.withDelivery(Delivery.unconfirmed)
+            : m),
         synced: {...state.synced, msg.pane},
       );
     case WorkingMsg():
@@ -1113,7 +1115,11 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       // Only a registration the host could not read says this host has no
       // notifications: a refusal about anything else leaves it in flight.
       final unsupported = push is PushRegistering && pushRefused(msg.reason) is PushUnsupported;
+      // The host refuses a stale answer with a bare `Refused`: with one answer
+      // in flight, this is it, and its question shows again.
+      final answers = state.mutations.of<AnswerSent>().toList();
       return state.copyWith(
+        mutations: answers.length == 1 ? state.mutations.drop(answers.single.id) : null,
         refused: msg.reason,
         settingsRead: read == null || read.failure != null ? null : SettingsRead(channel: read.channel, failure: msg.reason),
         push: unsupported ? const PushUnsupported() : null,
@@ -1193,25 +1199,12 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final current = log.entries;
       final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
       final next = [...kept, ...msg.entries];
-      // A top-level post the host made a goal comes back as a task with the
-      // post's id, not a message (goal-threads plan); either one lands it.
-      final ids = {
-        for (final e in next)
-          if (e is ChannelMessage) e.id else if (e is ChannelTask) e.id else if (e is ChannelGoal) e.id,
-      };
       return state.copyWith(
         channels: {
           ...state.channels,
           msg.channel: msg.from == 0
               ? slidLog(log, next, start: msg.start)
               : log.copyWith(entries: next, failure: () => null),
-        },
-        posts: {
-          for (final MapEntry(:key, :value) in state.posts.entries)
-            if (value.channel != msg.channel ||
-                value.postedId == null ||
-                !ids.contains(value.postedId))
-              key: value,
         },
       );
     case ChannelFailedMsg():
@@ -1240,40 +1233,17 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         msg.channel: log.copyWith(olderFailure: () => msg.reason),
       });
     case PostedMsg():
-      final post = state.posts[msg.request];
-      if (post == null) return state;
-      return state.copyWith(posts: {...state.posts, msg.request: post.posted(msg.id)});
+      return _updatePost(state, msg.request, (post) => post.posted(msg.id));
     case PostFailedMsg():
-      final post = state.posts[msg.request];
-      if (post == null) return state;
-      return state.copyWith(posts: {...state.posts, msg.request: post.failed(msg.reason)});
+      return _updatePost(state, msg.request, (post) => post.failed(msg.reason));
     case ResumedMsg():
-      final resume = _resumeWith(state, msg.request);
-      if (resume == null) return state;
-      return state.copyWith(resumes: {...state.resumes}..remove(resume.channel));
+      return _updateMutation<HoldResume>(state, msg.request, (resume) => resume.taken);
     case ResumeFailedMsg():
-      final resume = _resumeWith(state, msg.request);
-      if (resume == null) return state;
-      return state.copyWith(resumes: {
-        ...state.resumes,
-        resume.channel: HoldResume(
-          request: resume.request,
-          channel: resume.channel,
-          task: resume.task,
-          failure: msg.reason,
-        ),
-      });
+      return _updateMutation<HoldResume>(state, msg.request, (resume) => resume.withDelivery(Delivery.failed, reason: msg.reason));
     case GoalClosedMsg():
-      final close = _closeWith(state, msg.request);
-      if (close == null) return state;
-      return state.copyWith(closes: {...state.closes}..remove(close.goal));
+      return _updateMutation<GoalClose>(state, msg.request, (close) => close.taken);
     case CloseGoalFailedMsg():
-      final close = _closeWith(state, msg.request);
-      if (close == null) return state;
-      return state.copyWith(closes: {
-        ...state.closes,
-        close.goal: GoalClose(request: close.request, channel: close.channel, goal: close.goal, failure: msg.reason),
-      });
+      return _updateMutation<GoalClose>(state, msg.request, (close) => close.withDelivery(Delivery.failed, reason: msg.reason));
     case PushRegisteredMsg():
       final push = state.push;
       if (push is! PushRegistering || push.request != msg.request) return state;
@@ -1285,47 +1255,55 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
   }
 }
 
-/// The goal this phone asked to close as [request], when it is still in flight.
-GoalClose? _closeWith(AppState state, int request) {
-  for (final close in state.closes.values) {
-    if (close.request == request) return close;
-  }
-  return null;
-}
-
-/// The hold this phone asked to lift as [request], when it is still in flight.
-HoldResume? _resumeWith(AppState state, int request) {
-  for (final resume in state.resumes.values) {
-    if (resume.request == request) return resume;
-  }
-  return null;
+/// The [T] this phone sent as [request], rewritten by [change]; [state] when
+/// there is none: another request's answer, or one already done.
+AppState _updateMutation<T extends Mutation>(AppState state, int request, Mutation Function(T) change) {
+  final mutations = state.mutations.update(request, (m) => m is T ? change(m) : m);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
 
 /// Records a post that left the phone, so the channel shows it at once.
 AppState postSent(AppState state, PendingPost post) =>
-    state.copyWith(posts: {...state.posts, post.request: post});
+    state.copyWith(mutations: state.mutations.add(post));
+
+/// [request]'s post rewritten by [change]; [state] when it is not on its way.
+AppState updatePost(AppState state, int request, PendingPost Function(PendingPost) change) =>
+    _updatePost(state, request, change);
+
+AppState _updatePost(AppState state, int request, PendingPost Function(PendingPost) change) {
+  final mutations = state.mutations.update(request, (m) => m is PendingPost ? change(m) : m);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
+}
+
+/// [request]'s post gone: retried as a new one, or done.
+AppState dropPost(AppState state, int request) {
+  final mutations = state.mutations.drop(request);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
+}
 
 /// Records a channel setting on its way, until the host answers.
-AppState roleSetSent(AppState state, RoleSet set) => state.copyWith(roleSet: set);
+/// It replaces any earlier set's note: one setting at a time, as the menu shows.
+AppState roleSetSent(AppState state, RoleSet set) =>
+    state.copyWith(mutations: state.mutations.where((m) => m is! RoleSet || m.acked).add(set));
 
 /// Asking for [channel]'s settings forgets an earlier refusal, so opening the
 /// level again is a retry.
 AppState settingsReadSent(AppState state, String channel) => state.copyWith(settingsRead: SettingsRead(channel: channel));
 
 /// Records a goal being closed, until the host answers.
-AppState closeGoalSent(AppState state, GoalClose close) =>
-    state.copyWith(closes: {...state.closes, close.goal: close});
+AppState closeGoalSent(AppState state, GoalClose close) => state.copyWith(
+    mutations: state.mutations.where((m) => m is! GoalClose || m.acked || m.goal != close.goal).add(close));
 
 /// Forgets why [goal] was not closed, as its menu opens again.
 AppState goalCloseCleared(AppState state, String goal) {
   final close = state.closes[goal];
   if (close == null || close.failure == null) return state;
-  return state.copyWith(closes: {...state.closes}..remove(goal));
+  return state.copyWith(mutations: state.mutations.drop(close.id));
 }
 
-/// Records a hold being lifted, so the hold's buttons wait for the answer.
-AppState resumeSent(AppState state, HoldResume resume) =>
-    state.copyWith(resumes: {...state.resumes, resume.channel: resume});
+/// Records a hold being lifted: it reads answered until the host says otherwise.
+AppState resumeSent(AppState state, HoldResume resume) => state.copyWith(
+    mutations: state.mutations.where((m) => m is! HoldResume || m.acked || m.channel != resume.channel).add(resume));
 
 /// The host's answer to a registration, read for whether asking again could
 /// help: a host with no notifier says so, and one too old to read the message
@@ -1335,19 +1313,6 @@ PushState pushRefused(String reason) => switch (reason) {
       _ when reason.startsWith('unreadable message') => const PushUnsupported(),
       _ => PushFailed(reason),
     };
-
-/// Drops the prompts [turns] now shows; after a reconnect, the ones it doesn't
-/// show are no longer "sending".
-List<PendingPrompt> _stillPending(List<PendingPrompt> pending, List<Turn> turns) {
-  if (pending.isEmpty) return const [];
-  return [
-    for (final prompt in pending)
-      if (!prompt.shownIn(turns))
-        prompt.delivery == Delivery.checking
-            ? prompt.withDelivery(Delivery.unconfirmed)
-            : prompt,
-  ];
-}
 
 /// Your messages in [pane] that reached the agent between [before] and [now]:
 /// a prompt from this phone that left the pending list, or a message the
@@ -1385,26 +1350,57 @@ String youKey(YouTurn turn) => '${turn.at}·${turn.text}';
 /// Records a prompt that left the phone, so the conversation shows it at once.
 /// A slash command is not one: Hermes runs it without storing a user row
 /// (`/clear` starts a new session), so it would wait as "sending" forever.
-AppState promptSent(AppState state, String paneId, String text, int at, {List<Attachment> media = const []}) {
+/// [id] is the request the host echoes in a `send_failed`; a caller with no
+/// counter of its own gets one no pending mutation holds.
+AppState promptSent(AppState state, String paneId, String text, int at, {List<Attachment> media = const [], int? id}) {
   if (media.isEmpty && text.trimLeft().startsWith('/')) return state;
-  final pending = state.pending[paneId] ?? const <PendingPrompt>[];
-  final prompt = PendingPrompt(text: text, at: at, media: media);
-  return state.copyWith(pending: {...state.pending, paneId: [...pending, prompt]});
+  final prompt = PendingPrompt(id: id ?? state.mutations.nextFree, pane: paneId, text: text, at: at, media: media);
+  return state.copyWith(mutations: state.mutations.add(prompt));
 }
 
-/// Rewrites the pending prompt sent at [at] (its identity across rewrites).
-AppState updatePending(
-  AppState state,
-  String paneId,
-  int at,
-  PendingPrompt Function(PendingPrompt) change,
-) {
-  final pending = state.pending[paneId];
-  if (pending == null) return state;
-  return state.copyWith(pending: {
-    ...state.pending,
-    paneId: [for (final p in pending) p.at == at && p.media.isNotEmpty ? change(p) : p],
-  });
+/// The prompts in [mutations] by pane, oldest first.
+Map<String, List<PendingPrompt>> _pendingOf(Mutations mutations) {
+  final byPane = <String, List<PendingPrompt>>{};
+  for (final prompt in mutations.of<PendingPrompt>()) {
+    (byPane[prompt.pane] ??= []).add(prompt);
+  }
+  return byPane.isEmpty ? const {} : byPane;
+}
+
+/// [now], with each pane's list from [before] where it holds the same prompts.
+Map<String, List<PendingPrompt>> _samePending(Map<String, List<PendingPrompt>> before, Map<String, List<PendingPrompt>> now) {
+  final kept = {
+    for (final MapEntry(:key, :value) in now.entries)
+      key: switch (before[key]) {
+        final was? when _sameItems(was, value) => was,
+        _ => value,
+      },
+  };
+  final same = kept.length == before.length && kept.entries.every((e) => identical(before[e.key], e.value));
+  return same ? before : kept;
+}
+
+/// The posts in [mutations] by request, oldest first.
+Map<int, PendingPost> _postsOf(Mutations mutations) {
+  final posts = {for (final post in mutations.of<PendingPost>()) post.request: post};
+  return posts.isEmpty ? const {} : posts;
+}
+
+Map<int, PendingPost> _samePosts(Map<int, PendingPost> before, Map<int, PendingPost> now) =>
+    now.length == before.length && now.entries.every((e) => identical(before[e.key], e.value)) ? before : now;
+
+bool _sameItems<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+/// Rewrites the pending prompt [id].
+AppState updatePending(AppState state, int id, PendingPrompt Function(PendingPrompt) change) {
+  final mutations = state.mutations.update(id, (m) => m is PendingPrompt ? change(m) : m);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
 
 /// Panes whose harness has a host adapter have turns; the host sends none for
@@ -1426,24 +1422,14 @@ AppState syncing(AppState state, String paneId) {
   return state.copyWith(synced: {...state.synced}..remove(paneId));
 }
 
-/// The host could not hand the prompt sent as [text] at [at] to the agent.
-AppState sendFailed(AppState state, String paneId, int at, String text, String reason) {
-  final pending = state.pending[paneId];
-  if (pending == null) return state;
-  return state.copyWith(pending: {
-    ...state.pending,
-    paneId: [for (final p in pending) p.at == at && p.text == text ? p.failed(reason) : p],
-  });
-}
+/// The host could not hand the prompt it knows as [request] to the agent.
+AppState sendFailed(AppState state, int request, String reason) =>
+    updatePending(state, request, (p) => p.failed(reason));
 
 /// Forgets one pending prompt, e.g. before sending it again.
-AppState dropPending(AppState state, String paneId, PendingPrompt prompt) {
-  final pending = state.pending[paneId];
-  if (pending == null) return state;
-  return state.copyWith(pending: {
-    ...state.pending,
-    paneId: [for (final p in pending) if (!identical(p, prompt)) p],
-  });
+AppState dropPending(AppState state, PendingPrompt prompt) {
+  final mutations = state.mutations.drop(prompt.id);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
 
 /// The answer to send for a pane, carrying the episode its question belongs to.
@@ -1454,20 +1440,24 @@ AnswerMsg? answerMessage(AppState state, String paneId, Answer answer) {
   return AnswerMsg(pane: paneId, episode: question.episode, answer: answer);
 }
 
-/// Clears the done check locally as well, so Home does not wait for the echo.
-AppState markOpened(AppState state, String paneId) {
+/// Clears the done check at once, so Home does not wait for the echo: an
+/// [Opened] drawn over the fleet, never written into it.
+AppState markOpened(AppState state, String paneId, {int? id}) {
   final pane = state.paneById(paneId);
   final agent = pane?.agent;
   if (pane == null || agent == null || pane.seen) return state;
-  final workspaces = [
-    for (final w in state.workspaces)
-      w.copyWith(
-        panes: [
-          for (final p in w.panes) p.id == paneId ? p.copyWith(seen: true) : p,
-        ],
-      ),
-  ];
-  return state.copyWith(workspaces: workspaces);
+  final opened = Opened(id: id ?? state.mutations.nextFree, pane: paneId, completionSeq: agent.completionSeq);
+  return state.copyWith(mutations: state.mutations.add(opened));
+}
+
+/// Records an answer that left the phone: its question goes at once.
+AppState answerSent(AppState state, AnswerMsg answer, {int? id}) => state.copyWith(
+    mutations: state.mutations.add(AnswerSent(id: id ?? state.mutations.nextFree, pane: answer.pane, episode: answer.episode)));
+
+/// An answer the host never resolved: its question shows again.
+AppState answerLapsed(AppState state, int id) {
+  if (state.mutations[id] is! AnswerSent) return state;
+  return state.copyWith(mutations: state.mutations.drop(id));
 }
 
 /// Starting an agent needs the link: the host starts it, not the phone.

@@ -362,18 +362,18 @@ void main() {
     );
     mediaPreviews[_photoId] = preview;
     var state = promptSent(_state(), 'w1:p1', '', 1762880000, media: [photo]);
-    state = updatePending(state, 'w1:p1', 1762880000, (p) => p.withUploaded(0.4));
+    state = updatePending(state, 1, (p) => p.withUploaded(0.4));
     await tester.pumpWidget(_screen(state));
     await tester.pumpAndSettle();
     expect(find.text('you · sending 40%'), findsOneWidget);
     final lone = tester.getSize(find.byType(MediaTile));
     expect(lone.width / lone.height, closeTo(4 / 3, 0.01), reason: 'a lone photo keeps its frame');
 
-    state = updatePending(state, 'w1:p1', 1762880000, (p) => p.withDelivery(Delivery.failed));
+    state = updatePending(state, 1, (p) => p.withDelivery(Delivery.failed));
     await tester.pumpWidget(_screen(state));
     expect(find.text('you · not sent · tap to resend'), findsOneWidget);
 
-    state = sendFailed(state, 'w1:p1', 1762880000, '', 'the agent did not take Enter');
+    state = sendFailed(state, 1, 'the agent did not take Enter');
     await tester.pumpWidget(_screen(state));
     expect(find.text('you · not sent · the agent did not take Enter · tap to resend'), findsOneWidget);
   });

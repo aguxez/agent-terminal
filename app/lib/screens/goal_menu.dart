@@ -49,8 +49,10 @@ class _GoalMenuState extends State<GoalMenu> {
     final sent = before != null && before.failure == null;
     // The host said closed, or the feed ended the goal under the menu: the
     // log's line says the rest, so the sheet goes. A goal that was over when
-    // the menu opened keeps it, with its row disabled.
-    if ((sent && _close == null) || (!goalFinished(old.goal) && goalFinished(widget.goal))) _leave();
+    // the menu opened keeps it, with its row disabled. This phone's own close
+    // draws the goal canceled at once, so while it is in flight the sheet
+    // waits for the host's answer (and its refusal).
+    if ((sent && _close == null) || (!_busy && !goalFinished(old.goal) && goalFinished(widget.goal))) _leave();
   }
 
   void _leave() {
