@@ -129,6 +129,51 @@ Captured with `agy` 1.5.12/1.5.13 on Starter Quota in an isolated herdr session.
 
 Fixtures are in `crates/antigravity/tests/fixtures`. Live gateway checks exercised the launcher, fleet, parent transcript, dummy file upload/send and synthetic native photo upload/send, including restoration of the phone's attachment ids. The typed Dart harness enables zen and Stop; an older APK treats `agy` as Other and opens raw.
 
+## Access presets (Open Design BX, BY; DECISIONS 76)
+
+A goal's access is one of three presets: **ask before each command**, **stay on the branch** (anything it can undo), **go full, short of the hard lines**. The hard lines stop whatever the access: force-push, merge to main (unless done means merge), delete data, production or secrets, spending money, and with stay on the branch anything off its branch. Today the host only says the preset and the lines in the lead's first ring (`board/terms.rs`); no launch changes with the access (Claude Code and Antigravity launch with no permission flags, Codex with `--approve-for-me`, Hermes with `--tui`). This is what each harness offers to do it for real, read 26 Nov 2026 from the installed binaries' `--help`, their own config and source on devbox, and their docs; nothing here is wired yet. "Enforced" means the harness refuses the command itself, whatever the model does; "asked" means it rests on the prompt.
+
+Versions read: Claude Code 2.1.332, Codex CLI 0.171.0, Hermes Agent 0.22.5, Antigravity CLI (`agy`) 1.5.18.
+
+### What each harness has
+
+| | Claude Code | Codex | Hermes | Antigravity |
+| --- | --- | --- | --- | --- |
+| Modes, per launch | `--permission-mode` `manual`, `acceptEdits`, `auto`, `dontAsk`, `plan`, `bypassPermissions`; `--dangerously-skip-permissions` | `-a/--ask-for-approval` `on-request` or `never`; `-s/--sandbox` `read-only`, `workspace-write`, `danger-full-access`; `--approve-for-me` (approvals go to automatic review in `workspace-write`); `--dangerously-bypass-approvals-and-sandbox` | `approvals.mode` `manual`, `smart` (devbox's), `off`; `--yolo` (or `HERMES_YOLO_MODE`) skips the dangerous-command prompts | `--mode` `accept-edits`, `auto`, `plan`; `--dangerously-skip-permissions` (= `toolPermission: "always-proceed"`); `toolPermission` `request-review` (default), `strict`, `proceed-in-sandbox`, `always-proceed` |
+| Rules that refuse a command | `permissions.deny` in settings (e.g. `Bash(git push --force:*)`), loadable per launch with `--settings <file-or-json>`, plus `--disallowedTools` | `prefix_rule(pattern = [...], decision = "forbidden")` in `.rules` files (`~/.codex/rules/*.rules`, or a trusted project's `.codex/rules/`); most restrictive match wins; marked experimental; `codex execpolicy check --rules <file> -- <cmd>` tests one | `approvals.deny` fnmatch globs in `~/.hermes/config.yaml`, matched over the same normalized variants as its dangerous-pattern detector; a built-in hardline blocklist (`rm -rf /` and the like) | `permissions.deny` entries `command(<prefix>)` or `command(regex:<re>)`, plus `write_file(<path>)`, in `~/.gemini/antigravity-cli/settings.json` or per launch with `--settings`; Deny > Ask > Allow |
+| A hook that can veto | `PreToolUse` hooks (exit 2, or `permissionDecision: "deny"`), in the same `--settings` | `PreToolUse` on `Bash` (`permissionDecision: "deny"`, the older `decision: "block"`, or exit 2) in `hooks.json`; hooks a user added must be trusted once before they run | `pre_tool_call` shell hooks on `terminal`; first use asks for consent on a TTY, `--accept-hooks` or `HERMES_ACCEPT_HOOKS=1` otherwise | `PreToolUse` on `run_command` (`decision: "deny"`) in `.agents/hooks.json` (project) or `~/.gemini/config/hooks.json`; hooks in its `settings.json` are not loaded |
+| Sandbox | `--add-dir` bounds the folders it may touch | `workspace-write`: writes only in the checkout | `--checkpoints` snapshots before destructive file operations (undo, not a refusal) | `--sandbox` / `enableTerminalSandbox`: namespaces on Linux, workspace read-write, network off but for granted domains |
+| Rules hold when prompts are skipped | not verified: whether `deny` rules hold under `bypassPermissions` needs a run; hooks run in every mode | not verified: the rules page does not say whether `forbidden` holds under `--dangerously-bypass-approvals-and-sandbox` or `-a never` | yes, from its source (`tools/approval_floors.py`): the hardline list and `approvals.deny` run before `--yolo` and `mode: off`; `hermes approvals test -- <cmd>` shows the verdict (on devbox `git push --force origin main` asks, `rm -rf /` is blocked) | the docs say rules "always take precedence" over the mode and `toolPermission`, so a `deny` should hold under `always-proceed`; not verified in a run |
+
+### The presets, per harness
+
+| Preset | Claude Code | Codex | Hermes | Antigravity |
+| --- | --- | --- | --- | --- |
+| Ask before each command | `--permission-mode manual` | `-a on-request -s workspace-write` (it still runs what it judges safe: the closest it has) | `approvals.mode: manual` | `toolPermission: "strict"` via `--settings` |
+| Stay on the branch | `--permission-mode acceptEdits` plus deny rules and a `PreToolUse` hook for the hard lines and anything off the branch | `--approve-for-me` (today's launch) or `-a never -s workspace-write`, plus `forbidden` rules and a `PreToolUse` hook | `approvals.mode: smart`, plus `approvals.deny` globs and a `pre_tool_call` hook | `--mode auto` with `--sandbox`, plus `permissions.deny` and a `PreToolUse` hook |
+| Go full, short of the hard lines | `--permission-mode bypassPermissions`, plus the same deny rules and hook | `-a never -s danger-full-access`, plus the same rules and hook | `--yolo`, plus `approvals.deny` (holds under it) | `--dangerously-skip-permissions`, plus `permissions.deny` and the hook |
+
+### The hard lines, per harness
+
+A rule matches a command's words; a hook sees the whole command and the folder it runs in, so it is the one place that can tell "off the branch" or "merge to main" from the same words on the goal's branch. The host would write the hook once, as a small program every harness calls, and only the wiring would differ per harness.
+
+| Hard line | Claude Code | Codex | Hermes | Antigravity |
+| --- | --- | --- | --- | --- |
+| force-push | enforced: deny rule, or hook | partly: a `forbidden` rule (`["git", "push", ["--force", "-f", "--force-with-lease"]]`) matches the start of a command only, so it catches `git push --force origin main` (checked with `codex execpolicy check`) but not `git push origin main --force`; the hook catches both; holding under bypass not verified | enforced: already a dangerous pattern (asks); an `approvals.deny` glob refuses it even under `--yolo` | enforced: `command(regex:git push .*(-f\|--force).*)` deny, or hook |
+| merge to main | hook only: `git push origin main`, `git merge` while on main, `gh pr merge` are words a rule can catch, but which branch is checked out is not | hook only, as Claude Code | hook only (`pre_tool_call`), as Claude Code | hook only (`PreToolUse`), as Claude Code |
+| delete data | partly: deny rules for `rm -rf`, `git clean -fdx`, `DROP`; anything else is asked | partly, as Claude Code; `workspace-write` keeps writes inside the checkout | partly: its hardline list and dangerous patterns cover the usual ones | partly, and its sandbox hides everything outside the workspace |
+| production or secrets | asked: no harness knows which host is production; deny rules can name known deploy commands and secret files (`Read(./.env)`) | asked, as Claude Code; the sandbox's network off blocks a deploy that needs the network | asked, as Claude Code | partly: the sandbox's network is off but for granted domains, and `read_file` denies keep secret files out |
+| spending money | asked: no command says it costs money | asked | asked | asked |
+| off the branch (stay on the branch) | hook only: the hook compares the command's folder and target branch with the goal's | hook only; `workspace-write` already keeps writes inside the checkout | hook only | hook only; `--sandbox` already keeps writes inside the workspace |
+
+### The gaps
+
+- Two harnesses must be run before their rules are trusted for "go full": whether Claude Code's `deny` rules hold under `bypassPermissions`, and whether Codex's `forbidden` rules hold under `--dangerously-bypass-approvals-and-sandbox` or `-a never`. If they do not, "go full" keeps the harness's own prompts on (`acceptEdits`; `--approve-for-me`) and the hook is the only refusal.
+- Hermes reads its approvals from `~/.hermes/config.yaml` only; it has no per-launch override, so a preset per goal means a profile of its own (`HERMES_HOME`) or a change Hermes would have to take.
+- Codex and Hermes hooks a user added must be trusted once (Codex's review, Hermes's consent) before they run: the host has to install them as trusted, or a fresh install runs without them.
+- Merge to main, off the branch, production and money need a hook or stay asked in every harness: no rule format here knows the checked-out branch, which host is production, or what costs money.
+- Codex's rules are marked experimental, and Codex has no strict "ask every command" mode: `on-request` lets the model decide.
+
 ## Starting an agent
 
 A harness can open on a question before it takes input (a folder trust or update prompt). The host's Start waits until herdr says the agent is ready for input **or** blocked, answers `started`, and the question reaches the phone as an ordinary `Asked`.

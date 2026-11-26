@@ -612,8 +612,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         },
         onWatch: () => _controller.watchChannel(id),
         onUnwatch: () => _controller.unwatchChannel(id),
-        onPost: (text, {thread, mentions = const [], media = const [], resume = false}) =>
-            _controller.post(id, text, thread: thread, mentions: mentions, media: media, resume: resume),
+        onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => _controller
+            .post(id, text, thread: thread, mentions: mentions, media: media, resume: resume, terms: terms, agrees: agrees),
+        terms: _controller.settings.termsFor(id),
+        onTerms: (choice) => unawaited(_controller.setGoalTerms(id, choice)),
         onResume: (task) => _controller.resumeHold(id, task),
         onRetryPost: _controller.retryPost,
         onRetry: _controller.retry,
@@ -700,6 +702,16 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           state: _controller.state,
           goal: goalIn(_controller.state, channel, goal.id) ?? goal,
           onClose: () => _controller.closeGoal(channel, goal.id),
+          onTerminal: switch (goal.lead) {
+            AgentAuthor(:final pane?) when !goalFinished(goal) => () {
+                final lead = _controller.state.paneById(pane);
+                if (lead == null) return;
+                _navigator.currentState?.pop();
+                _controller.noteOpened(lead);
+                _openTerminal(lead, since: isReady(lead));
+              },
+            _ => null,
+          },
         ),
       ),
     );

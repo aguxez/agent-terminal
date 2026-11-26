@@ -945,6 +945,10 @@ final class ChannelGoal extends ChannelEntry {
     this.result,
     this.closed,
     this.finishedAt,
+    this.terms,
+    this.readback,
+    this.stalled = false,
+    this.receipt,
   });
 
   factory ChannelGoal.fromJson(Map<String, Object?> m) => ChannelGoal(
@@ -961,6 +965,10 @@ final class ChannelGoal extends ChannelEntry {
         result: jsonOptStr(m, 'result'),
         closed: jsonOptMap(m, 'closed') == null ? null : GoalCloser.fromJson(jsonMap(m, 'closed')),
         finishedAt: jsonOptInt(m, 'finished_at'),
+        terms: jsonOptMap(m, 'terms') == null ? null : GoalTerms.fromJson(jsonMap(m, 'terms')),
+        readback: jsonOptMap(m, 'readback') == null ? null : ReadBack.fromJson(jsonMap(m, 'readback')),
+        stalled: m['stalled'] == true,
+        receipt: jsonOptMap(m, 'receipt') == null ? null : Receipt.fromJson(jsonMap(m, 'receipt')),
       );
 
   /// The board's number, without the `#`; also the id of the message that opened it.
@@ -994,8 +1002,42 @@ final class ChannelGoal extends ChannelEntry {
   final GoalCloser? closed;
   final int? finishedAt;
 
+  /// What it was sent with (decision BX); null for a goal sent before terms.
+  final GoalTerms? terms;
+
+  /// The lead's saying the goal back (decision BX).
+  final ReadBack? readback;
+
+  /// Its lead went idle without finishing it (decision BY).
+  final bool stalled;
+
+  /// Once done: what the host itself can vouch for (decision BY).
+  final Receipt? receipt;
+
   bool get isFinished =>
       state == TaskState.done || state == TaskState.failed || state == TaskState.canceled;
+
+  /// This goal as the phone draws it before the host says so; every field it
+  /// is not given is kept.
+  ChannelGoal copyWith({TaskState? state, Hold? hold, GoalCloser? closed, ReadBack? readback}) => ChannelGoal(
+        id: id,
+        by: by,
+        at: at,
+        text: text,
+        media: media,
+        state: state ?? this.state,
+        lead: lead,
+        tasks: tasks,
+        waiting: waiting,
+        hold: hold ?? this.hold,
+        result: result,
+        closed: closed ?? this.closed,
+        finishedAt: finishedAt,
+        terms: terms,
+        readback: readback ?? this.readback,
+        stalled: stalled,
+        receipt: receipt,
+      );
 
   @override
   Map<String, Object?> toJson() => {
@@ -1013,7 +1055,185 @@ final class ChannelGoal extends ChannelEntry {
         'result': ?result,
         if (closed case final closed?) 'closed': closed.toJson(),
         'finished_at': ?finishedAt,
+        if (terms case final terms?) 'terms': terms.toJson(),
+        if (readback case final readback?) 'readback': readback.toJson(),
+        if (stalled) 'stalled': true,
+        if (receipt case final receipt?) 'receipt': receipt.toJson(),
       };
+}
+
+T _named<T extends Enum>(List<T> values, String raw, String what) => values.firstWhere(
+      (value) => _snake(value.name) == raw,
+      orElse: () => throw FormatException('unknown $what: $raw'),
+    );
+
+String _snake(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]!.toLowerCase()}');
+
+/// What done means for a goal (decision BX).
+enum DoneMeans {
+  /// Merge it once it's green.
+  merge,
+
+  /// Open a PR for me to review.
+  pr,
+
+  /// Leave it as a draft.
+  draft,
+
+  /// Just report back.
+  report;
+
+  static DoneMeans fromJson(String raw) => _named(values, raw, 'done means');
+  String get json => _snake(name);
+}
+
+/// How far a goal's agents go without asking (decision BX).
+enum Access {
+  /// Ask before each command.
+  ask,
+
+  /// Stay on the branch: anything it can undo.
+  branch,
+
+  /// Go full, short of the hard lines.
+  full;
+
+  static Access fromJson(String raw) => _named(values, raw, 'access');
+  String get json => _snake(name);
+}
+
+/// When a hard line asks (decision BY).
+enum AskWhen {
+  /// At the check-back time (the default).
+  atBack,
+  rightAway;
+
+  static AskWhen fromJson(String raw) => _named(values, raw, 'ask when');
+  String get json => _snake(name);
+}
+
+/// The terms a goal is sent with (decision BX).
+final class GoalTerms {
+  const GoalTerms({required this.done, required this.access, this.back, this.ask = AskWhen.atBack});
+
+  factory GoalTerms.fromJson(Map<String, Object?> m) => GoalTerms(
+        done: DoneMeans.fromJson(jsonStr(m, 'done')),
+        access: Access.fromJson(jsonStr(m, 'access')),
+        back: jsonOptInt(m, 'back'),
+        ask: AskWhen.fromJson(jsonStr(m, 'ask')),
+      );
+
+  final DoneMeans done;
+  final Access access;
+
+  /// The check-back time, unix seconds; null is `no rush`.
+  final int? back;
+  final AskWhen ask;
+
+  Map<String, Object?> toJson() =>
+      {'done': done.json, 'access': access.json, 'back': ?back, 'ask': ask.json};
+
+  @override
+  bool operator ==(Object other) =>
+      other is GoalTerms && other.done == done && other.access == access && other.back == back && other.ask == ask;
+
+  @override
+  int get hashCode => Object.hash(done, access, back, ask);
+}
+
+/// The read-back (decision BX): the lead's reply [id] in the goal's thread,
+/// and when the person said Looks right to it.
+final class ReadBack {
+  const ReadBack({required this.id, this.agreed});
+
+  factory ReadBack.fromJson(Map<String, Object?> m) =>
+      ReadBack(id: jsonStr(m, 'id'), agreed: jsonOptInt(m, 'agreed'));
+
+  final String id;
+  final int? agreed;
+
+  Map<String, Object?> toJson() => {'id': id, 'agreed': ?agreed};
+}
+
+/// A finished goal's facts, as the host found them (decision BY). A check
+/// the host could not find out is null, and the app leaves it out.
+final class Receipt {
+  const Receipt({this.pr, this.tests, this.diff, this.commit});
+
+  factory Receipt.fromJson(Map<String, Object?> m) => Receipt(
+        pr: jsonOptMap(m, 'pr') == null ? null : PullRequest.fromJson(jsonMap(m, 'pr')),
+        tests: jsonOptStr(m, 'tests') == null ? null : Checks.fromJson(jsonStr(m, 'tests')),
+        diff: jsonOptMap(m, 'diff') == null ? null : DiffSize.fromJson(jsonMap(m, 'diff')),
+        commit: jsonOptStr(m, 'commit'),
+      );
+
+  final PullRequest? pr;
+
+  /// Whether the checks passed on the work's last commit.
+  final Checks? tests;
+
+  /// The size of the change against `main`.
+  final DiffSize? diff;
+
+  /// The commit the work landed as in `main`, once it did.
+  final String? commit;
+
+  Map<String, Object?> toJson() => {
+        if (pr case final pr?) 'pr': pr.toJson(),
+        if (tests case final tests?) 'tests': tests.json,
+        if (diff case final diff?) 'diff': diff.toJson(),
+        'commit': ?commit,
+      };
+}
+
+enum PullState {
+  draft,
+  open,
+  merged,
+  closed;
+
+  static PullState fromJson(String raw) => _named(values, raw, 'pull state');
+  String get json => _snake(name);
+}
+
+final class PullRequest {
+  const PullRequest({required this.number, required this.url, required this.state});
+
+  factory PullRequest.fromJson(Map<String, Object?> m) => PullRequest(
+        number: jsonInt(m, 'number'),
+        url: jsonStr(m, 'url'),
+        state: PullState.fromJson(jsonStr(m, 'state')),
+      );
+
+  final int number;
+  final String url;
+  final PullState state;
+
+  Map<String, Object?> toJson() => {'number': number, 'url': url, 'state': state.json};
+}
+
+enum Checks {
+  passed,
+  failed,
+
+  /// The repo runs none.
+  none;
+
+  static Checks fromJson(String raw) => _named(values, raw, 'checks');
+  String get json => _snake(name);
+}
+
+final class DiffSize {
+  const DiffSize({required this.files, required this.added, required this.removed});
+
+  factory DiffSize.fromJson(Map<String, Object?> m) =>
+      DiffSize(files: jsonInt(m, 'files'), added: jsonInt(m, 'added'), removed: jsonInt(m, 'removed'));
+
+  final int files;
+  final int added;
+  final int removed;
+
+  Map<String, Object?> toJson() => {'files': files, 'added': added, 'removed': removed};
 }
 
 /// Who closed a goal (decision BO).
@@ -1441,6 +1661,8 @@ sealed class ClientMsg {
               SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name')),
           ],
           resume: m['resume'] == true,
+          terms: jsonOptMap(m, 'terms') == null ? null : GoalTerms.fromJson(jsonMap(m, 'terms')),
+          agrees: jsonOptStr(m, 'agrees'),
         );
       case 'resume':
         return ResumeMsg(
@@ -1637,6 +1859,8 @@ final class PostMsg extends ClientMsg {
     this.media = const [],
     this.files = const [],
     this.resume = false,
+    this.terms,
+    this.agrees,
   });
 
   /// Comes back in a `PostFailed` when the board does not take it.
@@ -1651,6 +1875,12 @@ final class PostMsg extends ClientMsg {
   final List<SentFile> files;
   final bool resume;
 
+  /// At the top level: the goal's terms (decision BX).
+  final GoalTerms? terms;
+
+  /// In a goal's thread: the read-back this reply says Looks right to.
+  final String? agrees;
+
   @override
   Map<String, Object?> toJson() => {
         'type': 'post',
@@ -1662,6 +1892,8 @@ final class PostMsg extends ClientMsg {
         if (media.isNotEmpty) 'media': media,
         if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
         if (resume) 'resume': true,
+        if (terms case final terms?) 'terms': terms.toJson(),
+        'agrees': ?agrees,
       };
 }
 

@@ -21,6 +21,7 @@ import 'proto/messages.dart';
 import 'proto/pair.dart';
 import 'state/app_state.dart';
 import 'state/channel_reads.dart';
+import 'state/goal_terms.dart';
 import 'state/media.dart';
 import 'state/preview_cache.dart';
 import 'state/settings.dart';
@@ -726,6 +727,8 @@ final class AppController extends ChangeNotifier {
     List<String> mentions = const [],
     List<Attachment> media = const [],
     bool resume = false,
+    GoalTerms? terms,
+    String? agrees,
   }) {
     if (_gateway == null || _state.connection != Connection.live) return false;
     if (text.trim().isEmpty && media.isEmpty) return false;
@@ -741,6 +744,11 @@ final class AppController extends ChangeNotifier {
       resume: resume,
       media: media,
       at: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      terms: thread == null ? terms : null,
+      agrees: switch (agrees) {
+        final id? when thread != null => ReadBack(id: id, agreed: DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        _ => null,
+      },
     );
     _state = postSent(_state, post);
     _notify();
@@ -752,6 +760,8 @@ final class AppController extends ChangeNotifier {
             thread: thread,
             mentions: mentions,
             resume: resume,
+            terms: post.terms,
+            agrees: post.agrees?.id,
           )) ??
           false;
       if (!sent) _failPost(request, 'the link to ${_state.host} is not open');
@@ -790,6 +800,8 @@ final class AppController extends ChangeNotifier {
             media: [for (final item in media) item.name],
             files: files,
             resume: post.resume,
+            terms: post.terms,
+            agrees: post.agrees?.id,
           )) ??
           false;
       if (!sent) throw UploadError('the link to ${_state.host} dropped');
@@ -810,7 +822,7 @@ final class AppController extends ChangeNotifier {
   void retryPost(PendingPost failed) {
     if (_state.connection != Connection.live) return;
     _update(dropPost(_state, failed.request));
-    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume);
+    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume, terms: failed.terms, agrees: failed.agrees?.id);
   }
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
@@ -1189,6 +1201,14 @@ final class AppController extends ChangeNotifier {
     _settings = _settings.copyWith(
       channelReads: withChannelRead(_settings.channelReads, key, at.millisecondsSinceEpoch ~/ 1000),
     );
+    await settingsStore.write(_settings);
+  }
+
+  /// The goal terms [channel]'s next goal starts on (decision BX).
+  Future<void> setGoalTerms(String channel, TermsChoice choice) async {
+    if (_settings.termsFor(channel) == choice) return;
+    _settings = _settings.copyWith(goalTerms: {..._settings.goalTerms, channel: choice});
+    _notify();
     await settingsStore.write(_settings);
   }
 

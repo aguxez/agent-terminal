@@ -286,7 +286,7 @@ Widget _screen(
           onOpenAgent: onOpenAgent ?? (_) {},
           onWatch: onWatch ?? () {},
           onUnwatch: onUnwatch ?? () {},
-          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (task) {
             onResume?.call(task);
             return true;
@@ -670,7 +670,7 @@ void main() {
     final posted = <({String text, String? thread, List<String> mentions, bool resume})>[];
     await tester.pumpWidget(_screen(
       _state(),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((text: text, thread: thread, mentions: mentions, resume: resume));
         return true;
       },
@@ -704,7 +704,7 @@ void main() {
     final posted = <({String text, List<Attachment> media})>[];
     await tester.pumpWidget(_screen(
       _state(),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((text: text, media: media));
         return true;
       },
@@ -750,7 +750,7 @@ void main() {
     final posted = <({String? thread, bool resume})>[];
     await tester.pumpWidget(_screen(
       _state(),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((thread: thread, resume: resume));
         return true;
       },
@@ -931,7 +931,7 @@ void main() {
     final posted = <({String text, String? thread})>[];
     await tester.pumpWidget(_screen(
       _state(),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((text: text, thread: thread));
         return true;
       },
@@ -985,7 +985,7 @@ void main() {
     final posted = <({String text, List<String> mentions})>[];
     await tester.pumpWidget(_screen(
       _state(),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((text: text, mentions: mentions));
         return true;
       },
@@ -1030,7 +1030,7 @@ void main() {
     final posted = <({String text, List<String> mentions})>[];
     await tester.pumpWidget(_screen(
       _state(joiners: true),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add((text: text, mentions: mentions));
         return true;
       },

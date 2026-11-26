@@ -19,13 +19,23 @@ bool goalFinished(ChannelGoal goal) =>
     goal.state == TaskState.done || goal.state == TaskState.canceled || goal.state == TaskState.failed;
 
 class GoalMenu extends StatefulWidget {
-  const GoalMenu({required this.state, required this.goal, required this.onClose, this.startAt = 1, super.key});
+  const GoalMenu({
+    required this.state,
+    required this.goal,
+    required this.onClose,
+    this.onTerminal,
+    this.startAt = 1,
+    super.key,
+  });
 
   final AppState state;
   final ChannelGoal goal;
 
   /// Asks the host to close the goal.
   final VoidCallback onClose;
+
+  /// Opens the lead's terminal (decision BY); null while it has none.
+  final VoidCallback? onTerminal;
 
   /// 2 opens straight on the confirm level (tests).
   final int startAt;
@@ -95,6 +105,14 @@ class _GoalMenuState extends State<GoalMenu> {
           Lbl(_head, maxLines: 1),
           MenuRows(
             children: [
+              if (widget.onTerminal case final open?)
+                MenuRow(
+                  name: 'Open the terminal',
+                  detail: '${goalHolder(widget.state, widget.goal)}, the lead',
+                  action: '›',
+                  semanticsLabel: "Open the terminal of #${widget.goal.id}'s lead",
+                  onTap: open,
+                ),
               MenuRow(
                 name: 'Close goal',
                 detail: over ? '#${widget.goal.id} is already ${taskWord(widget.goal.state)}' : 'its lead stops; the goal reads canceled',

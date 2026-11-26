@@ -13,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../proto/messages.dart';
 import '../secure_storage.dart';
+import 'goal_terms.dart';
 
 enum TerminalView { zen, raw }
 
@@ -36,6 +37,7 @@ final class Settings {
     Set<NotifyKind>? notifyKinds,
     this.answerWhileLocked = true,
     this.channelNudged = false,
+    this.goalTerms = const {},
   }) : _kinds = notifyKinds;
 
   final Set<NotifyKind>? _kinds;
@@ -89,6 +91,12 @@ final class Settings {
   /// Home's first channel row has shown its swipe once (decision BU).
   final bool channelNudged;
 
+  /// The goal terms last picked in each workspace (decision BX), by channel.
+  final Map<String, TermsChoice> goalTerms;
+
+  /// The terms a new goal in [channel] starts on.
+  TermsChoice termsFor(String channel) => goalTerms[channel] ?? const TermsChoice();
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -134,6 +142,7 @@ final class Settings {
     Set<NotifyKind>? notifyKinds,
     bool? answerWhileLocked,
     bool? channelNudged,
+    Map<String, TermsChoice>? goalTerms,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -151,6 +160,7 @@ final class Settings {
         notifyKinds: notifyKinds ?? _kinds,
         answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
         channelNudged: channelNudged ?? this.channelNudged,
+        goalTerms: goalTerms ?? this.goalTerms,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -178,6 +188,7 @@ final class Settings {
         'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
         'answer_while_locked': answerWhileLocked,
         'channel_nudged': channelNudged,
+        'goal_terms': {for (final MapEntry(:key, :value) in goalTerms.entries) key: value.toJson()},
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -208,6 +219,13 @@ final class Settings {
         },
         notifyKinds: _kindsOf(m['notify']),
         answerWhileLocked: m['answer_while_locked'] != false,
+        goalTerms: switch (m['goal_terms']) {
+          final Map<String, Object?> raw => {
+              for (final MapEntry(:key, :value) in raw.entries)
+                if (value is Map<String, Object?>) key: TermsChoice.fromJson(value),
+            },
+          _ => const {},
+        },
       );
 
   /// A settings file written before the section existed has no `notify` list,

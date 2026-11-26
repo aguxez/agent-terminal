@@ -62,7 +62,7 @@ Widget _screen(AppState state, {ChannelPost? onPost, Map<String?, DateTime> read
           onOpenAgent: (_) {},
           onWatch: () {},
           onUnwatch: () {},
-          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (_) => true,
           onRetryPost: (_) {},
           onRetry: () {},

@@ -289,6 +289,122 @@ pub struct ChannelGoal {
     pub closed: Option<GoalCloser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
+    /// What it was sent with (decision BX); None for a goal sent before terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<GoalTerms>,
+    /// The lead's saying the goal back (decision BX): a reply in its thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readback: Option<ReadBack>,
+    /// Its lead went idle without finishing it (decision BY).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
+    /// Once done: what the host itself can vouch for (decision BY), never the
+    /// lead's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Receipt>,
+}
+
+/// The terms a goal is sent with (decision BX): what done means, how far its
+/// agents may go without asking, and when the person looks back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalTerms {
+    pub done: DoneMeans,
+    pub access: Access,
+    /// The check-back time, unix seconds; None is `no rush`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<i64>,
+    /// When a hard line asks.
+    pub ask: AskWhen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneMeans {
+    /// Merge it once it's green.
+    Merge,
+    /// Open a PR for me to review.
+    Pr,
+    /// Leave it as a draft.
+    Draft,
+    /// Just report back.
+    Report,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Ask before each command.
+    Ask,
+    /// Stay on the branch: anything it can undo.
+    Branch,
+    /// Go full, short of the hard lines.
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskWhen {
+    /// At the check-back time (the default).
+    AtBack,
+    RightAway,
+}
+
+/// The read-back (decision BX): the lead's reply `id` in the goal's thread,
+/// and when the person said Looks right to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadBack {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<i64>,
+}
+
+/// A finished goal's facts, as the host found them (decision BY). A check the
+/// host could not find out is None, and the app leaves it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PullRequest>,
+    /// Whether the checks passed on the work's last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Checks>,
+    /// The size of the change against `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffSize>,
+    /// The commit the work landed as in `main`, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u32,
+    pub url: String,
+    pub state: PullState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checks {
+    Passed,
+    Failed,
+    /// The repo runs none.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSize {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// Who closed a goal (decision BO).
@@ -798,6 +914,13 @@ pub enum ClientMsg {
         files: Vec<SentFile>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resume: bool,
+        /// At the top level: the goal's terms (decision BX), stored with it
+        /// and given to its lead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terms: Option<GoalTerms>,
+        /// In a goal's thread: the read-back this reply says Looks right to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agrees: Option<String>,
     },
     /// Lift a task's hold with no words.
     Resume { request: u32, channel: ChannelId, task: TaskId },

@@ -21,6 +21,8 @@ pub mod glue;
 pub mod goals;
 pub mod leases;
 pub mod log;
+pub mod receipt;
+pub mod terms;
 #[cfg(test)]
 pub mod served;
 pub mod workers;

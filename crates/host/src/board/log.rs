@@ -11,12 +11,13 @@
 //! `@[principal+profile]` becomes `@[pane]` for a member the fleet holds, and
 //! `@handle/profile` for one it does not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use at_proto::{Author, ChannelEntry, ChannelGoal, FileInfo, GoalCloser, Hold, Media, MediaKind, PaneId, TaskId, TaskState};
+use at_proto::{Author, ChannelEntry, ChannelGoal, FileInfo, GoalCloser, Hold, Media, MediaKind, PaneId, ReadBack, TaskId, TaskState};
 
 use crate::board::client::{Attachment, By, Event, Message, Task, TaskThread};
 use crate::board::goals;
+use crate::board::terms;
 use crate::board::leases::at_seconds;
 
 /// Who the host writes as, and where each board profile sits on this host.
@@ -288,6 +289,9 @@ pub struct GoalFacts {
     /// The goal of each bound terminal, by the actor it writes as: a task with
     /// no `goal` label belongs to its maker's goal.
     pub makers: BTreeMap<String, String>,
+    /// The goals whose lead rested past the grace with nothing working
+    /// (decision BY), as the glue's last pass found them.
+    pub stalled: BTreeSet<String>,
 }
 
 impl GoalFacts {
@@ -310,12 +314,14 @@ pub fn entries(
     host: &[ChannelEntry],
 ) -> Vec<ChannelEntry> {
     let roots: BTreeMap<&str, &TaskThread> = tasks.iter().map(|thread| (thread.message.id.as_str(), thread)).collect();
+    let readbacks = readbacks(messages, faces);
     let mut timed: Vec<(i64, ChannelEntry)> = Vec::new();
     for message in messages {
         let at = message_at(message);
         match roots.get(message.id.as_str()) {
             Some(thread) if goals::is_goal(&thread.message) => {
-                timed.push((at, goal_entry(thread, tasks, asked, finished, files, faces, goals)));
+                let readback = readbacks.get(message.id.as_str()).copied();
+                timed.push((at, goal_entry(thread, tasks, asked, finished, files, faces, goals, readback)));
             }
             Some(thread) => timed.push((at, task_entry(thread, asked, finished, faces, goals))),
             None => timed.push((
@@ -336,6 +342,37 @@ pub fn entries(
     }
     timed.sort_by_key(|(at, _)| *at);
     timed.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// The newest read-back an agent posted in each goal's thread, by goal.
+fn readbacks<'a>(messages: &'a [Message], faces: &Faces) -> BTreeMap<&'a str, &'a str> {
+    let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
+    for message in messages {
+        let Some(goal) = message.re.as_deref() else { continue };
+        if !message.labels.contains_key(terms::READBACK_LABEL) || !matches!(faces.message_author(message), Author::Agent { .. }) {
+            continue;
+        }
+        let slot = newest.entry(goal).or_insert(message.id.as_str());
+        if goals::id_rank(&message.id) > goals::id_rank(slot) {
+            *slot = message.id.as_str();
+        }
+    }
+    newest
+}
+
+/// The goal's read-back: the newest one in hand, agreed when the root's
+/// agreement names it; else the agreed one the root names, whose reply may be
+/// on an older page.
+fn readback_of(root: &Message, newest: Option<&str>) -> Option<ReadBack> {
+    let agreed = terms::agreed(&root.labels);
+    match (newest, agreed) {
+        (Some(id), agreed) => Some(ReadBack {
+            id: id.to_owned(),
+            agreed: agreed.filter(|(agreed, _)| agreed == id).map(|(_, at)| at),
+        }),
+        (None, Some((id, at))) => Some(ReadBack { id, agreed: Some(at) }),
+        (None, None) => None,
+    }
 }
 
 fn entry_at(entry: &ChannelEntry) -> i64 {
@@ -413,6 +450,7 @@ fn task_entry(
 
 /// A goal's line (decision BO): the person's message with its lead, how many
 /// tasks it holds, and who closed it once it is over.
+#[allow(clippy::too_many_arguments)]
 fn goal_entry(
     thread: &TaskThread,
     tasks: &[TaskThread],
@@ -421,6 +459,7 @@ fn goal_entry(
     files: &BTreeMap<String, Media>,
     faces: &Faces,
     facts: &GoalFacts,
+    readback: Option<&str>,
 ) -> ChannelEntry {
     let message = &thread.message;
     let id = message.id.as_str();
@@ -448,6 +487,7 @@ fn goal_entry(
     let lead = holder
         .or_else(|| task.and_then(|task| task.assigned.as_deref()).map(|actor| faces.author(actor)))
         .or_else(|| closer.map(|actor| faces.author(actor)));
+    let readback = readback_of(message, readback);
     ChannelEntry::Goal(ChannelGoal {
         id: TaskId(id.to_owned()),
         by: faces.message_author(message),
@@ -462,6 +502,12 @@ fn goal_entry(
         result: unstarted.map(|why| format!("its lead didn't start · {why}")).or_else(|| result_of(task)),
         closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
         finished_at: finished_time(task, thread, finished.get(id).copied()),
+        terms: terms::from_labels(&message.labels),
+        stalled: state == TaskState::Working
+            && facts.stalled.contains(id)
+            && !readback.as_ref().is_some_and(|readback| readback.agreed.is_none()),
+        readback,
+        receipt: (state == TaskState::Done).then(|| crate::board::receipt::from_labels(&message.labels)).flatten(),
     })
 }
 
@@ -509,6 +555,7 @@ fn finished_time(task: Option<&Task>, thread: &TaskThread, recorded: Option<i64>
 mod tests {
     use super::*;
     use crate::board::client::{Detail, Message, TaskThread};
+    use at_proto::{Access, AskWhen, DoneMeans, GoalTerms};
     use serde::Deserialize;
 
     const ME: &str = "local:user:aguxez";
@@ -832,7 +879,7 @@ mod tests {
                 closers.insert(goal.to_owned(), actor);
             }
         }
-        GoalFacts { waiting: vec!["21".into()], running: 1, unstarted: BTreeMap::new(), closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new() }
+        GoalFacts { waiting: vec!["21".into()], running: 1, unstarted: BTreeMap::new(), closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new(), stalled: BTreeSet::new() }
     }
 
     fn goal_line(entries: &[ChannelEntry], id: &str) -> ChannelGoal {
@@ -874,6 +921,65 @@ mod tests {
         assert!(matches!(task, ChannelEntry::Task { goal: Some(goal), state: TaskState::Blocked, .. } if goal.0 == "2"), "{task:?}");
         let ready = entries.iter().find(|entry| id_of(entry) == "10").expect("task #10");
         assert!(matches!(ready, ChannelEntry::Task { goal: Some(goal), .. } if goal.0 == "2"), "{ready:?}");
+    }
+
+    fn reply(id: &str, root: &str, actor: &str, labels: &[(&str, &str)]) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "channel": "nails",
+            "text": "said back",
+            "re": root,
+            "by": { "actor": actor, "principal": ME, "profile": null },
+            "created_at": "2026-11-26T21:00:54.527Z",
+            "labels": labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<BTreeMap<_, _>>(),
+        }))
+        .expect("a reply")
+    }
+
+    #[test]
+    fn a_goal_reads_back_its_terms_its_read_back_and_whether_it_stalled() {
+        let (mut messages, mut tasks) = goal_channel();
+        for thread in &mut tasks {
+            if let Some(task) = thread.message.task.as_mut() {
+                task.blocked = None;
+            }
+        }
+        let sent = GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(1_795_344_720), ask: AskWhen::AtBack };
+        let root = tasks.iter_mut().find(|thread| thread.message.id == "2").expect("goal #2");
+        root.message.labels.extend(terms::labels(&sent));
+        let lead = format!("{ME}+hermes-1");
+        messages.push(reply("40", "2", &lead, &[(terms::READBACK_LABEL, "1")]));
+        messages.push(reply("41", "2", ME, &[(terms::READBACK_LABEL, "1")]));
+        let facts = GoalFacts { waiting: Vec::new(), stalled: BTreeSet::from(["2".to_owned()]), ..goal_facts() };
+        let read = |tasks: &[TaskThread], messages: &[Message]| {
+            goal_line(&entries(messages, tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]), "2")
+        };
+
+        let said = read(&tasks, &messages);
+        assert_eq!(said.terms, Some(sent));
+        assert_eq!(said.readback, Some(ReadBack { id: "40".into(), agreed: None }), "the person's own label is not a read-back");
+        assert!(!said.stalled, "a lead waiting on Looks right waits for the person");
+
+        let root = tasks.iter_mut().find(|thread| thread.message.id == "2").expect("goal #2");
+        root.message.labels.extend(terms::agreed_label("40", 1_795_340_080));
+        let agreed = read(&tasks, &messages);
+        assert_eq!(agreed.readback, Some(ReadBack { id: "40".into(), agreed: Some(1_795_340_080) }));
+        assert!(agreed.stalled);
+
+        messages.push(reply("45", "2", &lead, &[(terms::READBACK_LABEL, "1")]));
+        assert_eq!(read(&tasks, &messages).readback, Some(ReadBack { id: "45".into(), agreed: None }), "a newer read-back waits for its own Looks right");
+        let paged: Vec<Message> = messages.iter().filter(|message| message.re.is_none()).cloned().collect();
+        assert_eq!(read(&tasks, &paged).readback, Some(ReadBack { id: "40".into(), agreed: Some(1_795_340_080) }), "the root keeps the agreement off the page");
+        assert_eq!(goal_line(&entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]), "21").terms, None);
+
+        let found = at_proto::Receipt { pr: None, tests: None, diff: Some(at_proto::DiffSize { files: 2, added: 9, removed: 1 }), commit: Some("0d41b2e".into()) };
+        for id in ["15", "2"] {
+            let goal = tasks.iter_mut().find(|thread| thread.message.id == id).expect("a goal");
+            goal.message.labels.extend(crate::board::receipt::label(&found).expect("a label"));
+        }
+        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
+        assert_eq!(goal_line(&entries, "15").receipt, Some(found), "a done goal shows its receipt");
+        assert_eq!(goal_line(&entries, "2").receipt, None, "a goal still working has none to show");
     }
 
     #[test]

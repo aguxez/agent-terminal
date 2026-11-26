@@ -263,6 +263,10 @@ pub(crate) struct Posting<'a> {
     pub media: &'a [String],
     pub files: &'a [SentFile],
     pub resume: bool,
+    /// At the top level: the goal's terms (decision BX).
+    pub terms: Option<&'a at_proto::GoalTerms>,
+    /// In a goal's thread: the read-back this reply says Looks right to.
+    pub agrees: Option<&'a str>,
 }
 
 impl Host {
@@ -683,7 +687,7 @@ impl Host {
             }
             makers.insert(format!("{}+{}", board.principal(), terminal.profile), goal);
         }
-        log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers }
+        log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers, stalled: self.directory.stalled(channel) }
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:
@@ -794,7 +798,7 @@ impl Host {
 
     /// Post to a channel as the person, or answer a hold and resume it.
     pub(crate) async fn post(&self, posting: Posting<'_>) -> Result<String, String> {
-        let Posting { channel, text, thread, mentions, media, files, resume } = posting;
+        let Posting { channel, text, thread, mentions, media, files, resume, terms, agrees } = posting;
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
         let mut actors = BTreeMap::new();
         for pane in mentions {
@@ -825,6 +829,24 @@ impl Host {
             if let Err(error) = board.unblock(task).await {
                 return Err(format!("{id} is posted, but lifting the hold on #{task} failed: {error}"));
             }
+        }
+        match (thread, terms, agrees) {
+            (None, Some(terms), _) => {
+                if let Err(error) = board.label(&id, &crate::board::terms::labels(terms)).await {
+                    return Err(format!("{id} is posted, but keeping its terms failed: {error}"));
+                }
+            }
+            (Some(goal), _, Some(readback)) => {
+                let agrees = BTreeMap::from([(crate::board::terms::AGREES_LABEL.to_owned(), readback.to_owned())]);
+                let agreed = crate::board::terms::agreed_label(readback, crate::board::glue::unix_now());
+                if let Err(error) = board.label(&id, &agrees).await {
+                    return Err(format!("{id} is posted, but marking it Looks right failed: {error}"));
+                }
+                if let Err(error) = board.label(goal, &agreed).await {
+                    return Err(format!("{id} is posted, but marking goal #{goal} agreed failed: {error}"));
+                }
+            }
+            _ => {}
         }
         Ok(id)
     }
@@ -1762,7 +1784,7 @@ impl Host {
 
     /// The workspace that serves `channel` and its folder: the project's main
     /// checkout over a linked worktree of it.
-    async fn checkout_of(&self, channel: &str) -> Option<(String, String)> {
+    pub(crate) async fn checkout_of(&self, channel: &str) -> Option<(String, String)> {
         let state = self.state.read().await;
         state
             .fleet
@@ -3218,8 +3240,19 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         };
                         write_message(&mut write, &message).await?;
                     }
-                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume } => {
-                        match host.post(Posting { channel: &channel, text: &text, thread: thread.as_deref(), mentions: &mentions, media: &media, files: &files, resume }).await {
+                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume, terms, agrees } => {
+                        let posting = Posting {
+                            channel: &channel,
+                            text: &text,
+                            thread: thread.as_deref(),
+                            mentions: &mentions,
+                            media: &media,
+                            files: &files,
+                            resume,
+                            terms: terms.as_ref(),
+                            agrees: agrees.as_deref(),
+                        };
+                        match host.post(posting).await {
                             Ok(id) => write_message(&mut write, &ServerMsg::Posted { request, id }).await?,
                             Err(reason) => write_message(&mut write, &ServerMsg::PostFailed { request, reason }).await?,
                         }
@@ -3670,6 +3703,10 @@ mod tests {
                 result: result.map(str::to_owned),
                 closed: None,
                 finished_at: None,
+                terms: None,
+                readback: None,
+                stalled: false,
+                receipt: None,
             })
         };
         let entries = [
@@ -4074,6 +4111,8 @@ mod tests {
             media: &[],
             files: &[],
             resume: false,
+            terms: None,
+            agrees: None,
         })
         .await
     }
@@ -4510,6 +4549,8 @@ mod tests {
                 media: Vec::new(),
                 files: Vec::new(),
                 resume: false,
+                terms: None,
+                agrees: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
@@ -4522,6 +4563,40 @@ mod tests {
         assert_eq!(posted.len(), 1, "{posted:?}");
         assert_eq!(posted[0].path, "/api/board/messages");
         assert!(posted[0].body.contains("\"text\":\"the hold is lifted\""), "{}", posted[0].body);
+    }
+
+    #[tokio::test]
+    async fn a_goal_keeps_its_terms_and_a_looks_right_marks_its_read_back_and_its_goal() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"77"}}"#),
+            Page::ok("POST", "/api/board/messages/77/labels", "{}"),
+            Page::ok("POST", "/api/board/messages/30/labels", "{}"),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        let post = |request, thread: Option<&str>, terms, agrees: Option<&str>| ClientMsg::Post {
+            request,
+            channel: ChannelId("nails".into()),
+            text: "words".into(),
+            thread: thread.map(str::to_owned),
+            mentions: Vec::new(),
+            media: Vec::new(),
+            files: Vec::new(),
+            resume: false,
+            terms,
+            agrees: agrees.map(str::to_owned),
+        };
+        let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Pr, access: at_proto::Access::Branch, back: Some(1_795_344_720), ask: at_proto::AskWhen::AtBack };
+        phone.say(&post(1, None, Some(terms), None)).await;
+        assert!(matches!(phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await, ServerMsg::Posted { request: 1, .. }));
+        phone.say(&post(2, Some("30"), None, Some("31"))).await;
+        assert!(matches!(phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await, ServerMsg::Posted { request: 2, .. }));
+        let saw: Vec<Saw> = seen.lock().expect("the request log").clone();
+        let labelled: Vec<(&str, &str)> = saw.iter().filter(|saw| saw.path.ends_with("/labels")).map(|saw| (saw.path.as_str(), saw.body.as_str())).collect();
+        assert_eq!(labelled.len(), 3, "{saw:?}");
+        assert!(labelled[0].0 == "/api/board/messages/77/labels" && labelled[0].1.contains(r#""terms.access":"branch""#) && labelled[0].1.contains(r#""terms.back":"1795344720""#), "{labelled:?}");
+        assert!(labelled[1].0 == "/api/board/messages/77/labels" && labelled[1].1.contains(r#""goal.agrees":"31""#), "{labelled:?}");
+        assert!(labelled[2].0 == "/api/board/messages/30/labels" && labelled[2].1.contains(r#""goal.agreed":"31@"#), "{labelled:?}");
     }
 
     #[tokio::test]
@@ -4538,6 +4613,8 @@ mod tests {
                 media: Vec::new(),
                 files: Vec::new(),
                 resume: false,
+                terms: None,
+                agrees: None,
             })
             .await;
         phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
@@ -4560,6 +4637,8 @@ mod tests {
                 media: Vec::new(),
                 files: Vec::new(),
                 resume: false,
+                terms: None,
+                agrees: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
@@ -4590,6 +4669,8 @@ mod tests {
                 media: Vec::new(),
                 files: Vec::new(),
                 resume: true,
+                terms: None,
+                agrees: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {

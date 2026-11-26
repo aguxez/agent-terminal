@@ -88,23 +88,18 @@ ChannelEntry? _liftHold(ChannelEntry entry) => switch (entry) {
     finishedAt: entry.finishedAt,
     goal: entry.goal,
   ),
-  ChannelGoal(:final hold?) when !hold.answered => ChannelGoal(
-    id: entry.id,
-    by: entry.by,
-    at: entry.at,
-    text: entry.text,
-    media: entry.media,
-    state: entry.state,
-    lead: entry.lead,
-    tasks: entry.tasks,
-    waiting: entry.waiting,
-    hold: _answered(hold),
-    result: entry.result,
-    closed: entry.closed,
-    finishedAt: entry.finishedAt,
-  ),
+  ChannelGoal(:final hold?) when !hold.answered => entry.copyWith(hold: _answered(hold)),
   _ => null,
 };
+
+/// [goal]'s read-back drawn agreed, as the host will show it, kept per
+/// [owner]; a goal whose newer read-back is not this one is left as it is.
+AppState readBackAgreed(Object owner, AppState state, String channel, String goal, ReadBack agreed) =>
+    _onEntry(owner, state, channel, goal, (entry) => switch (entry) {
+          ChannelGoal(:final readback?) when readback.id == agreed.id && readback.agreed == null =>
+            entry.copyWith(readback: agreed),
+          _ => null,
+        });
 
 /// The open hold of [task] in [channel] drawn answered, kept per [owner].
 AppState holdLifted(Object owner, AppState state, String channel, String task) =>
@@ -258,20 +253,7 @@ final class GoalClose extends Mutation {
     channel,
     goal,
     (entry) => switch (entry) {
-      ChannelGoal() when !entry.isFinished => ChannelGoal(
-        id: entry.id,
-        by: entry.by,
-        at: entry.at,
-        text: entry.text,
-        media: entry.media,
-        state: TaskState.canceled,
-        lead: entry.lead,
-        tasks: entry.tasks,
-        hold: entry.hold,
-        result: entry.result,
-        closed: const GoalClosedByYou(),
-        finishedAt: entry.finishedAt,
-      ),
+      ChannelGoal() when !entry.isFinished => entry.copyWith(state: TaskState.canceled, closed: const GoalClosedByYou()),
       _ => null,
     },
   );

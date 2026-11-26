@@ -10,8 +10,10 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show CustomSemanticsAction;
+import 'package:flutter/gestures.dart' show LongPressGestureRecognizer;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../design/layout.dart';
 import '../design/motion.dart';
@@ -46,6 +48,9 @@ import 'page_turn.dart';
 import 'quiet_lines.dart';
 import 'surface.dart';
 import 'switcher_layer.dart';
+import 'goal_calm.dart';
+import 'terms_line.dart';
+import '../state/goal_terms.dart';
 
 /// Posts what the box holds; false when it never left the phone.
 typedef ChannelPost = bool Function(
@@ -54,6 +59,8 @@ typedef ChannelPost = bool Function(
   List<String> mentions,
   List<Attachment> media,
   bool resume,
+  GoalTerms? terms,
+  String? agrees,
 });
 
 
@@ -87,6 +94,8 @@ class ChannelScreen extends StatefulWidget {
     this.onRetryOlder,
     this.onGoalMenu,
     this.onSettings,
+    this.terms = const TermsChoice(),
+    this.onTerms,
     super.key,
   });
 
@@ -98,6 +107,11 @@ class ChannelScreen extends StatefulWidget {
   /// The head's Channel settings control (decision BU): opens the settings
   /// sheet. Null when the host cannot read them; the slot then stays empty.
   final VoidCallback? onSettings;
+
+  /// The terms a new goal here starts on (decision BX), and where a change
+  /// to them is remembered.
+  final TermsChoice terms;
+  final ValueChanged<TermsChoice>? onTerms;
 
   /// The hold Next opened on (decision BG): the log brings that task's
   /// question into view rather than landing at its end.
@@ -662,6 +676,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       return;
     }
     final at = DateTime.now();
+    final logged = {
+      for (final e in now)
+        if (e is ChannelGoal) e.id,
+    };
+    for (final post in postsThen) {
+      final id = post.postedId;
+      // Sending follows the goal into its thread (decision BO), once it
+      // landed as one.
+      if (id == null || post.terms == null || _thread != null || !logged.contains(id)) continue;
+      if (postsNow.any((q) => q.request == post.request)) continue;
+      final goal = now.whereType<ChannelGoal>().where((goal) => goal.id == id).firstOrNull;
+      if (goal == null) continue;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _thread == null) _openThread(goalHead(widget.state, goal), goal: true);
+      });
+    }
     final wasFollowing = following;
     final sent = wasFollowing && !MediaQuery.disableAnimationsOf(context)
         ? [
@@ -1116,9 +1146,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// .head h1), the one sentence of detail, and its state with its holder
   /// under them.
   Widget _threadHead(ChannelTask task) {
+    final goal = _openGoal();
     final holder = taskHolder(widget.state, task);
-    final line = '${taskWord(task.state)}${holder.isEmpty ? '' : ' · $holder'}';
-    final dot = _taskState(task.state);
+    final word = goal == null ? taskWord(task.state) : goalWord(goal, taskWord);
+    final line = '$word${holder.isEmpty ? '' : ' · $holder'}';
+    final dot = _taskState(goal == null ? task.state : goalDotState(goal));
+    final terms = goal?.terms;
     // A whole spec on one line has no sentence to cut at: it reads at text size.
     final title = Text(task.title, style: task.title.runes.length > titleMax ? AtText.body : AtText.title);
     final state = Padding(
@@ -1142,7 +1175,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     const edge = BoxDecoration(
       border: Border(bottom: BorderSide(color: AtColors.line)),
     );
-    return LayoutBuilder(
+    final head = LayoutBuilder(
       builder: (context, box) {
         final fold = task.detail.isEmpty
             ? null
@@ -1165,12 +1198,35 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(task.detail, style: AtText.bodySoft),
                   ),
+                if (terms != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(termsCaption(terms), style: AtText.label),
+                  ),
                 state,
               ],
             ),
           ),
         );
       },
+    );
+    final open = widget.onGoalMenu;
+    if (goal == null || open == null) return head;
+    // Holding the goal's head opens its menu, as holding its line does (BY).
+    return Semantics(
+      onLongPressHint: 'the goal\'s menu',
+      child: RawGestureDetector(
+        gestures: {
+          LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+            () => LongPressGestureRecognizer(duration: AtMotion.tHold),
+            (recognizer) => recognizer.onLongPress = () {
+              unawaited(HapticFeedback.selectionClick());
+              unawaited(_goalMenu(open, goal));
+            },
+          ),
+        },
+        child: head,
+      ),
     );
   }
 
@@ -1250,12 +1306,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// of its tasks.
   List<Pane> _goalMembers(List<Pane> members) {
     final goal = _thread?.id;
+    // A calm goal's strip holds its lead, and a worker only while it needs you (BY).
+    final calm = _openGoal()?.terms != null;
     final named = <String>{
       for (final entry in _log(widget.state))
         if (entry is ChannelGoal && entry.id == goal)
           if (entry.lead case AgentAuthor(:final pane?)) pane,
       for (final entry in _log(widget.state))
-        if (entry is ChannelTask && entry.goal == goal)
+        if (entry is ChannelTask && entry.goal == goal && (!calm || (entry.hold != null && !entry.hold!.answered)))
           if (entry.holder case AgentAuthor(:final pane?)) pane,
     };
     return [for (final pane in members) if (named.contains(pane.id)) pane];
@@ -1412,8 +1470,23 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     required int center,
     int? divider,
     Widget? olderLine,
+    bool drawPosts = true,
   }) {
     final out = <Widget Function()>[if (olderLine != null) () => olderLine];
+    final goal = drawPosts ? _openGoal() : null;
+    // A goal that rests draws one line while it works, and keeps the rest
+    // behind `details` (decision BY): what you said and what asks you stay out.
+    if (goal != null && goalRests(goal) && !(goal.state == TaskState.done && goal.receipt == null)) {
+      final folded = [
+        for (final entry in entries)
+          if ((entry is ChannelMessage && entry.by is! YouAuthor) || entry is ChannelHost) entry,
+      ];
+      final kept = {for (final entry in folded) entry};
+      entries = [for (final entry in entries) if (!kept.contains(entry)) entry];
+      center = 0;
+      divider = null;
+      out.addAll(_resting(workspace, goal, folded));
+    }
     var split = center == 0 ? 0 : -1;
     int? dividerAt;
     int? holdAt;
@@ -1440,11 +1513,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         if (entry case ChannelHost(did: HostEnded(:final worker, :final name))) worker: name,
     };
 
+    final asks = goal != null && readBackWaits(goal) ? goal.readback?.id : null;
     void flushRun() {
       if (run.isEmpty) return;
       final pane = runPane;
       final messages = run;
       out.add(() => _run(pane, messages));
+      if (asks != null && goal != null && messages.any((message) => message.id == asks)) {
+        out.add(() => ReadBackAnswers(onAgree: _live ? () => _agree(goal, asks) : null, onChange: _focus.requestFocus));
+      }
       run = <ChannelMessage>[];
       runPane = '';
     }
@@ -1532,7 +1609,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         case ChannelGoal():
           flush();
           out.add(() => _you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: false));
+          if (entry.terms case final terms?) out.add(() => TermsCaption(terms: terms));
           out.add(() => _goalLine(entry));
+          if (entry.stalled) out.add(() => _resultLine('reason', entry.id, stalledLine(goalHolder(widget.state, entry))));
           if (goalResult(entry) case final result?) {
             out.add(() => _resultLine(entry.state == TaskState.failed ? 'reason' : 'result', entry.id, result));
           }
@@ -1552,7 +1631,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
     flush();
     if (split < 0) split = out.length;
-    for (final post in _posts(widget.state)) {
+    for (final post in drawPosts ? _posts(widget.state) : const <PendingPost>[]) {
       out.add(() => _pending(post));
     }
     return _Rows(out, split: split, above: center, dividerAt: dividerAt, holdAt: holdAt, keyed: keyed);
@@ -1733,8 +1812,19 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       );
     }
 
-    if (sending) return ListenableBuilder(listenable: _slow, builder: (_, _) => draw());
-    final block = draw();
+    Widget captioned() {
+      final block = draw();
+      final terms = post.terms;
+      if (terms == null) return block;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [block, TermsCaption(terms: terms)],
+      );
+    }
+
+    if (sending) return ListenableBuilder(listenable: _slow, builder: (_, _) => captioned());
+    final block = captioned();
     if (!failed) return block;
     return Semantics(button: true, label: 'Not sent, send again', child: block);
   }
@@ -1757,12 +1847,89 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
+  /// The goal whose thread is open, as the log has it now.
+  ChannelGoal? _openGoal() {
+    final thread = _thread;
+    if (thread == null || !_goalThread) return null;
+    for (final entry in _log(widget.state)) {
+      if (entry is ChannelGoal && entry.id == thread.id) return entry;
+    }
+    return null;
+  }
+
+  /// Looks right to [readback] (decision BX): a reply in the goal's thread
+  /// that names it.
+  void _agree(ChannelGoal goal, String readback) {
+    final sent = widget.onPost('Looks right', thread: goal.id, agrees: readback);
+    if (!sent) setState(() => _unsent = true);
+  }
+
+  /// A fold of this screen opened or shut: the rows are built again.
+  void _toggle(String key) => setState(() {
+        if (!_unfolded.remove(key)) _unfolded.add(key);
+        _built = null;
+      });
+
+  /// What a resting goal's thread starts with: its line (or its receipt),
+  /// then `details` with the agreed read-back and [folded] under it.
+  List<Widget Function()> _resting(Workspace workspace, ChannelGoal goal, List<ChannelEntry> folded) {
+    final lead = goalHolder(widget.state, goal);
+    final leadPane = switch (goal.lead) {
+      AgentAuthor(:final pane?) => widget.state.paneById(pane),
+      _ => null,
+    };
+    final terms = goal.terms;
+    final rows = <Widget Function()>[];
+    if (goal.state == TaskState.done) {
+      final url = goal.receipt?.pr?.url;
+      rows.add(() => ReceiptCard(
+            goal: goal,
+            onOpenPr: url == null ? null : () => unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)),
+          ));
+    } else if (goal.stalled) {
+      rows.add(() => RestLine(
+            text: '${stalledLine(lead)}.',
+            onTerminal: leadPane == null ? null : () => widget.onOpenAgent(leadPane),
+          ));
+    } else if (goal.state != TaskState.blocked && terms != null) {
+      rows.add(() => RestLine(text: restLine(terms)));
+    }
+    final details = 'details:${goal.id}';
+    final open = _unfolded.contains(details);
+    rows.add(() => CalmFold(
+          key: ValueKey(details),
+          open: open,
+          label: 'details',
+          onTap: () => _toggle(details),
+          child: Lbl('details'),
+        ));
+    if (!open) return rows;
+    final readback = goal.readback?.id;
+    final said = [
+      for (final entry in folded)
+        if (entry case ChannelMessage(:final id, :final text) when id == readback) text,
+    ].firstOrNull;
+    if (said != null) {
+      final key = 'rb:${goal.id}';
+      rows.add(() => AgreedReadBack(
+            key: ValueKey(key),
+            goal: goal,
+            text: said,
+            open: _unfolded.contains(key),
+            onTap: () => _toggle(key),
+          ));
+    }
+    final rest = [for (final entry in folded) if (!(entry is ChannelMessage && entry.id == readback)) entry];
+    if (rest.isNotEmpty) rows.addAll(_logChildren(workspace, rest, center: 0, drawPosts: false)._rows);
+    return rows;
+  }
+
   /// A goal (decision BO): the task line's grid, with what it holds in the
   /// middle and its lead where a task names its holder. Tapped, it opens the
   /// goal's thread.
   Widget _goalLine(ChannelGoal goal) {
     final holder = goalHolder(widget.state, goal);
-    final word = taskWord(goal.state);
+    final word = goalWord(goal, taskWord);
     final tasks = goalTasks(goal.tasks);
     // The goal's own thread, never its tasks' (decision BR): the channel's
     // entries leave its replies out, so the whole log is counted.
@@ -1771,7 +1938,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       id: goal.id,
       middle: tasks,
       fresh: fresh,
-      state: goal.state,
+      state: goalDotState(goal),
       line: '$word${holder.isEmpty ? '' : ' · $holder'}',
       label:
           'goal ${goal.id}, ${tasks.isEmpty ? '0 tasks' : tasks}, $word${holder.isEmpty ? '' : ', $holder'}'
@@ -2112,6 +2279,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             },
           ),
           _notes(),
+          FoldSlot(
+            key: const ValueKey('terms'),
+            row: _thread == null && _reply == null && _composer.text.trim().isNotEmpty
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+                    child: TermsLine(choice: widget.terms, onChanged: (choice) => widget.onTerms?.call(choice)),
+                  )
+                : null,
+          ),
           // The @ list sits right above the box, where zen draws its slash list.
           if (mention != null)
             RiseIn(
@@ -2274,12 +2450,14 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final members = channelMentionRows(workspace);
     final posted = postedText(widget.state, text, members);
     final resumes = reply != null && !(reply.hold?.answered ?? false);
+    final goal = reply == null && thread == null;
     final sent = widget.onPost(
       posted.text,
       thread: reply?.id ?? thread?.id,
       mentions: posted.mentions,
       media: attached,
       resume: resumes,
+      terms: goal ? widget.terms.at(DateTime.now()) : null,
     );
     if (!sent) {
       setState(() => _unsent = true);

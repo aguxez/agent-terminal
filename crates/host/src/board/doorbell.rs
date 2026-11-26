@@ -80,7 +80,8 @@ pub enum Note {
     Done { id: String, thread: String, channel: String, worker: String, branch: String, goal: Option<String> },
     /// A goal's lead was started for it: its first line says which goal it
     /// leads and how to work it.
-    Opened { goal: String, channel: String },
+    /// `terms` is what its terms mean in words, for a goal sent with them.
+    Opened { goal: String, channel: String, terms: Option<String> },
 }
 
 impl Note {
@@ -159,11 +160,12 @@ impl Note {
                 let on = task.as_ref().map(|task| format!(" on task #{task}")).unwrap_or_default();
                 format!("board: a message for you, {who}, in #{id}{on} in channel {channel}; read it with vb read {id}")
             }
-            Note::Opened { goal, channel } => format!(
+            Note::Opened { goal, channel, terms } => format!(
                 "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
                  Read it with vb read {goal} and claim it with vb tasks claim {goal}. Plan it into tasks: every task \
                  you create belongs to this goal, and the host starts workers for them. Replies in its thread are \
-                 for you. Complete it with vb tasks complete {goal} once its work is done"
+                 for you. Complete it with vb tasks complete {goal} once its work is done.{}",
+                terms.as_deref().unwrap_or_default()
             ),
             Note::Done { id, channel, worker, branch, .. } => format!(
                 "board: {worker} completed task #{id} in channel {channel} on branch {branch}; \
@@ -243,7 +245,7 @@ impl Doorbell {
                     return None;
                 }
             },
-            Note::Opened { channel, goal } => Some(crate::board::workers::lead_for(channel, Some(goal), terminals)?.actor.as_str()),
+            Note::Opened { channel, goal, .. } => Some(crate::board::workers::lead_for(channel, Some(goal), terminals)?.actor.as_str()),
         };
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host

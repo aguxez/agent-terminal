@@ -103,7 +103,7 @@ Widget _screen(AppState state, {ChannelPost? onPost, Map<String?, DateTime> read
           onOpenAgent: (_) {},
           onWatch: () {},
           onUnwatch: () {},
-          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (_) => true,
           onRetryPost: (_) {},
           onRetry: () {},
@@ -278,7 +278,7 @@ void main() {
     final posted = <String?>[];
     await tester.pumpWidget(_screen(
       _state(_goals),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false}) {
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
         posted.add(thread);
         return true;
       },

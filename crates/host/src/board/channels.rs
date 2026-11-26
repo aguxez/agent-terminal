@@ -9,7 +9,7 @@
 //! each bound terminal sits in its channel. It is pure data, so the mapping is
 //! a unit test.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,8 @@ pub struct Directory {
     waiting: BTreeMap<String, Queue>,
     /// The goals whose lead failed to start this run, with why (decision BR).
     unstarted: BTreeMap<String, String>,
+    /// Per channel, the goals whose lead reads stalled (decision BY).
+    stalled: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The goals of a channel that wait for a lead, oldest first, and how many
@@ -188,6 +190,11 @@ impl Shared {
         self.read().tasks(channel)
     }
 
+    /// Every channel the cache holds.
+    pub fn channels(&self) -> Vec<String> {
+        self.read().channels.keys().cloned().collect()
+    }
+
     /// The channels the glue has read, so a reader of every channel's tasks
     /// (the notifier) asks for no channel the host does not serve.
     pub fn channel_names(&self) -> Vec<String> {
@@ -290,6 +297,28 @@ impl Shared {
     }
 
     /// Something in the board's log moved, so a watching channel reads again.
+    pub fn stalled(&self, channel: &str) -> BTreeSet<String> {
+        self.read().stalled.get(channel).cloned().unwrap_or_default()
+    }
+
+    /// The goals of `channel` that read stalled now; the log is sent again
+    /// only when that changed.
+    pub fn set_stalled(&self, channel: &str, goals: BTreeSet<String>) {
+        let changed = {
+            let mut directory = self.write();
+            let known = directory.stalled.get(channel);
+            if known.map_or(goals.is_empty(), |known| *known == goals) {
+                false
+            } else {
+                directory.stalled.insert(channel.to_owned(), goals);
+                true
+            }
+        };
+        if changed {
+            self.bump();
+        }
+    }
+
     pub fn bump(&self) {
         self.feed.send_modify(|generation| *generation = generation.wrapping_add(1));
     }

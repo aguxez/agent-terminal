@@ -233,7 +233,7 @@ async fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
     Ok(output.status.success())
 }
 
-async fn git(repo: &str, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(repo: &str, args: &[&str]) -> Result<String> {
     let ran = output(repo, args).await?;
     if !ran.status.success() {
         let said = String::from_utf8_lossy(&ran.stderr);

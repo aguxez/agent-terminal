@@ -168,6 +168,10 @@ fn main() -> serde_json::Result<()> {
                     result: None,
                     closed: None,
                     finished_at: None,
+                    terms: None,
+                    readback: None,
+                    stalled: false,
+                    receipt: None,
                 };
                 let g = ChannelEntry::Goal;
                 vec![
@@ -177,6 +181,29 @@ fn main() -> serde_json::Result<()> {
                     g(ChannelGoal { lead: Some(lead()), tasks: 4, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }], ..goal("23", 1_795_340_030, "Add a reminder email 24 h before each booking.", TaskState::Working) }),
                     g(ChannelGoal { lead: Some(lead()), tasks: 1, hold: Some(Hold { by: lead(), text: "48 h for every booking, or only late ones?".into(), answered: false }), ..goal("22", 1_795_340_035, "Widen the window to 48 h for bookings made late.", TaskState::Blocked) }),
                     ChannelEntry::Task { id: TaskId("25".into()), by: lead(), at: 1_795_340_040, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Working, holder: None, needs: Vec::new(), hold: None, result: None, finished_at: None, goal: Some(TaskId("23".into())) },
+                    g(ChannelGoal {
+                        lead: Some(lead()),
+                        tasks: 2,
+                        terms: Some(GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(1_795_344_720), ask: AskWhen::AtBack }),
+                        readback: Some(ReadBack { id: "31".into(), agreed: Some(1_795_340_080) }),
+                        stalled: true,
+                        ..goal("30", 1_795_340_060, "Let customers cancel a booking from the reminder email.", TaskState::Working)
+                    }),
+                    g(ChannelGoal {
+                        closed: Some(GoalCloser::Lead { name: "hermes 02".into() }),
+                        tasks: 3,
+                        result: Some("customers can cancel from the reminder email".into()),
+                        finished_at: Some(1_795_344_000),
+                        terms: Some(GoalTerms { done: DoneMeans::Merge, access: Access::Full, back: None, ask: AskWhen::RightAway }),
+                        readback: Some(ReadBack { id: "33".into(), agreed: None }),
+                        receipt: Some(Receipt {
+                            pr: Some(PullRequest { number: 212, url: "https://forge.example/acme/nails/pulls/212".into(), state: PullState::Merged }),
+                            tests: Some(Checks::Passed),
+                            diff: Some(DiffSize { files: 6, added: 184, removed: 21 }),
+                            commit: Some("9f2c1aa".into()),
+                        }),
+                        ..goal("32", 1_795_340_070, "Ask for a review when a booking is done.", TaskState::Done)
+                    }),
                     g(ChannelGoal { waiting: Some(3), ..goal("29", 1_795_340_050, "Send a digest of the week's bookings every Monday.", TaskState::Waiting) }),
                 ]
             },
@@ -231,7 +258,31 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::WatchChannel { channel: ChannelId("nails".into()) },
         ClientMsg::ReadOlder { channel: ChannelId("nails".into()), before: "2".into() },
         ClientMsg::UnwatchChannel { channel: ChannelId("nails".into()) },
-        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false },
+        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false, terms: None, agrees: None },
+        ClientMsg::Post {
+            request: 27,
+            channel: ChannelId("nails".into()),
+            text: "Let customers cancel a booking from the reminder email.".into(),
+            thread: None,
+            mentions: Vec::new(),
+            media: Vec::new(),
+            files: Vec::new(),
+            resume: false,
+            terms: Some(GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(1_795_344_720), ask: AskWhen::AtBack }),
+            agrees: None,
+        },
+        ClientMsg::Post {
+            request: 28,
+            channel: ChannelId("nails".into()),
+            text: "Looks right".into(),
+            thread: Some("30".into()),
+            mentions: Vec::new(),
+            media: Vec::new(),
+            files: Vec::new(),
+            resume: false,
+            terms: None,
+            agrees: Some("31".into()),
+        },
         ClientMsg::Post {
             request: 21,
             channel: ChannelId("nails".into()),
@@ -241,6 +292,8 @@ fn main() -> serde_json::Result<()> {
             media: vec![format!("{}.jpg", "ab".repeat(32))],
             files: Vec::new(),
             resume: true,
+            terms: None,
+            agrees: None,
         },
         ClientMsg::Resume { request: 22, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
         ClientMsg::CloseGoal { request: 24, channel: ChannelId("nails".into()), goal: TaskId("20".into()) },

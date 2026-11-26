@@ -450,6 +450,8 @@ final class PendingPost extends Mutation {
     this.media = const [],
     this.uploaded = 0,
     this.at,
+    this.terms,
+    this.agrees,
   }) : super(id: request);
 
   /// The phone's own id, echoed by `posted` / `post_failed`.
@@ -475,6 +477,12 @@ final class PendingPost extends Mutation {
   /// Share of the media's bytes the host has, 0 to 1.
   final double uploaded;
 
+  /// At the top level: the goal's terms (decision BX), drawn as its caption.
+  final GoalTerms? terms;
+
+  /// In a goal's thread: Looks right to this read-back, at its time here.
+  final ReadBack? agrees;
+
   PendingPost _with({Delivery? delivery, String? reason, String? postedId, double? uploaded}) => PendingPost(
         request: request,
         channel: channel,
@@ -487,6 +495,8 @@ final class PendingPost extends Mutation {
         media: media,
         uploaded: uploaded ?? this.uploaded,
         at: at,
+        terms: terms,
+        agrees: agrees,
       );
 
   @override
@@ -507,7 +517,9 @@ final class PendingPost extends Mutation {
   @override
   AppState apply(AppState state) {
     final task = thread;
-    if (!resume || task == null || delivery == Delivery.failed) return state;
+    if (task == null || delivery == Delivery.failed) return state;
+    if (agrees case final agreed?) return readBackAgreed(this, state, channel, task, agreed);
+    if (!resume) return state;
     return holdLifted(this, state, channel, task);
   }
 
@@ -518,6 +530,12 @@ final class PendingPost extends Mutation {
     final id = postedId;
     if (id == null) return false;
     final entries = server.channels[channel]?.entries ?? const <ChannelEntry>[];
+    // A Looks right stays drawn until the goal itself reads agreed, which the
+    // host writes just after the reply lands.
+    if (agrees case final agreed?) {
+      final shown = entries.any((e) => e is ChannelGoal && e.id == thread && e.readback?.id == agreed.id && e.readback?.agreed != null);
+      if (!shown) return false;
+    }
     return entries.any((e) => switch (e) {
           ChannelMessage() => e.id == id,
           ChannelTask() => e.id == id,

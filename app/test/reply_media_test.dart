@@ -109,7 +109,7 @@ Widget _channel(AppState state, {String? focusTask}) => MaterialApp(
           onOpenAgent: (_) {},
           onWatch: () {},
           onUnwatch: () {},
-          onPost: (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+          onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (_) => true,
           onRetryPost: (_) {},
           onRetry: () {},

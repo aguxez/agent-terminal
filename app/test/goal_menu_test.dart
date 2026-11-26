@@ -79,7 +79,7 @@ Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => _frame(C
       onOpenAgent: (_) {},
       onWatch: () {},
       onUnwatch: () {},
-      onPost: (_, {thread, mentions = const [], media = const [], resume = false}) => true,
+      onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
       onResume: (_) => true,
       onRetryPost: (_) {},
       onRetry: () {},

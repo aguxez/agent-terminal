@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
 
-use crate::board::client::{Client, Event, Message};
+use crate::board::client::{Client, Event, Message, TaskThread};
 use crate::board::{channels, goals, worktree};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
@@ -81,6 +81,8 @@ pub struct Glue {
     /// Finished workers whose unsaved tree was already said on stderr, until
     /// it is clean again.
     unsaved: Mutex<BTreeSet<String>>,
+    /// When each resting terminal began resting, for stalled (decision BY).
+    rests: Mutex<crate::board::terms::Rests>,
     /// When leftover worker trees were last looked for.
     swept: Mutex<Option<Instant>>,
     /// Why each leftover tree stays, said once per reason.
@@ -105,6 +107,7 @@ impl Glue {
             overruled: Mutex::new(BTreeSet::new()),
             orphaned: Mutex::new(BTreeSet::new()),
             unsaved: Mutex::new(BTreeSet::new()),
+            rests: Mutex::new(BTreeMap::new()),
             swept: Mutex::new(None),
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
@@ -253,6 +256,8 @@ impl Glue {
                 _ = lease_tick.tick() => {
                     let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                     self.settle_goals(&terminals).await;
+                    self.mark_stalled(&terminals);
+                    self.write_receipts(&host).await;
                     self.renew(&terminals, &mut leases).await;
                     self.retire(&host, &terminals, &bell.owed()).await;
                     self.sweep(&terminals).await;
@@ -340,7 +345,8 @@ impl Glue {
             }
         }
         bell.introduce(&lead.profile, &crate::board::introduction(&lead.profile, self.client.url(), lead.cwd.as_deref()));
-        let note = Note::Opened { goal: goal.id.clone(), channel: channel.to_owned() };
+        let terms = terms_words(&goal.id, &goal.labels);
+        let note = Note::Opened { goal: goal.id.clone(), channel: channel.to_owned(), terms };
         if let Some(ring) = bell.note(note, terminals) {
             self.deliver(host, bell, ring).await;
         }
@@ -554,7 +560,17 @@ impl Glue {
                     }
                     eprintln!("board: {} leads goal #{goal} in {channel}", lead.profile);
                     let introduction = crate::board::introduction(&lead.profile, client.url(), Some(&lead.folder));
-                    lock(&runs).opened.push((lead.profile, introduction, Note::Opened { goal: goal.clone(), channel }));
+                    // Read now rather than from the cache: the terms are labelled
+                    // just after the goal is posted, which may be after the pass
+                    // that started this lead read it.
+                    let terms = match client.thread(&goal).await {
+                        Ok(detail) => terms_words(&goal, &detail.message.labels),
+                        Err(error) => {
+                            eprintln!("board: reading goal #{goal}'s terms failed: {error:#}");
+                            None
+                        }
+                    };
+                    lock(&runs).opened.push((lead.profile, introduction, Note::Opened { goal: goal.clone(), channel, terms }));
                 }
                 Err(error) => {
                     eprintln!("board: no lead for goal #{goal} in {channel}: {error}");
@@ -590,6 +606,48 @@ impl Glue {
     /// commit that is in its checkout's `main` (open question 3). Its lead's
     /// claim is then let run out, and an unclaimed goal is completed as the
     /// person; its lead ends after that as any finished goal's does.
+    /// Which goals of each channel read stalled now (decision BY).
+    fn mark_stalled(&self, terminals: &[Terminal]) {
+        let now = u64::try_from(unix_now()).unwrap_or_default().saturating_mul(1000);
+        let mut rests = lock(&self.rests);
+        crate::board::terms::note_rests(&mut rests, terminals, now);
+        let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
+        for channel in channels {
+            let goals = goals::goals_in(&self.directory.tasks(channel));
+            self.directory.set_stalled(channel, crate::board::terms::stalled(&goals, terminals, &rests, now));
+        }
+    }
+
+    /// Find each finished goal's receipt once and keep it on its root
+    /// (decision BY). Only a goal sent with terms gets one, so the goals
+    /// finished before receipts are left as they were.
+    async fn write_receipts(&self, host: &Host) {
+        for channel in self.directory.channels() {
+            let done: Vec<TaskThread> = self
+                .directory
+                .tasks(&channel)
+                .into_iter()
+                .filter(|thread| goals::is_goal(&thread.message))
+                .filter(|thread| thread.message.task.as_ref().is_some_and(|task| task.state == "completed"))
+                .filter(|thread| crate::board::terms::from_labels(&thread.message.labels).is_some())
+                .filter(|thread| !thread.message.labels.contains_key(crate::board::receipt::RECEIPT_LABEL))
+                .collect();
+            if done.is_empty() {
+                continue;
+            }
+            let Some((_, repo)) = host.checkout_of(&channel).await else { continue };
+            for thread in done {
+                let goal = &thread.message;
+                let commit = goal.labels.get(goals::SETTLED_LABEL).map(|commit| commit.trim()).filter(|commit| !commit.is_empty());
+                let receipt = crate::board::receipt::found(&repo, &goal.id, commit).await;
+                let Some(label) = crate::board::receipt::label(&receipt) else { continue };
+                if let Err(error) = self.client.label(&goal.id, &label).await {
+                    eprintln!("board: keeping goal #{}'s receipt failed: {error:#}", goal.id);
+                }
+            }
+        }
+    }
+
     async fn settle_goals(&self, terminals: &[Terminal]) {
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         for channel in channels {
@@ -1187,6 +1245,12 @@ fn posted_by(event: &Event) -> Option<&str> {
         return None;
     }
     event.message.as_ref().and_then(Message::actor).or_else(|| event.payload.by.as_ref().map(|by| by.actor.as_str()))
+}
+
+/// What a goal's terms mean in words for its lead, when its root has them.
+fn terms_words(goal: &str, labels: &BTreeMap<String, String>) -> Option<String> {
+    let terms = crate::board::terms::from_labels(labels)?;
+    Some(crate::board::terms::lead_words(goal, &terms, unix_now()))
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -2344,7 +2408,7 @@ mod tests {
         lock(&glue.goals).opened.push((
             "hermes-2".into(),
             "You are board profile hermes-2.".into(),
-            Note::Opened { goal: "40".into(), channel: "agent-terminal".into() },
+            Note::Opened { goal: "40".into(), channel: "agent-terminal".into(), terms: None },
         ));
         glue.ring_opened(&host, &mut Doorbell::new(), &[]).await;
         assert_eq!(lock(&glue.goals).opened.len(), 1, "a pass whose fleet read failed keeps it");
