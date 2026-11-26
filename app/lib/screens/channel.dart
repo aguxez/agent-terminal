@@ -43,6 +43,7 @@ import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn, BlurOnChange;
 import 'next_row.dart';
 import 'page_turn.dart';
+import 'quiet_lines.dart';
 import 'surface.dart';
 import 'switcher_layer.dart';
 
@@ -1437,6 +1438,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
     var runPane = '';
     var run = <ChannelMessage>[];
+    // Host lines in a row: two or more fold into one `N updates` line.
+    var said = <String>[];
+    int? saidAt;
+    _idChars = entries.fold(3, (most, e) => switch (e) {
+      ChannelGoal(:final id) || ChannelTask(:final id) => math.max(most, id.length + 1),
+      _ => most,
+    });
     // A hold is the record of one ask: the first line that carries it draws it.
     final holds = <String>{};
     final ended = {
@@ -1444,13 +1452,27 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         if (entry case ChannelHost(did: HostEnded(:final worker, :final name))) worker: name,
     };
 
-    void flush() {
+    void flushRun() {
       if (run.isEmpty) return;
       final pane = runPane;
       final messages = run;
       out.add(() => _run(pane, messages));
       run = <ChannelMessage>[];
       runPane = '';
+    }
+
+    void flushSaid() {
+      if (said.isEmpty) return;
+      final lines = said;
+      final at = saidAt;
+      said = <String>[];
+      saidAt = null;
+      out.add(lines.length == 1 ? () => _hostLine(lines.single) : () => _hostFold(lines, at));
+    }
+
+    void flush() {
+      flushRun();
+      flushSaid();
     }
 
     // A run is one author's consecutive messages: a member by its pane, an
@@ -1514,8 +1536,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               // A failed task puts the board's reason where a done one leaves
               // its result (decision BH); a canceled one draws neither.
               if (entry.result case final result? when result.isNotEmpty) {
-                if (entry.state == TaskState.done) out.add(() => _resultLine('result', result));
-                if (entry.state == TaskState.failed) out.add(() => _resultLine('reason', result));
+                if (entry.state == TaskState.done) out.add(() => _resultLine('result', entry.id, result));
+                if (entry.state == TaskState.failed) out.add(() => _resultLine('reason', entry.id, result));
               }
             }
           }
@@ -1524,19 +1546,20 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           out.add(() => _you(id: entry.id, at: entry.at, text: entry.text, media: entry.media, answered: false));
           out.add(() => _goalLine(entry));
           if (goalResult(entry) case final result?) {
-            out.add(() => _resultLine(entry.state == TaskState.failed ? 'reason' : 'result', result));
+            out.add(() => _resultLine(entry.state == TaskState.failed ? 'reason' : 'result', entry.id, result));
           }
-          if (goalSaid(entry) case final said?) out.add(() => _hostLine(said));
+          if (goalSaid(entry) case final line?) said.add(line);
         case ChannelUnknown():
           break;
         case ChannelHost(:final did):
-          flush();
+          flushRun();
           final line = switch (did) {
             HostStarted(:final lead, :final workers) =>
               '${_paneName(lead, ended)} started ${[for (final id in workers) _paneName(id, ended)].join(' · ')}',
             HostEnded(:final lead, :final name) => '$name ended · ${_paneName(lead, ended)} has its work',
           };
-          out.add(() => _hostLine(line));
+          said.add(line);
+          saidAt = entry.at;
       }
     }
     flush();
@@ -1847,7 +1870,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             child: Row(
               children: [
                 SizedBox(
-                  width: 3 * AtType.textMono * 0.6,
+                  width: _idChars * AtType.textMono * 0.6,
                   child: Text('#$id', style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
                 ),
                 const SizedBox(width: 8),
@@ -1896,27 +1919,39 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           },
   );
 
-  /// What a finished task left, under its line: the design's `.result`, the
-  /// verb in the tool line's column and the value beside it. A failed task
-  /// puts the board's reason there instead, under `reason` (decision BH).
-  static Widget _resultLine(String label, String result) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 2, bottom: 9),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 6 * AtType.textMono * 0.6,
-            child: Text(label, style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(result, style: AtText.mono.copyWith(fontSize: 12, color: AtColors.inkSoft)),
-          ),
-        ],
-      ),
+  /// What a finished goal or task left, under its line: the verb in the tool
+  /// line's column and the value beside it, one muted line that unfolds on a
+  /// tap (decision 73). A failed one puts the board's reason there instead,
+  /// under `reason` (decision BH).
+  Widget _resultLine(String verb, String id, String result) {
+    final key = '$verb:$id';
+    return QuietResult(
+      key: ValueKey(key),
+      verb: verb,
+      text: result,
+      open: _unfolded.contains(key),
+      onChanged: (open) => open ? _unfolded.add(key) : _unfolded.remove(key),
     );
   }
+
+  /// Host lines folded to one `N updates · 10:41` line (decision 73).
+  Widget _hostFold(List<String> lines, int? at) {
+    final key = 's:${lines.first}';
+    return HostFold(
+      key: ValueKey(key),
+      lines: lines,
+      at: at,
+      open: _unfolded.contains(key),
+      onChanged: (open) => open ? _unfolded.add(key) : _unfolded.remove(key),
+    );
+  }
+
+  /// The folds you opened, kept while their rows are built again.
+  final _unfolded = <String>{};
+
+  /// The number column's width in characters: `#3073` must not wrap or move
+  /// the rows around it.
+  int _idChars = 3;
 
   /// A thread opens at its own divider when it took replies since you last
   /// opened it (decision BK), and its task line's count clears.
