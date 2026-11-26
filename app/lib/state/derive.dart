@@ -5,6 +5,7 @@ library;
 import '../design/motion.dart';
 import '../proto/messages.dart';
 import 'app_state.dart';
+import 'mention_mark.dart';
 
 final class Project {
   const Project({required this.key, required this.head, required this.main, required this.trees});
@@ -409,13 +410,27 @@ List<Pane> mentionRows(AppState state, List<Pane> members, String query) => [
         if (query.isEmpty || agentName(state, pane).toLowerCase().contains(query)) pane,
     ];
 
-/// [text] as the channel draws it: every `@[<pane id>]` becomes `@<member name>`.
+final _heldToken = RegExp(r'@\[([^\]]+)\]');
+
+/// [text] as the channel says it: every `@[<pane id>]` becomes `@<member name>`.
 String channelText(AppState state, String text) => text.replaceAllMapped(
-      RegExp(r'@\[([^\]]+)\]'),
+      _heldToken,
       (hit) {
         final paneId = hit.group(1)!;
         final pane = state.paneById(paneId);
         return pane == null ? '@$paneId' : '@${agentName(state, pane)}';
+      },
+    );
+
+/// [text] as the channel draws it: [channelText], with each member the fleet
+/// holds marked so its `@name` can open that agent (decision BW). A pane the
+/// fleet no longer holds stays plain text.
+String channelMarkup(AppState state, String text) => text.replaceAllMapped(
+      _heldToken,
+      (hit) {
+        final paneId = hit.group(1)!;
+        final pane = state.paneById(paneId);
+        return pane == null ? '@$paneId' : mentionMark(pane.id, agentName(state, pane));
       },
     );
 

@@ -7,11 +7,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
+import '../state/mention_mark.dart';
 
 sealed class _Block {
   const _Block();
@@ -355,24 +357,31 @@ class _CodeTileBody extends StatelessWidget {
       );
 }
 
-/// A piece of a line: its text, a style over the paragraph's, and where it links.
+/// A piece of a line: its text, a style over the paragraph's, where it links,
+/// and the pane it names when it is an `@name` of a member the fleet holds.
 @immutable
 final class InlineRun {
-  const InlineRun(this.text, {this.style, this.link});
+  const InlineRun(this.text, {this.style, this.link, this.mention});
 
   final String text;
   final TextStyle? style;
   final Uri? link;
+  final String? mention;
 
   @override
   bool operator ==(Object other) =>
-      other is InlineRun && other.text == text && other.style == style && other.link == link;
+      other is InlineRun &&
+      other.text == text &&
+      other.style == style &&
+      other.link == link &&
+      other.mention == mention;
 
   @override
-  int get hashCode => Object.hash(text, style, link);
+  int get hashCode => Object.hash(text, style, link, mention);
 }
 
 final _bareUrl = RegExp(r'''https?://[^\s<>\[\]"'`]+''');
+final _linkable = RegExp('(?:${_bareUrl.pattern})|${mentionMarkPattern.pattern}');
 
 /// http(s) and mailto only: anything else in agent output is not ours to open.
 Uri? _linkTarget(String raw) {
@@ -402,12 +411,19 @@ String _trimUrl(String url) {
   return url.substring(0, end);
 }
 
-/// Bare http(s) URLs in plain text, as runs; everything else stays as written.
+/// Bare http(s) URLs and mention marks in plain text, as runs; everything else stays as written.
 List<InlineRun> linkRuns(String text, {TextStyle? style}) {
   final runs = <InlineRun>[];
   var index = 0;
-  for (final match in _bareUrl.allMatches(text)) {
+  for (final match in _linkable.allMatches(text)) {
     if (match.start < index) continue;
+    final pane = match.group(1);
+    if (pane != null) {
+      if (match.start > index) runs.add(InlineRun(text.substring(index, match.start), style: style));
+      runs.add(InlineRun('@${match.group(2)}', style: style, mention: pane));
+      index = match.end;
+      continue;
+    }
     final url = _trimUrl(match.group(0)!);
     final target = _linkTarget(url);
     if (target == null) continue;
@@ -473,6 +489,23 @@ class LinkOpener extends InheritedWidget {
   bool updateShouldNotify(LinkOpener oldWidget) => open != oldWidget.open;
 }
 
+/// What a tap on an `@name` does (decision BW): the channel opens that agent's
+/// terminal. Where nothing is above the text, as in zen, a mention is plain text.
+class MentionOpener extends InheritedWidget {
+  const MentionOpener({required this.open, required super.child, super.key});
+
+  final void Function(String pane) open;
+
+  static MentionOpener? maybeOf(BuildContext context) => context.getInheritedWidgetOfExactType<MentionOpener>();
+
+  @override
+  bool updateShouldNotify(MentionOpener oldWidget) => open != oldWidget.open;
+}
+
+/// How far past a mention's line a tap still counts, so the area is 44px tall
+/// and a little wider than the words.
+const _mentionReach = EdgeInsets.symmetric(horizontal: 4, vertical: 10);
+
 /// Runs of text where links are underlined and open on a tap. Recognizers live
 /// as long as the runs do, so a rebuild between finger down and up keeps the tap.
 class InlineText extends StatefulWidget {
@@ -487,6 +520,10 @@ class InlineText extends StatefulWidget {
 
 class _InlineTextState extends State<InlineText> {
   final _taps = <int, TapGestureRecognizer>{};
+  final _paragraph = GlobalKey();
+  int? _pressed;
+  ({Offset at, Duration time})? _down;
+  bool _mentions = false;
 
   @override
   void initState() {
@@ -510,10 +547,19 @@ class _InlineTextState extends State<InlineText> {
   }
 
   void _arm() {
+    _mentions = MentionOpener.maybeOf(context) != null;
     for (var i = 0; i < widget.runs.length; i++) {
-      final link = widget.runs[i].link;
-      if (link == null) continue;
-      _taps[i] = TapGestureRecognizer()..onTap = () => LinkOpener.openIn(context, link);
+      final run = widget.runs[i];
+      final link = run.link;
+      if (link != null) {
+        _taps[i] = TapGestureRecognizer()..onTap = () => LinkOpener.openIn(context, link);
+      } else if (_mentions && run.mention != null) {
+        _taps[i] = TapGestureRecognizer()
+          ..onTapDown = ((_) => _press(i))
+          ..onTapUp = ((_) => _press(null))
+          ..onTapCancel = (() => _press(null))
+          ..onTap = () => _open(i);
+      }
     }
   }
 
@@ -524,23 +570,97 @@ class _InlineTextState extends State<InlineText> {
     _taps.clear();
   }
 
-  @override
-  Widget build(BuildContext context) => Text.rich(
-        TextSpan(
-          style: widget.style,
-          children: [
-            for (var i = 0; i < widget.runs.length; i++)
-              TextSpan(
-                text: widget.runs[i].text,
-                style: widget.runs[i].link == null
-                    ? widget.runs[i].style
-                    : (widget.runs[i].style ?? const TextStyle()).copyWith(
-                        decoration: TextDecoration.underline,
-                        decorationColor: (widget.runs[i].style ?? widget.style).color,
-                      ),
-                recognizer: _taps[i],
-              ),
-          ],
-        ),
+  void _press(int? run) {
+    if (mounted && _pressed != run) setState(() => _pressed = run);
+  }
+
+  void _open(int run) {
+    final pane = widget.runs[run].mention;
+    if (pane != null) MentionOpener.maybeOf(context)?.open(pane);
+  }
+
+  /// The mention whose reach holds [at] (in the paragraph's own coordinates)
+  /// without its words doing so: the words open it themselves.
+  int? _mentionReachedAt(Offset at) {
+    final paragraph = _paragraph.currentContext?.findRenderObject();
+    if (paragraph is! RenderParagraph) return null;
+    var start = 0;
+    int? reached;
+    for (var i = 0; i < widget.runs.length; i++) {
+      final run = widget.runs[i];
+      final end = start + run.text.length;
+      if (run.mention != null) {
+        for (final box in paragraph.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end))) {
+          final words = box.toRect();
+          if (words.contains(at)) return null;
+          if (_mentionReach.inflateRect(words).contains(at)) reached ??= i;
+        }
+      }
+      start = end;
+    }
+    return reached;
+  }
+
+  TextStyle? _styleOf(int i) {
+    final run = widget.runs[i];
+    if (run.link != null) {
+      return (run.style ?? const TextStyle()).copyWith(
+        decoration: TextDecoration.underline,
+        decorationColor: (run.style ?? widget.style).color,
       );
+    }
+    if (run.mention == null || !_mentions) return run.style;
+    final color = (run.style ?? widget.style).color;
+    return (run.style ?? const TextStyle()).copyWith(
+      decoration: TextDecoration.underline,
+      decorationColor: color,
+      decorationThickness: 1,
+      backgroundColor: _pressed != i ? null : (color == AtColors.paper ? AtColors.inkSoft : AtColors.line),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Text.rich(
+      key: _mentions ? _paragraph : null,
+      TextSpan(
+        style: widget.style,
+        children: [
+          for (var i = 0; i < widget.runs.length; i++)
+            TextSpan(
+              text: widget.runs[i].text,
+              style: _styleOf(i),
+              recognizer: _taps[i],
+              semanticsLabel: _mentions && widget.runs[i].mention != null
+                  ? 'Open ${widget.runs[i].text.substring(1)}'
+                  : null,
+            ),
+        ],
+      ),
+    );
+    if (!_mentions) return text;
+    // A pointer listener, not a tap recognizer: one in the arena would take
+    // taps meant for a row around the text (your block's retry, a task line).
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (event) {
+        _down = (at: event.localPosition, time: event.timeStamp);
+        _press(_mentionReachedAt(event.localPosition));
+      },
+      onPointerUp: (event) {
+        final down = _down;
+        _down = null;
+        final held = _pressed;
+        _press(null);
+        if (down == null || held == null) return;
+        final still = (event.localPosition - down.at).distance <= kTouchSlop;
+        if (still && event.timeStamp - down.time < kLongPressTimeout) _open(held);
+      },
+      onPointerCancel: (_) {
+        _down = null;
+        _press(null);
+      },
+      child: text,
+    );
+  }
 }

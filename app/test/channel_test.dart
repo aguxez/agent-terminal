@@ -17,6 +17,7 @@ import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,6 +58,7 @@ String _channel({
   bool taskStates = false,
   bool strangers = false,
   bool thread9 = false,
+  bool mentions = false,
   String detail9 = 'One template the job runner fills in for every booking: when it starts, and the link to change it.',
   String detail8 = 'Queues the mail from the existing job runner.',
   String title8 = 'Send the reminder 24 h before',
@@ -87,6 +89,12 @@ String _channel({
           '"holder":{"kind":"agent","pane":"w17:pZ1","profile":"codex"},"result":"tests failed: 3 of 41"},'
           '{"kind":"task","id":"15","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340062,'
           '"title":"Drop the old cron job","state":"canceled","result":"never ran"}'
+      : '';
+  // The lead names a worker it holds and a pane the fleet no longer has
+  // (decision BW).
+  final naming = mentions
+      ? ',{"kind":"message","id":"50","by":{"kind":"agent","pane":"w17:p38","profile":"hermes"},"at":1795340500,'
+          '"text":"Over to @[w17:pZ2]; @[w17:pGone] has left."}'
       : '';
   // Voices the fleet does not hold (decision BH): a board agent whose pane is
   // gone, and a handle from outside it.
@@ -119,7 +127,7 @@ String _channel({
       '"title":"Tests for the reminder job","state":"waiting","needs":["8"]},'
       '{"kind":"message","id":"14","by":{"kind":"agent","pane":"w17:pZ2","profile":"claude"},"at":1795340300,'
       '"thread":"8","text":"Job scheduled with the existing queue; writing the template now."}'
-      '$extras$away$empty$done]}';
+      '$extras$away$empty$done$naming]}';
 }
 
 const _shortDetail9 = 'One template the job runner fills in for every booking: when it starts, and the link to change it.';
@@ -147,6 +155,7 @@ AppState _state({
   bool taskStates = false,
   bool strangers = false,
   bool thread9 = false,
+  bool mentions = false,
   String? detail9,
   String? detail8,
   String? title8,
@@ -161,6 +170,7 @@ AppState _state({
         answered: answered,
         taskStates: taskStates,
         strangers: strangers,
+        mentions: mentions,
         thread9: thread9,
         detail9: detail9 ?? _shortDetail9,
         detail8: detail8 ?? _shortDetail8,
@@ -299,6 +309,111 @@ Finder _mentionRow(String name, {String state = 'needs you|working|finished|rest
     );
 
 void main() {
+  group('opening an agent from the log (decision BW)', () {
+    Future<List<String>> mount(WidgetTester tester, {bool strangers = false}) async {
+      _phone(tester);
+      final opened = <String>[];
+      await tester.pumpWidget(_screen(
+        _state(mentions: true, strangers: strangers),
+        onOpenAgent: (pane) => opened.add(pane.id),
+      ));
+      await tester.pumpAndSettle();
+      await _atEnd(tester);
+      return opened;
+    }
+
+    // Where a semantics node with [label] sits on screen: the [nth] one.
+    Offset centerOf(String label, {required int nth}) {
+      final node = find.semantics.byLabel(label).evaluate().elementAt(nth);
+      var to = Matrix4.identity();
+      for (SemanticsNode? up = node; up != null; up = up.parent) {
+        final local = up.transform;
+        if (local != null) to = local.multiplied(to);
+      }
+      return MatrixUtils.transformPoint(to, node.rect.center);
+    }
+
+    int count(String label) => find.semantics.byLabel(label).evaluate().length;
+
+    testWidgets('a tap on a run\'s tile opens that agent, and the tile says so', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final opened = await mount(tester);
+      expect(find.semantics.byLabel('Open hermes 01'), findsWidgets);
+      // The tile is 32px at the run's left, 44px of tap area, its text 44px to its right.
+      final label = tester.getTopLeft(find.textContaining('hermes 01 · ').last);
+      await tester.tapAt(label + const Offset(-44 + 16, 16));
+      await tester.pumpAndSettle();
+      expect(opened, ['w17:p38']);
+      semantics.dispose();
+    });
+
+    testWidgets('the name and time beside the tile open it too', (tester) async {
+      final opened = await mount(tester);
+      await tester.tap(find.textContaining('hermes 01 · ').last);
+      await tester.pumpAndSettle();
+      expect(opened, ['w17:p38']);
+    });
+
+    testWidgets('a tap on an @name of a held member opens that agent, once', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final opened = await mount(tester);
+      expect(find.semantics.byLabel('Open claude 01'), findsOneWidget);
+      await tester.tapAt(centerOf('Open claude 01', nth: 0));
+      await tester.pumpAndSettle();
+      expect(opened, ['w17:pZ2']);
+      semantics.dispose();
+    });
+
+    testWidgets('a screen reader opens it from the @name\'s own button', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final opened = await mount(tester);
+      tester.semantics.tap(find.semantics.byLabel('Open claude 01'));
+      await tester.pumpAndSettle();
+      expect(opened, ['w17:pZ2']);
+      semantics.dispose();
+    });
+
+    testWidgets('your own @name opens the agent too', (tester) async {
+      final semantics = tester.ensureSemantics();
+      _phone(tester);
+      final opened = <String>[];
+      await tester.pumpWidget(_screen(_state(), onOpenAgent: (pane) => opened.add(pane.id)));
+      await tester.pumpAndSettle();
+      await tester.fling(find.byType(Scrollable).first, const Offset(0, 3000), 5000);
+      await tester.pumpAndSettle();
+      final first = find.semantics.byLabel('Open hermes 01').evaluate().first;
+      expect(first.rect.height, lessThan(AtSizes.hit), reason: 'the words of your message, not a run\'s tile');
+      await tester.tapAt(centerOf('Open hermes 01', nth: 0));
+      await tester.pumpAndSettle();
+      expect(opened, ['w17:p38']);
+      semantics.dispose();
+    });
+
+    testWidgets('a pane the fleet no longer holds, and a board-only author, stay inert', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final opened = await mount(tester, strangers: true);
+      expect(count('Open w17:pGone'), 0);
+      expect(count('Open codex-2'), 0);
+      expect(find.textContaining('@w17:pGone', findRichText: true), findsOneWidget);
+      await tester.tap(find.textContaining('codex-2 · ').last);
+      await tester.tap(find.textContaining('@w17:pGone', findRichText: true).last);
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      semantics.dispose();
+    });
+
+    testWidgets('held text still selects around a mention', (tester) async {
+      await mount(tester);
+      final words = find.textContaining('has left', findRichText: true);
+      final start = tester.getTopLeft(words.last) + const Offset(2, 12);
+      final hold = await tester.startGesture(start);
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('on a Mac the channel box + opens the file picker at once, with no Media to reach', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
@@ -438,7 +553,7 @@ void main() {
     expect(find.text('result'), findsNothing, reason: 'a task still on hold has left nothing');
 
     // Your message is the ink block, its mention drawn as the member's name.
-    expect(find.textContaining('@hermes 01 add a reminder email'), findsOneWidget);
+    expect(find.textContaining('add a reminder email', findRichText: true), findsOneWidget);
 
     await tester.tap(find.byType(AgentTile).first);
     expect(opened?.id, 'w17:pZ1', reason: 'a member tile opens its terminal');

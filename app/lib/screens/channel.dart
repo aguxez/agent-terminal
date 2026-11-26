@@ -24,6 +24,7 @@ import '../state/app_state.dart';
 import '../state/attach_files.dart';
 import '../state/channel_reads.dart';
 import '../state/derive.dart';
+import '../state/mention_mark.dart' show mentionMarkPattern;
 import '../state/media.dart';
 import '../state/since_left.dart' show sinceLabel;
 import '../voice/voice_input.dart';
@@ -1087,20 +1088,30 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       child: withNewBelow(
         followed(
           SelectionArea(
-            child: LazyLog(
-              controller: log,
-              padding: EdgeInsets.fromLTRB(AtSpace.space5, _thread == null ? 2 : AtSpace.space5, AtSpace.space5, 20),
-              count: rows.length,
-              center: rows.split,
-              centerKey: _center,
-              above: rows.above,
-              rowAt: (i) => rows[i],
-              indexOf: (key) => rows.keyed[key],
+            child: MentionOpener(
+              open: _openMention,
+              child: LazyLog(
+                controller: log,
+                padding: EdgeInsets.fromLTRB(AtSpace.space5, _thread == null ? 2 : AtSpace.space5, AtSpace.space5, 20),
+                count: rows.length,
+                center: rows.split,
+                centerKey: _center,
+                above: rows.above,
+                rowAt: (i) => rows[i],
+                indexOf: (key) => rows.keyed[key],
+              ),
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// An `@name` tapped in the log opens that agent's terminal as its tile in
+  /// the strip does; a pane the fleet no longer holds opens nothing.
+  void _openMention(String paneId) {
+    final pane = widget.state.paneById(paneId);
+    if (pane != null) widget.onOpenAgent(pane);
   }
 
   ChannelLog? get _channelLog {
@@ -1329,48 +1340,78 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final held = widget.state.paneById(pane);
     final name = authorName(widget.state, by);
     final time = _at(messages.first.at);
+    final label = Text(
+      '$name · $time',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AtText.label.copyWith(color: AtColors.mu, letterSpacing: 0.02 * AtType.textLabel),
+    );
     return Padding(
       padding: const EdgeInsets.only(top: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (held != null)
-            _Mark(pane: held, size: 32, glyph: 18, corner: 8, lead: held.member?.lead == true, barGap: 5, stale: !_live)
-          else
-            _AwayMark(name: name, size: 32, glyph: 18),
-          const SizedBox(width: AtSpace.space3),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '$name · $time',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AtText.label.copyWith(color: AtColors.mu, letterSpacing: 0.02 * AtType.textLabel),
-                ),
-                const SizedBox(height: 3),
-                for (final (i, message) in messages.indexed)
-                  Padding(
-                    padding: EdgeInsets.only(top: i == 0 ? 0 : 8),
-                    child: _body(message),
-                  ),
+      child: _Pressing(
+        builder: (down, press) {
+          final VoidCallback? open = held == null ? null : () => widget.onOpenAgent(held);
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (held != null && open != null)
+                _RunTile(
+                  name: name,
+                  down: down,
+                  press: press,
+                  onTap: open,
+                  child: _Mark(pane: held, size: 32, glyph: 18, corner: 8, lead: held.member?.lead == true, barGap: 5, stale: !_live),
+                )
+              else ...[
+                _AwayMark(name: name, size: 32, glyph: 18),
+                const SizedBox(width: AtSpace.space3),
               ],
-            ),
-          ),
-        ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (open == null)
+                      label
+                    else
+                      ExcludeSemantics(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapDown: (_) => press(true),
+                          onTapUp: (_) => press(false),
+                          onTapCancel: () => press(false),
+                          onTap: open,
+                          child: label,
+                        ),
+                      ),
+                    const SizedBox(height: 3),
+                    for (final (i, message) in messages.indexed)
+                      Padding(
+                        padding: EdgeInsets.only(top: i == 0 ? 0 : 8),
+                        child: _body(message),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _body(ChannelMessage message) {
     final text = channelText(widget.state, message.text);
+    final marked = channelMarkup(widget.state, message.text);
+    final named = mentionMarkPattern.hasMatch(marked);
     // In a goal's thread, the goal's own replies need no `#`: only a reply in
     // one of its tasks' threads says which (decision BO).
     final ref = _goalThread && message.thread == _thread?.id ? null : message.thread;
+    // A message that names a held member keeps its words as they are drawn, so
+    // each `@name` is its own `Open <name>` button for a screen reader.
     return Semantics(
-      label: '${ref == null ? '' : '#$ref '}${text.isEmpty ? 'attached media' : text}',
-      excludeSemantics: true,
+      container: named,
+      label: named ? (ref == null ? null : '#$ref') : '${ref == null ? '' : '#$ref '}${text.isEmpty ? 'attached media' : text}',
+      excludeSemantics: !named,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1385,7 +1426,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                     '#$ref ',
                     style: AtText.mono.copyWith(fontSize: AtType.textBody * 0.85, color: AtColors.mu),
                   ),
-                Flexible(child: MarkdownView(text)),
+                Flexible(child: MarkdownView(marked)),
               ],
             ),
         ],
@@ -1406,7 +1447,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final from = ink != null && _fresh(ink.at) ? ink.from : null;
     return YouBlock(
       label: youLabel(context, at: at, answered: answered),
-      text: channelText(widget.state, text),
+      text: channelMarkup(widget.state, text),
       media: media,
       outlined: false,
       inkFrom: from,
@@ -1429,7 +1470,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           : post.media.isNotEmpty && post.uploaded < 1
           ? 'you · sending ${(post.uploaded * 100).floor()}%'
           : 'you · sending …',
-      text: channelText(widget.state, post.text),
+      text: channelMarkup(widget.state, post.text),
       media: [for (final item in post.media) item.media],
       outlined: true,
       onTap: failed ? () => widget.onRetryPost(post) : null,
@@ -1722,7 +1763,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: InlineText(style: AtText.question, runs: linkRuns(channelText(widget.state, hold.text))),
+              child: InlineText(style: AtText.question, runs: linkRuns(channelMarkup(widget.state, hold.text))),
             ),
             FoldSlot(
               key: ValueKey('hold-acts-${task.id}'),
@@ -1992,6 +2033,73 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 /// An author the fleet does not hold (decision BH): the resting tile with the
 /// harness logo when the board's name starts with one it knows, else an empty
 /// hairline square. No live state is drawn on it.
+/// What a run's tile and its label share: whether either is held down, so
+/// pressing the label presses the tile (decision BW).
+class _Pressing extends StatefulWidget {
+  const _Pressing({required this.builder});
+
+  final Widget Function(bool down, void Function(bool) press) builder;
+
+  @override
+  State<_Pressing> createState() => _PressingState();
+}
+
+class _PressingState extends State<_Pressing> {
+  bool _down = false;
+
+  void _press(bool down) {
+    if (mounted && _down != down) setState(() => _down = down);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_down, _press);
+}
+
+/// A run's author tile as a button (decision BW): 32px drawn, 44px to the
+/// finger (the 12px beside it is its free side), and the strip tile's press.
+class _RunTile extends StatelessWidget {
+  const _RunTile({
+    required this.name,
+    required this.down,
+    required this.press,
+    required this.onTap,
+    required this.child,
+  });
+
+  final String name;
+  final bool down;
+  final void Function(bool) press;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: 'Open $name',
+        excludeSemantics: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => press(true),
+          onTapUp: (_) => press(false),
+          onTapCancel: () => press(false),
+          onTap: onTap,
+          child: SizedBox(
+            width: AtSizes.hit,
+            height: AtSizes.hit,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: AnimatedScale(
+                scale: down ? 0.97 : 1,
+                duration: AtMotion.tPress,
+                curve: AtMotion.easeOut,
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
 class _AwayMark extends StatelessWidget {
   const _AwayMark({required this.name, required this.size, required this.glyph});
 
