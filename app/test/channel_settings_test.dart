@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -86,28 +88,63 @@ Widget _menu(_Holder holder, {int startAt = 1}) => MaterialApp(
 
 Finder _row(String label) => find.bySemanticsLabel(label);
 
+/// Tells a test the screen under it was left.
+class _Left extends NavigatorObserver {
+  _Left(this.onLeft);
+  final VoidCallback onLeft;
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previous) => onLeft();
+}
+
 void main() {
-  testWidgets('the menu has Channel settings under Channel, and it reads the settings as it opens', (tester) async {
+  testWidgets('the menu has no Channel settings row: the channel head opens it (BU)', (tester) async {
     _phone(tester);
-    final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(_menu(holder));
 
-    final channel = tester.getTopLeft(find.text('Channel')).dy;
-    final settings = tester.getTopLeft(find.text('Channel settings')).dy;
-    final agent = tester.getTopLeft(find.text('New agent')).dy;
-    expect(channel < settings && settings < agent, isTrue, reason: 'right under Channel');
-    expect(find.text("its lead's and workers' harness and model"), findsOneWidget);
+    for (final row in ['Channel', 'New agent']) {
+      expect(find.text(row), findsOneWidget);
+    }
+    expect(find.text('Channel settings'), findsNothing);
+    expect(find.text("its lead's and workers' harness and model"), findsNothing);
+    expect(holder.reads, isEmpty);
+  });
 
-    await tester.tap(find.text('Channel settings'));
+  testWidgets('opened for the channel it reads the settings, and back leaves the sheet', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const []));
+    var left = false;
+    await tester.pumpWidget(MaterialApp(
+      home: const Material(child: SizedBox()),
+      navigatorObservers: [_Left(() => left = true)],
+    ));
+    unawaited(tester.state<NavigatorState>(find.byType(Navigator)).push<void>(MaterialPageRoute(
+      builder: (_) => Material(
+        child: WorkspaceMenu(
+          state: holder.state,
+          workspace: holder.state.workspaceById('w17')!,
+          startAt: 5,
+          onClose: () {},
+          onReadSettings: () => holder.reads.add('nails'),
+          onStart: (_) {},
+        ),
+      ),
+    )));
     await tester.pumpAndSettle();
     expect(holder.reads, ['nails']);
     expect(find.text('Channel settings'), findsOneWidget, reason: 'the level, empty until the host answers');
     expect(find.text('// lead'), findsNothing);
+    expect(find.text('nails › channel'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Back to the channel'));
+    await tester.pumpAndSettle();
+    expect(left, isTrue);
     semantics.dispose();
   });
 
-  testWidgets('no channel, no Channel settings row', (tester) async {
+  testWidgets('no channel, no settings read', (tester) async {
     _phone(tester);
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(MaterialApp(
@@ -197,7 +234,7 @@ void main() {
     await tester.tap(find.text('anthropic · claude-sonnet-4-5'));
     expect(holder.sets.last.$2.model, const HarnessModel(provider: 'anthropic', id: 'claude-sonnet-4-5'));
 
-    await tester.tap(find.bySemanticsLabel('Back to nails'));
+    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
     await tester.pumpAndSettle();
     expect(find.text('Channel settings'), findsOneWidget, reason: 'back to the settings level');
     semantics.dispose();
@@ -241,7 +278,7 @@ void main() {
     expect(holder.models, ['hermes']);
     expect(holder.sets, isEmpty);
 
-    await tester.tap(find.bySemanticsLabel('Back to nails'));
+    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
     await tester.pumpAndSettle();
     await tester.tap(_row('lead harness, hermes'));
     await tester.pumpAndSettle();

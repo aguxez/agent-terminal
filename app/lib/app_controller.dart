@@ -1140,6 +1140,14 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// Home's first channel row nudged (decision BU); it never does again.
+  Future<void> setChannelNudged() async {
+    if (_settings.channelNudged) return;
+    _settings = _settings.copyWith(channelNudged: true);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   /// The pane switcher's filter (decision AZ), which it opens on next time.
   Future<void> setSwitcherActive({required bool on}) async {
     if (_settings.switcherActive == on) return;

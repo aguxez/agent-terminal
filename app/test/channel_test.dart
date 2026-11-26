@@ -271,6 +271,7 @@ Widget _screen(
   String? focusTask,
   void Function(Pane)? onNext,
   Future<List<PickedFile>?> Function()? pickFiles,
+  VoidCallback? onSettings,
 }) =>
     MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
@@ -295,6 +296,7 @@ Widget _screen(
           voice: voice,
           pickFiles: pickFiles ?? () async => null,
           pickMedia: (_, _) async => null,
+          onSettings: onSettings,
         ),
       ),
     );
@@ -412,6 +414,36 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+  });
+
+  testWidgets('the head has a 44px Channel settings control at its right end, and it opens them (BU)', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    var opened = 0;
+    await tester.pumpWidget(_screen(_state(), onSettings: () => opened++));
+    await tester.pumpAndSettle();
+
+    final control = find.bySemanticsLabel('Channel settings');
+    expect(control, findsOneWidget);
+    final box = tester.getRect(find.ancestor(of: find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.settings), matching: find.byType(SizedBox)).first);
+    expect(box.size, const Size(44, 44));
+    expect(box.right, closeTo(412 - AtSpace.edgeInput, 0.5), reason: 'at the rail\'s right end, where Home\'s Settings sits');
+    await tester.tap(control);
+    expect(opened, 1);
+    semantics.dispose();
+  });
+
+  testWidgets('with no way to read the settings the control is hidden and its slot stays empty', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state()));
+    await tester.pumpAndSettle();
+
+    expect(find.bySemanticsLabel('Channel settings'), findsNothing);
+    expect(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.settings), findsNothing);
+    final crumb = tester.getRect(find.bySemanticsLabel(RegExp('^Switch pane')));
+    expect(crumb.right, closeTo(412 - AtSpace.edgeInput - 44, 0.5), reason: 'the breadcrumb stops short of the empty slot');
+    semantics.dispose();
   });
 
   testWidgets('on a Mac the channel box + opens the file picker at once, with no Media to reach', (tester) async {

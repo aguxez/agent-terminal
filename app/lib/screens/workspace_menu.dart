@@ -1,7 +1,8 @@
 /// The workspace menu: the folder, the agents the host can start in it, a new
-/// worktree of a main checkout, the Priority switch, its channel's settings,
-/// and closing it. Opened by holding a workspace name on Home or in the pane
-/// switcher.
+/// worktree of a main checkout, the Priority switch and closing it. Opened by
+/// holding a workspace name on Home or in the pane switcher. Opened on
+/// [WorkspaceMenu.startAt] 5 it is the channel's settings sheet instead, which
+/// the channel's head opens (decision BU).
 library;
 
 import 'dart:async';
@@ -43,8 +44,8 @@ class WorkspaceMenu extends StatefulWidget {
   /// Opens the workspace's channel; nothing when the host runs no board there.
   final VoidCallback? onChannel;
 
-  /// Asks the host what the channel's roles start on (decision BO); null
-  /// leaves the Channel settings row out.
+  /// Asks the host what the channel's roles start on (decision BO), as the
+  /// settings level opens.
   final VoidCallback? onReadSettings;
 
   /// Asks the host for the models a harness offers.
@@ -78,8 +79,8 @@ class WorkspaceMenu extends StatefulWidget {
   /// Flips [priority]; null (or no folder to mark) leaves the row out.
   final VoidCallback? onPriority;
 
-  /// 4 opens straight on the New worktree form, 5 on Channel settings (tests).
-  /// 6 is a role's model list and 7 its harness list.
+  /// 4 opens straight on the New worktree form, 5 on Channel settings, whose
+  /// back leaves the sheet. 6 is a role's model list and 7 its harness list.
   final int startAt;
 
   @override
@@ -187,7 +188,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     final height = MediaQuery.sizeOf(context).height;
     return PopScope(
       // Back on a list or form returns to the level above; on the menu it closes.
-      canPop: !busy && (_level == 1 || _closure is CloseWorkspaceDone),
+      canPop: !busy && (_level == 1 || _level == 5 || _closure is CloseWorkspaceDone),
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _level != 1 && !busy) setState(() => _level = _level >= 6 ? 5 : 1);
       },
@@ -236,17 +237,6 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                 trailing: ChannelStatus(onHold: channel.onHold, inPlay: channel.inPlay),
                 semanticsLabel: 'Channel, ${ChannelStatus.word(channel.onHold, channel.inPlay)}',
                 onTap: widget.onChannel,
-              ),
-            if (widget.workspace.channel != null && widget.onChannel != null && widget.onReadSettings != null)
-              MenuRow(
-                name: 'Channel settings',
-                detail: "its lead's and workers' harness and model",
-                action: '›',
-                semanticsLabel: "Channel settings, its lead's and workers' harness and model",
-                onTap: () {
-                  setState(() => _level = 5);
-                  widget.onReadSettings?.call();
-                },
               ),
             MenuRow(
               name: 'New agent',
@@ -332,17 +322,27 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     );
   }
 
-  /// The back chevron over a level, with the folder beside it.
+  /// The back chevron over a level, with the folder beside it. Level 0 is
+  /// the sheet's own end: Channel settings goes back to the channel.
   Widget _backRow(int to, {bool enabled = true}) {
     final path = widget.workspace.path;
+    final settings = _level >= 5 && _level <= 7;
     return Row(
       children: [
         Semantics(
           button: true,
-          label: 'Back to ${widget.workspace.label}',
+          label: switch (_level) {
+            5 => 'Back to the channel',
+            6 || 7 => 'Back to Channel settings',
+            _ => 'Back to ${widget.workspace.label}',
+          },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: enabled ? () => setState(() => _level = to) : null,
+            onTap: !enabled
+                ? null
+                : to == 0
+                ? () => unawaited(Navigator.of(context).maybePop())
+                : () => setState(() => _level = to),
             child: SizedBox(
               width: AtSizes.hit,
               height: AtSizes.hit,
@@ -350,7 +350,10 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             ),
           ),
         ),
-        if (path != null) Expanded(child: Lbl(shortFolder(path), maxLines: 1)),
+        if (settings)
+          Expanded(child: Lbl('${widget.workspace.label} › channel', maxLines: 1))
+        else if (path != null)
+          Expanded(child: Lbl(shortFolder(path), maxLines: 1)),
       ],
     );
   }
@@ -388,7 +391,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _backRow(1),
+        _backRow(0),
         const SizedBox(height: 8),
         Text('Channel settings', style: AtText.display),
         if (unread != null) ...[

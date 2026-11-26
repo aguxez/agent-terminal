@@ -19,7 +19,24 @@ import '../state/derive.dart';
 import '../state/settings.dart';
 import '../voice/voice_session.dart';
 import 'hold_ring.dart';
+import 'surface.dart';
 import 'voice_glyph.dart';
+
+/// What a swipe left on a workspace row does (decision BU): the channel comes
+/// in under the finger, and screen readers get the same as an action.
+final class ChannelSwipe {
+  const ChannelSwipe({required this.begin, required this.open, this.nudge = false, this.onNudged});
+
+  /// Brings the workspace's channel in under the finger; null when it has none to bring.
+  final SurfaceGesture? Function(Workspace workspace) begin;
+
+  /// The screen reader's `Open channel`.
+  final ValueChanged<Workspace> open;
+
+  /// The first channel row slides once to show the swipe is there.
+  final bool nudge;
+  final VoidCallback? onNudged;
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -39,6 +56,7 @@ class HomeScreen extends StatefulWidget {
     this.freshWorkspace,
     this.priority = const {},
     this.voice,
+    this.channelSwipe,
     super.key,
   });
 
@@ -77,6 +95,9 @@ class HomeScreen extends StatefulWidget {
 
   /// Voice mode (decision AS); null draws no glyph at all.
   final VoiceSession? voice;
+
+  /// A channel row's swipe left into its channel (decision BU); null leaves rows to their taps and holds.
+  final ChannelSwipe? channelSwipe;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -287,6 +308,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final projects = projectsOf(state);
     final numbers = agentNumbers(state);
+    final nudged = widget.channelSwipe?.nudge ?? false ? _firstChannel(projects) : null;
     final children = <Widget>[
       if (_stale)
         Padding(
@@ -308,10 +330,22 @@ class _HomeScreenState extends State<HomeScreen> {
           fresh: widget.freshWorkspace,
           priority: widget.priority,
           light: light,
+          swipe: widget.channelSwipe,
+          nudged: nudged,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
   }
+}
+
+/// The first row that has a channel, which shows the swipe once.
+String? _firstChannel(List<Project> projects) {
+  for (final project in projects) {
+    for (final workspace in [?project.main, ...project.trees]) {
+      if (workspace.channel != null) return workspace.id;
+    }
+  }
+  return null;
 }
 
 class _Rail extends StatelessWidget {
@@ -463,6 +497,8 @@ class _ProjectBlock extends StatelessWidget {
     this.fresh,
     this.priority = const {},
     this.light,
+    this.swipe,
+    this.nudged,
   });
 
   final Project project;
@@ -480,6 +516,10 @@ class _ProjectBlock extends StatelessWidget {
 
   /// The row voice last named (decision AS), lit once per mention.
   final VoiceLight? light;
+  final ChannelSwipe? swipe;
+
+  /// The workspace whose row nudges once.
+  final String? nudged;
 
   @override
   Widget build(BuildContext context) {
@@ -509,6 +549,8 @@ class _ProjectBlock extends StatelessWidget {
               onAgentMenu: onAgentMenu,
               priority: isPriority(priority, main),
               light: light,
+              swipe: swipe,
+              nudge: nudged == main.id,
             )
           else
             SizedBox(
@@ -551,6 +593,8 @@ class _ProjectBlock extends StatelessWidget {
                       priority: isPriority(priority, tree),
                       indent: true,
                       light: light,
+                      swipe: swipe,
+                      nudge: nudged == tree.id,
                     ),
                 ],
               ),
@@ -576,6 +620,8 @@ class _WorkspaceRow extends StatelessWidget {
     this.fresh = false,
     this.priority = false,
     this.light,
+    this.swipe,
+    this.nudge = false,
   });
 
   final Workspace workspace;
@@ -593,9 +639,13 @@ class _WorkspaceRow extends StatelessWidget {
 
   /// The row voice last named (decision AS); the same light a new row takes.
   final VoiceLight? light;
+  final ChannelSwipe? swipe;
+  final bool nudge;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _swipeable(context, _lit());
+
+  Widget _lit() {
     final spoken = light;
     // A worker the lead started joining this workspace lights its row once
     // (decision BG, on AE's light); it is already on screen, so it keeps its place.
@@ -643,7 +693,7 @@ class _WorkspaceRow extends StatelessWidget {
     final fold = agents.length + (shells > 0 ? 1 : 0) > _foldPast;
     final shown = fold ? agents.take(_foldPast - 1) : agents;
 
-    return HoldRow(
+    final row = HoldRow(
       onOpen: () => onOpenWorkspace(workspace),
       onTap: open,
       // a minimum, not a height: labels under the tiles grow the row instead of spilling into the next
@@ -718,6 +768,23 @@ class _WorkspaceRow extends StatelessWidget {
         ),
       ),
     ),
+    );
+    return row;
+  }
+
+  /// Decision BU: a row with a channel carries it in under a swipe left, a
+  /// screen reader gets `Open channel`, and the first one nudges once.
+  Widget _swipeable(BuildContext context, Widget row) {
+    final into = swipe;
+    if (into == null || workspace.channel == null) return row;
+    final nudging = nudge && MediaQuery.sizeOf(context).width < atMediumMin;
+    return Semantics(
+      customSemanticsActions: {const CustomSemanticsAction(label: 'Open channel'): () => into.open(workspace)},
+      child: SurfaceZone(
+        dir: -1,
+        begin: () => into.begin(workspace),
+        child: nudging ? RowNudge(onNudged: into.onNudged, child: row) : row,
+      ),
     );
   }
 

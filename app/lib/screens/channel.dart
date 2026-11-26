@@ -9,7 +9,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -42,6 +41,7 @@ import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn, BlurOnChange;
 import 'next_row.dart';
 import 'page_turn.dart';
+import 'surface.dart';
 import 'switcher_layer.dart';
 
 /// Posts what the box holds; false when it never left the phone.
@@ -53,8 +53,6 @@ typedef ChannelPost = bool Function(
   bool resume,
 });
 
-/// The thread's edge-swipe zone (decision BS).
-const edgeBackKey = ValueKey('thread edge back');
 
 class ChannelScreen extends StatefulWidget {
   const ChannelScreen({
@@ -85,6 +83,7 @@ class ChannelScreen extends StatefulWidget {
     this.onReadOlder,
     this.onRetryOlder,
     this.onGoalMenu,
+    this.onSettings,
     super.key,
   });
 
@@ -92,6 +91,10 @@ class ChannelScreen extends StatefulWidget {
 
   /// The workspace whose board this is; its channel id comes from the fleet.
   final String workspaceId;
+
+  /// The head's Channel settings control (decision BU): opens the settings
+  /// sheet. Null when the host cannot read them; the slot then stays empty.
+  final VoidCallback? onSettings;
 
   /// The hold Next opened on (decision BG): the log brings that task's
   /// question into view rather than landing at its end.
@@ -223,6 +226,34 @@ final class _Rows {
   Widget operator [](int row) => _drawn[row] ??= _rows[row]();
 }
 
+/// A swipe right in a thread, which carries the screen's own travel.
+final class _ThreadBack implements SurfaceGesture {
+  _ThreadBack(this._screen) : carried = _screen._swipe.value;
+
+  final _ChannelScreenState _screen;
+
+  @override
+  final double carried;
+
+  @override
+  void update(double travel) => _screen._swipe.value = travel;
+
+  @override
+  void settle({required bool lands, required double velocity}) {
+    if (lands) {
+      _screen._swipe
+        ..stop()
+        ..value = 0;
+      _screen._closeThread();
+      return;
+    }
+    _screen.springTo(_screen._swipe, 0, velocity, sideSpring);
+  }
+
+  @override
+  void cancel() => _screen.springTo(_screen._swipe, 0, 0, sideSpring);
+}
+
 class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateMixin, BoxAttach<ChannelScreen>, ConversationScroll<ChannelScreen>, PaneSwitcherHost<ChannelScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
@@ -247,10 +278,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   int _turn = 0;
   double _turnFrom = 16;
 
-  /// The edge swipe's travel in px: head, replies and box follow the finger.
+  /// A swipe right in a thread: its travel in px; head, replies and box follow the finger.
   late final _swipe = AnimationController.unbounded(vsync: this);
   double _swipeWidth = 1;
-  bool _swipeArmed = false;
 
   /// The open thread is a goal's (decision BO): [_thread] is its head, and
   /// the log holds its replies and its tasks.
@@ -768,38 +798,17 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 Expanded(
                   child: Stack(
                     children: [
+                      Positioned.fill(child: _swiped(_page(workspace, members, thread))),
+                      // Over the log, so its swipe is first in the arena, ahead of the
+                      // selection's own drag; the log below still gets every touch.
                       Positioned.fill(
-                        child: _swiped(
-                          PageTurn(
-                            turn: _turn,
-                            from: _turnFrom,
-                            playOnMount: false,
-                            child: thread == null
-                                ? Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      _memberStrip(members),
-                                      Expanded(child: _logView(workspace, members)),
-                                    ],
-                                  )
-                                // Decision BL: the head takes at most 55% of the room
-                                // between the rail and the box; the log keeps the rest.
-                                : LayoutBuilder(
-                                    builder: (context, room) => Column(
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      children: [
-                                        ConstrainedBox(
-                                          constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
-                                          child: _threadHead(thread),
-                                        ),
-                                        Expanded(child: _logView(workspace, members)),
-                                      ],
-                                    ),
-                                  ),
-                          ),
+                        child: SurfaceZone(
+                          dir: 1,
+                          begin: _beginBack,
+                          allow: _backAllowed,
+                          child: const SizedBox.expand(),
                         ),
                       ),
-                      if (thread != null) _edgeBack(),
                     ],
                   ),
                 ),
@@ -833,43 +842,52 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
-  /// Decision BS: in a thread, a drag from the left 24px edge is back, by
-  /// BB's rule. The box is below this zone, so it never starts one.
-  static const _edge = 24.0;
+  /// What a swipe right carries: the channel's log, or the thread's head and replies.
+  Widget _page(Workspace workspace, List<Pane> members, ChannelTask? thread) =>
+    PageTurn(
+      turn: _turn,
+      from: _turnFrom,
+      playOnMount: false,
+      child: thread == null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _memberStrip(members),
+                Expanded(child: _logView(workspace, members)),
+              ],
+            )
+          // Decision BL: the head takes at most 55% of the room
+          // between the rail and the box; the log keeps the rest.
+          : LayoutBuilder(
+              builder: (context, room) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: room.maxHeight * _headShare),
+                    child: _threadHead(thread),
+                  ),
+                  Expanded(child: _logView(workspace, members)),
+                ],
+              ),
+            ),
+    );
 
-  Widget _edgeBack() => Positioned(
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: _edge,
-    child: GestureDetector(
-      key: edgeBackKey,
-      behavior: HitTestBehavior.translucent,
-      dragStartBehavior: DragStartBehavior.down,
-      onHorizontalDragStart: (_) {
-        _swipeWidth = math.max(context.size?.width ?? 1, 1);
-        _swipe.stop();
-        _swipeArmed = _swipe.value >= sideArmAt * _swipeWidth;
-      },
-      onHorizontalDragUpdate: (details) {
-        _swipe.value = math.max(0, _swipe.value + details.delta.dx);
-        final armed = _swipe.value >= sideArmAt * _swipeWidth;
-        if (armed && !_swipeArmed) HapticFeedback.selectionClick();
-        _swipeArmed = armed;
-      },
-      onHorizontalDragEnd: (details) {
-        final velocity = details.primaryVelocity ?? 0;
-        if (_swipeArmed || velocity >= sideFlick) {
-          _swipe.stop();
-          _swipe.value = 0;
-          _closeThread();
-          return;
-        }
-        springTo(_swipe, 0, velocity, sideSpring);
-      },
-      onHorizontalDragCancel: () => springTo(_swipe, 0, 0, sideSpring),
-    ),
-  );
+  /// Decisions BS and BU: a swipe right anywhere in the log is back one level,
+  /// a thread to its channel and the channel to Home, by BB's rule. A code
+  /// block or a table that can still scroll back keeps its own swipe, and the
+  /// box is below this zone, so it never starts one.
+  SurfaceGesture? _beginBack() {
+    if (_thread != null) {
+      _swipeWidth = math.max(context.size?.width ?? 1, 1);
+      _swipe.stop();
+      return _ThreadBack(this);
+    }
+    return _surface?.swipeAway();
+  }
+
+  SurfaceSeat? get _surface => SurfaceHandle.of(context);
+
+  bool _backAllowed(Offset at) => !scrollsBack(at, viewId: View.of(context).viewId);
 
   /// [child] carried by the edge swipe and faded with its distance. The
   /// wrappers stay when it rests, or [child] would remount at every release.
@@ -959,6 +977,22 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           ),
           // Decision BD: the docked pane's control, as in zen's header.
           if (switcherDocked) switcherGlyph(),
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: switch (widget.onSettings) {
+              final open? => Semantics(
+                button: true,
+                label: 'Channel settings',
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: open,
+                  child: const Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
+                ),
+              ),
+              null => null,
+            },
+          ),
         ],
       ),
     );

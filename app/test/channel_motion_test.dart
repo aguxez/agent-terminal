@@ -109,6 +109,9 @@ Finder _line(String label) => find.bySemanticsLabel(label);
 
 const _title = 'Add reminder_at to bookings';
 
+/// The open thread's head: its title as the head draws it.
+Finder _inThread() => find.text(_title);
+
 Future<void> _openThread(WidgetTester tester) async {
   await tester.pumpWidget(_screen(_state(_goals)));
   await tester.pumpAndSettle();
@@ -192,7 +195,7 @@ void main() {
     await gesture.up();
     await tester.pump();
     await tester.pump(AtMotion.tFlip ~/ 2);
-    expect(find.byKey(const ValueKey('thread edge back')), findsNothing);
+    expect(_inThread(), findsNothing);
     expect(_bodyLeft(tester), lessThan(0));
     await tester.pumpAndSettle();
     expect(_bodyLeft(tester), 0);
@@ -204,7 +207,7 @@ void main() {
     await _openThread(tester);
     await tester.flingFrom(const Offset(6, 400), const Offset(80, 0), 1200);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('thread edge back')), findsNothing);
+    expect(_inThread(), findsNothing);
   });
 
   testWidgets('a finger catches the spring and carries on from where it is', (tester) async {
@@ -226,16 +229,18 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('a drag from the box, or away from the edge, is not back', (tester) async {
+  testWidgets('a swipe from anywhere in the log is back, but a drag from the box is not (BU)', (tester) async {
     _phone(tester);
     await _openThread(tester);
     final box = tester.getCenter(find.byType(TextField));
     await tester.dragFrom(Offset(6, box.dy), const Offset(250, 0));
     await tester.pumpAndSettle();
-    await tester.dragFrom(const Offset(60, 400), const Offset(250, 0));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('thread edge back')), findsOneWidget);
+    expect(_inThread(), findsOneWidget, reason: 'the box takes no swipe');
     expect(_bodyLeft(tester), 0);
+
+    await tester.dragFrom(const Offset(200, 400), const Offset(250, 0));
+    await tester.pumpAndSettle();
+    expect(_inThread(), findsNothing, reason: 'not only the edge: the middle of the log goes back too');
   });
 
   testWidgets('reduced motion makes opening instant but the swipe still follows the finger', (tester) async {

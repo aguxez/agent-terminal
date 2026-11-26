@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/mention_mark.dart';
+import 'surface.dart';
 
 sealed class _Block {
   const _Block();
@@ -289,8 +290,7 @@ class MarkdownView extends StatelessWidget {
             ],
           ),
         _Code(:final lines, :final language) => _CodeTileBody(text: lines, label: language),
-        _Table(:final head, :final rows) => SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+        _Table(:final head, :final rows) => SwipeScroll(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -347,8 +347,7 @@ class _CodeTileBody extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
               child: Lbl(label),
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+            SwipeScroll(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
               child: Text(text, style: AtText.mono.copyWith(height: 1.6)),
             ),

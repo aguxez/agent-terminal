@@ -35,6 +35,7 @@ final class Settings {
     this.channelReads = const {},
     Set<NotifyKind>? notifyKinds,
     this.answerWhileLocked = true,
+    this.channelNudged = false,
   }) : _kinds = notifyKinds;
 
   final Set<NotifyKind>? _kinds;
@@ -85,6 +86,9 @@ final class Settings {
   /// seconds, by [channelReadKey].
   final Map<String, int> channelReads;
 
+  /// Home's first channel row has shown its swipe once (decision BU).
+  final bool channelNudged;
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -129,6 +133,7 @@ final class Settings {
     Map<String, int>? channelReads,
     Set<NotifyKind>? notifyKinds,
     bool? answerWhileLocked,
+    bool? channelNudged,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -145,6 +150,7 @@ final class Settings {
         channelReads: channelReads ?? this.channelReads,
         notifyKinds: notifyKinds ?? _kinds,
         answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
+        channelNudged: channelNudged ?? this.channelNudged,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -171,6 +177,7 @@ final class Settings {
         'channel_reads': channelReads,
         'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
         'answer_while_locked': answerWhileLocked,
+        'channel_nudged': channelNudged,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -191,6 +198,7 @@ final class Settings {
         captureArmed: m['capture_armed'] == true,
         captureRaw: m['capture_raw'] != false,
         switcherActive: m['switcher_active'] == true,
+        channelNudged: m['channel_nudged'] == true,
         channelReads: switch (m['channel_reads']) {
           final Map<String, Object?> raw => {
               for (final MapEntry(:key, :value) in raw.entries)
