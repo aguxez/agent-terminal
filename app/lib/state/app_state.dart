@@ -449,6 +449,7 @@ final class PendingPost extends Mutation {
     this.postedId,
     this.media = const [],
     this.uploaded = 0,
+    this.at,
   }) : super(id: request);
 
   /// The phone's own id, echoed by `posted` / `post_failed`.
@@ -468,6 +469,9 @@ final class PendingPost extends Mutation {
   /// What rides with it, drawn in its block as zen draws a prompt's (decision BI).
   final List<Attachment> media;
 
+  /// When it left, in Unix seconds on the phone's clock; null when unknown.
+  final int? at;
+
   /// Share of the media's bytes the host has, 0 to 1.
   final double uploaded;
 
@@ -482,6 +486,7 @@ final class PendingPost extends Mutation {
         postedId: postedId ?? this.postedId,
         media: media,
         uploaded: uploaded ?? this.uploaded,
+        at: at,
       );
 
   @override

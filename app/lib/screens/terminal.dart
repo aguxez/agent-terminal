@@ -278,6 +278,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   /// the conversation glides up to make room.
   final _arriving = <int, DateTime>{};
 
+  /// Which prompts on their way have waited long enough to say "sending".
+  final _slow = SlowSends();
+
   static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
 
   /// Decision BB: how far, in pixels, two fingers moved sideways carry the
@@ -383,6 +386,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final pendingBefore = _pending(old.state);
     final pendingNow = _pending(widget.state);
     if (identical(before, now) && identical(pendingBefore, pendingNow)) return;
+    _slow.keep({for (final p in pendingNow) p.id});
     if (before.isEmpty && pendingBefore.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
       return;
@@ -391,8 +395,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (delivered.isNotEmpty || _inking.isNotEmpty) {
       _inking.removeWhere((_, ink) => !_fresh(ink.at));
       final at = DateTime.now();
+      // A prompt draws as sent from the tap (decision 75), so only one the
+      // harness held in its queue sweeps to ink as it is taken.
       for (final (:turn, :wasQueued) in delivered) {
-        _inking[youKey(turn)] = (from: wasQueued ? 'you · queued' : 'you · sending …', at: at);
+        if (wasQueued) _inking[youKey(turn)] = (from: 'you · queued', at: at);
       }
     }
     // A reply growing in place changes the tail without adding a turn.
@@ -459,6 +465,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _keys.dispose();
     _dictation.dispose();
     _beat.dispose();
+    _slow.dispose();
     _slide.dispose();
     _arriveCurve.dispose();
     _arrive.dispose();
@@ -1102,23 +1109,36 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           final prompt = pending[i - rows.length];
           final retry = prompt.delivery == Delivery.unconfirmed || prompt.delivery == Delivery.failed;
           final sentAt = _arriving[prompt.at];
-          return YouBlock(
-            label: switch (prompt.delivery) {
+          final arriving = sentAt != null && _fresh(sentAt);
+          final sending = prompt.delivery == Delivery.sending;
+          Widget draw() {
+            final label = switch (prompt.delivery) {
               Delivery.unconfirmed => 'you · not confirmed · tap to resend',
               Delivery.failed => switch (prompt.reason) {
                   final reason? => 'you · not sent · $reason · tap to resend',
                   null => 'you · not sent · tap to resend',
                 },
-              _ when prompt.media.isNotEmpty && prompt.uploaded < 1 =>
-                'you · sending ${(prompt.uploaded * 100).floor()}%',
-              _ => 'you · sending …',
-            },
-            text: prompt.text,
-            media: [for (final item in prompt.media) item.media],
-            outlined: true,
-            onTap: retry ? () => widget.onResend(prompt) : null,
-            onArrived: sentAt != null && _fresh(sentAt) ? () => _arriving.remove(prompt.at) : null,
-          );
+              Delivery.checking => 'you · sending …',
+              Delivery.sending => sendingLabel(
+                  context,
+                  at: prompt.at,
+                  slow: _slow.slow(prompt.id, prompt.at),
+                  uploading: prompt.media.isNotEmpty && prompt.uploaded < 1,
+                  uploaded: prompt.uploaded,
+                ),
+            };
+            return YouBlock(
+              label: label,
+              text: prompt.text,
+              media: [for (final item in prompt.media) item.media],
+              outlined: !sending,
+              onTap: retry ? () => widget.onResend(prompt) : null,
+              inkFrom: sending && arriving ? label : null,
+              onArrived: arriving ? () => _arriving.remove(prompt.at) : null,
+            );
+          }
+
+          return sending ? ListenableBuilder(listenable: _slow, builder: (_, _) => draw()) : draw();
         }
         final row = rows[i];
         return switch (row) {

@@ -740,6 +740,7 @@ final class AppController extends ChangeNotifier {
       thread: thread,
       resume: resume,
       media: media,
+      at: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
     _state = postSent(_state, post);
     _notify();

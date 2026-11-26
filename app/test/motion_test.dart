@@ -9,6 +9,7 @@ import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/connect.dart';
+import 'package:agent_terminal/screens/conversation.dart' show InkWipe, SlowSends, YouBlock;
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -259,23 +260,18 @@ void main() {
     expect(await riseLeftAfterAFifth(tester, still: true), 0);
   });
 
-  /// The inked part of a just-delivered message, a fifth of the way into the sweep.
+  /// The inked part of a message just sent, a fifth of the way into the sweep
+  /// (decision 75: it reads as sent at tap, not when the host shows it).
   Future<Rect> inkedAfterAFifth(WidgetTester tester, {required bool still}) async {
     _phone(tester);
     final asked = withTurns(_state(), const [AgentTurn(text: 'want me to flip it?', complete: true)]);
+    await tester.pumpWidget(zen(asked, still: still));
+    await tester.pumpAndSettle();
     final sent = promptSent(asked, 'w1:p1', 'yes, flip it', sentAt);
     await tester.pumpWidget(zen(sent, still: still));
-    await tester.pumpAndSettle();
-    expect(find.text('you · sending …'), findsOneWidget);
-
-    await tester.pumpWidget(zen(withTurns(sent, const [
-      AgentTurn(text: 'want me to flip it?', complete: true),
-      YouTurn(text: 'yes, flip it', at: sentAt + 1, answered: false),
-    ]), still: still));
     await tester.pump(AtMotion.tEnter * 0.2);
-    final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper != null);
+    final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper is InkWipe);
     if (still) {
-      expect(find.text('you · sending …'), findsNothing);
       expect(find.text('yes, flip it'), findsOneWidget);
       expect(wipe, findsNothing);
       return const Rect.fromLTRB(0, 0, 1, 1);
@@ -284,17 +280,52 @@ void main() {
     final inked = clip.clipper!.getClip(clip.size);
     final size = clip.size;
     await tester.pumpAndSettle();
+
+    // The host showing it draws the same filled block: nothing sweeps again.
+    await tester.pumpWidget(zen(withTurns(sent, const [
+      AgentTurn(text: 'want me to flip it?', complete: true),
+      YouTurn(text: 'yes, flip it', at: sentAt + 1, answered: false),
+    ]), still: still));
+    await tester.pump(AtMotion.tEnter * 0.2);
+    expect(wipe, findsNothing);
+    expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'yes, flip it')).outlined, isFalse);
     return Rect.fromLTRB(inked.left / size.width, 0, inked.right / size.width, 1);
   }
 
-  testWidgets('a delivered message sweeps to ink from the right, not in one frame', (tester) async {
+  testWidgets('a sent message sweeps to ink from the right at once, not in one frame', (tester) async {
     final inked = await inkedAfterAFifth(tester, still: false);
     expect(inked.right, 1);
     expect(inked.left, greaterThan(0));
     expect(inked.left, lessThan(1));
   });
 
-  testWidgets('reduced motion: a delivered message is ink at once', (tester) async {
+  testWidgets('zen: a prompt reads as sent at once and says sending only after 2 s (decision 75)', (tester) async {
+    _phone(tester);
+    final asked = withTurns(_state(), const [AgentTurn(text: 'want me to flip it?', complete: true)]);
+    await tester.pumpWidget(zen(asked, still: true));
+    await tester.pumpAndSettle();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await tester.pumpWidget(zen(promptSent(asked, 'w1:p1', 'yes, flip it', now), still: true));
+    await tester.pump();
+    final block = find.widgetWithText(YouBlock, 'yes, flip it');
+    expect(tester.widget<YouBlock>(block).outlined, isFalse);
+    expect(find.text('you · sending …'), findsNothing);
+    await tester.pump(SlowSends.after + const Duration(milliseconds: 10));
+    expect(find.text('you · sending …'), findsOneWidget);
+    expect(tester.widget<YouBlock>(block).outlined, isFalse);
+  });
+
+  testWidgets('zen: a prompt that failed is outlined with its retry, as before', (tester) async {
+    _phone(tester);
+    final sent = promptSent(_state(), 'w1:p1', 'yes, flip it', sentAt);
+    final failed = sent.copyWith(
+        mutations: sent.mutations.update(sent.mutations.all.single.id, (m) => (m as PendingPrompt).failed('no link')));
+    await tester.pumpWidget(zen(failed, still: true));
+    await tester.pumpAndSettle();
+    expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'you · not sent · no link · tap to resend')).outlined, isTrue);
+  });
+
+  testWidgets('reduced motion: a sent message is ink at once', (tester) async {
     expect(await inkedAfterAFifth(tester, still: true), const Rect.fromLTRB(0, 0, 1, 1));
   });
 }

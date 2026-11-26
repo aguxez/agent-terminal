@@ -1238,27 +1238,50 @@ void main() {
       expect(find.text('new below ↓'), findsNothing);
     });
 
-    testWidgets('a post goes out outlined and turns ink when the board has it', (tester) async {
+    testWidgets('a post reads as sent at once, says sending only after 2 s, and does not ink again (decision 75)',
+        (tester) async {
       _phone(tester);
-      var state = _state().copyWith(mutations: Mutations.empty.add(const PendingPost(request: 41, channel: 'nails', text: 'Ship it.')));
+      var state = _state();
       await tester.pumpWidget(_screen(state));
       await tester.pumpAndSettle();
-      expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'you · sending …')).outlined, isTrue);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      state = state.copyWith(mutations: Mutations.empty.add(PendingPost(request: 41, channel: 'nails', text: 'Ship it.', at: now)));
+      await tester.pumpWidget(_screen(state));
+      await tester.pump(AtMotion.tEnter * 0.2);
+      final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper is InkWipe);
+      expect(wipe, findsOneWidget, reason: 'ink sweeps at tap');
+      await tester.pumpAndSettle();
+      final block = find.widgetWithText(YouBlock, 'Ship it.');
+      expect(tester.widget<YouBlock>(block).outlined, isFalse);
+      expect(find.text('you · sending …'), findsNothing);
+
+      await tester.pump(SlowSends.after + const Duration(milliseconds: 10));
+      expect(find.text('you · sending …'), findsOneWidget, reason: 'the host has not shown it after 2 s');
+      expect(tester.widget<YouBlock>(block).outlined, isFalse);
 
       // The host's order: Posted names the board's id, then the log brings it.
       state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject('{"type":"posted","request":41,"id":"50"}'))));
       await tester.pumpWidget(_screen(state));
       await tester.pumpAndSettle();
-      expect(find.text('you · sending …'), findsOneWidget, reason: 'it stays outlined until the log has it');
+      expect(find.text('you · sending …'), findsOneWidget, reason: 'it waits until the log has it');
 
       state = _more(state, '{"kind":"message","id":"50","by":{"kind":"you"},"at":1795341000,"text":"Ship it."}');
       await tester.pumpWidget(_screen(state));
       await tester.pump();
-      final wipe = find.byWidgetPredicate((w) => w is ClipRect && w.clipper is InkWipe);
-      expect(wipe, findsOneWidget, reason: 'ink sweeps over the outline (decision AK)');
+      expect(wipe, findsNothing, reason: 'it already reads as sent');
       await tester.pumpAndSettle();
-      expect(wipe, findsNothing);
       expect(find.text('you · sending …'), findsNothing);
+      expect(tester.widget<YouBlock>(block).outlined, isFalse);
+    });
+
+    testWidgets('a failed post is outlined with its retry, as before (decision 75)', (tester) async {
+      _phone(tester);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final state = _state().copyWith(
+          mutations: Mutations.empty.add(PendingPost(request: 41, channel: 'nails', text: 'Ship it.', at: now).failed('no link')));
+      await tester.pumpWidget(_screen(state));
+      await tester.pumpAndSettle();
+      expect(tester.widget<YouBlock>(find.widgetWithText(YouBlock, 'you · not sent · no link · tap to resend')).outlined, isTrue);
     });
 
     testWidgets('a thread does not inherit the channel\'s new below, and Back finds the channel where it was',

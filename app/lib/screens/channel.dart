@@ -305,9 +305,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     if (mounted) setState(() {});
   });
 
-  /// Your posts the board just took, by message id, with the label their
-  /// outline had: each sweeps to ink once (decision AK).
-  final _inking = <String, ({String from, DateTime at})>{};
+  /// Which posts on their way have waited long enough to say "sending".
+  final _slow = SlowSends();
 
   /// Posts just sent from here, by request: each fades in once while the log
   /// glides up to make room.
@@ -627,13 +626,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   }
 
   /// Zen's rule for new output (decision J): follow at the end, else
-  /// `new below ↓`; your own post rises into place and inks once the board
-  /// has it (decision AK).
+  /// `new below ↓`; your own post rises into place as sent (decision 75).
   void _logChanged(AppState before) {
     final then = _entries(before);
     final now = _entries(widget.state);
     final postsThen = _posts(before);
     final postsNow = _posts(widget.state);
+    _slow.keep({for (final p in postsNow) p.request});
     final id = widget.state.channelOf(widget.workspaceId)?.id;
     final logThen = id == null ? null : before.channelById(id);
     final logNow = id == null ? null : widget.state.channelById(id);
@@ -662,19 +661,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       WidgetsBinding.instance.addPostFrameCallback((_) => _open());
       return;
     }
-    final logged = {
-      for (final e in now)
-        if (e is ChannelMessage) e.id else if (e is ChannelGoal) e.id,
-    };
-    final pending = {for (final p in postsNow) p.request};
-    _inking.removeWhere((_, ink) => !_fresh(ink.at));
     final at = DateTime.now();
-    for (final post in postsThen) {
-      final id = post.postedId;
-      if (id != null && !pending.contains(post.request) && logged.contains(id)) {
-        _inking[id] = (from: 'you · sending …', at: at);
-      }
-    }
     final wasFollowing = following;
     final sent = wasFollowing && !MediaQuery.disableAnimationsOf(context)
         ? [
@@ -703,6 +690,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _lifecycle.dispose();
     widget.onUnwatch();
     _beat.dispose();
+    _slow.dispose();
     _dictation.dispose();
     _composer.dispose();
     _focus.dispose();
@@ -1695,8 +1683,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     );
   }
 
-  /// Your message, or the one that opened a goal (decision BO): zen's block,
-  /// inked once the board has it (decision AK).
+  /// Your message, or the one that opened a goal (decision BO): zen's block.
   Widget _you({
     required String id,
     required int at,
@@ -1704,39 +1691,50 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     required List<Media> media,
     required bool answered,
   }) {
-    final ink = _inking.isEmpty ? null : _inking[id];
-    final from = ink != null && _fresh(ink.at) ? ink.from : null;
     return YouBlock(
       label: youLabel(context, at: at, answered: answered),
       text: channelMarkup(widget.state, text),
       media: media,
       outlined: false,
-      inkFrom: from,
-      onInked: from == null ? null : () => _inking.remove(id),
     );
   }
 
-  /// A post the board does not show yet: zen's outlined block, saying where
-  /// it is; a failed one says so, and the whole block sends it again
-  /// (decision BH).
+  /// A post the board does not show yet: zen's block, ink from the tap while
+  /// it is on its way (decision 75); a failed one is outlined and says so, and
+  /// the whole block sends it again (decision BH).
   Widget _pending(PendingPost post) {
     final failed = post.delivery == Delivery.failed;
+    final sending = post.delivery == Delivery.sending;
     final sentAt = _arriving[post.request];
-    final block = YouBlock(
-      label: failed
-          ? switch (post.reason) {
-              final reason? => 'you · not sent · $reason · tap to resend',
-              null => 'you · not sent · tap to resend',
-            }
-          : post.media.isNotEmpty && post.uploaded < 1
-          ? 'you · sending ${(post.uploaded * 100).floor()}%'
-          : 'you · sending …',
-      text: channelMarkup(widget.state, post.text),
-      media: [for (final item in post.media) item.media],
-      outlined: true,
-      onTap: failed ? () => widget.onRetryPost(post) : null,
-      onArrived: sentAt != null && _fresh(sentAt) ? () => _arriving.remove(post.request) : null,
-    );
+    final arriving = sentAt != null && _fresh(sentAt);
+    Widget draw() {
+      final label = switch (post.delivery) {
+        Delivery.failed => switch (post.reason) {
+            final reason? => 'you · not sent · $reason · tap to resend',
+            null => 'you · not sent · tap to resend',
+          },
+        Delivery.sending => sendingLabel(
+            context,
+            at: post.at,
+            slow: _slow.slow(post.request, post.at),
+            uploading: post.media.isNotEmpty && post.uploaded < 1,
+            uploaded: post.uploaded,
+          ),
+        Delivery.checking || Delivery.unconfirmed => 'you · sending …',
+      };
+      return YouBlock(
+        label: label,
+        text: channelMarkup(widget.state, post.text),
+        media: [for (final item in post.media) item.media],
+        outlined: !sending,
+        onTap: failed ? () => widget.onRetryPost(post) : null,
+        inkFrom: sending && arriving ? label : null,
+        onArrived: arriving ? () => _arriving.remove(post.request) : null,
+      );
+    }
+
+    if (sending) return ListenableBuilder(listenable: _slow, builder: (_, _) => draw());
+    final block = draw();
     if (!failed) return block;
     return Semantics(button: true, label: 'Not sent, send again', child: block);
   }

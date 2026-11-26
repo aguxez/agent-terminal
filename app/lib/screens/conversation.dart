@@ -630,6 +630,58 @@ class ConnectionBeat {
   void dispose() => _timer?.cancel();
 }
 
+/// A message you sent draws as sent at once (decision 75); only one the host
+/// has not shown [after] it left says "sending". Each one's wait is a timer
+/// set when a screen first draws it, so the clock is read once per message,
+/// never per frame; it notifies when one turns slow, so only the blocks on
+/// their way redraw, not the log (docs/PERFORMANCE.md).
+class SlowSends extends ChangeNotifier {
+  static const after = Duration(seconds: 2);
+
+  final _waiting = <int, Timer>{};
+  final _slow = <int>{};
+
+  /// Whether mutation [id], sent at [at] (Unix seconds, the phone's clock),
+  /// has waited long enough to say so. One with no time known says so at once.
+  bool slow(int id, int? at) {
+    if (_slow.contains(id)) return true;
+    if (_waiting.containsKey(id)) return false;
+    // [at] is whole seconds: one sent this second can read up to 1 s old.
+    const grain = Duration(seconds: 1);
+    final waited = at == null
+        ? after + grain
+        : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(at * 1000));
+    if (waited >= after + grain) {
+      _slow.add(id);
+      return true;
+    }
+    _waiting[id] = Timer(waited < grain ? after : after + grain - waited, () {
+      _waiting.remove(id);
+      _slow.add(id);
+      notifyListeners();
+    });
+    return false;
+  }
+
+  /// Forgets every message but [pending], the ones still on their way.
+  void keep(Set<int> pending) {
+    _slow.removeWhere((id) => !pending.contains(id));
+    _waiting.removeWhere((id, timer) {
+      if (pending.contains(id)) return false;
+      timer.cancel();
+      return true;
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final timer in _waiting.values) {
+      timer.cancel();
+    }
+    super.dispose();
+  }
+}
+
 /// The connection line above a conversation's box, or null while it is live.
 Widget? connectionLineFor(AppState state, ConnectionBeat beat, VoidCallback onRetry) {
   if (!beat.showing(state.connection)) return null;
@@ -653,8 +705,24 @@ String youLabel(BuildContext context, {int? at, bool answered = false}) {
   return 'you${answered ? ' · answered' : ''}$time';
 }
 
-/// Your message: the ink block (decision N). One that has not reached the
-/// agent or the board yet is outlined, not filled.
+/// The label of a message still [Delivery.sending], drawn filled as sent
+/// (decision 75): what the host's row will read, until [slow], or while its
+/// media uploads.
+String sendingLabel(
+  BuildContext context, {
+  required int? at,
+  required bool slow,
+  required bool uploading,
+  required double uploaded,
+}) {
+  if (uploading) return 'you · sending ${(uploaded * 100).floor()}%';
+  if (slow) return 'you · sending …';
+  return youLabel(context, at: at);
+}
+
+/// Your message: the ink block (decision N). One on its way is ink from the
+/// tap (decision 75); one that failed or may not have arrived is outlined,
+/// not filled.
 class YouBlock extends StatelessWidget {
   const YouBlock({
     required this.label,
@@ -676,8 +744,8 @@ class YouBlock extends StatelessWidget {
   final List<Media> media;
   final VoidCallback? onTap;
 
-  /// It just arrived: ink sweeps over its outline from the right edge
-  /// (decision AK), which still reads this label, then [onInked].
+  /// It just left or was just taken: ink sweeps over its outline from the
+  /// right edge (decision AK), which still reads this label, then [onInked].
   final String? inkFrom;
   final VoidCallback? onInked;
 
