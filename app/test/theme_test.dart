@@ -4,6 +4,7 @@ import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:at_native/at_native.dart' show TerminalPalette, terminalPalette, useTerminalPalette;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,6 +77,30 @@ void main() {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pump();
     expect(_swatch(tester), AtPalette.dark.bg);
+  });
+
+  testWidgets('the status bar icons read on the palette, over MaterialApp', (tester) async {
+    // MaterialApp sets the bars from its own (light) ThemeData on every build;
+    // the app's region must win, or dark gets dark icons.
+    Widget app(ThemeChoice choice) => AtTheme(
+          choice: choice,
+          builder: (_) => MaterialApp(theme: ThemeData(useMaterial3: false), home: const _Swatch()),
+        );
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+
+    await tester.pumpWidget(app(ThemeChoice.dark));
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.light);
+    expect(SystemChrome.latestStyle?.systemNavigationBarColor, AtPalette.dark.bg);
+
+    await tester.pumpWidget(app(ThemeChoice.light));
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.dark);
+    expect(SystemChrome.latestStyle?.systemNavigationBarColor, AtPalette.light.bg);
+
+    await tester.pumpWidget(app(ThemeChoice.system));
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pump();
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.light);
   });
 
   testWidgets('Settings opens // display with Appearance, and a pick reports it', (tester) async {

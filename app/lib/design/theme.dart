@@ -24,6 +24,11 @@ AtPalette paletteFor(ThemeChoice choice, Brightness platform) => switch (choice)
 /// change marks every element to rebuild and every render object to repaint,
 /// as a hot reload does: state, scroll positions and open sheets stay, and
 /// painters that read a colour in `paint` pick up the new one.
+///
+/// The status and navigation bars are declared as an [AnnotatedRegion] rather
+/// than set once: `MaterialApp` sets them on every build from its own
+/// `ThemeData` (always light here), which put dark icons on the dark palette.
+/// The region is applied after each frame's build, so it has the last word.
 class AtTheme extends StatefulWidget {
   const AtTheme({required this.choice, required this.builder, super.key});
 
@@ -64,14 +69,10 @@ class _AtThemeState extends State<AtTheme> with WidgetsBindingObserver {
     AtColors.current = palette;
     final dark = identical(palette, AtPalette.dark);
     useTerminalPalette(dark ? TerminalPalette.dark : TerminalPalette.light);
-    SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
-      statusBarColor: const Color(0x00000000),
-      statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: dark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: palette.bg,
-      systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
-    ));
     if (!redraw || !mounted) return;
+    // The bars' region is built here, and a phone brightness change reaches
+    // this state without a new widget.
+    setState(() {});
     void rebuild(Element e) {
       e.markNeedsBuild();
       e.visitChildren(rebuild);
@@ -87,5 +88,21 @@ class _AtThemeState extends State<AtTheme> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(context);
+  Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: systemBarsFor(AtColors.current),
+        child: widget.builder(context),
+      );
+}
+
+/// The status and navigation bars over [palette]: transparent status bar, and
+/// icons that read on the palette's background.
+SystemUiOverlayStyle systemBarsFor(AtPalette palette) {
+  final dark = identical(palette, AtPalette.dark);
+  return SystemUiOverlayStyle(
+    statusBarColor: const Color(0x00000000),
+    statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+    systemNavigationBarColor: palette.bg,
+    systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+  );
 }
