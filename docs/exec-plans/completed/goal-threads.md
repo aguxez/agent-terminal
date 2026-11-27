@@ -49,7 +49,8 @@ Final outcome: every top-level message in a channel opens a goal, a board task w
   `adapters::launchers` (`crates/host/src/adapters.rs:38`). No model is ever
   passed, so every harness runs its own default.
 - Workers: at most `MAX_WORKERS` = 3 per workspace
-  (`crates/host/src/board/workers.rs:33`).
+  (`crates/host/src/board/workers.rs:33`). Removed in goal #4251, for
+  throughput: workers have no cap now.
 - What each harness can say about its models, tried on devbox:
   - Codex: `codex debug models` prints the catalog as JSON; the entries with
     `visibility: "list"` are the pickable ones (10, e.g. `gpt-6.2-sol`). A
@@ -85,8 +86,12 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
    one).
 8. The goal's lead closes it, and it also closes by itself once all its
    tasks are done and merged, through their PRs where they have one (#211).
-9. At most 3 goals at once per workspace for now (#211).
+9. At most 3 goals at once per workspace for now (#211). Removed in goal
+   #4251, for throughput: every open goal gets its lead at once and no goal
+   waits.
 10. The worker cap stays 3 per workspace, across goals, for now (#211).
+    Removed in goal #4251, for throughput: every ready task nobody can take
+    gets its own worker at once.
 11. Hermes: the choice is provider and model together, one list
     (`anthropic · claude-opus-5-5`). Configuration starts with Hermes only;
     the other harnesses follow (#211, "usemos Hermes por ahora", read as

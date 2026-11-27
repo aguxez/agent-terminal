@@ -687,7 +687,7 @@ impl Host {
             }
             makers.insert(format!("{}+{}", board.principal(), terminal.profile), goal);
         }
-        log::GoalFacts { waiting: self.directory.waiting(channel), running: self.directory.running(channel), unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers, stalled: self.directory.stalled(channel) }
+        log::GoalFacts { unstarted: self.directory.unstarted(), closers: BTreeMap::new(), leads, makers, stalled: self.directory.stalled(channel) }
     }
 
     /// An attachment as the phone draws it, keyed by the SHA-256 of its bytes:

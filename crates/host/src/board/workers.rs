@@ -16,8 +16,8 @@
 //!   unknown (nothing says what harness to start);
 //! - the kind is the task's `agent=` label when `launch` knows that harness,
 //!   else the lead's;
-//! - at most three workers per channel, the ones still booting included,
-//!   whatever goal each works for (Decided 10);
+//! - no cap on workers: every ready task nobody can take gets its own at once
+//!   (the cap of three was removed for throughput, goal #4251);
 //! - one start per waiting task, ever: a task claimed meanwhile cancels no
 //!   start already made and starts no second one.
 //!
@@ -34,10 +34,6 @@ use std::collections::BTreeSet;
 use crate::board::doorbell::{Note, Terminal};
 use crate::runtime::Status;
 
-/// Workers one channel may have, the ones still booting included: three agents
-/// on one repo at once, each in its own tree.
-pub const MAX_WORKERS: usize = 3;
-
 /// One worker to start: its channel, harness and model, the lead it hangs
 /// under, the task whose note it will take, and the goal it works for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,34 +47,18 @@ pub struct Start {
     pub model: Option<at_harness::models::Model>,
 }
 
-/// The starts this run already made. A boot takes 10-60 s, so `inflight` is
-/// what the cap still has to count and `made` is what must never be started
-/// twice while its note keeps waiting.
+/// The starts this run already made: what must never be started twice while
+/// its note keeps waiting, booted or not.
 #[derive(Debug, Default, Clone)]
 pub struct Ledger {
-    pub inflight: Vec<Start>,
     made: Vec<(String, String)>,
 }
 
 impl Ledger {
-    pub fn began(&mut self, start: &Start) {
-        self.remember(start);
-        self.inflight.push(start.clone());
-    }
-
-    /// A start that will never boot: remembered so the task is not retried on
-    /// every tick, which would make one stderr line a stream of them.
-    pub fn gave_up(&mut self, start: &Start) {
-        self.remember(start);
-    }
-
-    /// A boot that is over, however it ended: its terminal is in the fleet now,
-    /// or it never came.
-    pub fn finished(&mut self, start: &Start) {
-        self.inflight.retain(|inflight| inflight.channel != start.channel || inflight.task != start.task);
-    }
-
-    fn remember(&mut self, start: &Start) {
+    /// A start made, or one that will never boot: remembered so the task is
+    /// not retried on every tick, which would make one stderr line a stream
+    /// of them.
+    pub fn record(&mut self, start: &Start) {
         let key = (start.channel.clone(), start.task.clone());
         if !self.made.contains(&key) {
             self.made.push(key);
@@ -91,7 +71,7 @@ impl Ledger {
 }
 
 /// One start per waiting unassigned ready task, as far as the channel's lead
-/// and the cap allow, in the order the notes came. With a chosen worker
+/// allows, in the order the notes came. With a chosen worker
 /// harness per channel and goal, every worker of that goal runs it, whatever
 /// the task's label or the lead's kind (Decided 4).
 pub fn plan_with(
@@ -109,12 +89,6 @@ pub fn plan_with(
         let Some(lead) = lead_for(channel, goal.as_deref(), terminals) else { continue };
         let configured = configured(channel, goal.as_deref());
         let Some(lead_kind) = configured.as_ref().map(|role| role.harness.clone()).or_else(|| lead.kind.clone()) else { continue };
-        let taken = workers_in(channel, terminals)
-            + starts_in(channel, ledger)
-            + starts.iter().filter(|start| &start.channel == channel).count();
-        if taken >= MAX_WORKERS {
-            continue;
-        }
         let (kind, model) = match configured {
             Some(role) => (role.harness, role.model),
             None => (wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind), None),
@@ -205,18 +179,6 @@ pub(crate) fn is_lead(terminal: &Terminal) -> bool {
     terminal.parent.as_deref().is_none_or(str::is_empty)
 }
 
-/// Workers already in the channel: a terminal another terminal started there.
-fn workers_in(channel: &str, terminals: &[Terminal]) -> usize {
-    terminals
-        .iter()
-        .filter(|terminal| terminal.channel == channel && terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
-        .count()
-}
-
-fn starts_in(channel: &str, ledger: &Ledger) -> usize {
-    ledger.inflight.iter().filter(|start| start.channel == channel).count()
-}
-
 /// Core's pane ids are `t7`, and their number is the order they were made in;
 /// anything else ranks after them by its id.
 pub(crate) fn pane_rank(pane: &str) -> (u64, &str) {
@@ -278,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_cap_is_the_channels_across_goals() {
+    fn workers_of_two_goals_all_start_however_many_are_there() {
         let terminals = vec![
             goal_lead("t5", "40"),
             goal_lead("t6", "41"),
@@ -286,7 +248,8 @@ mod tests {
             terminal("t8", "hermes", Some("t6")),
             terminal("t9", "hermes", Some("t6")),
         ];
-        assert_eq!(plan(&[ready_in("50", "40")], &terminals, &Ledger::default()), Vec::new(), "three workers, two goals: full");
+        let starts = plan(&[ready_in("50", "40"), ready_in("51", "41")], &terminals, &Ledger::default());
+        assert_eq!(starts.len(), 2, "three workers are there and both tasks still get one");
     }
 
     #[test]
@@ -385,32 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_keeps_at_most_three_workers() {
+    fn many_waiting_tasks_all_start_in_one_plan() {
         let terminals = vec![lead(), terminal("t3", "codex", Some("t2")), terminal("t4", "codex", Some("t2"))];
         let mut ledger = Ledger::default();
-        ledger.began(&Start {
-            channel: "agent-terminal".into(),
-            kind: "codex".into(),
-            lead: "t2".into(),
-            task: "11".into(),
-            goal: None, model: None,
-        });
-        assert_eq!(
-            plan(&[ready("12", None)], &terminals, &ledger),
-            Vec::new(),
-            "two live workers and one booting is the cap"
-        );
-
-        let mut free = Ledger::default();
-        free.began(&Start {
-            channel: "agent-terminal".into(),
-            kind: "codex".into(),
-            lead: "t2".into(),
-            task: "11".into(),
-            goal: None, model: None,
-        });
-        let one_live = vec![lead(), terminal("t3", "codex", Some("t2"))];
-        assert_eq!(plan(&[ready("12", None)], &one_live, &free).len(), 1, "one live and one booting leaves room");
+        ledger.record(&start("11"));
+        let notes: Vec<Note> = (12..22).map(|id| ready(&id.to_string(), None)).collect();
+        assert_eq!(plan(&notes, &terminals, &ledger).len(), 10, "two live workers and one booting are no cap");
     }
 
     #[test]
@@ -427,30 +370,11 @@ mod tests {
         let mut ledger = Ledger::default();
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger).len(), 1);
 
-        ledger.began(&Start {
-            channel: "agent-terminal".into(),
-            kind: "codex".into(),
-            lead: "t2".into(),
-            task: "12".into(),
-            goal: None, model: None,
-        });
+        ledger.record(&start("12"));
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "still booting");
 
-        ledger.finished(&Start {
-            channel: "agent-terminal".into(),
-            kind: "codex".into(),
-            lead: "t2".into(),
-            task: "12".into(),
-            goal: None, model: None,
-        });
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "booted, and its note still waits");
-        ledger.gave_up(&Start {
-            channel: "agent-terminal".into(),
-            kind: "codex".into(),
-            lead: "t2".into(),
-            task: "13".into(),
-            goal: None, model: None,
-        });
+        ledger.record(&start("13"));
         assert_eq!(plan(&[ready("13", None)], &terminals, &ledger), Vec::new(), "a start that failed is not retried");
     }
 
@@ -509,19 +433,8 @@ mod tests {
         assert_eq!(pane_rank("t3"), pane_rank("t3"), "the same pane is the same rank");
     }
 
-    #[test]
-    fn the_cap_counts_only_this_channels_workers_and_bootings() {
-        let mut ledger = Ledger::default();
-        for task in ["11", "12", "13"] {
-            ledger.began(&Start {
-                channel: "other".into(),
-                kind: "codex".into(),
-                lead: "t9".into(),
-                task: task.into(),
-                goal: None, model: None,
-            });
-        }
-        assert_eq!(plan(&[ready("14", None)], &[lead()], &ledger).len(), 1, "another channel's starts are not this one's");
+    fn start(task: &str) -> Start {
+        Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: task.into(), goal: None, model: None }
     }
 
     fn finished_worker(pane: &str) -> Terminal {

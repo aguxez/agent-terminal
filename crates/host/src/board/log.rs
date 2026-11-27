@@ -272,12 +272,6 @@ pub fn closer(events: &[Event], task: &str) -> Option<String> {
 /// What a channel's goals need besides its task list (decision BO).
 #[derive(Debug, Clone, Default)]
 pub struct GoalFacts {
-    /// The goals waiting for a free lead, as the glue's last pass left them.
-    pub waiting: Vec<String>,
-    /// How many goals have a lead or are booting one, which a waiting goal
-    /// waits behind: not every open goal that is not waiting, since one whose
-    /// lead failed to start is neither.
-    pub running: usize,
     /// The goals whose lead failed to start, with why (decision BR): they read
     /// `failed` while the board's task stays as it is.
     pub unstarted: BTreeMap<String, String>,
@@ -471,12 +465,9 @@ fn goal_entry(
         .filter(|member| facts.goal_of(member).as_deref() == Some(id))
         .collect();
     let held = |message: &Message| message.task.as_ref().is_some_and(|task| task.blocked.is_some());
-    let waits = open && facts.waiting.iter().any(|waiting| waiting == id);
-    let unstarted = facts.unstarted.get(id).filter(|_| open && !waits);
+    let unstarted = facts.unstarted.get(id).filter(|_| open);
     let state = if unstarted.is_some() {
         TaskState::Failed
-    } else if waits {
-        TaskState::Waiting
     } else if open && (held(message) || members.iter().any(|member| held(member))) {
         TaskState::Blocked
     } else {
@@ -497,7 +488,7 @@ fn goal_entry(
         state,
         lead,
         tasks: u32::try_from(members.len()).unwrap_or(u32::MAX),
-        waiting: waits.then(|| u32::try_from(facts.running).unwrap_or(u32::MAX)),
+        waiting: None,
         hold,
         result: unstarted.map(|why| format!("its lead didn't start · {why}")).or_else(|| result_of(task)),
         closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
@@ -851,7 +842,7 @@ mod tests {
     // Captured from a scratch `vb serve` 0.54.0 (2026-11-24) driven the way the
     // host and its agents drive the deployed one: goal #2 claimed by its lead
     // hermes-1 with task #8 on hold and #10 ready; #15 completed by its lead
-    // hermes-3; #21 waiting for a lead; #24 labelled `settled=0d41b2e` and
+    // hermes-3; #21 ready with no lead yet; #24 labelled `settled=0d41b2e` and
     // completed as the person; #29 canceled by the person, with its task #34.
     fn goal_channel() -> (Vec<Message>, Vec<TaskThread>) {
         let messages = serde_json::from_str::<Page>(include_str!("../../tests/fixtures/board/goal-messages.json")).expect("the captured channel").messages;
@@ -879,7 +870,7 @@ mod tests {
                 closers.insert(goal.to_owned(), actor);
             }
         }
-        GoalFacts { waiting: vec!["21".into()], running: 1, unstarted: BTreeMap::new(), closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new(), stalled: BTreeSet::new() }
+        GoalFacts { unstarted: BTreeMap::new(), closers, leads: BTreeMap::from([("15".to_owned(), "hermes 03".to_owned())]), makers: BTreeMap::new(), stalled: BTreeSet::new() }
     }
 
     fn goal_line(entries: &[ChannelEntry], id: &str) -> ChannelGoal {
@@ -912,10 +903,9 @@ mod tests {
         assert_eq!(running.by, Author::You);
         assert_eq!((running.waiting, running.closed, running.result), (None, None, None));
 
-        let waiting = goal_line(&entries, "21");
-        assert_eq!(waiting.state, TaskState::Waiting);
-        assert_eq!(waiting.waiting, Some(1), "#2 is the one goal running: the rest are over or waiting");
-        assert_eq!((waiting.lead, waiting.tasks), (None, 0));
+        let unled = goal_line(&entries, "21");
+        assert_eq!(unled.state, TaskState::Ready, "a goal with no lead yet is ready, never waiting for a slot");
+        assert_eq!((unled.lead, unled.tasks, unled.waiting), (None, 0, None));
 
         let task = entries.iter().find(|entry| id_of(entry) == "8").expect("task #8");
         assert!(matches!(task, ChannelEntry::Task { goal: Some(goal), state: TaskState::Blocked, .. } if goal.0 == "2"), "{task:?}");
@@ -950,7 +940,7 @@ mod tests {
         let lead = format!("{ME}+hermes-1");
         messages.push(reply("40", "2", &lead, &[(terms::READBACK_LABEL, "1")]));
         messages.push(reply("41", "2", ME, &[(terms::READBACK_LABEL, "1")]));
-        let facts = GoalFacts { waiting: Vec::new(), stalled: BTreeSet::from(["2".to_owned()]), ..goal_facts() };
+        let facts = GoalFacts { stalled: BTreeSet::from(["2".to_owned()]), ..goal_facts() };
         let read = |tasks: &[TaskThread], messages: &[Message]| {
             goal_line(&entries(messages, tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]), "2")
         };
@@ -983,33 +973,17 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_whose_lead_never_started_is_not_one_of_the_goals_running() {
-        let (mut messages, mut tasks) = goal_channel();
-        let template = tasks.iter().find(|thread| thread.message.id == "21").cloned().expect("goal #21");
-        for id in ["22", "23"] {
-            let mut thread = template.clone();
-            thread.message.id = id.into();
-            thread.message.labels.insert("goal".into(), id.into());
-            messages.push(thread.message.clone());
-            tasks.push(thread);
-        }
-        let facts = GoalFacts { waiting: vec!["23".into()], running: 2, ..goal_facts() };
-        let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
-        assert_eq!(goal_line(&entries, "23").waiting, Some(2), "#2 and #22 have leads; #21 gave up and is neither running nor waiting");
-    }
-
-    #[test]
-    fn a_goal_with_nothing_on_hold_and_room_to_run_reads_its_own_state() {
+    fn a_goal_with_nothing_on_hold_reads_its_own_state() {
         let (messages, mut tasks) = goal_channel();
         for thread in &mut tasks {
             if let Some(task) = thread.message.task.as_mut() {
                 task.blocked = None;
             }
         }
-        let facts = GoalFacts { waiting: Vec::new(), ..goal_facts() };
+        let facts = goal_facts();
         let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
         assert_eq!(goal_line(&entries, "2").state, TaskState::Working);
-        assert_eq!(goal_line(&entries, "21").state, TaskState::Ready, "not waiting once the glue says a lead is free");
+        assert_eq!(goal_line(&entries, "21").state, TaskState::Ready, "no lead yet, still its own state");
         assert_eq!(goal_line(&entries, "21").waiting, None);
     }
 
@@ -1075,7 +1049,6 @@ mod tests {
     fn a_goal_whose_lead_never_started_reads_failed_while_its_task_stays_open() {
         let (messages, tasks) = goal_channel();
         let facts = GoalFacts {
-            waiting: Vec::new(),
             unstarted: BTreeMap::from([("21".to_owned(), "no workspace serves agent-terminal".to_owned()), ("15".to_owned(), "stale".to_owned())]),
             ..goal_facts()
         };

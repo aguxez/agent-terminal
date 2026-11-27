@@ -7,8 +7,8 @@
 //! This module is the rules and nothing else, so each one is a unit test;
 //! `glue` reads the board and the fleet into them and does what they say.
 //! Everything here is read from labels and the board, never from what a run
-//! of the host remembers, so a restarted host finds every goal, its lead and
-//! its waiting place again.
+//! of the host remembers, so a restarted host finds every goal and its lead
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,9 +21,6 @@ use crate::runtime::Status;
 /// The label that names a goal: on its root (its own id), on the tasks of
 /// that goal, and on the terminals of its lead and workers.
 pub const GOAL_LABEL: &str = "goal";
-
-/// Goals with a running lead per channel, which is one workspace (Decided 9).
-pub const MAX_GOALS: usize = 3;
 
 /// The goal a set of labels names, when one does.
 pub fn goal_label(labels: &BTreeMap<String, String>) -> Option<String> {
@@ -109,48 +106,19 @@ pub(crate) fn id_rank(id: &str) -> (u64, &str) {
     (id.parse().unwrap_or(u64::MAX), id)
 }
 
-/// Which goals get a lead now and which wait for one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Plan {
-    pub start: Vec<String>,
-    /// Open goals past the cap, oldest first: each starts when a lead ends.
-    pub waiting: Vec<String>,
-    /// How many goals have a lead or are booting one once `start` is up: the
-    /// goals a waiting one waits behind. A goal that gave up is not among them.
-    pub running: usize,
-}
-
-/// The goals of `channel` to start a lead for, oldest first, so that at most
-/// [`MAX_GOALS`] have one running or booting; the rest wait. `booting` may
-/// name other channels' goals, which take no room here. A goal whose start
-/// failed this run (`gave_up`) is left alone until the host restarts. A lead
-/// whose goal is finished takes no room: its terminal closing waits on things
-/// (an idle turn, its workers) that must not hold an open goal back.
-pub fn plan(channel: &str, goals: &[Goal], terminals: &[Terminal], booting: &BTreeSet<String>, gave_up: &BTreeSet<String>) -> Plan {
-    let finished_here = |goal: &str| goals.iter().any(|known| known.id == goal && !known.open());
-    let led: BTreeSet<&str> = leads_in(channel, terminals)
-        .filter_map(|lead| lead.goal.as_deref())
-        .filter(|goal| !finished_here(goal))
-        .collect();
-    let booting_here = booting
+/// The open goals of `channel` to start a lead for, oldest first: every one
+/// that has none running, none booting, and did not fail to start this run
+/// (`gave_up`, left alone until the host restarts). There is no cap and so no
+/// waiting list (goal #4251). `booting` may name other channels' goals, which
+/// are no goal here.
+pub fn plan(channel: &str, goals: &[Goal], terminals: &[Terminal], booting: &BTreeSet<String>, gave_up: &BTreeSet<String>) -> Vec<String> {
+    let led: BTreeSet<&str> = leads_in(channel, terminals).filter_map(|lead| lead.goal.as_deref()).collect();
+    goals
         .iter()
-        .filter(|goal| goals.iter().any(|known| &known.id == *goal) && !led.contains(goal.as_str()))
-        .count();
-    let mut running = led.len() + booting_here;
-    let mut plan = Plan { running, ..Plan::default() };
-    for goal in goals.iter().filter(|goal| goal.open()) {
-        if led.contains(goal.id.as_str()) || booting.contains(&goal.id) || gave_up.contains(&goal.id) {
-            continue;
-        }
-        if running < MAX_GOALS {
-            plan.start.push(goal.id.clone());
-            plan.running += 1;
-            running += 1;
-        } else {
-            plan.waiting.push(goal.id.clone());
-        }
-    }
-    plan
+        .filter(|goal| goal.open())
+        .filter(|goal| !led.contains(goal.id.as_str()) && !booting.contains(&goal.id) && !gave_up.contains(&goal.id))
+        .map(|goal| goal.id.clone())
+        .collect()
 }
 
 /// The goal leads bound in `channel`.
@@ -318,57 +286,42 @@ mod tests {
     }
 
     #[test]
-    fn three_goals_run_at_once_and_a_fourth_waits_until_one_ends() {
-        let goals = vec![goal("40", "claimed"), goal("41", "ready"), goal("42", "ready"), goal("43", "ready")];
+    fn every_open_goal_without_a_lead_starts_at_once() {
+        let goals: Vec<Goal> = (40..50).map(|id| goal(&id.to_string(), "ready")).collect();
         let none = BTreeSet::new();
-        let first = plan("agent-terminal", &goals, &[], &none, &none);
-        assert_eq!(first, Plan { start: vec!["40".into(), "41".into(), "42".into()], waiting: vec!["43".into()], running: 3 });
+        let expected: Vec<String> = (40..50).map(|id| id.to_string()).collect();
+        assert_eq!(plan("agent-terminal", &goals, &[], &none, &none), expected, "ten goals, ten leads, nobody waits");
+    }
 
+    #[test]
+    fn a_goal_with_a_lead_or_one_booting_is_not_started_again() {
+        let goals = vec![goal("40", "claimed"), goal("41", "ready"), goal("42", "ready"), goal("43", "ready")];
         let booting: BTreeSet<String> = ["42".to_owned()].into();
         let up = vec![terminal("t5", Some("40"), None), terminal("t6", Some("41"), None)];
-        assert_eq!(plan("agent-terminal", &goals, &up, &booting, &none), Plan { start: Vec::new(), waiting: vec!["43".into()], running: 3 });
-
-        let mut ended = goals.clone();
-        ended[0].state = "completed".into();
-        let left = vec![terminal("t6", Some("41"), None), terminal("t7", Some("42"), None)];
-        assert_eq!(
-            plan("agent-terminal", &ended, &left, &none, &none),
-            Plan { start: vec!["43".into()], waiting: Vec::new(), running: 3 },
-            "the waiting goal starts once a lead ended"
-        );
+        assert_eq!(plan("agent-terminal", &goals, &up, &booting, &BTreeSet::new()), ["43"]);
     }
 
     #[test]
-    fn a_finished_goals_lead_still_running_takes_no_room_under_the_cap() {
-        let mut goals = vec![goal("40", "completed"), goal("41", "ready"), goal("42", "ready"), goal("43", "ready")];
-        let leads = vec![terminal("t5", Some("40"), None), terminal("t6", Some("41"), None), terminal("t7", Some("42"), None)];
+    fn a_finished_goal_gets_no_lead_and_another_channels_leads_are_not_this_ones() {
+        let goals = vec![goal("40", "completed"), goal("41", "ready")];
+        let leads = vec![terminal("t5", Some("40"), None)];
         let none = BTreeSet::new();
-        assert_eq!(plan("agent-terminal", &goals, &leads, &none, &none), Plan { start: vec!["43".into()], waiting: Vec::new(), running: 3 });
-        goals.truncate(1);
-        assert_eq!(plan("other", &goals, &leads, &none, &none), Plan::default(), "another channel's leads are not this one's");
+        assert_eq!(plan("agent-terminal", &goals, &leads, &none, &none), ["41"]);
+        assert_eq!(plan("other", &goals[1..], &leads, &none, &none), ["41"], "another channel's leads are not this one's");
     }
 
     #[test]
-    fn another_channels_booting_lead_takes_no_room_here() {
+    fn another_channels_booting_lead_is_no_goal_here() {
         let goals = vec![goal("40", "ready"), goal("41", "ready"), goal("42", "ready")];
         let booting: BTreeSet<String> = ["90".to_owned()].into();
-        assert_eq!(plan("agent-terminal", &goals, &[], &booting, &BTreeSet::new()).start, ["40", "41", "42"]);
+        assert_eq!(plan("agent-terminal", &goals, &[], &booting, &BTreeSet::new()), ["40", "41", "42"]);
     }
 
     #[test]
     fn a_goal_whose_start_failed_waits_for_a_restart_not_a_retry() {
         let gave_up: BTreeSet<String> = ["40".to_owned()].into();
         let plan = plan("agent-terminal", &[goal("40", "ready"), goal("41", "ready")], &[], &BTreeSet::new(), &gave_up);
-        assert_eq!(plan, Plan { start: vec!["41".into()], waiting: Vec::new(), running: 1 });
-    }
-
-    #[test]
-    fn a_goal_whose_start_failed_is_not_one_of_the_goals_a_waiting_one_waits_behind() {
-        let gave_up: BTreeSet<String> = ["40".to_owned()].into();
-        let goals = vec![goal("40", "ready"), goal("41", "claimed"), goal("42", "claimed"), goal("43", "ready"), goal("44", "ready")];
-        let leads = vec![terminal("t5", Some("41"), None), terminal("t6", Some("42"), None)];
-        let plan = plan("agent-terminal", &goals, &leads, &BTreeSet::new(), &gave_up);
-        assert_eq!(plan, Plan { start: vec!["43".into()], waiting: vec!["44".into()], running: 3 });
+        assert_eq!(plan, ["41"]);
     }
 
     #[test]

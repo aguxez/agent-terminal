@@ -453,13 +453,12 @@ impl Glue {
             let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
             let Some(folder) = lead.cwd.clone() else {
                 eprintln!("board: no worker for task #{}: {} has no folder to branch from", start.task, start.lead);
-                lock(ledger).gave_up(&start);
+                lock(ledger).record(&start);
                 continue;
             };
             let taken = host.taken_names().await;
-            lock(ledger).began(&start);
+            lock(ledger).record(&start);
             let host = host.clone();
-            let ledger = ledger.clone();
             tokio::spawn(async move {
                 match worktree::make(&folder, &start.kind, &taken).await {
                     Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, start.model.as_ref(), start.goal.as_deref()).await {
@@ -474,7 +473,6 @@ impl Glue {
                         start.task, start.channel
                     ),
                 }
-                lock(&ledger).finished(&start);
             });
         }
     }
@@ -512,9 +510,8 @@ impl Glue {
         }
     }
 
-    /// Start a lead for each goal the cap has room for, oldest first, and
-    /// keep which goals wait (Decided 9). A start runs on a task of its own,
-    /// as a worker's does.
+    /// Start a lead for each open goal that has none, oldest first. A start
+    /// runs on a task of its own, as a worker's does.
     async fn lead_goals(&self, host: &Arc<Host>, terminals: &[Terminal]) {
         let fleet = match host.runtime_fleet().await {
             Ok(fleet) => fleet,
@@ -525,12 +522,11 @@ impl Glue {
         };
         for channel in channels::channels(&fleet) {
             let goals = goals::goals_in(&self.directory.tasks(&channel));
-            let plan = {
+            let starting = {
                 let runs = lock(&self.goals);
                 goals::plan(&channel, &goals, terminals, &runs.booting, &runs.gave_up)
             };
-            self.directory.set_waiting(&channel, channels::Queue { waiting: plan.waiting, running: plan.running });
-            for goal in plan.start {
+            for goal in starting {
                 self.start_lead(host, terminals, &channel, goal);
             }
         }
@@ -1880,7 +1876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fourth_goal_waits_and_starts_once_a_lead_ends() {
+    async fn every_open_goal_gets_its_lead_at_once() {
         let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
         let tabs = [("w1:t2", "w1:p2"), ("w1:t3", "w1:p3"), ("w1:t4", "w1:p4"), ("w1:t5", "w1:p5")];
         let (host, runtime) = goal_host(&url, &tabs).await;
@@ -1890,13 +1886,12 @@ mod tests {
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory.clone());
 
         glue.lead_goals(&host, &[]).await;
-        until("three leads up", || starts_of_agents(&runtime).len() == 3).await;
+        until("four leads up", || starts_of_agents(&runtime).len() == 4).await;
         until("none booting", || lock(&glue.goals).booting.is_empty()).await;
-        assert_eq!(directory.waiting("agent-terminal"), ["43"], "the fourth waits, and the host says so");
         let fleet = runtime.snapshot().await.expect("the fleet");
-        let terminals = bound(&fleet, &url, "local:user:ada");
-        glue.lead_goals(&host, &terminals).await;
-        assert_eq!(starts_of_agents(&runtime).len(), 3, "nothing more while three run");
+        glue.lead_goals(&host, &bound(&fleet, &url, "local:user:ada")).await;
+        assert_eq!(starts_of_agents(&runtime).len(), 4, "nothing more once each goal has its lead");
+        assert!(fleet.panes.iter().any(|pane| pane.id == "w1:p5" && pane.labels.get("goal").map(String::as_str) == Some("43")));
 
         goals[0] = goal_thread("40", "completed");
         directory.put("agent-terminal", goals);
@@ -1906,12 +1901,6 @@ mod tests {
             BTreeMap::from([("40".to_owned(), "hermes 01".to_owned())]),
             "the name it closed its goal under outlives it"
         );
-        let fleet = runtime.snapshot().await.expect("the fleet");
-        glue.lead_goals(&host, &bound(&fleet, &url, "local:user:ada")).await;
-        until("the waiting goal's lead", || starts_of_agents(&runtime).len() == 4).await;
-        assert_eq!(directory.waiting("agent-terminal"), Vec::<String>::new());
-        let fleet = runtime.snapshot().await.expect("the fleet");
-        assert!(fleet.panes.iter().any(|pane| pane.id == "w1:p5" && pane.labels.get("goal").map(String::as_str) == Some("43")));
     }
 
     /// A lead of `goal` and the channel's own lead, idle, both Hermes.
@@ -2109,7 +2098,6 @@ mod tests {
         let ready = Note::Ready { id: "50".into(), channel: "agent-terminal".into(), assigned: None, wanted: None, goal: Some("40".into()) };
         let ledger = Arc::new(Mutex::new(Ledger::default()));
         glue.work(&host, &terminals, vec![ready.clone()], &ledger).await;
-        assert!(lock(&ledger).inflight.is_empty(), "no worker for it");
         assert!(starts_of_agents(&runtime).is_empty());
         let ring = Doorbell::new().note(ready, &terminals).expect("a ring queued before the close");
         assert!(!glue.still_wanted(&ring).await, "a ring queued before the close is dropped");
