@@ -38,15 +38,16 @@ impl Outbox {
     }
 }
 
-/// Removes the socket when the driver ends, so a host does not dial a dead driver. A driver
-/// started later on the same path replaces the file, so only the file this one bound is removed.
-pub struct SocketFile {
+/// The file a socket path held when it was stamped. Removing by the stamp
+/// leaves alone a file another driver bound on the same path since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketStamp {
     path: PathBuf,
     id: (u64, u64),
 }
 
-impl SocketFile {
-    pub fn new(path: &Path) -> anyhow::Result<Self> {
+impl SocketStamp {
+    pub fn of(path: &Path) -> anyhow::Result<Self> {
         let meta =
             std::fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
         Ok(Self {
@@ -54,15 +55,30 @@ impl SocketFile {
             id: (meta.dev(), meta.ino()),
         })
     }
-}
 
-impl Drop for SocketFile {
-    fn drop(&mut self) {
+    /// Remove the file, when it is still the one stamped.
+    pub fn remove_if_unchanged(&self) {
         let ours = std::fs::symlink_metadata(&self.path)
             .is_ok_and(|meta| (meta.dev(), meta.ino()) == self.id);
         if ours {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+/// Removes the socket when the driver ends, so a host does not dial a dead driver. A driver
+/// started later on the same path replaces the file, so only the file this one bound is removed.
+pub struct SocketFile(SocketStamp);
+
+impl SocketFile {
+    pub fn new(path: &Path) -> anyhow::Result<Self> {
+        SocketStamp::of(path).map(Self)
+    }
+}
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        self.0.remove_if_unchanged();
     }
 }
 

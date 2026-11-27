@@ -19,7 +19,8 @@
 //! - no cap on workers: every ready task nobody can take gets its own at once
 //!   (the cap of three was removed for throughput, goal #4251);
 //! - one start per waiting task, ever: a task claimed meanwhile cancels no
-//!   start already made and starts no second one.
+//!   start already made and starts no second one. A driver start that
+//!   failed is the exception: its task may start one again after a wait.
 //!
 //! And when a worker ends ([`retirable`]): it is idle, holds no task, is owed
 //! no ring, has finished at least one task as its actor, and a lead is there
@@ -52,9 +53,21 @@ pub struct Start {
 #[derive(Debug, Default, Clone)]
 pub struct Ledger {
     made: Vec<(String, String)>,
+    /// Starts that failed and may be made again once their time comes.
+    retry_at: Vec<((String, String), std::time::Instant)>,
 }
 
 impl Ledger {
+    /// A driver start that failed: its task may start a worker again once
+    /// `after` has passed, rather than wait for a host restart. Waiting at
+    /// all keeps a start that fails at once from making a tree every tick.
+    pub fn failed(&mut self, start: &Start, after: std::time::Duration) {
+        let key = (start.channel.clone(), start.task.clone());
+        self.made.retain(|made| made != &key);
+        self.retry_at.retain(|(retried, _)| retried != &key);
+        self.retry_at.push((key, std::time::Instant::now() + after));
+    }
+
     /// A start made, or one that will never boot: remembered so the task is
     /// not retried on every tick, which would make one stderr line a stream
     /// of them.
@@ -65,8 +78,15 @@ impl Ledger {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn knows(&self, channel: &str, task: &str) -> bool {
+        self.knew(channel, task)
+    }
+
     fn knew(&self, channel: &str, task: &str) -> bool {
+        let now = std::time::Instant::now();
         self.made.iter().any(|(made_channel, made_task)| made_channel == channel && made_task == task)
+            || self.retry_at.iter().any(|((retried_channel, retried_task), at)| retried_channel == channel && retried_task == task && now < *at)
     }
 }
 
@@ -208,6 +228,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: None,
+            driver: false,
         }
     }
 
@@ -376,6 +397,20 @@ mod tests {
         assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "booted, and its note still waits");
         ledger.record(&start("13"));
         assert_eq!(plan(&[ready("13", None)], &terminals, &ledger), Vec::new(), "a start that failed is not retried");
+    }
+
+    #[test]
+    fn a_failed_driver_start_is_tried_again_once_its_wait_is_over() {
+        let terminals = vec![lead()];
+        let start = Start { channel: "agent-terminal".into(), kind: "hermes".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None };
+        let mut ledger = Ledger::default();
+        ledger.record(&start);
+        ledger.failed(&start, std::time::Duration::from_secs(600));
+        assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "not on the next tick");
+        ledger.failed(&start, std::time::Duration::ZERO);
+        assert_eq!(plan(&[ready("12", None)], &terminals, &ledger).len(), 1, "once the wait is over, a later pass starts it again");
+        ledger.record(&start);
+        assert_eq!(plan(&[ready("12", None)], &terminals, &ledger), Vec::new(), "and remembers that start");
     }
 
     #[test]

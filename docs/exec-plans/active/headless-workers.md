@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-27
 
-Status: implementing (phase 1 merged: `redil agent` over ACP; phase 2 next)
+Status: implementing (phases 1–2 merged; Hermes workers are headless by default, agy waits for phase 4's approvals; phase 3 next)
 Owner: orchestrator
 Final outcome:
 
@@ -72,6 +72,20 @@ Also measured:
   terminal's status. Core never fills a root `status.id`, so the session id
   reaches the host through the driver's `Ready`, not through the terminal.
 
+## Measured, phase 2 (2026-11-27)
+
+A scratch core, board and host on devbox (branch head 335ca67), one clock for
+the board's `created_at`, the host's journal, `hc events` and the lead's
+`redil` calls.
+
+| | Time |
+| --- | --- |
+| Task created → worker's first turn, new Hermes driver | 8.7–9.1 s (about 1 s glue pass and worktree, the rest Hermes's ACP start) |
+| Task created → worker's first turn, new agy driver | 3.2–4.5 s |
+| Task created → worker's first turn, idle driver reused | 1.35 s (most of it the claim through `vb`) |
+| Turn end → the lead's `redil a2a` returns | ~5 ms (within the clock's resolution); the board's `completed` follows +0.65 s |
+| Turn end → the lead knowing, old ring path | 58 s (the doorbell waits for the lead to go idle) |
+
 ## Approaches
 
 Where a headless worker's process lives (Miguel picked 2, 2026-11-27):
@@ -121,10 +135,10 @@ owns, so phase 2's leads read into the same shapes.
 2. The host creates the board task (labelled with the goal, as the lead's own
    `vb tasks create` is), and claims it as the worker's profile. The board
    task id is the A2A task id; nothing else stores it.
-3. If no worker is free and the channel is under `MAX_WORKERS`, the host
-   starts one: worktree as today, then `terminal.run` of `redil agent <kind>
-   --socket … --cwd <tree> [--model …] [--resume <session>]` under the lead,
-   with today's labels. Over the limit, the task waits on the board as today.
+3. If no worker is free, the host starts one at once (there is no cap on
+   workers, goal #4251): worktree as today, then `terminal.run` of `redil
+   agent <kind> --socket … --cwd <tree> [--model …] [--resume <session>]`
+   under the lead, with today's labels.
 4. The host sends the driver the message; the driver starts a turn.
 5. The driver streams status back: `working`, `input-required` (an approval
    the phone must answer), and the turn's end with its stop reason. It emits
@@ -145,11 +159,10 @@ owns, so phase 2's leads read into the same shapes.
 
 A worker lives until its goal ends (Miguel, 2026-11-27). After a task it
 stays idle with its harness session, and later tasks of its goal, sent by
-profile or picked as "free" in step 3, reuse it with its context. It counts
-toward `MAX_WORKERS` while idle; when a waiting task needs a slot and none is
-free, the worker idle longest in that channel is ended first (its tree and
-branch go as `retirable` and `worktree::absorbed` say today). When its goal
-ends, its workers end with it.
+profile or picked as "free" in step 3, reuse it with its context. With no
+cap on workers, an idle one is never ended to make room for a new start.
+When its goal ends, its workers end with it (their trees and branches go as
+`retirable` and `worktree::absorbed` say today).
 
 A ready task the lead made with `vb tasks create` (no `a2a`) takes the same
 path from step 3: the host delivers it to a driver instead of ringing.

@@ -5,6 +5,7 @@ pub mod hc;
 pub mod mirror;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,12 +36,18 @@ impl CoreRuntime {
         self
     }
 
+    /// The argv for a `redil agent` driver of `kind`, on this host's own
+    /// Hermes home when it has one.
+    pub fn driver_argv(&self, exe: &Path, kind: &str, socket: &Path, cwd: &str, model: Option<&str>) -> Vec<String> {
+        hc::driver_argv(exe, kind, socket, cwd, model, self.hermes_home.as_ref())
+    }
+
     /// Read the screen of every agent that reports no status and let its
     /// adapter say what it shows: a question, the working bar, or neither.
     async fn derive(&self, terminals: &[hc::Terminal]) -> BTreeMap<String, Derived> {
         let scope = self.client.socket().display().to_string();
         let mut words = Vec::new();
-        for terminal in terminals.iter().filter(|terminal| terminal.status.is_none() && terminal.state != "finished") {
+        for terminal in terminals.iter().filter(|terminal| screen_derived(terminal)) {
             let Some(adapter) = hc::agent_of(terminal).and_then(|agent| adapters::by_agent(&agent)) else {
                 continue;
             };
@@ -106,6 +113,13 @@ impl CoreRuntime {
             .map(|terminal| terminal.address)
             .collect())
     }
+}
+
+/// Whether the host reads a terminal's status off its screen: a live one that
+/// reports none through 7501, unless it is a driver, whose screen is a
+/// transcript no adapter reads.
+fn screen_derived(terminal: &hc::Terminal) -> bool {
+    terminal.status.is_none() && terminal.state != "finished" && !crate::board::is_driver(&terminal.labels)
 }
 
 fn now_ms() -> u64 {
@@ -204,6 +218,24 @@ impl Runtime for CoreRuntime {
     ) -> BoxFuture<'a, Result<(String, String)>> {
         Box::pin(async move {
             let made = self.client.run(None, cwd, &[(hc::WORKSPACE_LABEL, workspace)], parent).await?;
+            Ok((made.address.clone(), made.address))
+        })
+    }
+
+    /// In core a driver is a terminal running `argv` itself, labelled with its
+    /// workspace on top of what the caller gives it.
+    fn open_driver<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: &'a str,
+        argv: &'a [String],
+        parent: Option<&'a str>,
+        labels: &'a [(&'a str, &'a str)],
+    ) -> BoxFuture<'a, Result<(String, String)>> {
+        Box::pin(async move {
+            let mut all = labels.to_vec();
+            all.push((hc::WORKSPACE_LABEL, workspace));
+            let made = self.client.run(Some(argv), Some(cwd), &all, parent).await?;
             Ok((made.address.clone(), made.address))
         })
     }
@@ -309,6 +341,18 @@ mod tests {
 
         assert_eq!(advance(Some(finished), None, now + 3), finished, "done holds until the agent works again");
         assert_eq!(advance(Some(finished), Some(Status::Working), now + 4).word, Status::Working);
+    }
+
+    #[test]
+    fn a_driver_terminal_is_not_read_off_the_screen() {
+        let terminal = |labels: serde_json::Value| -> hc::Terminal {
+            serde_json::from_value(serde_json::json!({ "address": "t1", "cwd": "/w", "state": "live", "argv": ["redil"], "labels": labels }))
+                .expect("terminal record")
+        };
+        let driver = terminal(serde_json::json!({ "agent": "hermes", "driver": "/run/redil/w1.sock" }));
+        let tui = terminal(serde_json::json!({ "agent": "hermes" }));
+        assert!(!screen_derived(&driver), "a driver prints a transcript, not a TUI an adapter can read");
+        assert!(screen_derived(&tui), "a Hermes TUI with no 7501 is still read");
     }
 
     #[test]

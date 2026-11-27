@@ -559,22 +559,58 @@ pub struct HermesHome {
 /// own, and every other harness (and its `vb`) reads this one. A Hermes agent
 /// also gets its own home when the host has one; no other harness does.
 pub fn agent_line(kind: &str, args: &[String], binding: Option<&Binding>, hermes_home: Option<&HermesHome>) -> String {
-    let hermes_home = hermes_home.filter(|_| kind == "hermes");
+    let hermes = hermes_env(kind, hermes_home);
     let mut words = Vec::new();
-    if binding.is_some() || hermes_home.is_some() {
+    if binding.is_some() || !hermes.is_empty() {
         words.push("env".to_owned());
     }
     if let Some(binding) = binding {
         words.push(format!("BOARD_URL={}", shell_word(&binding.url)));
         words.push(format!("BOARD_PROFILE={}", shell_word(&binding.profile)));
     }
-    if let Some(own) = hermes_home {
-        words.push(format!("HERMES_HOME={}", shell_word(&own.home.to_string_lossy())));
-        words.push(format!("HERMES_GATEWAY_LOCK_DIR={}", shell_word(&own.lock_dir.to_string_lossy())));
-    }
+    words.extend(hermes.iter().map(|(name, value)| format!("{name}={}", shell_word(value))));
     words.push(kind.to_owned());
     words.extend(args.iter().map(|arg| shell_word(arg)));
     words.join(" ")
+}
+
+/// What a `kind` agent's environment gets from the host's own Hermes home:
+/// nothing unless it is Hermes and the host has one.
+fn hermes_env(kind: &str, hermes_home: Option<&HermesHome>) -> Vec<(&'static str, String)> {
+    match hermes_home.filter(|_| kind == "hermes") {
+        Some(own) => vec![
+            ("HERMES_HOME", own.home.to_string_lossy().into_owned()),
+            ("HERMES_GATEWAY_LOCK_DIR", own.lock_dir.to_string_lossy().into_owned()),
+        ],
+        None => Vec::new(),
+    }
+}
+
+/// The argv core runs for a `redil agent` driver of `kind`. A driver talks to
+/// the host over `socket` rather than to the board, so it gets no `BOARD_*`;
+/// a Hermes driver gets the host's own Hermes home, as a Hermes TUI does.
+pub fn driver_argv(
+    exe: &Path,
+    kind: &str,
+    socket: &Path,
+    cwd: &str,
+    model: Option<&str>,
+    hermes_home: Option<&HermesHome>,
+) -> Vec<String> {
+    let hermes = hermes_env(kind, hermes_home);
+    let mut argv = Vec::new();
+    if !hermes.is_empty() {
+        argv.push("env".to_owned());
+    }
+    argv.extend(hermes.into_iter().map(|(name, value)| format!("{name}={value}")));
+    argv.push(exe.to_string_lossy().into_owned());
+    argv.extend(["agent", kind, "--socket"].map(str::to_owned));
+    argv.push(socket.to_string_lossy().into_owned());
+    argv.extend(["--cwd".to_owned(), cwd.to_owned()]);
+    if let Some(model) = model {
+        argv.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    argv
 }
 
 #[cfg(test)]
@@ -717,6 +753,49 @@ mod tests {
         assert_eq!(
             agent_line("hermes", &[], None, Some(&spaced)),
             "env HERMES_HOME='/srv/my home' HERMES_GATEWAY_LOCK_DIR=/srv/locks hermes"
+        );
+    }
+
+    #[test]
+    fn a_hermes_driver_gets_the_hosts_hermes_home_and_no_board_env() {
+        let own = HermesHome { home: "/srv/my home".into(), lock_dir: "/srv/hermes-board-locks".into() };
+        assert_eq!(
+            driver_argv(Path::new("/usr/bin/redil"), "hermes", Path::new("/run/redil/w1.sock"), "/src/a", None, Some(&own)),
+            [
+                "env",
+                "HERMES_HOME=/srv/my home",
+                "HERMES_GATEWAY_LOCK_DIR=/srv/hermes-board-locks",
+                "/usr/bin/redil",
+                "agent",
+                "hermes",
+                "--socket",
+                "/run/redil/w1.sock",
+                "--cwd",
+                "/src/a",
+            ],
+            "argv goes to core as words, so nothing is shell-quoted"
+        );
+        assert_eq!(
+            driver_argv(Path::new("/usr/bin/redil"), "hermes", Path::new("/run/redil/w1.sock"), "/src/a", None, None),
+            ["/usr/bin/redil", "agent", "hermes", "--socket", "/run/redil/w1.sock", "--cwd", "/src/a"],
+            "a host with no Hermes home of its own leaves Hermes on its default"
+        );
+    }
+
+    #[test]
+    fn an_agy_driver_has_no_env_prefix() {
+        let own = HermesHome { home: "/srv/hermes-board".into(), lock_dir: "/srv/hermes-board-locks".into() };
+        assert_eq!(
+            driver_argv(Path::new("/usr/bin/redil"), "agy", Path::new("/run/redil/w2.sock"), "/src/b", None, Some(&own)),
+            ["/usr/bin/redil", "agent", "agy", "--socket", "/run/redil/w2.sock", "--cwd", "/src/b"]
+        );
+    }
+
+    #[test]
+    fn a_model_is_passed_by_id() {
+        assert_eq!(
+            driver_argv(Path::new("/usr/bin/redil"), "agy", Path::new("/run/redil/w2.sock"), "/src/b", Some("gemini-3-pro"), None),
+            ["/usr/bin/redil", "agent", "agy", "--socket", "/run/redil/w2.sock", "--cwd", "/src/b", "--model", "gemini-3-pro"]
         );
     }
 

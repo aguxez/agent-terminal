@@ -257,6 +257,18 @@ pub trait Runtime: Send + Sync {
         parent: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(String, String)>>;
 
+    /// A new tab running `argv` (a `redil agent` driver) in `cwd`, labelled
+    /// with `labels` and its workspace, under `parent` when the runtime records
+    /// a child terminal; returns the tab and its pane.
+    fn open_driver<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: &'a str,
+        argv: &'a [String],
+        parent: Option<&'a str>,
+        labels: &'a [(&'a str, &'a str)],
+    ) -> BoxFuture<'a, Result<(String, String)>>;
+
     /// Start `kind` in the shell of `pane` under `name`, bound to `binding`
     /// when the runtime can carry one (a label, and the command's environment).
     fn start_agent<'a>(

@@ -113,6 +113,18 @@ impl Runtime for TuiRuntime {
         Box::pin(async move { herdr::Client::create_tab(&self.client, workspace, cwd, label).await })
     }
 
+    /// A driver is found again by its label, and the Herdr TUI server has none.
+    fn open_driver<'a>(
+        &'a self,
+        _workspace: &'a str,
+        _cwd: &'a str,
+        _argv: &'a [String],
+        _parent: Option<&'a str>,
+        _labels: &'a [(&'a str, &'a str)],
+    ) -> BoxFuture<'a, Result<(String, String)>> {
+        Box::pin(async move { bail!("drivers need herdr-core") })
+    }
+
     /// herdr has no environment for an agent it starts, and a board is refused
     /// on the TUI runtime, so a binding here is never one the host made.
     fn start_agent<'a>(

@@ -230,6 +230,7 @@ mod tests {
             ready: true,
             since,
             goal: Some(goal.into()),
+            driver: false,
         }
     }
 

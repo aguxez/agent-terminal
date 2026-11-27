@@ -50,6 +50,8 @@ pub struct Terminal {
     /// The goal this terminal works for, from its `goal` label: a goal's lead
     /// and its workers carry it, a channel's older lead and its workers do not.
     pub goal: Option<String>,
+    /// A `redil agent` driver, from its `driver` label: no harness TUI.
+    pub driver: bool,
 }
 
 impl Terminal {
@@ -220,11 +222,23 @@ pub struct Doorbell {
     /// Profiles a join bound but has not yet told their board profile, with
     /// the sentence that does it. The first ring carries it.
     introductions: std::collections::BTreeMap<String, String>,
+    /// Whether driver workers are on: the host hands a driver its tasks over
+    /// its socket, so its terminal is never typed into.
+    drivers: bool,
 }
 
 impl Doorbell {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_drivers(mut self, on: bool) -> Self {
+        self.drivers = on;
+        self
+    }
+
+    fn rings(&self, terminal: &Terminal) -> bool {
+        !(self.drivers && terminal.driver)
     }
 
     /// One note, against the terminals as they are now: a ring, or nothing when
@@ -250,8 +264,20 @@ impl Doorbell {
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host
             // does not serve, so nothing is waiting on it here.
-            Some(actor) => self.bound(actor, terminals).map(|terminal| terminal.profile.clone())?,
-            None => match idle_in(note.channel(), wanted(&note), note.goal(), terminals) {
+            Some(actor) => {
+                let terminal = self.bound(actor, terminals)?;
+                if !self.rings(terminal) {
+                    // A driver's ready task is the glue's to hand it; a mention
+                    // has no line to go in.
+                    if let Note::Ready { channel, .. } = &note {
+                        let to = To::Channel(channel.clone());
+                        self.wait(note, to);
+                    }
+                    return None;
+                }
+                terminal.profile.clone()
+            }
+            None => match idle_in(note.channel(), wanted(&note), note.goal(), terminals, self.drivers) {
                 Some(terminal) => terminal.profile.clone(),
                 None => {
                     // An unassigned task in a channel where nobody is idle right
@@ -285,10 +311,12 @@ impl Doorbell {
         for (index, (note, to)) in self.waiting.iter().enumerate() {
             let found = match to {
                 To::Profile(profile) => only(profile, terminals),
-                To::Channel(channel) => idle_in(channel, wanted(note), note.goal(), terminals),
+                // Assigned and waiting for the channel: it is a driver's.
+                To::Channel(_) if matches!(note, Note::Ready { assigned: Some(_), .. }) => continue,
+                To::Channel(channel) => idle_in(channel, wanted(note), note.goal(), terminals, self.drivers),
                 To::Lead { channel, goal } => crate::board::workers::lead_for(channel, goal.as_deref(), terminals),
             };
-            let Some(found) = found else { continue };
+            let Some(found) = found.filter(|found| self.rings(found)) else { continue };
             if found.busy() || !taken.insert(found.pane.as_str()) {
                 continue;
             }
@@ -361,6 +389,12 @@ impl Doorbell {
             .collect()
     }
 
+    /// The tasks the glue handed to a driver, or found gone when it tried:
+    /// they wait for nobody in their channel now.
+    pub fn served(&mut self, ids: &BTreeSet<String>) {
+        self.waiting.retain(|(note, to)| !(matches!(to, To::Channel(_)) && ids.contains(note.thread())));
+    }
+
     /// The profiles rung this idle stretch, or with a note held for them: a
     /// line is on its way to them, so they are not done.
     pub fn owed(&self) -> BTreeSet<String> {
@@ -418,10 +452,13 @@ fn wanted(note: &Note) -> Option<&str> {
 /// the terminals of none), ties broken by pane so two hosts reading one board
 /// pick the same one. A task that names a kind is only for a terminal that
 /// runs that kind: a worker of another harness would claim work it cannot do.
-fn idle_in<'a>(channel: &str, wanted: Option<&str>, goal: Option<&str>, terminals: &'a [Terminal]) -> Option<&'a Terminal> {
+/// With `drivers` on, a driver is nobody to ring, and nor is a lead: a ready
+/// task nobody is named for is one a lead hands off, not one it takes back.
+fn idle_in<'a>(channel: &str, wanted: Option<&str>, goal: Option<&str>, terminals: &'a [Terminal], drivers: bool) -> Option<&'a Terminal> {
     terminals
         .iter()
         .filter(|terminal| terminal.channel == channel && !terminal.busy() && terminal.goal.as_deref() == goal)
+        .filter(|terminal| !(drivers && (terminal.driver || crate::board::workers::is_lead(terminal))))
         .filter(|terminal| wanted.is_none_or(|wanted| terminal.kind.as_deref() == Some(wanted)))
         .min_by(|left, right| (left.since, &left.pane).cmp(&(right.since, &right.pane)))
 }
@@ -461,6 +498,7 @@ mod tests {
             ready: true,
             since,
             goal: None,
+            driver: false,
         }
     }
 
@@ -491,6 +529,54 @@ mod tests {
         assert_eq!(bell.observe(&[booting.clone()]), Vec::new());
         booting.ready = true;
         assert_eq!(bell.observe(&[booting]).len(), 1, "once it is up, the first waiting note goes in");
+    }
+
+    #[test]
+    fn with_drivers_on_a_driver_is_never_rung_and_its_tasks_wait_for_the_channel() {
+        let driver = Terminal { driver: true, ..terminal("t4", "hermes-2", Status::Idle, 1) };
+        let lead = terminal("t1", "hermes", Status::Working, 5);
+        let terminals = vec![lead, driver];
+        let mut bell = Doorbell::new().with_drivers(true);
+        assert_eq!(bell.note(ready("12", None), &terminals), None, "the idle driver is not a place to type");
+        assert_eq!(bell.note(ready("14", Some("local:user:ada+hermes-2")), &terminals), None);
+        assert_eq!(bell.note(mention("15", "hermes-2"), &terminals), None);
+        assert_eq!(bell.unserved(), vec![ready("12", None), ready("14", Some("local:user:ada+hermes-2"))], "the mention is dropped");
+        assert!(bell.owed().is_empty(), "nothing is held for the driver itself");
+        assert_eq!(bell.observe(&terminals), Vec::new());
+        let idle_lead = vec![terminal("t1", "hermes", Status::Idle, 5), terminals[1].clone()];
+        assert_eq!(bell.observe(&idle_lead), Vec::new(), "the lead handed it off, and a task assigned to the driver rings nobody else");
+
+        let mut off = Doorbell::new();
+        assert_eq!(off.note(ready("12", None), &terminals).map(|ring| ring.pane), Some("t4".to_owned()), "with drivers off it rings as before");
+    }
+
+    #[test]
+    fn with_drivers_on_a_lead_is_never_rung_with_a_ready_task_but_a_tui_worker_is() {
+        let lead = terminal("t1", "lead-1", Status::Idle, 1);
+        let mut worker = terminal("t2", "claude-2", Status::Working, 5);
+        worker.parent = Some("t1".into());
+        let mut bell = Doorbell::new().with_drivers(true);
+        assert_eq!(bell.note(ready("12", None), &[lead.clone(), worker.clone()]), None, "its own handed-off task is not typed back into the lead");
+        assert_eq!(bell.observe(&[lead.clone(), worker.clone()]), Vec::new());
+        assert_eq!(bell.unserved(), vec![ready("12", None)], "it waits for a driver or a worker the host starts");
+        worker.status = Status::Idle;
+        let rings = bell.observe(&[lead.clone(), worker]);
+        assert_eq!(rings.iter().map(|ring| ring.pane.as_str()).collect::<Vec<_>>(), ["t2"], "a TUI worker still takes it");
+        let ring = bell.note(ready("14", Some("local:user:ada+lead-1")), std::slice::from_ref(&lead)).expect("a task assigned to the lead is the lead's");
+        assert_eq!(ring.pane, "t1");
+        assert_eq!(Doorbell::new().note(ready("16", None), &[lead]).map(|ring| ring.pane), Some("t1".to_owned()), "with drivers off the lead takes it as before");
+    }
+
+    #[test]
+    fn a_task_handed_to_a_driver_waits_no_more() {
+        let terminals = vec![terminal("t1", "codex-2", Status::Working, 10)];
+        let mut bell = Doorbell::new().with_drivers(true);
+        assert_eq!(bell.note(ready("12", None), &terminals), None);
+        assert_eq!(bell.note(ready("13", None), &terminals), None);
+        bell.hold(ready("12", None), "codex-2");
+        bell.served(&["12".to_owned()].into());
+        assert_eq!(bell.unserved(), vec![ready("13", None)]);
+        assert!(bell.owed().contains("codex-2"), "a note held for one profile is that profile's");
     }
 
     #[test]

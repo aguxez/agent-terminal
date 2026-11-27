@@ -42,6 +42,13 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - Notifications (decision 6): the phones that registered with `RegisterPush` live in `$XDG_STATE_HOME/redil/push.json`; a notifier task follows the host's own `Asked` / `Resolved` and the adapters' failed turns, so a phone hears about an agent waiting on you with no gateway client connected. Each note is sealed to that phone's X25519 key (`push/seal.rs`), and a `PushSender` takes it: the outbox writes it to a folder for dev and tests; FCM and APNs wait on credentials tied to the app's id.
 - Runs as a systemd user unit, deployed from `pi-remote-infra`. It binds its ports before reading herdr and retries a session that is not answering yet (a herdr unit that starts late is not a crash loop), accepts gateway clients only once the fleet is known — proto has no "fleet unknown" message, so an early client would be told an empty session — and on SIGTERM or SIGINT stops accepting, removes the mint socket it bound and exits 0.
 
+## Headless workers and `redil a2a`
+
+- With a board, a channel's Hermes workers run headless (`docs/exec-plans/active/headless-workers.md`): the host opens each as `redil agent hermes` in a core terminal labelled `driver=<its socket>`, and talks to it over `$XDG_RUNTIME_DIR/redil/drivers/<profile>.sock` in A2A's shapes (`at-a2a`). The doorbell never types into a driver; the glue claims a ready task as the worker and sends it over the socket. agy stays a TUI worker until a driver's approvals reach the phone.
+- The host is the only writer of a driver's tasks, always through `vb … --as <worker>`: claim, the reply in the thread, then complete or fail with the commits git finds on the worker's branch. A write the board misses is retried, and a task whose end the board never heard is settled again rather than sent out again.
+- A lead hands work over with `redil a2a send|get|wait|cancel`, which reaches the host on `$XDG_RUNTIME_DIR/redil/a2a.sock`. Only a host with a board binds it; its introduction names the host's own binary and `--socket`. A send's task id comes back first, and a stopping host answers every open request with its task as it stands. A lead cancels only its goal's tasks or the ones it made.
+- `AT_DRIVER_WORKERS=0` (or `--driver-workers=false`) starts Hermes workers as TUIs the board rings, as before.
+
 ## App (Flutter)
 
 - `app/`: the Flutter app. Dart state and reducer over `at-proto` messages, with what the phone asked and the host does not show yet kept apart as a mutation queue the screens draw on top (decision 74) (the JSON shapes are mirrored in Dart, tested against fixtures produced by the Rust crate), gateway client, pairing, screens following the Open Design project's design system.

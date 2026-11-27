@@ -11,11 +11,13 @@
 //! Only a board on loopback is supported: `vb serve` binds `127.0.0.1` and
 //! mints its token for that URL, which no other machine can use.
 
+pub mod as_profile;
 pub mod channel;
 pub mod channels;
 pub mod client;
 pub mod cursor;
 pub mod doorbell;
+pub mod drivers;
 pub mod ended;
 pub mod glue;
 pub mod goals;
@@ -94,6 +96,16 @@ pub fn binding_of(labels: &BTreeMap<String, String>, url: &str) -> Option<Bindin
     Some(Binding { url: url.to_owned(), profile: profile.clone(), channel: channel.clone() })
 }
 
+/// The terminal label that marks a `redil agent` driver, carrying the unix
+/// socket the host reaches it on. What a driver prints is a transcript, not a
+/// harness TUI, so its screen is never read through an adapter.
+pub const DRIVER_LABEL: &str = "driver";
+
+/// Whether a terminal's labels mark it as a driver.
+pub fn is_driver(labels: &BTreeMap<String, String>) -> bool {
+    labels.get(DRIVER_LABEL).is_some_and(|socket| !socket.trim().is_empty())
+}
+
 /// When the host started a worker, in unix seconds: kept on its terminal so
 /// the channel's `started` line outlives a host restart.
 pub const STARTED_LABEL: &str = "started";
@@ -106,6 +118,55 @@ pub fn introduction(profile: &str, url: &str, folder: Option<&str>) -> String {
         prompt.push_str(&format!(" Work in {folder}."));
     }
     prompt.push_str(&format!(" Pass --url {url} --as {profile} to every vb command."));
+    prompt
+}
+
+/// How a lead reaches this host to hand work to its driver workers: the
+/// host's own binary and lead socket. A lead's shell may find another
+/// `redil` on its PATH, one that predates `a2a` or reaches another socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadCli {
+    pub exe: std::path::PathBuf,
+    pub socket: Option<std::path::PathBuf>,
+}
+
+impl LeadCli {
+    /// `<exe> a2a --socket <socket>`, as a shell reads it.
+    fn a2a(&self) -> String {
+        let mut words = format!("{} a2a", shell_word(&self.exe.to_string_lossy()));
+        if let Some(socket) = &self.socket {
+            words.push_str(" --socket ");
+            words.push_str(&shell_word(&socket.to_string_lossy()));
+        }
+        words
+    }
+
+    /// What a lead is told on top of its introduction when its workers are
+    /// drivers: it hands them work through `redil a2a`, not the board's ring.
+    pub fn hand_work(&self) -> String {
+        let a2a = self.a2a();
+        format!("Hand work to a worker with `{a2a} send new \"<what to do>\" --wait 540`; it returns the worker's reply, or a task id for `{a2a} wait <id>`.")
+    }
+}
+
+/// `word` as one shell word: as it is when nothing in it is special.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// A lead's introduction: [`introduction`], and with driver workers how to
+/// hand them work.
+pub fn lead_introduction(profile: &str, url: &str, folder: Option<&str>, drivers: Option<&LeadCli>) -> String {
+    let mut prompt = introduction(profile, url, folder);
+    if let Some(cli) = drivers {
+        prompt.push(' ');
+        prompt.push_str(&cli.hand_work());
+    }
     prompt
 }
 
@@ -134,6 +195,21 @@ mod tests {
                 channel: "agent-terminal".into(),
             })
         );
+    }
+
+    #[test]
+    fn a_lead_with_driver_workers_is_told_this_hosts_binary_and_socket() {
+        let url = "http://127.0.0.1:4100/api/board";
+        assert_eq!(lead_introduction("hermes-2", url, Some("/src/a"), None), introduction("hermes-2", url, Some("/src/a")));
+        let cli = LeadCli { exe: "/opt/redil/bin/redil".into(), socket: Some("/run/user/1000/redil/a2a.sock".into()) };
+        assert_eq!(
+            lead_introduction("hermes-2", url, Some("/src/a"), Some(&cli)),
+            "You are board profile hermes-2. Work in /src/a. Pass --url http://127.0.0.1:4100/api/board --as hermes-2 to every vb command. \
+             Hand work to a worker with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock send new \"<what to do>\" --wait 540`; \
+             it returns the worker's reply, or a task id for `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock wait <id>`."
+        );
+        let spaced = LeadCli { exe: "/home/o'neil/my bin/redil".into(), socket: None };
+        assert_eq!(spaced.a2a(), "'/home/o'\\''neil/my bin/redil' a2a");
     }
 
     #[test]

@@ -241,6 +241,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: goal.map(str::to_owned),
+            driver: false,
         }
     }
 

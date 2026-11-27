@@ -233,6 +233,14 @@ async fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
     Ok(output.status.success())
 }
 
+/// The commits `branch` holds over the lead's checkout, oldest first, as full
+/// shas: what a worker's result names so the goal's commits can be checked.
+pub async fn commits(lead_cwd: &str, branch: &str) -> Result<Vec<String>> {
+    let range = format!("HEAD..{branch}");
+    let listed = git(lead_cwd, &["rev-list", "--reverse", &range]).await?;
+    Ok(listed.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
+}
+
 pub(crate) async fn git(repo: &str, args: &[&str]) -> Result<String> {
     let ran = output(repo, args).await?;
     if !ran.status.success() {

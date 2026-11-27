@@ -45,6 +45,11 @@ pub enum FromDriver {
         task: TaskId,
         reason: String,
     },
+    AnswerRefused {
+        task: TaskId,
+        question: String,
+        reason: String,
+    },
     Exited {
         reason: String,
     },
@@ -104,6 +109,18 @@ mod tests {
         assert_eq!(decode::<Open>(old).unwrap(), open);
         let null = r#"{"task":"42","state":"working","question":null}"#;
         assert_eq!(decode::<Open>(null).unwrap(), open);
+    }
+
+    #[test]
+    fn answer_refused_round_trips() {
+        let msg = FromDriver::AnswerRefused {
+            task: TaskId("42".into()),
+            question: "q1".into(),
+            reason: "q1 has no choice always".into(),
+        };
+        let line = encode(&msg).unwrap();
+        assert!(line.contains("\"type\":\"answer_refused\""));
+        assert_eq!(decode::<FromDriver>(&line).unwrap(), msg);
     }
 
     #[test]

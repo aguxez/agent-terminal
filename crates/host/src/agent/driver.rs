@@ -37,6 +37,8 @@ struct Pending {
 struct OpenTask {
     id: TaskId,
     turn_running: bool,
+    /// Set by a cancel until the turn ends: the harness may still ask while it winds down.
+    cancelling: bool,
     reply: String,
     /// Asked one at a time, head first; the host only ever sees the head.
     pending: VecDeque<Pending>,
@@ -132,6 +134,7 @@ impl Driver {
         self.open = Some(OpenTask {
             id: task.clone(),
             turn_running: true,
+            cancelling: false,
             reply: String::new(),
             pending: VecDeque::new(),
         });
@@ -154,8 +157,9 @@ impl Driver {
             return Vec::new();
         };
         if !head.question.options.iter().any(|o| o.id == choice) {
-            return vec![Effect::ToHost(FromDriver::Refused {
+            return vec![Effect::ToHost(FromDriver::AnswerRefused {
                 task: open.id.clone(),
+                question: question.to_string(),
                 reason: format!("{question} has no choice {choice}"),
             })];
         }
@@ -183,6 +187,7 @@ impl Driver {
         match self.open.as_mut() {
             Some(open) if open.id == *task && open.turn_running => {
                 open.pending.clear();
+                open.cancelling = true;
                 vec![Effect::CancelTurn]
             }
             _ => Vec::new(),
@@ -204,7 +209,7 @@ impl Driver {
     }
 
     fn permission(&mut self, request: serde_json::Value, question: Question) -> Vec<Effect> {
-        let Some(open) = self.open.as_mut().filter(|t| t.turn_running) else {
+        let Some(open) = self.open.as_mut().filter(|t| t.turn_running && !t.cancelling) else {
             return vec![Effect::Decline(request)];
         };
         self.questions += 1;
@@ -226,7 +231,12 @@ impl Driver {
             return Vec::new();
         };
         open.turn_running = false;
-        open.pending.clear();
+        open.cancelling = false;
+        let mut effects: Vec<Effect> = open
+            .pending
+            .drain(..)
+            .map(|p| Effect::Decline(p.request))
+            .collect();
         self.tool_titles.clear();
         let text = std::mem::take(&mut open.reply).trim().to_string();
         let task = open.id.clone();
@@ -237,7 +247,6 @@ impl Driver {
             role: Role::Agent,
             parts: vec![Part::Text { text: text.clone() }],
         };
-        let mut effects = Vec::new();
         if !text.is_empty() {
             effects.push(Effect::Transcript(Line::Agent, text));
         }
@@ -784,11 +793,57 @@ mod tests {
         d.on_event(perm());
         let fx = d.on_host(answer("q1", "always"));
         assert!(!sent_to_harness(&fx));
-        assert!(refused(&fx, "q1 has no choice always"));
+        assert!(matches!(
+            fx.as_slice(),
+            [Effect::ToHost(FromDriver::AnswerRefused { question, .. })] if question == "q1"
+        ));
         assert_eq!(state_of(&d), Some(TaskState::InputRequired));
         assert!(matches!(
             d.on_host(answer("q1", "yes")).first(),
             Some(Effect::Answer { .. })
+        ));
+    }
+
+    #[test]
+    fn a_permission_during_a_cancel_is_declined() {
+        let mut d = Driver::new("h", "s");
+        d.on_host(send("t1", "hi"));
+        d.on_host(ToDriver::Cancel { task: tid("t1") });
+        assert_eq!(d.on_event(perm()), vec![Effect::Decline(json!({"r": 1}))]);
+    }
+
+    #[test]
+    fn questions_left_when_a_turn_ends_are_declined() {
+        let mut d = Driver::new("h", "s");
+        d.on_host(send("t1", "hi"));
+        d.on_event(perm_n(1, "a"));
+        d.on_event(perm_n(2, "b"));
+        let fx = d.on_event(Event::TurnEnded(StopReason::EndTurn));
+        let declined: Vec<_> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Decline(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(declined, vec![json!({"r": 1}), json!({"r": 2})]);
+        let ended = fx
+            .iter()
+            .position(|e| matches!(e, Effect::ToHost(FromDriver::TurnEnded { .. })))
+            .expect("no TurnEnded");
+        assert!(fx[..ended].iter().filter(|e| matches!(e, Effect::Decline(_))).count() == 2);
+    }
+
+    #[test]
+    fn a_cancelled_turn_clears_the_cancelling_mark() {
+        let mut d = Driver::new("h", "s");
+        d.on_host(send("t1", "hi"));
+        d.on_host(ToDriver::Cancel { task: tid("t1") });
+        d.on_event(Event::TurnEnded(StopReason::Cancelled));
+        d.on_host(send("t1", "again"));
+        assert!(matches!(
+            d.on_event(perm()).first(),
+            Some(Effect::ToHost(FromDriver::Asked { .. }))
         ));
     }
 

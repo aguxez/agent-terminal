@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
 
 use crate::board::client::{Client, Event, Message, TaskThread};
+use crate::board::drivers::{driver_kind, Drivers};
 use crate::board::{channels, goals, worktree};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
@@ -88,7 +89,15 @@ pub struct Glue {
     /// Why each leftover tree stays, said once per reason.
     kept: Mutex<BTreeMap<String, String>>,
     goals: Arc<Mutex<GoalRuns>>,
+    /// The channel's Hermes workers as headless drivers, when on.
+    drivers: Option<Arc<Drivers>>,
+    /// How long a task whose driver did not start waits before a pass
+    /// starts one for it again.
+    driver_retry: Duration,
 }
+
+/// How long a task whose driver start failed waits for another.
+const DRIVER_RETRY: Duration = Duration::from_secs(60);
 
 /// How often to look for worker trees left behind.
 const SWEEP_EVERY: Duration = Duration::from_secs(300);
@@ -111,7 +120,22 @@ impl Glue {
             swept: Mutex::new(None),
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
+            drivers: None,
+            driver_retry: DRIVER_RETRY,
         }
+    }
+
+    #[cfg(test)]
+    fn with_driver_retry(mut self, after: Duration) -> Self {
+        self.driver_retry = after;
+        self
+    }
+
+    /// Start Hermes workers as `drivers` and hand them their tasks,
+    /// rather than ringing TUIs.
+    pub fn with_drivers(mut self, drivers: Option<Arc<Drivers>>) -> Self {
+        self.drivers = drivers;
+        self
     }
 
     /// Start leads and workers on the agents config's roles where a channel
@@ -237,10 +261,15 @@ impl Glue {
     /// serves.
     pub async fn run(self: Arc<Self>, host: Arc<Host>, mut stopping: watch::Receiver<bool>) {
         let principal = self.client.principal().to_owned();
-        let mut bell = Doorbell::new();
+        let mut bell = Doorbell::new().with_drivers(self.drivers.is_some());
         let mut leases = Leases::new();
         let ledger = Arc::new(Mutex::new(Ledger::default()));
         let (after, missed) = self.start_point().await;
+        if let Some(drivers) = &self.drivers {
+            if let Some(terminals) = self.terminals(&host, &principal, &mut bell).await {
+                drivers.adopt(&terminals).await;
+            }
+        }
         self.catch_up(&host, &principal, &mut bell).await;
         self.refresh_channels(&host).await;
         let (events, mut feed) = mpsc::channel(64);
@@ -276,7 +305,7 @@ impl Glue {
                         }
                         let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                         let mut notes = answered_to(self.notes_of(&event, &terminals).await, asked);
-                        notes.extend(done_by_worker(&event, &terminals));
+                        notes.extend(self.done_of(&event, &terminals));
                         for note in notes {
                             if let Some(ring) = bell.note(note, &terminals) {
                                 self.deliver(&host, &mut bell, ring).await;
@@ -293,7 +322,11 @@ impl Glue {
             self.ring_opened(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
             self.lead_goals(&host, &terminals).await;
-            self.work(&host, &terminals, bell.unserved(), &ledger).await;
+            if let Some(drivers) = &self.drivers {
+                drivers.adopt(&terminals).await;
+            }
+            let served = self.work(&host, &terminals, bell.unserved(), &ledger).await;
+            bell.served(&served);
         }
         tail.abort();
     }
@@ -344,7 +377,8 @@ impl Glue {
                 eprintln!("board: keeping goal #{} for {} failed: {error:#}", goal.id, lead.profile);
             }
         }
-        bell.introduce(&lead.profile, &crate::board::introduction(&lead.profile, self.client.url(), lead.cwd.as_deref()));
+        let cli = self.drivers.as_ref().map(|drivers| drivers.lead_cli());
+        bell.introduce(&lead.profile, &crate::board::lead_introduction(&lead.profile, self.client.url(), lead.cwd.as_deref(), cli.as_ref()));
         let terms = terms_words(&goal.id, &goal.labels);
         let note = Note::Opened { goal: goal.id.clone(), channel: channel.to_owned(), terms };
         if let Some(ring) = bell.note(note, terminals) {
@@ -433,14 +467,19 @@ impl Glue {
         Some(terminals)
     }
 
-    /// Start a worker for each ready task no terminal of its kind can take,
-    /// up to the channel's limit.
+    /// Start a worker for each ready task no terminal of its kind can take.
     ///
     /// A start runs on a task of its own: a harness takes 10-60 s to reach its
     /// prompt, and the doorbell has to keep ringing and renewing meanwhile. The
     /// ledger is what stops the tick from starting a second worker for the same
-    /// note while the first is booting, or ever again if it failed.
-    async fn work(&self, host: &Arc<Host>, terminals: &[Terminal], waiting: Vec<Note>, ledger: &Arc<Mutex<Ledger>>) {
+    /// note while the first is booting, or ever again if it failed. A driver
+    /// that failed to start is tried again after [`DRIVER_RETRY`]: its task
+    /// has no other way to be served in this run.
+    ///
+    /// With driver workers on, a task goes to an idle driver of its goal
+    /// first, and only what is left starts workers. Returns the tasks handed
+    /// to a driver, or found no longer ready, which wait for nobody now.
+    async fn work(&self, host: &Arc<Host>, terminals: &[Terminal], waiting: Vec<Note>, ledger: &Arc<Mutex<Ledger>>) -> BTreeSet<String> {
         let waiting: Vec<Note> = waiting
             .into_iter()
             .filter(|note| match note {
@@ -448,6 +487,10 @@ impl Glue {
                 _ => true,
             })
             .collect();
+        let (waiting, served) = match &self.drivers {
+            Some(drivers) => self.hand_to_drivers(drivers, terminals, waiting).await,
+            None => (waiting, BTreeSet::new()),
+        };
         let planned = workers::plan_with(&waiting, terminals, &lock(ledger), &|channel, goal| self.worker_for(channel, goal, terminals));
         for start in planned {
             let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
@@ -459,6 +502,33 @@ impl Glue {
             let taken = host.taken_names().await;
             lock(ledger).record(&start);
             let host = host.clone();
+            let ledger = ledger.clone();
+            if let Some(drivers) = self.drivers.clone().filter(|_| driver_kind(&start.kind)) {
+                let client = self.client.clone();
+                let retry = self.driver_retry;
+                tokio::spawn(async move {
+                    match worktree::make(&folder, &start.kind, &taken).await {
+                        Ok(tree) => match drivers.start(&host, &start, &tree).await {
+                            Ok(_) => {
+                                if let Err(error) = hand_over(&drivers, &client, &tree.profile, &start.task).await {
+                                    eprintln!("board: handing task #{} to {} failed: {error:#}", start.task, tree.profile);
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "board: worker for task #{} in {} failed, another starts in {}s: {error:#}",
+                                    start.task,
+                                    start.channel,
+                                    retry.as_secs()
+                                );
+                                lock(&ledger).failed(&start, retry);
+                            }
+                        },
+                        Err(error) => eprintln!("board: worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel),
+                    }
+                });
+                continue;
+            }
             tokio::spawn(async move {
                 match worktree::make(&folder, &start.kind, &taken).await {
                     Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, start.model.as_ref(), start.goal.as_deref()).await {
@@ -475,6 +545,115 @@ impl Glue {
                 }
             });
         }
+        served
+    }
+
+    /// Each waiting ready task an idle driver can take goes to it: one
+    /// assigned to a driver only to that driver, an unassigned one to an
+    /// idle driver of its goal and kind. One that ended here, and whose end
+    /// the board missed, is told to the board again instead. Returns what no
+    /// driver could take, for starts, and the tasks that wait for nobody now.
+    /// A task whose handing over failed is in neither: it waits for the next
+    /// pass, and starts nobody on this one.
+    async fn hand_to_drivers(&self, drivers: &Drivers, terminals: &[Terminal], waiting: Vec<Note>) -> (Vec<Note>, BTreeSet<String>) {
+        let mut left = Vec::new();
+        let mut served = BTreeSet::new();
+        for note in waiting {
+            let Note::Ready { id, channel, assigned, wanted, goal } = &note else {
+                left.push(note);
+                continue;
+            };
+            let task = at_a2a::TaskId(id.clone());
+            let owed = {
+                let registry = drivers.registry();
+                let in_flight = registry.view(&task).is_some_and(|view| matches!(view.state, at_a2a::TaskState::Working | at_a2a::TaskState::InputRequired));
+                if in_flight {
+                    served.insert(id.clone());
+                    continue;
+                }
+                registry.owes(&task)
+            };
+            // It ended here and the board missed it: its claim ran out, so it
+            // reads ready again. Telling the board is what it needs, not a worker.
+            if owed {
+                match drivers.resettle(&task).await {
+                    Ok(()) => {
+                        served.insert(id.clone());
+                    }
+                    Err(error) => eprintln!("board: telling the board how task #{id} ended failed: {error:#}"),
+                }
+                continue;
+            }
+            let profile = {
+                let registry = drivers.registry();
+                match assigned {
+                    Some(actor) => terminals
+                        .iter()
+                        .find(|terminal| &terminal.actor == actor && terminal.driver)
+                        .and_then(|terminal| registry.worker(&terminal.profile))
+                        .filter(|worker| worker.busy.is_none())
+                        .map(|worker| worker.profile.clone()),
+                    None => registry.idle_in(channel, goal.as_deref(), wanted.as_deref()).map(|worker| worker.profile.clone()),
+                }
+            };
+            let Some(profile) = profile else {
+                left.push(note);
+                continue;
+            };
+            match hand_over(drivers, &self.client, &profile, id).await {
+                Ok(_) => {
+                    served.insert(id.clone());
+                }
+                Err(error) => eprintln!("board: handing task #{id} to {profile} failed: {error:#}"),
+            }
+        }
+        (left, served)
+    }
+
+    /// End one driver worker and close its pane; its tree and branch go once
+    /// the lead's checkout has its work, as a retired worker's do. `false`
+    /// when its pane would not close.
+    async fn end_driver(&self, host: &Host, drivers: &Drivers, profile: &str, pane: &str, terminals: &[Terminal]) -> bool {
+        let terminal = terminals.iter().find(|terminal| terminal.pane == pane);
+        let tree = terminal.and_then(|terminal| terminal.cwd.clone());
+        let lead_cwd = terminal
+            .and_then(|terminal| terminal.parent.as_deref())
+            .and_then(|parent| terminals.iter().find(|candidate| candidate.pane == parent))
+            .and_then(|lead| lead.cwd.clone());
+        let closed = if drivers.registry().knows(profile) {
+            drivers.end(host, profile).await.map_err(|error| format!("{error:#}"))
+        } else {
+            host.close_driver(pane).await
+        };
+        if let Err(error) = closed {
+            eprintln!("board: ending driver worker {profile} failed: {error}");
+            return false;
+        }
+        let (Some(tree), Some(lead_cwd)) = (tree, lead_cwd) else {
+            eprintln!("board: {profile} ended");
+            return true;
+        };
+        match worktree::absorbed(&lead_cwd, &tree, profile).await {
+            Ok(true) => match worktree::remove(&lead_cwd, &tree, profile).await {
+                Ok(()) => eprintln!("board: {profile} ended; its work is in {lead_cwd}"),
+                Err(error) => eprintln!("board: removing {profile}'s tree {tree} failed: {error:#}"),
+            },
+            Ok(false) => eprintln!("board: {profile} ended; its branch stays until its work is in {lead_cwd}"),
+            Err(error) => eprintln!("board: checking whether {profile}'s work is in failed: {error:#}"),
+        }
+        true
+    }
+
+    /// The note a worker's completion rings its lead with: none when the
+    /// worker was a driver and a lead's wait already had its reply.
+    fn done_of(&self, event: &Event, terminals: &[Terminal]) -> Option<Note> {
+        let note = done_by_worker(event, terminals)?;
+        if let (Some(drivers), Note::Done { id, .. }) = (&self.drivers, &note) {
+            if drivers.registry().collected(&at_a2a::TaskId(id.clone())) {
+                return None;
+            }
+        }
+        Some(note)
     }
 
     /// The person's top-level post becomes a goal (decision 61): labelled
@@ -542,6 +721,7 @@ impl Glue {
         let crate::agents::Role { harness: kind, model } = role;
         let workers = crate::channel_settings::workers(&own, self.agents.as_deref());
         lock(&self.goals).booting.insert(goal.clone());
+        let cli = self.drivers.as_ref().map(|drivers| drivers.lead_cli());
         let host = host.clone();
         let runs = self.goals.clone();
         let client = self.client.clone();
@@ -555,7 +735,7 @@ impl Glue {
                         eprintln!("board: keeping goal #{goal} for {} failed: {error:#}", lead.profile);
                     }
                     eprintln!("board: {} leads goal #{goal} in {channel}", lead.profile);
-                    let introduction = crate::board::introduction(&lead.profile, client.url(), Some(&lead.folder));
+                    let introduction = crate::board::lead_introduction(&lead.profile, client.url(), Some(&lead.folder), cli.as_ref());
                     // Read now rather than from the cache: the terms are labelled
                     // just after the goal is posted, which may be after the pass
                     // that started this lead read it.
@@ -692,6 +872,21 @@ impl Glue {
     /// (it is the channel's, shared by every lead there), and closing the
     /// terminal leaves its files as they are, so its state keeps no lead open.
     async fn end_goals(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
+        let mut ended = BTreeSet::new();
+        if let Some(drivers) = &self.drivers {
+            for worker in terminals.iter().filter(|terminal| terminal.driver) {
+                let Some(goal) = worker.goal.as_deref() else { continue };
+                if self.directory.finished_goal(&worker.channel, goal).is_none() {
+                    continue;
+                }
+                if self.end_driver(host, drivers, &worker.profile, &worker.pane, terminals).await {
+                    eprintln!("board: {} ended with goal #{goal} in {}", worker.profile, worker.channel);
+                    ended.insert(worker.pane.clone());
+                }
+            }
+        }
+        let left: Vec<Terminal> = terminals.iter().filter(|terminal| !ended.contains(&terminal.pane)).cloned().collect();
+        let terminals = left.as_slice();
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         let goals = channels
             .into_iter()
@@ -716,6 +911,9 @@ impl Glue {
     /// repo the lead works in. A worker with unsaved changes stays, and so
     /// does one whose terminal would not close.
     async fn retire(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
+        // A driver worker lives until its goal ends.
+        let tuis: Vec<Terminal> = terminals.iter().filter(|terminal| !(self.drivers.is_some() && terminal.driver)).cloned().collect();
+        let terminals = tuis.as_slice();
         let holding = self.holding(terminals);
         let finished = self.finishers(host, terminals, &holding, owed).await;
         for retire in workers::retirable(terminals, &holding, owed, &finished) {
@@ -1084,17 +1282,26 @@ impl Glue {
     /// leads or workers against it would start a second one for every goal
     /// that has one.
     async fn terminals(&self, host: &Host, principal: &str, bell: &mut Doorbell) -> Option<Vec<Terminal>> {
-        for profile in host.take_introductions() {
-            bell.introduce(&profile, &crate::board::introduction(&profile, self.client.url(), None));
-        }
+        let joined = host.take_introductions();
+        let introduce = |bell: &mut Doorbell, terminals: &[Terminal]| {
+            for profile in &joined {
+                let driver = terminals.iter().any(|terminal| &terminal.profile == profile && terminal.driver);
+                if !(self.drivers.is_some() && driver) {
+                    bell.introduce(profile, &crate::board::introduction(profile, self.client.url(), None));
+                }
+            }
+        };
         match host.runtime_fleet().await {
             Ok(fleet) => {
                 if let Ok(mut recorded) = self.recorded.lock() {
                     *recorded = crate::channel_settings::recorded_in(&fleet);
                 }
-                Some(bound(&fleet, self.client.url(), principal))
+                let terminals = bound(&fleet, self.client.url(), principal);
+                introduce(bell, &terminals);
+                Some(terminals)
             }
             Err(error) => {
+                introduce(bell, &[]);
                 eprintln!("board: reading the fleet failed: {error:#}");
                 None
             }
@@ -1126,6 +1333,17 @@ fn done_by_worker(event: &Event, terminals: &[Terminal]) -> Option<Note> {
         .iter()
         .find(|terminal| &terminal.actor == actor && terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
         .map(|worker| Note::done(id, &worker.channel, &worker.profile, worker.goal.as_deref()))
+}
+
+/// Send ready task `id` to the driver `profile`, as its thread's text.
+/// `false` when the board would not let it claim the task.
+async fn hand_over(drivers: &Drivers, client: &Client, profile: &str, id: &str) -> Result<bool> {
+    let detail = client.thread(id).await.with_context(|| format!("reading task #{id}"))?;
+    let handed = drivers.dispatch(profile, &at_a2a::TaskId(id.to_owned()), &detail.message.text).await?;
+    if handed {
+        eprintln!("board: task #{id} went to {profile}");
+    }
+    Ok(handed)
 }
 
 /// Whether every commit is in `repo`'s `main`; a check git cannot answer is a no.
@@ -1280,6 +1498,7 @@ pub(crate) fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Ter
                 ready: agent.interactive_ready,
                 since: agent.episode.0,
                 goal: goals::goal_label(&pane.labels),
+                driver: crate::board::is_driver(&pane.labels),
             })
         })
         .collect()
@@ -1342,6 +1561,7 @@ mod tests {
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call};
     use crate::runtime::Runtime as _;
     use crate::runtime::{Episode, RuntimeAgent, Status};
+    use crate::testing::recording_vb;
 
     #[test]
     fn a_poll_the_board_answers_at_once_with_nothing_is_not_repeated_in_a_hot_loop() {
@@ -1387,9 +1607,43 @@ mod tests {
                 ready: true,
                 since: 7,
                 goal: None,
+                driver: false,
             }],
             "the unlabelled terminal is not bound, and a labelled one is"
         );
+    }
+
+    #[test]
+    fn bound_marks_driver_terminals() {
+        let labelled = |id: &str, driver: Option<&str>| {
+            let mut pane = fake_pane(id, "w1", Some("/home/u/src/agent-terminal"));
+            pane.labels.insert(crate::board::PROFILE_LABEL.into(), format!("hermes-{id}"));
+            pane.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
+            if let Some(socket) = driver {
+                pane.labels.insert(crate::board::DRIVER_LABEL.into(), socket.into());
+            }
+            pane
+        };
+        let agent = |pane: &str| RuntimeAgent {
+            pane_id: pane.into(),
+            kind: Some("hermes".into()),
+            name: None,
+            status: Status::Idle,
+            completion_seq: None,
+            episode: Episode(1),
+            interactive_ready: true,
+            session: None,
+        };
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", None)],
+            vec![labelled("t1", None), labelled("t2", Some("/run/redil/t2.sock"))],
+            vec![agent("t1"), agent("t2")],
+        );
+        let marks: Vec<(String, bool)> = bound(&fleet, "http://127.0.0.1:4100/api/board", "local:user:ada")
+            .into_iter()
+            .map(|terminal| (terminal.pane, terminal.driver))
+            .collect();
+        assert_eq!(marks, vec![("t1".to_owned(), false), ("t2".to_owned(), true)]);
     }
 
     #[test]
@@ -1423,20 +1677,6 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}/api/board")
-    }
-
-    /// A `vb` that records its arguments and `BOARD_URL` in `record`, then exits
-    /// with `exit`. No board is behind it: the test reads what it was told.
-    fn recording_vb(dir: &Path, record: &Path, exit: u8) -> PathBuf {
-        let script = dir.join("vb");
-        crate::testing::write_script(
-            &script,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {record}\nprintf 'BOARD_URL=%s\\n' \"$BOARD_URL\" >> {record}\nexit {exit}\n",
-                record = record.display()
-            ),
-        );
-        script
     }
 
     /// One claimed task, held by `codex-2` until `until`.
@@ -1487,6 +1727,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: None,
+            driver: false,
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
         let said = std::fs::read_to_string(&record).ok();
@@ -1520,6 +1761,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: None,
+            driver: false,
         }];
         let note = Note::Mention {
             id: "12".into(),
@@ -1918,6 +2160,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: goal.map(str::to_owned),
+            driver: false,
         };
         vec![
             terminal("t2", "hermes", None, None),
@@ -2522,6 +2765,323 @@ mod tests {
         assert!(said.is_some(), "the pass ran and came back");
     }
 
+    /// A lead of goal 40, mid-turn, in a real checkout; a host whose runtime
+    /// opens `tabs`; driver workers whose sockets and `vb` log are in `dir`.
+    struct Rig {
+        dir: PathBuf,
+        repo: String,
+        log: PathBuf,
+        host: Arc<Host>,
+        runtime: Arc<crate::runtime::fake::FakeRuntime>,
+        drivers: Arc<crate::board::drivers::Drivers>,
+        glue: Glue,
+        url: String,
+    }
+
+    const PRINCIPAL: &str = "local:user:ada";
+    const CHANNEL: &str = "agent-terminal";
+
+    impl Rig {
+        async fn new(name: &str, tabs: &[(&str, &str)]) -> Self {
+            let dir = std::env::temp_dir().join(format!("gd-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let repo_dir = dir.join("repo");
+            checkout(&repo_dir);
+            let repo = repo_dir.display().to_string();
+            let log = dir.join("vb.log");
+            let vb = crate::testing::logging_vb(&dir, &log);
+            let (url, _) = recording_board(vec![
+                ("GET", "/messages/50", 200, r#"{"message":{"id":"50","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#),
+                ("GET", "/messages/51", 200, r#"{"message":{"id":"51","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#),
+            ])
+            .await;
+            let mut lead = fake_pane("w1:p1", "w1", Some(&repo));
+            lead.labels.insert(crate::board::PROFILE_LABEL.into(), "hermes-lead".into());
+            lead.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+            lead.labels.insert(goals::GOAL_LABEL.into(), "40".into());
+            let fleet = fleet_with(
+                vec![fake_workspace("w1", CHANNEL, Some((&repo, false)))],
+                vec![lead],
+                vec![agent_on("w1:p1", Status::Working, 3)],
+            );
+            let mut runtime = crate::runtime::fake::FakeRuntime::new(fleet);
+            for (tab, pane) in tabs {
+                runtime = runtime.with_tab(tab, pane);
+            }
+            let runtime = Arc::new(runtime);
+            let host = Arc::new(Host::new(
+                runtime.clone(),
+                "at-gd".into(),
+                "devbox".into(),
+                crate::uploads::Uploads::new(dir.join("uploads")),
+                Arc::default(),
+                Some(Client::for_test(&url, PRINCIPAL)),
+            ));
+            host.refresh().await.expect("the fleet");
+            let drivers = Arc::new(crate::board::drivers::Drivers::new(
+                crate::board::as_profile::Vb::new(vb.display().to_string(), url.clone()),
+                Client::for_test(&url, PRINCIPAL),
+                dir.clone(),
+                PathBuf::from("/opt/redil"),
+                None,
+            )
+            .with_settle_backoff(Vec::new()));
+            let glue = Glue::new(Client::for_test(&url, PRINCIPAL), vb, host.directory()).with_drivers(Some(drivers.clone()));
+            Self { dir, repo, log, host, runtime, drivers, glue, url }
+        }
+
+        /// A `redil agent hermes` over the fake ACP agent, on `profile`'s socket.
+        fn driver(&self, profile: &str) -> tokio::task::JoinHandle<Result<()>> {
+            tokio::spawn(crate::agent::run::run(crate::agent::run::AgentOptions {
+                harness: crate::agent::run::Harness::Hermes,
+                socket: crate::board::drivers::socket_for(&self.dir, profile),
+                cwd: self.dir.clone(),
+                model: None,
+                resume: None,
+                command: vec!["python3".into(), "-I".into(), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into()],
+            }))
+        }
+
+        /// A started driver worker `hermes` of goal 40, in a tree of its own.
+        async fn started(&self) -> (tokio::task::JoinHandle<Result<()>>, worktree::Made) {
+            let tree = worktree::make(&self.repo, "hermes", &[]).await.expect("a tree");
+            let driver = self.driver(&tree.profile);
+            let start = workers::Start { channel: CHANNEL.into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "1".into(), goal: Some("40".into()), model: None };
+            self.drivers.start(&self.host, &start, &tree).await.expect("the driver starts");
+            (driver, tree)
+        }
+
+        async fn terminals(&self) -> Vec<Terminal> {
+            bound(&self.host.runtime_fleet().await.expect("the fleet"), &self.url, PRINCIPAL)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        async fn logged(&self, prefix: &str) -> Vec<String> {
+            until(&format!("a vb call {prefix}"), || self.calls().iter().any(|call| call.starts_with(prefix))).await;
+            self.calls()
+        }
+
+        fn typed_into(&self, pane: &str) -> Vec<Call> {
+            self.runtime
+                .calls()
+                .into_iter()
+                .filter(|call| match call {
+                    Call::TypeRaw { pane: at, .. } | Call::TypeInput { pane: at, .. } | Call::Press { pane: at, .. } | Call::Prompt { pane: at, .. } => at == pane,
+                    _ => false,
+                })
+                .collect()
+        }
+
+        fn cleanup(self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn ready_in_40(id: &str, wanted: Option<&str>) -> Note {
+        Note::Ready { id: id.into(), channel: CHANNEL.into(), assigned: None, wanted: wanted.map(str::to_owned), goal: Some("40".into()) }
+    }
+
+    #[tokio::test]
+    async fn a_ready_task_goes_to_an_idle_driver_not_the_doorbell() {
+        let rig = Rig::new("idle", &[("w1:t2", "w1:p2")]).await;
+        let (driver, tree) = rig.started().await;
+        let terminals = rig.terminals().await;
+        let mut bell = Doorbell::new().with_drivers(true);
+        assert_eq!(bell.note(ready_in_40("50", None), &terminals), None, "no ring for the idle driver");
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let served = rig.glue.work(&rig.host, &terminals, bell.unserved(), &ledger).await;
+        assert_eq!(served, BTreeSet::from(["50".to_owned()]));
+        bell.served(&served);
+        assert!(bell.unserved().is_empty());
+        let calls = rig.logged("tasks complete 50").await;
+        assert!(calls[0].starts_with(&format!("tasks claim 50 --as {}", tree.profile)), "{calls:?}");
+        assert!(calls.iter().any(|call| call.starts_with(&format!("tasks complete 50 --as {}", tree.profile))), "the driver had the task's text: {calls:?}");
+        assert!(rig.typed_into("w1:p2").is_empty(), "{:?}", rig.runtime.calls());
+        assert!(!lock(&ledger).knows(CHANNEL, "50"), "no worker started");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn two_ready_tasks_and_one_idle_driver_send_one() {
+        let rig = Rig::new("two", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
+        let (driver, _) = rig.started().await;
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let for_it = Note::Ready { id: "52".into(), channel: CHANNEL.into(), assigned: Some(format!("{PRINCIPAL}+hermes")), wanted: None, goal: Some("40".into()) };
+        let served = rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", None), ready_in_40("51", None), for_it], &ledger).await;
+        assert_eq!(served, BTreeSet::from(["50".to_owned()]), "the others stay ready, the one for it too while it is busy");
+        let claims: Vec<String> = rig.calls().into_iter().filter(|call| call.starts_with("tasks claim")).collect();
+        assert_eq!(claims.len(), 1, "{claims:?}");
+        until("the other gets a driver of its own", || opened_drivers(&rig.runtime) == 2).await;
+        assert!(!lock(&ledger).knows(CHANNEL, "52"), "the one for the busy driver starts nobody");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_hermes_start_opens_a_driver_and_a_claude_start_a_tui() {
+        let rig = Rig::new("starts", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
+        let driver = rig.driver("hermes");
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let served = rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("hermes")), ready_in_40("51", Some("claude"))], &ledger).await;
+        assert!(served.is_empty(), "no driver was there to take either");
+        let calls = rig.logged("tasks complete 50 --as hermes").await;
+        assert!(calls.iter().any(|call| call.starts_with("tasks claim 50 --as hermes")), "{calls:?}");
+        until("the claude worker starts", || starts_of_agents(&rig.runtime).len() == 1).await;
+        let runtime = rig.runtime.calls();
+        let drivers: Vec<&Vec<String>> = runtime.iter().filter_map(|call| match call { Call::OpenDriver { argv, .. } => Some(argv), _ => None }).collect();
+        assert_eq!(drivers.len(), 1, "{runtime:?}");
+        assert!(drivers[0].iter().any(|arg| arg == "hermes"), "{:?}", drivers[0]);
+        let tuis: Vec<&str> = runtime.iter().filter_map(|call| match call { Call::StartAgent { kind, .. } => Some(kind.as_str()), _ => None }).collect();
+        assert_eq!(tuis, ["claude"], "{runtime:?}");
+        assert_eq!(runtime.iter().filter(|call| matches!(call, Call::CreateTab { .. })).count(), 1, "{runtime:?}");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_ready_task_whose_end_the_board_missed_is_settled_again_not_sent_again() {
+        let rig = Rig::new("resettle", &[("w1:t2", "w1:p2")]).await;
+        let (driver, tree) = rig.started().await;
+        let vb = rig.dir.join("vb");
+        crate::testing::write_script(
+            &vb,
+            &format!(
+                "#!/bin/sh\nin=$(cat)\nprintf '%s <%s>\\n' \"$*\" \"$in\" >> {}\n[ \"$1 $2\" = \"tasks complete\" ] && exit 1\nexit 0\n",
+                rig.log.display()
+            ),
+        );
+        let task = at_a2a::TaskId("50".into());
+        assert!(rig.drivers.dispatch(&tree.profile, &task, "ping").await.expect("dispatched"));
+        rig.logged("tasks complete 50").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rig.drivers.registry().owes(&task), "the board never heard");
+        crate::testing::logging_vb(&rig.dir, &rig.log);
+        let before = rig.calls().len();
+
+        // Its claim ran out, so the board shows it ready again.
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let served = rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", None)], &ledger).await;
+        assert_eq!(served, BTreeSet::from(["50".to_owned()]));
+        let calls = rig.calls();
+        assert_eq!(
+            calls[before..].iter().map(|call| call.split(" --url").next().unwrap_or_default()).collect::<Vec<_>>(),
+            [format!("tasks claim 50 --as {}", tree.profile), format!("tasks complete 50 --as {}", tree.profile)],
+            "claimed back and completed, never sent to a worker: {calls:?}"
+        );
+        assert_eq!(calls.iter().filter(|call| call.starts_with("reply 50 ")).count(), 1, "the reply was posted once: {calls:?}");
+        assert!(!rig.drivers.registry().owes(&task));
+        assert!(!lock(&ledger).knows(CHANNEL, "50"), "no worker started for it");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    fn opened_drivers(runtime: &crate::runtime::fake::FakeRuntime) -> usize {
+        runtime.calls().iter().filter(|call| matches!(call, Call::OpenDriver { .. })).count()
+    }
+
+    #[tokio::test]
+    async fn a_driver_start_that_fails_is_tried_again_by_a_later_pass() {
+        let rig = Rig::new("restart", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
+        let drivers = Arc::new(
+            crate::board::drivers::Drivers::new(
+                crate::board::as_profile::Vb::new(rig.dir.join("vb").display().to_string(), rig.url.clone()),
+                Client::for_test(&rig.url, PRINCIPAL),
+                rig.dir.clone(),
+                PathBuf::from("/opt/redil"),
+                None,
+            )
+            .with_ready_within(Duration::from_millis(300)),
+        );
+        let glue = Glue::new(Client::for_test(&rig.url, PRINCIPAL), rig.dir.join("vb"), rig.host.directory())
+            .with_drivers(Some(drivers.clone()))
+            .with_driver_retry(Duration::ZERO);
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        // Nothing listens on the driver's socket, so it never says Ready.
+        glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("hermes"))], &ledger).await;
+        until("the start fails", || !lock(&ledger).knows(CHANNEL, "50")).await;
+        assert_eq!(opened_drivers(&rig.runtime), 1);
+        glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("hermes"))], &ledger).await;
+        until("the second start fails", || !lock(&ledger).knows(CHANNEL, "50")).await;
+        assert_eq!(opened_drivers(&rig.runtime), 2, "a later pass starts a driver for the task again");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn driver_workers_are_not_retired_after_a_task_but_end_with_their_goal() {
+        let rig = Rig::new("retire", &[("w1:t2", "w1:p2")]).await;
+        let (driver, tree) = rig.started().await;
+        let terminals = rig.terminals().await;
+        let actor = format!("{PRINCIPAL}+{}", tree.profile);
+        let done: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"50","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"completed","epoch":1}}}"#,
+        )
+        .expect("a task");
+        let directory = rig.host.directory();
+        directory.remember_history(
+            "50",
+            channels::Seen::of(&done).expect("a task"),
+            channels::History { closer: Some(actor.clone()), finished: Some(unix_now() + 60), ask: None },
+        );
+        directory.put(CHANNEL, vec![goal_thread("40", "claimed"), done.clone()]);
+        let everyone: BTreeSet<String> = terminals.iter().map(|terminal| terminal.actor.clone()).collect();
+        assert!(
+            workers::retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &everyone).iter().any(|retire| retire.pane == "w1:p2"),
+            "as a TUI it would end now"
+        );
+        rig.glue.retire(&rig.host, &terminals, &BTreeSet::new()).await;
+        rig.glue.end_goals(&rig.host, &terminals, &BTreeSet::new()).await;
+        assert!(!rig.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "it stays for its goal's next task");
+        assert!(rig.drivers.registry().knows(&tree.profile));
+
+        directory.put(CHANNEL, vec![goal_thread("40", "completed"), done]);
+        rig.glue.end_goals(&rig.host, &terminals, &BTreeSet::new()).await;
+        assert!(rig.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "{:?}", rig.runtime.calls());
+        assert!(!rig.drivers.registry().knows(&tree.profile));
+        assert!(Path::new(&tree.path).exists(), "a tree whose work is not in the lead's checkout stays");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    async fn completion_rings(collect: bool) -> Option<Note> {
+        let rig = Rig::new(if collect { "collected" } else { "uncollected" }, &[("w1:t2", "w1:p2")]).await;
+        let (driver, tree) = rig.started().await;
+        let terminals = rig.terminals().await;
+        let task = at_a2a::TaskId("50".into());
+        assert!(rig.drivers.dispatch(&tree.profile, &task, "ping").await.expect("dispatched"));
+        if collect {
+            let view = rig.drivers.wait(&task, Duration::from_secs(10)).await.expect("a view");
+            assert_eq!(view.state, at_a2a::TaskState::Completed);
+        }
+        rig.logged("tasks complete 50").await;
+        let completed: Event = serde_json::from_str(&format!(
+            r#"{{"cursor":"30","type":"task.completed","payload":{{"id":"50","by":{{"actor":"{PRINCIPAL}+{}","principal":"{PRINCIPAL}","profile":"{}"}}}}}}"#,
+            tree.profile, tree.profile
+        ))
+        .expect("an event");
+        let note = rig.glue.done_of(&completed, &terminals);
+        driver.abort();
+        rig.cleanup();
+        note
+    }
+
+    #[tokio::test]
+    async fn a_collected_completion_does_not_ring_the_lead() {
+        assert_eq!(completion_rings(true).await, None, "the lead's wait had the reply");
+    }
+
+    #[tokio::test]
+    async fn an_uncollected_one_does() {
+        assert_eq!(completion_rings(false).await, Some(Note::done("50", CHANNEL, "hermes", Some("40"))));
+    }
+
     #[test]
     fn a_workers_completion_is_told_to_its_lead() {
         // As `vb serve` 0.54.0 sends it.
@@ -2545,6 +3105,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: None,
+            driver: false,
         };
         let terminals = vec![terminal("t9", "hermes", None), terminal("t11", "codex-2", Some("t9"))];
         assert_eq!(done_by_worker(&completed("codex-2"), &terminals), Some(Note::done("6", "channel-trial", "codex-2", None)));

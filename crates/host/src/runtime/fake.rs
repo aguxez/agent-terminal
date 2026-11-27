@@ -30,6 +30,7 @@ pub(crate) enum Call {
     Label { pane: String, labels: BTreeMap<String, String> },
     CreateTab { workspace: String, cwd: Option<String>, label: String, parent: Option<String> },
     StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding> },
+    OpenDriver { workspace: String, cwd: String, argv: Vec<String>, parent: Option<String>, labels: BTreeMap<String, String> },
     CreateWorkspace { cwd: String, label: Option<String> },
     CreateWorktree { workspace: String, branch: String, base: Option<String> },
     CloseWorkspace(String),
@@ -102,6 +103,14 @@ impl FakeRuntime {
             fleet.agents.retain(|known| known.pane_id != agent.pane_id);
             fleet.agents.push(agent);
         }
+    }
+
+    fn next_tab(&self) -> Option<(String, String)> {
+        self.tabs.lock().ok().and_then(|mut tabs| match tabs.len() {
+            0 => None,
+            1 => tabs.first().cloned(),
+            _ => Some(tabs.remove(0)),
+        })
     }
 
     pub(crate) fn calls(&self) -> Vec<Call> {
@@ -229,18 +238,57 @@ impl Runtime for FakeRuntime {
                 label: label.to_owned(),
                 parent: parent.map(str::to_owned),
             });
-            let opened = self.tabs.lock().ok().and_then(|mut tabs| match tabs.len() {
-                0 => None,
-                1 => tabs.first().cloned(),
-                _ => Some(tabs.remove(0)),
-            });
-            let Some((tab, opened_pane)) = opened else {
+            let Some((tab, opened_pane)) = self.next_tab() else {
                 bail!("a fake runtime opens no tabs")
             };
             if let Ok(mut fleet) = self.fleet.lock() {
                 let mut made = pane(&opened_pane, workspace, cwd);
                 made.parent = parent.map(str::to_owned);
                 fleet.panes.push(made);
+            }
+            Ok((tab, opened_pane))
+        })
+    }
+
+    /// The driver's pane opens with its labels and its agent already in it,
+    /// idle and ready, as a driver that has reported its first status.
+    fn open_driver<'a>(
+        &'a self,
+        workspace: &'a str,
+        cwd: &'a str,
+        argv: &'a [String],
+        parent: Option<&'a str>,
+        labels: &'a [(&'a str, &'a str)],
+    ) -> BoxFuture<'a, Result<(String, String)>> {
+        Box::pin(async move {
+            let labels: BTreeMap<String, String> =
+                labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+            self.record(Call::OpenDriver {
+                workspace: workspace.to_owned(),
+                cwd: cwd.to_owned(),
+                argv: argv.to_vec(),
+                parent: parent.map(str::to_owned),
+                labels: labels.clone(),
+            });
+            let Some((tab, opened_pane)) = self.next_tab() else {
+                bail!("a fake runtime opens no tabs")
+            };
+            if let Ok(mut fleet) = self.fleet.lock() {
+                let mut made = pane(&opened_pane, workspace, Some(cwd));
+                made.parent = parent.map(str::to_owned);
+                let kind = labels.get(crate::runtime::core::hc::AGENT_LABEL).cloned();
+                made.labels = labels;
+                fleet.panes.push(made);
+                fleet.agents.push(RuntimeAgent {
+                    pane_id: opened_pane.clone(),
+                    kind,
+                    name: None,
+                    status: crate::runtime::Status::Idle,
+                    completion_seq: None,
+                    episode: crate::runtime::Episode(1),
+                    interactive_ready: true,
+                    session: None,
+                });
             }
             Ok((tab, opened_pane))
         })
@@ -407,5 +455,33 @@ pub(crate) fn workspace(id: &str, label: &str, checkout: Option<(&str, bool)>) -
             checkout_path: path.to_owned(),
             linked,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::tui::TuiRuntime;
+
+    #[tokio::test]
+    async fn a_driver_opens_labelled_with_its_agent_ready() {
+        let runtime = FakeRuntime::new(fleet_with(vec![workspace("w1", "a", None)], Vec::new(), Vec::new())).with_tab("w1:t2", "w1:p2");
+        let argv = ["/usr/bin/redil".to_owned(), "agent".to_owned(), "hermes".to_owned()];
+        let labels = [("agent", "hermes"), (crate::board::DRIVER_LABEL, "/run/redil/w1-p2.sock")];
+        let opened = runtime.open_driver("w1", "/src/a", &argv, Some("w1:p1"), &labels).await.expect("the driver opens");
+        assert_eq!(opened, ("w1:t2".to_owned(), "w1:p2".to_owned()));
+        let fleet = runtime.snapshot().await.expect("the fleet");
+        let pane = fleet.panes.iter().find(|pane| pane.id == "w1:p2").expect("the driver's pane");
+        assert!(crate::board::is_driver(&pane.labels));
+        assert_eq!(pane.parent.as_deref(), Some("w1:p1"));
+        let agent = fleet.agents.iter().find(|agent| agent.pane_id == "w1:p2").expect("the driver's agent");
+        assert_eq!((agent.kind.as_deref(), agent.status, agent.interactive_ready), (Some("hermes"), crate::runtime::Status::Idle, true));
+        assert!(runtime.calls().iter().any(|call| matches!(call, Call::OpenDriver { argv: seen, .. } if seen == &argv)));
+    }
+
+    #[tokio::test]
+    async fn the_herdr_tui_opens_no_drivers() {
+        let refused = TuiRuntime::at("/nowhere".into()).open_driver("w1", "/src/a", &[], None, &[]).await;
+        assert!(refused.is_err_and(|error| error.to_string().contains("drivers need herdr-core")));
     }
 }

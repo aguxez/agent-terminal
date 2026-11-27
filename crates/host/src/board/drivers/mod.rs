@@ -1,0 +1,1391 @@
+//! The host's connections to its headless worker drivers: it starts them,
+//! sends them board tasks, and is the one writer of their tasks' state.
+
+pub mod conn;
+pub mod registry;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Result};
+use at_a2a::{FromDriver, Message, Part, Role, TaskId, TaskState, TaskView, ToDriver};
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
+use tokio::time::{timeout_at, Instant};
+
+use crate::agent::client::{DriverReader, DriverWriter};
+use crate::agent::socket::SocketStamp;
+use crate::board::as_profile::{result_line, Vb};
+use crate::board::client::Client;
+use crate::board::doorbell::Terminal;
+use crate::board::{goals, workers, worktree};
+use crate::runtime::core::hc;
+use crate::serve::Host;
+
+pub use conn::{connect_ready, connect_ready_once, socket_for, Ready, READY_WITHIN};
+use registry::{Action, Owed, Registry, Worker};
+
+/// How long a glue pass waits on a driver it finds already running.
+const ADOPT_WITHIN: Duration = Duration::from_secs(2);
+
+/// How often a waiter on a task this host has not sent reads the board.
+const BOARD_POLL: Duration = Duration::from_secs(2);
+
+/// The waits between tries of a board write that tells a task's end: about
+/// three minutes in all, inside a claim's lease, so the task is not sent out
+/// again while the board is briefly away.
+const SETTLE_BACKOFF: [Duration; 8] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+];
+
+/// The longest a wait waits, whatever it was asked for.
+pub const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a worker of `kind` runs as a headless driver rather than a TUI.
+/// Not agy: it asks permission for every tool, and a driver's question has
+/// nowhere to go until approvals reach the phone.
+pub fn driver_kind(kind: &str) -> bool {
+    kind == "hermes"
+}
+
+/// The driver workers this host is connected to. Dropping it stops every
+/// reader and closes every socket; the drivers keep running.
+pub struct Drivers {
+    shared: Arc<Shared>,
+    readers: Mutex<Vec<AbortHandle>>,
+    /// Profiles whose `start` is still waiting on their Ready: `adopt` would
+    /// otherwise open a second connection to the same driver.
+    starting: Mutex<BTreeSet<String>>,
+    ready_within: Duration,
+    /// The socket this host's leads reach it on.
+    lead_socket: Option<PathBuf>,
+}
+
+type Writer = Arc<tokio::sync::Mutex<DriverWriter>>;
+
+struct Shared {
+    registry: Mutex<Registry>,
+    /// Each worker's writer, with the connection it belongs to.
+    writers: Mutex<HashMap<String, (u64, Writer)>>,
+    /// Each worker's socket file as its current connection found it: the
+    /// host removes it when the driver ends, since a killed driver cannot.
+    sockets: Mutex<HashMap<String, (u64, SocketStamp)>>,
+    /// Bumped on every `Woke`, so a waiter reads its task again.
+    woke: watch::Sender<u64>,
+    vb: Vb,
+    client: Client,
+    dir: PathBuf,
+    exe: PathBuf,
+    hermes_home: Option<hc::HermesHome>,
+    sent: AtomicU64,
+    conns: AtomicU64,
+    settle_backoff: Vec<Duration>,
+}
+
+impl Drop for Drivers {
+    fn drop(&mut self) {
+        lock(&self.readers).iter().for_each(AbortHandle::abort);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Shared {
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        lock(&self.registry)
+    }
+
+    fn writer(&self, profile: &str) -> Option<Writer> {
+        lock(&self.writers).get(profile).map(|(_, writer)| writer.clone())
+    }
+
+    /// Drop `profile`'s writer when it is still the one of `conn`.
+    fn forget_writer(&self, profile: &str, conn: u64) {
+        let mut writers = lock(&self.writers);
+        if writers.get(profile).is_some_and(|(current, _)| *current == conn) {
+            writers.remove(profile);
+        }
+    }
+
+    /// Remove `profile`'s socket file, when `conn` (any, for `None`) is the
+    /// connection that found it and no driver bound the path since.
+    fn remove_socket(&self, profile: &str, conn: Option<u64>) {
+        let stamp = {
+            let mut sockets = lock(&self.sockets);
+            match sockets.get(profile) {
+                Some((current, _)) if conn.is_none_or(|conn| conn == *current) => sockets.remove(profile).map(|(_, stamp)| stamp),
+                _ => None,
+            }
+        };
+        if let Some(stamp) = stamp {
+            stamp.remove_if_unchanged();
+        }
+    }
+
+    fn wake(&self) {
+        self.woke.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    async fn send(&self, profile: &str, msg: &ToDriver) -> Result<()> {
+        let writer = self.writer(profile).ok_or_else(|| anyhow!("{profile} is not a driver this host is connected to"))?;
+        let mut writer = writer.lock().await;
+        writer.send(msg).await
+    }
+}
+
+impl Drivers {
+    /// `exe` is the `redil` a driver runs as; `dir` holds the drivers' sockets.
+    pub fn new(vb: Vb, client: Client, dir: PathBuf, exe: PathBuf, hermes_home: Option<hc::HermesHome>) -> Self {
+        let (woke, _) = watch::channel(0);
+        Self {
+            shared: Arc::new(Shared {
+                registry: Mutex::new(Registry::default()),
+                writers: Mutex::new(HashMap::new()),
+                sockets: Mutex::new(HashMap::new()),
+                woke,
+                vb,
+                client,
+                dir,
+                exe,
+                hermes_home,
+                sent: AtomicU64::new(0),
+                conns: AtomicU64::new(0),
+                settle_backoff: SETTLE_BACKOFF.to_vec(),
+            }),
+            readers: Mutex::new(Vec::new()),
+            starting: Mutex::new(BTreeSet::new()),
+            ready_within: READY_WITHIN,
+            lead_socket: None,
+        }
+    }
+
+    /// Leads reach this host on `socket`, which their introduction names.
+    pub fn with_lead_socket(mut self, socket: PathBuf) -> Self {
+        self.lead_socket = Some(socket);
+        self
+    }
+
+    pub fn lead_socket(&self) -> Option<&std::path::Path> {
+        self.lead_socket.as_deref()
+    }
+
+    /// The `redil a2a` this host's leads run: the binary drivers run as, on
+    /// this host's lead socket.
+    pub fn lead_cli(&self) -> crate::board::LeadCli {
+        crate::board::LeadCli { exe: self.shared.exe.clone(), socket: self.lead_socket.clone() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_ready_within(mut self, within: Duration) -> Self {
+        self.ready_within = within;
+        self
+    }
+
+    /// Called right after `new`, while nothing else holds the shared state.
+    #[cfg(test)]
+    pub(crate) fn with_settle_backoff(mut self, backoff: Vec<Duration>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.settle_backoff = backoff;
+        }
+        self
+    }
+
+    /// The registry as it stands, for the glue's choices.
+    pub fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.shared.registry()
+    }
+
+    /// The CLI a lead's task is created through.
+    pub fn vb(&self) -> &Vb {
+        &self.shared.vb
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.shared.client
+    }
+
+    /// Open a driver for `start` under its lead, in `tree`, and connect to it.
+    /// Returns its pane. A driver that never says Ready is closed again.
+    pub async fn start(&self, host: &Host, start: &workers::Start, tree: &worktree::Made) -> Result<String> {
+        let profile = tree.profile.as_str();
+        lock(&self.starting).insert(profile.to_owned());
+        let started = self.start_unguarded(host, start, tree).await;
+        lock(&self.starting).remove(profile);
+        started
+    }
+
+    async fn start_unguarded(&self, host: &Host, start: &workers::Start, tree: &worktree::Made) -> Result<String> {
+        let profile = tree.profile.as_str();
+        let socket = socket_for(&self.shared.dir, profile);
+        let model = start.model.as_ref().map(|model| model.id.as_str());
+        let argv = hc::driver_argv(&self.shared.exe, &start.kind, &socket, &tree.path, model, self.shared.hermes_home.as_ref());
+        let socket_label = socket.to_string_lossy().into_owned();
+        let mut labels = vec![
+            (hc::AGENT_LABEL, start.kind.as_str()),
+            (hc::NAME_LABEL, profile),
+            (crate::board::PROFILE_LABEL, profile),
+            (crate::board::CHANNEL_LABEL, start.channel.as_str()),
+            (crate::board::DRIVER_LABEL, socket_label.as_str()),
+        ];
+        if let Some(goal) = start.goal.as_deref() {
+            labels.push((goals::GOAL_LABEL, goal));
+        }
+        let lead_cwd = lead_cwd(host, &start.lead).await;
+        let (_tab, pane) = host
+            .open_driver_worker(&start.lead, &start.channel, &tree.path, &argv, &labels)
+            .await
+            .map_err(|error| anyhow!(error))?;
+        let (ready, reader, writer) = match connect_ready(&socket, self.ready_within).await {
+            Ok(connected) => connected,
+            Err(error) => {
+                if let Err(close) = host.close_driver(&pane).await {
+                    eprintln!("board: closing the driver {profile} that never came up failed: {close}");
+                }
+                return Err(error.context(format!("the driver for {profile} did not come up")));
+            }
+        };
+        let worker = Worker {
+            profile: profile.to_owned(),
+            pane: pane.clone(),
+            channel: start.channel.clone(),
+            goal: start.goal.clone(),
+            kind: start.kind.clone(),
+            lead: start.lead.clone(),
+            lead_cwd,
+            busy: None,
+            conn: 0,
+            idle_since: 0,
+        };
+        self.connected(worker, &ready, reader, writer);
+        Ok(pane)
+    }
+
+    /// Connect every driver terminal the registry does not know yet: a host
+    /// that restarted finds the drivers that outlived it. Cheap when every
+    /// driver is known.
+    pub async fn adopt(&self, terminals: &[Terminal]) {
+        for terminal in terminals.iter().filter(|terminal| terminal.driver) {
+            if self.registry().knows(&terminal.profile) || lock(&self.starting).contains(&terminal.profile) {
+                continue;
+            }
+            let Some(lead) = terminal.parent.clone() else { continue };
+            let socket = socket_for(&self.shared.dir, &terminal.profile);
+            // A driver removes its socket when it ends.
+            if !socket.exists() {
+                continue;
+            }
+            let (ready, reader, writer) = match connect_ready_once(&socket, ADOPT_WITHIN).await {
+                Ok(connected) => connected,
+                Err(error) => {
+                    eprintln!("board: reconnecting to the driver {} failed: {error:#}", terminal.profile);
+                    continue;
+                }
+            };
+            let lead_cwd = terminals.iter().find(|candidate| candidate.pane == lead).and_then(|found| found.cwd.clone()).unwrap_or_default();
+            let worker = Worker {
+                profile: terminal.profile.clone(),
+                pane: terminal.pane.clone(),
+                channel: terminal.channel.clone(),
+                goal: terminal.goal.clone(),
+                kind: terminal.kind.clone().unwrap_or_default(),
+                lead,
+                lead_cwd,
+                busy: None,
+                conn: 0,
+                idle_since: 0,
+            };
+            self.connected(worker, &ready, reader, writer);
+        }
+    }
+
+    /// Register a worker that said Ready and read what it says from now on,
+    /// as its current connection: a reader of an older one stops at its EOF
+    /// without touching this one. A turn still running or asking keeps it
+    /// busy. An open task whose turn already ended does not: the end it held
+    /// for the host follows Ready.
+    fn connected(&self, mut worker: Worker, ready: &Ready, reader: DriverReader, writer: DriverWriter) {
+        let open = ready.open.as_ref().filter(|open| matches!(open.state, TaskState::Working | TaskState::InputRequired));
+        worker.busy = open.map(|open| open.task.clone());
+        let conn = self.shared.conns.fetch_add(1, Ordering::Relaxed) + 1;
+        worker.conn = conn;
+        let profile = worker.profile.clone();
+        lock(&self.shared.writers).insert(profile.clone(), (conn, Arc::new(tokio::sync::Mutex::new(writer))));
+        match SocketStamp::of(&socket_for(&self.shared.dir, &profile)) {
+            Ok(stamp) => {
+                lock(&self.shared.sockets).insert(profile.clone(), (conn, stamp));
+            }
+            Err(error) => eprintln!("board: the driver {profile}'s socket will outlive it: {error:#}"),
+        }
+        match open {
+            Some(open) => self.registry().add_open(worker, open.state),
+            None => self.registry().add(worker),
+        }
+        let handle = tokio::spawn(read(self.shared.clone(), profile, conn, reader)).abort_handle();
+        let mut readers = lock(&self.readers);
+        readers.retain(|reader| !reader.is_finished());
+        readers.push(handle);
+    }
+
+    /// Claim `task` as `profile`, then send it the text. `false` when the
+    /// board refuses the claim. The worker is held from the first step, so
+    /// two passes cannot both pick it.
+    pub async fn dispatch(&self, profile: &str, task: &TaskId, text: &str) -> Result<bool> {
+        if self.shared.writer(profile).is_none() {
+            bail!("{profile} is not a driver this host is connected to");
+        }
+        if !self.registry().reserve(profile, task) {
+            bail!("{profile} is busy");
+        }
+        match self.shared.vb.claim(profile, task).await {
+            Ok(true) => {}
+            claimed => {
+                self.registry().unreserve(profile, task);
+                return claimed;
+            }
+        }
+        // Marked before the send: the driver's first line can beat the send's return.
+        self.registry().sent(profile, task);
+        self.shared.wake();
+        let sent = self.shared.sent.fetch_add(1, Ordering::Relaxed) + 1;
+        let message = Message {
+            message_id: format!("{}-h{sent}", task.0),
+            task: task.clone(),
+            role: Role::User,
+            parts: vec![Part::Text { text: text.to_owned() }],
+        };
+        if let Err(error) = self.shared.send(profile, &ToDriver::Send { task: task.clone(), message }).await {
+            let refused = FromDriver::Refused { task: task.clone(), reason: format!("{error:#}") };
+            let actions = self.registry().on_driver(profile, refused);
+            run(&self.shared, profile, actions).await;
+            return Err(error.context(format!("sending task {} to {profile}", task.0)));
+        }
+        Ok(true)
+    }
+
+    /// The principal cancels `task`: its worker stops the turn, and the board
+    /// reads canceled, so nothing sends it again.
+    /// The registry decides first: a task that already ended stays as it
+    /// ended, and its turn end, arriving later, settles nothing. A cancel the
+    /// board missed is owed: cancelling again tells the board again.
+    pub async fn cancel(&self, from: &str, task: &TaskId) -> Result<TaskView> {
+        let (view, stop_turn) = {
+            let mut registry = self.registry();
+            match registry.view(task) {
+                Some(view) if registry::ended(view.state) => {
+                    if !(view.state == TaskState::Canceled && registry.owes(task)) {
+                        return Ok(view);
+                    }
+                    (Some(view), false)
+                }
+                Some(_) => {
+                    registry.cancelled(task, from);
+                    (registry.view(task), true)
+                }
+                None => (None, false),
+            }
+        };
+        match view {
+            Some(view) => {
+                if let Some(worker) = view.worker.as_deref().filter(|_| stop_turn) {
+                    self.shared.wake();
+                    if let Err(error) = self.shared.send(worker, &ToDriver::Cancel { task: task.clone() }).await {
+                        eprintln!("board: telling {worker} to stop task {} failed: {error:#}", task.0);
+                    }
+                }
+                settle(&self.shared, task, &[], false).await?;
+                Ok(view)
+            }
+            None => {
+                self.shared.client.cancel(&task.0, &format!("cancelled by {from}")).await?;
+                Ok(TaskView { task: task.clone(), state: TaskState::Canceled, worker: None, reply: None })
+            }
+        }
+    }
+
+    /// Tell the board, once, how a task that ended here ended, when that is
+    /// still owed: the board shows it ready again (a claim that ran out), and
+    /// sending it out again would do its work twice.
+    pub async fn resettle(&self, task: &TaskId) -> Result<()> {
+        settle(&self.shared, task, &[], true).await
+    }
+
+    /// The task once it ends or asks a question, or as it stands after
+    /// `within`. A task this host has not sent is read from the board until
+    /// it ends there or the host sends it: a lead's new task waits for the
+    /// glue to hand it over.
+    pub async fn wait(&self, task: &TaskId, within: Duration) -> Result<TaskView> {
+        let now = Instant::now();
+        let deadline = now.checked_add(within).unwrap_or_else(|| now + LONGEST_WAIT);
+        // Subscribed before the first read, so a wake between the two is not lost.
+        let mut woke = self.shared.woke.subscribe();
+        let mut last: Option<TaskView> = None;
+        loop {
+            if self.registry().watch(task) {
+                break;
+            }
+            // Only the first read can fail the wait: after it, a board that
+            // stops answering for a moment is read again at the next tick.
+            let view = match (self.read_board(task).await, last.take()) {
+                (Ok(view), _) => view,
+                (Err(error), None) => return Err(error),
+                (Err(error), Some(seen)) => {
+                    eprintln!("board: reading task {} while waiting on it failed: {error:#}", task.0);
+                    seen
+                }
+            };
+            if registry::ended(view.state) || Instant::now() >= deadline {
+                return Ok(view);
+            }
+            last = Some(view);
+            let next = deadline.min(Instant::now() + BOARD_POLL);
+            // A wake is a send, so the registry may know the task now; a
+            // poll's end reads the board again for one another worker took.
+            let _ = timeout_at(next, woke.changed()).await;
+        }
+        let mut watching = Watching { shared: &self.shared, task, armed: true };
+        loop {
+            {
+                let mut registry = self.registry();
+                let view = registry.view(task).ok_or_else(|| anyhow!("task {} was forgotten", task.0))?;
+                if registry::ended(view.state) || view.state == TaskState::InputRequired {
+                    registry.unwatch(task);
+                    watching.armed = false;
+                    return Ok(view);
+                }
+            }
+            if !matches!(timeout_at(deadline, woke.changed()).await, Ok(Ok(()))) {
+                watching.armed = false;
+                return self.registry().take_view_and_unwatch(task).ok_or_else(|| anyhow!("task {} was forgotten", task.0));
+            }
+        }
+    }
+
+    async fn read_board(&self, task: &TaskId) -> Result<TaskView> {
+        let detail = self.shared.client.thread(&task.0).await?;
+        let found = detail.message.task.ok_or_else(|| anyhow!("#{} is not a task", task.0))?;
+        let state = match found.state.as_str() {
+            "claimed" => TaskState::Working,
+            "completed" => TaskState::Completed,
+            "failed" => TaskState::Failed,
+            "canceled" => TaskState::Canceled,
+            _ => TaskState::Submitted,
+        };
+        let worker = found.claim.as_ref().and_then(|claim| claim.actor.split_once('+')).map(|(_, profile)| profile.to_owned());
+        Ok(TaskView { task: task.clone(), state, worker, reply: found.result })
+    }
+
+    /// Fail the task it is busy with, close a driver's pane, remove its
+    /// socket and forget it. Its reader stops at the EOF the closed pane
+    /// gives it, acting on nothing: the worker is no longer current.
+    pub async fn end(&self, host: &Host, profile: &str) -> Result<()> {
+        let (pane, actions) = {
+            let mut registry = self.registry();
+            let pane = registry.worker(profile).map(|worker| worker.pane.clone());
+            (pane, registry.end_worker(profile, "worker ended"))
+        };
+        lock(&self.shared.writers).remove(profile);
+        self.shared.remove_socket(profile, None);
+        run(&self.shared, profile, actions).await;
+        let Some(pane) = pane else { return Ok(()) };
+        host.close_driver(&pane).await.map_err(|error| anyhow!(error))
+    }
+}
+
+/// The lead's checkout, which the worker's commits are counted against.
+async fn lead_cwd(host: &Host, lead: &str) -> String {
+    match host.runtime_fleet().await {
+        Ok(fleet) => fleet.panes.iter().find(|pane| pane.id == lead).and_then(|pane| pane.cwd.clone()).unwrap_or_default(),
+        Err(error) => {
+            eprintln!("board: reading the folder of {lead} failed: {error:#}");
+            String::new()
+        }
+    }
+}
+
+/// A waiter whose lead hung up before its answer stops counting, and an end
+/// it was woken for is collected by nobody. A waiter that returns disarms it.
+struct Watching<'a> {
+    shared: &'a Shared,
+    task: &'a TaskId,
+    armed: bool,
+}
+
+impl Drop for Watching<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.registry().abandon(self.task);
+        }
+    }
+}
+
+/// Everything one driver says on connection `conn`, until its socket closes
+/// or another connection to the same driver replaces it.
+async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: DriverReader) {
+    loop {
+        let msg = match reader.next().await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => FromDriver::Exited { reason: "driver socket closed".into() },
+            Err(error) if error.downcast_ref::<serde_json::Error>().is_some() => {
+                eprintln!("board: skipped a line from the driver {profile}: {error:#}");
+                continue;
+            }
+            Err(error) => {
+                eprintln!("board: reading the driver {profile} failed: {error:#}");
+                FromDriver::Exited { reason: "driver socket closed".into() }
+            }
+        };
+        let exited = matches!(msg, FromDriver::Exited { .. });
+        let applied = {
+            let mut registry = shared.registry();
+            registry.current(&profile, conn).then(|| registry.on_driver(&profile, msg))
+        };
+        let Some(actions) = applied else {
+            shared.forget_writer(&profile, conn);
+            return;
+        };
+        run(&shared, &profile, actions).await;
+        if exited {
+            shared.forget_writer(&profile, conn);
+            shared.remove_socket(&profile, Some(conn));
+            return;
+        }
+    }
+}
+
+/// Wakes the waiters first, then writes the board as the worker.
+async fn run(shared: &Shared, profile: &str, actions: Vec<Action>) {
+    if actions.iter().any(|action| matches!(action, Action::Woke(_))) {
+        shared.wake();
+    }
+    for action in actions {
+        let written = match &action {
+            Action::Complete { task, .. } | Action::Fail { task, .. } => settle(shared, task, &shared.settle_backoff, false).await,
+            Action::Release { profile, task } => shared.vb.release(profile, task).await,
+            Action::Woke(_) => Ok(()),
+        };
+        if let Err(error) = written {
+            eprintln!("board: {profile}'s {action:?} failed: {error:#}");
+        }
+    }
+}
+
+/// Tell the board what the registry owes it for `task`, trying again after
+/// each wait of `backoff`. Each step is safe to repeat: a finish the task
+/// has already counts as done, and a reply once posted is not posted again.
+/// `claim` claims it first, for a task whose claim ran out.
+async fn settle(shared: &Shared, task: &TaskId, backoff: &[Duration], claim: bool) -> Result<()> {
+    let Some((owed, mut replied)) = shared.registry().take_owed(task) else { return Ok(()) };
+    let mut waits = backoff.iter();
+    let paid = loop {
+        match settle_once(shared, task, &owed, &mut replied, claim).await {
+            Ok(()) => break Ok(()),
+            Err(error) => match waits.next() {
+                Some(wait) => {
+                    eprintln!("board: telling the board how task {} ended failed, trying again in {}s: {error:#}", task.0, wait.as_secs());
+                    tokio::time::sleep(*wait).await;
+                }
+                None => break Err(error),
+            },
+        }
+    };
+    shared.registry().settled(task, paid.is_ok());
+    paid
+}
+
+async fn settle_once(shared: &Shared, task: &TaskId, owed: &Owed, replied: &mut bool, claim: bool) -> Result<()> {
+    match owed {
+        Owed::Complete { profile, reply, lead_cwd } => {
+            if claim {
+                shared.vb.claim(profile, task).await?;
+            }
+            if !*replied && !reply.trim().is_empty() {
+                shared.vb.reply(profile, task, reply).await?;
+                *replied = true;
+                shared.registry().replied(task);
+            }
+            complete(shared, profile, lead_cwd, task, reply).await
+        }
+        Owed::Fail { profile, reason } => {
+            if claim {
+                shared.vb.claim(profile, task).await?;
+            }
+            shared.vb.fail(profile, task, reason).await
+        }
+        Owed::Cancel { by } => shared.client.cancel(&task.0, &format!("cancelled by {by}")).await,
+    }
+}
+
+/// The task's result: the reply's first line and the commits the worker's
+/// branch holds over the lead's checkout. The whole reply is in its thread.
+async fn complete(shared: &Shared, profile: &str, lead_cwd: &str, task: &TaskId, reply: &str) -> Result<()> {
+    let commits = match worktree::commits(lead_cwd, &worktree::branch_of(profile)).await {
+        Ok(commits) => commits,
+        Err(error) => {
+            eprintln!("board: reading {profile}'s commits for task {} failed: {error:#}", task.0);
+            Vec::new()
+        }
+    };
+    shared.vb.complete(profile, task, &result_line(reply, &commits)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::agent::run::{run as drive, AgentOptions, Harness};
+    use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
+    use crate::runtime::Status;
+    use crate::testing::{fake_board, logging_vb, write_script};
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const PROFILE: &str = "hermes-2";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dr-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A lead's checkout whose `board/hermes-2` holds one commit over it.
+    fn repo(dir: &Path) -> (String, String) {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&repo, &["checkout", "-q", "-b", "board/hermes-2"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let sha = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        (repo.display().to_string(), sha)
+    }
+
+    struct Bench {
+        dir: PathBuf,
+        repo: String,
+        sha: String,
+        log: PathBuf,
+        vb: PathBuf,
+        runtime: Arc<FakeRuntime>,
+        host: Arc<Host>,
+    }
+
+    impl Bench {
+        async fn new(name: &str) -> Self {
+            let dir = scratch(name);
+            let (repo, sha) = repo(&dir);
+            let log = dir.join("vb.log");
+            let vb = logging_vb(&dir, &log);
+            let fleet = fleet_with(
+                vec![fake_workspace("w1", "ch", Some((&repo, false)))],
+                vec![fake_pane("w1:p1", "w1", Some(&repo))],
+                Vec::new(),
+            );
+            let runtime = Arc::new(FakeRuntime::new(fleet).with_tab("w1:t2", "w1:p2"));
+            let host = Arc::new(Host::new(
+                runtime.clone(),
+                "at-dr".into(),
+                "devbox".into(),
+                crate::uploads::Uploads::new(dir.join("uploads")),
+                Arc::default(),
+                None,
+            ));
+            host.refresh().await.expect("the fleet");
+            Self { dir, repo, sha, log, vb, runtime, host }
+        }
+
+        fn drivers(&self, board: &str) -> Drivers {
+            Drivers::new(
+                Vb::new(self.vb.display().to_string(), "U"),
+                Client::for_test(board, "local:user:ada"),
+                self.dir.clone(),
+                PathBuf::from("/opt/redil"),
+                None,
+            )
+        }
+
+        fn socket(&self, profile: &str) -> PathBuf {
+            socket_for(&self.dir, profile)
+        }
+
+        fn driver(&self) -> JoinHandle<Result<()>> {
+            tokio::spawn(drive(AgentOptions {
+                harness: Harness::Hermes,
+                socket: self.socket(PROFILE),
+                cwd: self.dir.clone(),
+                model: None,
+                resume: None,
+                command: vec![
+                    "python3".into(),
+                    "-I".into(),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into(),
+                ],
+            }))
+        }
+
+        fn tree(&self, profile: &str) -> worktree::Made {
+            worktree::Made { profile: profile.into(), branch: format!("board/{profile}"), path: self.dir.join(profile).display().to_string() }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        /// The calls once `count` of them start with `prefix`.
+        async fn logged(&self, prefix: &str, count: usize) -> Vec<String> {
+            let found = tokio::time::timeout(WAIT, async {
+                loop {
+                    let calls = self.calls();
+                    if calls.iter().filter(|call| call.starts_with(prefix)).count() >= count {
+                        return calls;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            found.unwrap_or_else(|_| panic!("no {count} calls of {prefix}: {:?}", self.calls()))
+        }
+
+        fn cleanup(self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn start(goal: Option<&str>) -> workers::Start {
+        workers::Start { channel: "ch".into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "7".into(), goal: goal.map(str::to_owned), model: None }
+    }
+
+    fn tid(id: &str) -> TaskId {
+        TaskId(id.into())
+    }
+
+    const NO_BOARD: &str = "http://127.0.0.1:1/api/board";
+
+    #[tokio::test]
+    async fn start_opens_a_labelled_driver_and_registers_it() {
+        let bench = Bench::new("start").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        let tree = bench.tree(PROFILE);
+        let pane = drivers.start(&bench.host, &start(Some("40")), &tree).await.expect("the driver starts");
+        assert_eq!(pane, "w1:p2");
+
+        let socket = bench.socket(PROFILE);
+        let opened = bench
+            .runtime
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::OpenDriver { workspace, cwd, argv, parent, labels } => Some((workspace, cwd, argv, parent, labels)),
+                _ => None,
+            })
+            .expect("a driver opened");
+        let (workspace, cwd, argv, parent, mut labels) = opened;
+        assert_eq!((workspace.as_str(), cwd.as_str(), parent.as_deref()), ("w1", tree.path.as_str(), Some("w1:p1")));
+        assert_eq!(argv, hc::driver_argv(Path::new("/opt/redil"), "hermes", &socket, &tree.path, None, None));
+        assert!(labels.remove(crate::board::STARTED_LABEL).is_some_and(|at| at.parse::<i64>().is_ok()), "{labels:?}");
+        let socket_label = socket.display().to_string();
+        let want: BTreeMap<String, String> = [
+            ("agent", "hermes"),
+            ("name", PROFILE),
+            ("board", PROFILE),
+            ("channel", "ch"),
+            ("goal", "40"),
+            ("driver", socket_label.as_str()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        assert_eq!(labels, want);
+
+        {
+            let registry = drivers.registry();
+            let worker = registry.idle_in("ch", Some("40"), Some("hermes")).expect("registered, idle");
+            assert_eq!(
+                (worker.profile.as_str(), worker.pane.as_str(), worker.lead.as_str(), worker.lead_cwd.as_str()),
+                (PROFILE, "w1:p2", "w1:p1", bench.repo.as_str())
+            );
+        }
+
+        // A driver that never comes up is closed again and never registered.
+        let silent = bench.drivers(NO_BOARD).with_ready_within(Duration::from_millis(300));
+        let error = silent.start(&bench.host, &start(None), &bench.tree("agy-3")).await.expect_err("nothing listens");
+        assert!(format!("{error:#}").contains("did not come up"), "{error:#}");
+        assert!(bench.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "{:?}", bench.runtime.calls());
+        assert!(!silent.registry().knows("agy-3"));
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn end_closes_the_pane_and_forgets_the_worker() {
+        let bench = Bench::new("end").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.end(&bench.host, PROFILE).await.expect("ended");
+        assert!(!drivers.registry().knows(PROFILE));
+        assert!(!bench.socket(PROFILE).exists(), "the ended driver's socket goes with it");
+        assert!(bench.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "{:?}", bench.runtime.calls());
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.is_err(), "no socket to send on");
+        assert!(bench.calls().is_empty(), "nothing claimed: {:?}", bench.calls());
+        drivers.end(&bench.host, PROFILE).await.expect("ending twice is nothing");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn end_fails_the_busy_task() {
+        let bench = Bench::new("endbusy").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
+        drivers.end(&bench.host, PROFILE).await.expect("ended");
+        let calls = bench.logged("tasks fail", 1).await;
+        assert_eq!(calls.last().map(String::as_str), Some(format!("tasks fail 7 --as {PROFILE} --url U --json -- worker ended <>").as_str()));
+        assert_eq!(drivers.wait(&tid("7"), WAIT).await.expect("a view").state, TaskState::Failed);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!bench.calls().iter().any(|call| call.starts_with("tasks complete")), "the turn's end settles nothing: {:?}", bench.calls());
+        driver.abort();
+        bench.cleanup();
+    }
+
+    fn line(msg: &FromDriver) -> Vec<u8> {
+        at_a2a::encode(msg).expect("encodes").into_bytes()
+    }
+
+    fn ready(open: Option<at_a2a::Open>) -> FromDriver {
+        FromDriver::Ready { harness: "hermes".into(), session: "s1".into(), open }
+    }
+
+    #[tokio::test]
+    async fn a_bad_line_is_skipped_and_a_stale_socket_costs_one_connect() {
+        let bench = Bench::new("badline").await;
+        drop(std::os::unix::net::UnixListener::bind(bench.socket("stale")).expect("a socket"));
+        let listener = tokio::net::UnixListener::bind(bench.socket(PROFILE)).expect("a socket");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("the host connects");
+            stream.write_all(&line(&ready(None))).await.expect("ready");
+            stream.write_all(b"not a driver line\n").await.expect("garbage");
+            let reply = Message { message_id: "m".into(), task: tid("9"), role: Role::Agent, parts: vec![Part::Text { text: "late".into() }] };
+            let ended = FromDriver::TurnEnded { task: tid("9"), stop: at_a2a::StopReason::EndTurn, reply };
+            stream.write_all(&line(&ended)).await.expect("turn end");
+            tokio::time::sleep(WAIT).await;
+        });
+        let terminals = [
+            terminal("w1:p1", "lead-1", None, &bench.repo, false),
+            terminal("w1:p3", "stale", Some("w1:p1"), &bench.repo, true),
+            terminal("w1:p2", PROFILE, Some("w1:p1"), &bench.repo, true),
+        ];
+        let drivers = bench.drivers(NO_BOARD);
+        let began = Instant::now();
+        drivers.adopt(&terminals).await;
+        assert!(began.elapsed() < Duration::from_secs(1), "a stale socket held the pass {:?}", began.elapsed());
+        assert!(!drivers.registry().knows("stale"));
+        let calls = bench.logged("tasks complete", 1).await;
+        assert!(calls.iter().any(|call| call.starts_with("tasks complete 9 ")), "{calls:?}");
+        assert!(drivers.registry().knows(PROFILE), "a bad line is no exit");
+        server.abort();
+        bench.cleanup();
+    }
+
+    /// A driver on `profile`'s socket that says Ready, then hangs up once
+    /// `hang_up` fires, its socket file left where it was.
+    fn hanging_up_driver(socket: &Path) -> (tokio::sync::oneshot::Sender<()>, JoinHandle<()>) {
+        let listener = tokio::net::UnixListener::bind(socket).expect("a socket");
+        let (hang_up, hung_up) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("the host connects");
+            stream.write_all(&line(&ready(None))).await.expect("ready");
+            let _ = hung_up.await;
+            drop(stream);
+            tokio::time::sleep(WAIT).await;
+        });
+        (hang_up, server)
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_exits_takes_its_socket_but_not_a_newer_one() {
+        let bench = Bench::new("exitsock").await;
+        let socket = bench.socket(PROFILE);
+        let terminals = [terminal("w1:p1", "lead-1", None, &bench.repo, false), terminal("w1:p2", PROFILE, Some("w1:p1"), &bench.repo, true)];
+        let drivers = bench.drivers(NO_BOARD);
+        let (hang_up, server) = hanging_up_driver(&socket);
+        drivers.adopt(&terminals).await;
+        assert!(drivers.registry().knows(PROFILE));
+        hang_up.send(()).expect("the driver waits");
+        let gone = tokio::time::timeout(WAIT, async {
+            while socket.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(gone.is_ok(), "a driver that exited leaves no socket to dial");
+        assert!(!drivers.registry().knows(PROFILE));
+        server.abort();
+
+        // A driver started again on the same path since: its socket is not ours.
+        let (hang_up, server) = hanging_up_driver(&socket);
+        drivers.adopt(&terminals).await;
+        assert!(drivers.registry().knows(PROFILE));
+        std::fs::remove_file(&socket).expect("the old file goes");
+        let newer = std::os::unix::net::UnixListener::bind(&socket).expect("a newer driver's socket");
+        hang_up.send(()).expect("the driver waits");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!drivers.registry().knows(PROFILE), "the exit was read");
+        assert!(socket.exists(), "the newer driver's socket stays");
+        drop(newer);
+        server.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn an_old_connections_eof_leaves_the_new_one_alone() {
+        let bench = Bench::new("conns").await;
+        let socket = bench.socket(PROFILE);
+        let listener = tokio::net::UnixListener::bind(&socket).expect("a socket");
+        let (close_old, closed) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut old, _) = listener.accept().await.expect("first host");
+            old.write_all(&line(&ready(None))).await.expect("ready");
+            let (mut new, _) = listener.accept().await.expect("second host");
+            let open = at_a2a::Open { task: tid("7"), state: TaskState::Working, question: None };
+            new.write_all(&line(&ready(Some(open)))).await.expect("ready");
+            let _ = closed.await;
+            drop(old);
+            tokio::time::sleep(WAIT).await;
+        });
+        let drivers = bench.drivers(NO_BOARD);
+        let worker = Worker {
+            profile: PROFILE.into(),
+            pane: "w1:p2".into(),
+            channel: "ch".into(),
+            goal: None,
+            kind: "hermes".into(),
+            lead: "w1:p1".into(),
+            lead_cwd: bench.repo.clone(),
+            busy: None,
+            conn: 0,
+            idle_since: 0,
+        };
+        for _ in 0..2 {
+            let (ready, reader, writer) = connect_ready(&socket, WAIT).await.expect("ready");
+            drivers.connected(worker.clone(), &ready, reader, writer);
+        }
+        close_old.send(()).expect("the server waits");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        {
+            let registry = drivers.registry();
+            assert_eq!(registry.worker(PROFILE).and_then(|worker| worker.busy.clone()), Some(tid("7")));
+            assert_eq!(registry.view(&tid("7")).map(|view| view.state), Some(TaskState::Working));
+        }
+        assert!(drivers.shared.writer(PROFILE).is_some(), "the new connection's writer stays");
+        assert!(bench.calls().is_empty(), "nothing failed: {:?}", bench.calls());
+        server.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn dispatch_claims_then_sends_and_complete_writes_reply_then_result() {
+        let bench = Bench::new("dispatch").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
+        assert_eq!((view.state, view.reply.as_deref(), view.worker.as_deref()), (TaskState::Completed, Some("pong"), Some(PROFILE)));
+        let calls = bench.logged("tasks complete", 1).await;
+        assert_eq!(
+            calls,
+            vec![
+                format!("tasks claim 7 --as {PROFILE} --url U --json <>"),
+                format!("reply 7 --file - --as {PROFILE} --url U --json <pong>"),
+                format!("tasks complete 7 --as {PROFILE} --url U --json -- pong — commits: {} <>", bench.sha),
+            ]
+        );
+        assert!(drivers.registry().idle_in("ch", None, None).is_some(), "free for the next task");
+        assert!(drivers.dispatch("nobody", &tid("8"), "x").await.is_err());
+        let view = drivers.cancel("lead-1", &tid("7")).await.expect("no board call: there is no board");
+        assert_eq!(view.state, TaskState::Completed, "a cancel after the end changes nothing");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn wait_times_out_with_working_then_returns_the_reply() {
+        let bench = Bench::new("wait").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
+        let began = Instant::now();
+        let view = drivers.wait(&tid("7"), Duration::from_millis(100)).await.expect("a view");
+        assert_eq!(view.state, TaskState::Working);
+        assert!(began.elapsed() < Duration::from_millis(900), "{:?}", began.elapsed());
+        assert!(!drivers.registry().collected(&tid("7")));
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::Completed, Some("pong")));
+        assert!(drivers.registry().collected(&tid("7")), "the waiter had it, so its feed event rings nobody");
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
+        assert_eq!(view.state, TaskState::Completed, "an ended task answers at once");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    fn terminal(pane: &str, profile: &str, parent: Option<&str>, cwd: &str, driver: bool) -> Terminal {
+        Terminal {
+            pane: pane.into(),
+            profile: profile.into(),
+            actor: format!("local:user:ada+{profile}"),
+            channel: "ch".into(),
+            kind: Some("hermes".into()),
+            parent: parent.map(str::to_owned),
+            lead: None,
+            cwd: Some(cwd.into()),
+            status: Status::Idle,
+            ready: true,
+            since: 0,
+            goal: None,
+            driver,
+        }
+    }
+
+    #[tokio::test]
+    async fn adopt_reconnects_and_settles_the_held_turn_once() {
+        let bench = Bench::new("adopt").await;
+        let driver = bench.driver();
+        let first = bench.drivers(NO_BOARD);
+        let tree = bench.tree(PROFILE);
+        first.start(&bench.host, &start(None), &tree).await.expect("the driver starts");
+        assert!(first.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
+        drop(first);
+        // The turn ends with no host connected, so the driver holds its end.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(bench.calls().iter().all(|call| call.starts_with("tasks claim")), "{:?}", bench.calls());
+
+        let terminals = [
+            terminal("w1:p1", "lead-1", None, &bench.repo, false),
+            terminal("w1:p2", PROFILE, Some("w1:p1"), &tree.path, true),
+            terminal("w1:p3", "gone", Some("w1:p1"), &tree.path, true),
+        ];
+        let second = bench.drivers(NO_BOARD);
+        second.adopt(&terminals).await;
+        assert!(second.registry().knows(PROFILE));
+        assert!(!second.registry().knows("gone"), "a driver with no socket is not there");
+        let calls = bench.logged("tasks complete", 1).await;
+        second.adopt(&terminals).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let calls_after = bench.calls();
+        assert_eq!(calls_after, calls, "settled once");
+        assert_eq!(calls.iter().filter(|call| call.starts_with("tasks claim")).count(), 1);
+        assert_eq!(calls.last().map(String::as_str), Some(format!("tasks complete 7 --as {PROFILE} --url U --json -- pong — commits: {} <>", bench.sha).as_str()));
+        let view = second.wait(&tid("7"), WAIT).await.expect("a view");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::Completed, Some("pong")));
+        assert!(second.registry().idle_in("ch", None, None).is_some());
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[test]
+    fn a_lead_runs_this_hosts_binary_on_its_lead_socket() {
+        let drivers = Drivers::new(Vb::new("vb", "U"), Client::for_test(NO_BOARD, "local:user:ada"), PathBuf::from("/run/d"), PathBuf::from("/opt/redil"), None);
+        assert_eq!(drivers.lead_cli(), crate::board::LeadCli { exe: "/opt/redil".into(), socket: None });
+        let drivers = drivers.with_lead_socket("/run/a2a.sock".into());
+        assert_eq!(drivers.lead_cli(), crate::board::LeadCli { exe: "/opt/redil".into(), socket: Some("/run/a2a.sock".into()) });
+    }
+
+    #[test]
+    fn only_hermes_workers_are_drivers() {
+        assert!(driver_kind("hermes"));
+        assert!(!driver_kind("agy"), "agy stays a TUI worker until its approvals can be answered");
+        assert!(!driver_kind("claude") && !driver_kind("codex") && !driver_kind(""));
+    }
+
+    #[tokio::test]
+    async fn two_dispatches_at_once_to_one_worker_send_one() {
+        let bench = Bench::new("twice").await;
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        let (seven, eight) = (tid("7"), tid("8"));
+        let (first, second) = tokio::join!(drivers.dispatch(PROFILE, &seven, "slow"), drivers.dispatch(PROFILE, &eight, "slow"));
+        assert!(first.expect("the first is sent"));
+        assert!(second.is_err(), "the worker was held for the first claim");
+        let calls = bench.logged("tasks claim", 1).await;
+        assert_eq!(calls.iter().filter(|call| call.starts_with("tasks claim")).count(), 1, "{calls:?}");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_refused_claim_leaves_the_worker_idle() {
+        let bench = Bench::new("refusedclaim").await;
+        write_script(&bench.vb, "#!/bin/sh\necho '{\"reason\":\"task_claimed\",\"message\":\"taken\"}'\nexit 1\n");
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(!drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("a refusal is no error"));
+        assert!(drivers.registry().idle_in("ch", None, None).is_some(), "free for the next task");
+        assert!(drivers.registry().view(&tid("7")).is_none(), "nothing was sent");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn adopt_leaves_a_driver_that_is_still_starting_alone() {
+        let bench = Bench::new("inflight").await;
+        let listener = tokio::net::UnixListener::bind(bench.socket(PROFILE)).expect("a socket");
+        let accepted = Arc::new(AtomicU64::new(0));
+        let counted = accepted.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                counted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let _ = stream.write_all(&line(&ready(None))).await;
+                    tokio::time::sleep(WAIT).await;
+                });
+            }
+        });
+        let drivers = Arc::new(bench.drivers(NO_BOARD));
+        let starting = {
+            let (drivers, host, tree) = (drivers.clone(), bench.host.clone(), bench.tree(PROFILE));
+            tokio::spawn(async move { drivers.start(&host, &start(None), &tree).await })
+        };
+        let opened = tokio::time::timeout(WAIT, async {
+            while !bench.runtime.calls().iter().any(|call| matches!(call, Call::OpenDriver { .. })) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(opened.is_ok(), "the driver opened");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let terminals = [terminal("w1:p1", "lead-1", None, &bench.repo, false), terminal("w1:p2", PROFILE, Some("w1:p1"), &bench.repo, true)];
+        drivers.adopt(&terminals).await;
+        starting.await.expect("the start ran").expect("the driver starts");
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "adopt did not connect to a driver its start was waiting on");
+        assert!(drivers.registry().knows(PROFILE));
+        server.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_turn_and_cancels_on_the_board() {
+        let bench = Bench::new("cancel").await;
+        let driver = bench.driver();
+        let (board, seen) = fake_board(vec![
+            ("POST /api/board/tasks/7/cancel", "{}"),
+            ("GET /api/board/messages/9", r#"{"message":{"id":"9","task":{"state":"completed","result":"done 9"}}}"#),
+        ])
+        .await;
+        let drivers = bench.drivers(&board);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
+        let view = drivers.cancel("lead-1", &tid("7")).await.expect("cancelled");
+        assert_eq!((view.state, view.worker.as_deref()), (TaskState::Canceled, Some(PROFILE)));
+        let requests = lock(&seen).clone();
+        assert!(requests.iter().any(|request| request.starts_with("POST /api/board/tasks/7/cancel") && request.contains("cancelled by lead-1")), "{requests:?}");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!bench.calls().iter().any(|call| call.starts_with("tasks complete") || call.starts_with("tasks fail")), "{:?}", bench.calls());
+        assert!(drivers.registry().idle_in("ch", None, None).is_some(), "the turn's end freed the worker");
+
+        let view = drivers.wait(&tid("9"), WAIT).await.expect("read from the board");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::Completed, Some("done 9")));
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_wait_on_a_task_not_sent_yet_follows_it_once_it_is() {
+        let bench = Bench::new("pending").await;
+        let driver = bench.driver();
+        let (board, seen) = fake_board(vec![("GET /api/board/messages/7", r#"{"message":{"id":"7","task":{"state":"open"}}}"#)]).await;
+        let drivers = Arc::new(bench.drivers(&board));
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+
+        let began = Instant::now();
+        let view = drivers.wait(&tid("7"), Duration::ZERO).await.expect("read from the board");
+        assert_eq!(view.state, TaskState::Submitted, "a get reads the board once");
+        assert!(began.elapsed() < Duration::from_millis(900), "{:?}", began.elapsed());
+
+        let waiting = {
+            let drivers = drivers.clone();
+            tokio::spawn(async move { drivers.wait(&tid("7"), WAIT).await })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "a submitted task is waited on, not answered at once");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        let view = waiting.await.expect("the waiter ran").expect("a view");
+        assert_eq!((view.state, view.reply.as_deref(), view.worker.as_deref()), (TaskState::Completed, Some("pong"), Some(PROFILE)));
+        assert!(lock(&seen).iter().all(|request| request.starts_with("GET /api/board/messages/7")), "{:?}", lock(&seen));
+
+        let (board, _) = fake_board(vec![("GET /api/board/messages/8", r#"{"message":{"id":"8","task":{"state":"open"}}}"#)]).await;
+        let quiet = bench.drivers(&board);
+        let began = Instant::now();
+        let view = quiet.wait(&tid("8"), Duration::from_millis(400)).await.expect("read from the board");
+        assert_eq!(view.state, TaskState::Submitted, "the deadline reads the board as it stands");
+        assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
+        driver.abort();
+        bench.cleanup();
+    }
+
+    /// A board that answers `route` (`"GET /api/board/messages/7"`) with
+    /// `answers` in turn, the last one from then on; `None` is a 500.
+    async fn board_in_turn(route: &str, answers: Vec<Option<&'static str>>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("its port").port();
+        let route = route.to_owned();
+        tokio::spawn(async move {
+            let mut answered = 0;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut buffer = vec![0_u8; 8192];
+                let Ok(read) = socket.read(&mut buffer).await else { continue };
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let answer = if request.starts_with(&route) { answers[answered.min(answers.len() - 1)] } else { None };
+                answered += 1;
+                let (status, body) = match answer {
+                    Some(body) => ("200 OK", body),
+                    None => ("500 Internal Server Error", r#"{"error":{"code":"down","message":"down"}}"#),
+                };
+                let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/api/board")
+    }
+
+    #[tokio::test]
+    async fn a_board_read_that_fails_mid_wait_is_retried() {
+        let bench = Bench::new("retry").await;
+        let open = r#"{"message":{"id":"7","task":{"state":"open"}}}"#;
+        let done = r#"{"message":{"id":"7","task":{"state":"completed","result":"done 7"}}}"#;
+        let drivers = bench.drivers(&board_in_turn("GET /api/board/messages/7", vec![Some(open), None, Some(done)]).await);
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("the failed read is retried");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::Completed, Some("done 7")));
+        let failing = bench.drivers(&board_in_turn("GET /api/board/messages/7", vec![None]).await);
+        assert!(failing.wait(&tid("7"), WAIT).await.is_err(), "a first read that fails is an error");
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_wait_of_any_length_returns_normally() {
+        let bench = Bench::new("forever").await;
+        let done = r#"{"message":{"id":"7","task":{"state":"completed","result":"done 7"}}}"#;
+        let drivers = bench.drivers(&board_in_turn("GET /api/board/messages/7", vec![Some(done)]).await);
+        let view = drivers.wait(&tid("7"), Duration::MAX).await.expect("read from the board");
+        assert_eq!(view.state, TaskState::Completed);
+        bench.cleanup();
+    }
+
+    /// A `vb` that logs each call as `logging_vb` does, and refuses the first
+    /// `refusals` calls of `tasks <verb>`.
+    fn flaky_vb(bench: &Bench, verb: &str, refusals: u32) {
+        let count = bench.dir.join(format!("{verb}.count"));
+        write_script(
+            &bench.vb,
+            &format!(
+                "#!/bin/sh\nin=$(cat)\nprintf '%s <%s>\\n' \"$*\" \"$in\" >> {log}\n\
+                 if [ \"$1 $2\" = \"tasks {verb}\" ]; then\n\
+                 n=$(cat {count} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {count}\n\
+                 if [ $n -le {refusals} ]; then echo '{{\"reason\":\"down\",\"message\":\"board down\"}}'; exit 1; fi\nfi\n",
+                log = bench.log.display(),
+                count = count.display(),
+            ),
+        );
+    }
+
+    fn count(calls: &[String], prefix: &str) -> usize {
+        calls.iter().filter(|call| call.starts_with(prefix)).count()
+    }
+
+    #[tokio::test]
+    async fn a_complete_the_board_refuses_is_tried_again_and_the_reply_posted_once() {
+        let bench = Bench::new("retrycomplete").await;
+        flaky_vb(&bench, "complete", 2);
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD).with_settle_backoff(vec![Duration::from_millis(10); 5]);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        let calls = bench.logged("tasks complete", 3).await;
+        assert_eq!(count(&calls, "reply 7 "), 1, "{calls:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(count(&bench.calls(), "tasks complete 7 "), 3, "it stops once the board has it: {:?}", bench.calls());
+        assert!(!drivers.registry().owes(&tid("7")));
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn an_end_the_board_never_heard_is_settled_again_with_a_fresh_claim() {
+        let bench = Bench::new("resettle").await;
+        flaky_vb(&bench, "complete", 2);
+        let driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD).with_settle_backoff(vec![Duration::from_millis(10)]);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        bench.logged("tasks complete", 2).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(drivers.registry().owes(&tid("7")), "every try failed");
+        drivers.resettle(&tid("7")).await.expect("the board answers now");
+        let calls = bench.calls();
+        let after: Vec<&str> = calls[calls.len() - 2..].iter().map(String::as_str).collect();
+        assert_eq!(
+            after,
+            [format!("tasks claim 7 --as {PROFILE} --url U --json <>"), format!("tasks complete 7 --as {PROFILE} --url U --json -- pong — commits: {} <>", bench.sha)]
+        );
+        assert_eq!(count(&calls, "reply 7 "), 1, "{calls:?}");
+        assert!(!drivers.registry().owes(&tid("7")));
+        drivers.resettle(&tid("7")).await.expect("nothing is owed");
+        assert_eq!(bench.calls().len(), calls.len(), "a settled task is not settled again");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_cancel_the_board_missed_is_told_again_on_the_next_cancel() {
+        let bench = Bench::new("recancel").await;
+        let driver = bench.driver();
+        let board = board_in_turn("POST /api/board/tasks/7/cancel", vec![None, Some("{}")]).await;
+        let drivers = bench.drivers(&board);
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
+        assert!(drivers.cancel("lead-1", &tid("7")).await.is_err(), "the board was down");
+        assert_eq!(drivers.registry().view(&tid("7")).map(|view| view.state), Some(TaskState::Canceled));
+        let view = drivers.cancel("lead-1", &tid("7")).await.expect("the board has it now");
+        assert_eq!((view.state, view.worker.as_deref()), (TaskState::Canceled, Some(PROFILE)));
+        assert!(!drivers.registry().owes(&tid("7")));
+        driver.abort();
+        bench.cleanup();
+    }
+}

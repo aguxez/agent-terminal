@@ -7,6 +7,7 @@
 mod accept;
 pub mod adapters;
 pub mod agent;
+pub mod a2a;
 pub mod agents;
 pub mod asked;
 pub mod attachments;

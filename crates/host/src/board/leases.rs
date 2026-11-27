@@ -249,6 +249,7 @@ mod tests {
             ready: true,
             since: 1,
             goal: None,
+            driver: false,
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
         let after = until_of(&client, &id).await;

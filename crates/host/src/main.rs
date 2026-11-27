@@ -1,12 +1,13 @@
-//! CLI entry point: `serve`, `pair`, `mirror`, `agent`.
+//! CLI entry point: `serve`, `pair`, `mirror`, `agent`, `a2a`.
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Result};
+use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{hc, mirror, pair, serve};
+use at_host::{a2a as lead, hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// osewa listens on the tailnet address; the phone dials this.
 const DEFAULT_ADDR: &str = "100.89.161.105:7322";
@@ -29,6 +30,69 @@ enum Command {
     Mirror(MirrorArgs),
     /// Run one headless harness over ACP and serve its driver socket.
     Agent(AgentArgs),
+    /// Hand work to a driver worker through the running host, as a lead.
+    A2a(A2aArgs),
+}
+
+/// How long `wait` waits when not told.
+const WAIT_TIMEOUT_S: u64 = 540;
+
+#[derive(Debug, Args)]
+struct A2aArgs {
+    /// The host's lead socket, instead of $XDG_RUNTIME_DIR/redil/a2a.sock.
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+    #[command(subcommand)]
+    op: A2aOp,
+}
+
+#[derive(Debug, Subcommand)]
+enum A2aOp {
+    /// Create a task for a worker (a profile, or `new`) and, with --wait, wait on it.
+    Send {
+        to: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+        /// Seconds to wait for the worker's reply.
+        #[arg(long)]
+        wait: Option<u64>,
+        /// The lead it is from. Env: BOARD_PROFILE.
+        #[arg(long = "as", value_name = "PROFILE")]
+        from: Option<String>,
+    },
+    /// The task as it stands.
+    Get { task: String },
+    /// Wait for the task to end or ask a question.
+    Wait {
+        task: String,
+        #[arg(long, default_value_t = WAIT_TIMEOUT_S)]
+        timeout: u64,
+    },
+    /// Cancel the task.
+    Cancel {
+        task: String,
+        /// Who cancels it. Env: BOARD_PROFILE.
+        #[arg(long = "as", value_name = "PROFILE")]
+        from: Option<String>,
+    },
+}
+
+impl A2aOp {
+    /// The request, with `--as` falling back to `board_profile`
+    /// (`$BOARD_PROFILE`); `Err` when a send or cancel has neither.
+    fn request(self, board_profile: Option<String>) -> Result<LeadRequest, clap::Error> {
+        let from = |given: Option<String>| {
+            given.or(board_profile).filter(|from| !from.is_empty()).ok_or_else(|| {
+                Cli::command().error(clap::error::ErrorKind::MissingRequiredArgument, "--as <PROFILE> is required when $BOARD_PROFILE is not set")
+            })
+        };
+        Ok(match self {
+            A2aOp::Send { to, text, wait, from: given } => LeadRequest::Send { from: from(given)?, to, text, wait_s: wait },
+            A2aOp::Get { task } => LeadRequest::Get { task: TaskId(task) },
+            A2aOp::Wait { task, timeout } => LeadRequest::Wait { task: TaskId(task), timeout_s: timeout },
+            A2aOp::Cancel { task, from: given } => LeadRequest::Cancel { from: from(given)?, task: TaskId(task) },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -119,6 +183,22 @@ struct ServeArgs {
     /// never printed.
     #[arg(long = "fcm-service-account", env = "AT_FCM_SERVICE_ACCOUNT", value_name = "JSON")]
     fcm_service_account: Option<PathBuf>,
+    /// Run a channel's Hermes workers as headless `redil agent`
+    /// drivers the host hands tasks to; `false` (or `0`) starts them as TUIs
+    /// the board rings. Env: AT_DRIVER_WORKERS.
+    #[arg(
+        long = "driver-workers",
+        env = "AT_DRIVER_WORKERS",
+        value_name = "BOOL",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    driver_workers: bool,
+    /// Where leads reach this host with `redil a2a`, instead of
+    /// $XDG_RUNTIME_DIR/redil/a2a.sock.
+    #[arg(long)]
+    a2a_socket: Option<PathBuf>,
 }
 
 impl ServeArgs {
@@ -216,6 +296,8 @@ fn main() -> Result<()> {
                 agents_config: args.agents_config,
                 push_outbox: args.push_outbox,
                 fcm_service_account: args.fcm_service_account,
+                driver_workers: args.driver_workers,
+                a2a_socket: args.a2a_socket,
             }))
         }
         Command::Pair(args) => {
@@ -256,6 +338,31 @@ fn main() -> Result<()> {
                 command: args.command,
             }))
         }
+        Command::A2a(args) => {
+            let request = match args.op.request(std::env::var("BOARD_PROFILE").ok()) {
+                Ok(request) => request,
+                Err(usage) => usage.exit(),
+            };
+            let socket = match args.socket {
+                Some(socket) => socket,
+                None => lead::socket_path()?,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            match runtime.block_on(lead::call(&socket, &request))? {
+                LeadReply::Task(view) => {
+                    println!("{}", lead::render(&view));
+                    Ok(())
+                }
+                LeadReply::Created { task } => {
+                    println!("task {} submitted", task.0);
+                    Ok(())
+                }
+                LeadReply::Error { reason } => {
+                    eprintln!("redil a2a: {reason}");
+                    std::process::exit(1)
+                }
+            }
+        }
     }
 }
 
@@ -274,6 +381,18 @@ mod tests {
     fn home_of(extra: &[&str]) -> Result<Option<hc::HermesHome>> {
         let argv: Vec<&str> = ["--runtime", "core"].into_iter().chain(extra.iter().copied()).collect();
         serve(&argv).expect("the flags parse").hermes_home(Some(Path::new("/home/op")))
+    }
+
+    #[test]
+    fn serve_args_default_to_driver_workers() {
+        assert!(serve(&[]).expect("the flags parse").driver_workers);
+        assert!(serve(&["--driver-workers=true"]).expect("the flags parse").driver_workers);
+    }
+
+    #[test]
+    fn driver_workers_false_turns_them_off() {
+        assert!(!serve(&["--driver-workers=false"]).expect("the flags parse").driver_workers);
+        assert!(!serve(&["--driver-workers=0"]).expect("the flags parse").driver_workers);
     }
 
     #[test]
@@ -321,5 +440,55 @@ mod tests {
         assert_eq!(args.resume, None);
         assert_eq!(args.command, ["agy", "acp", "--x"]);
         assert!(agent(&["hermes", "--socket", "/s", "--cwd", "/w"]).command.is_empty());
+    }
+
+    fn a2a(argv: &[&str]) -> A2aArgs {
+        let argv = ["redil", "a2a"].into_iter().chain(argv.iter().copied());
+        match Cli::try_parse_from(argv).expect("the flags parse").command {
+            Command::A2a(args) => args,
+            _ => unreachable!("the argv names a2a"),
+        }
+    }
+
+    fn task(id: &str) -> TaskId {
+        TaskId(id.into())
+    }
+
+    #[test]
+    fn a2a_send_takes_a_worker_a_text_a_wait_and_who_it_is_from() {
+        let args = a2a(&["send", "new", "fix the build", "--wait", "540", "--as", "lead-1"]);
+        assert_eq!(args.socket, None);
+        let want = LeadRequest::Send { from: "lead-1".into(), to: "new".into(), text: "fix the build".into(), wait_s: Some(540) };
+        assert_eq!(args.op.request(None).expect("a request"), want);
+        let args = a2a(&["send", "hermes-2", "-x looks like a flag", "--socket", "/s/a2a.sock"]);
+        assert_eq!(args.socket, Some(PathBuf::from("/s/a2a.sock")));
+        assert!(Cli::try_parse_from(["redil", "a2a", "send", "new"]).is_err(), "a send needs its text");
+    }
+
+    #[test]
+    fn a2a_as_defaults_to_board_profile() {
+        let send = a2a(&["send", "hermes-2", "go"]).op;
+        let want = LeadRequest::Send { from: "lead-1".into(), to: "hermes-2".into(), text: "go".into(), wait_s: None };
+        assert_eq!(send.request(Some("lead-1".into())).expect("a request"), want);
+        let error = a2a(&["send", "hermes-2", "go"]).op.request(None).expect_err("nobody to send as");
+        assert_eq!(error.exit_code(), 2);
+        let own = a2a(&["cancel", "812", "--as", "lead-2"]).op;
+        assert_eq!(own.request(Some("lead-1".into())).expect("a request"), LeadRequest::Cancel { from: "lead-2".into(), task: task("812") });
+        assert!(a2a(&["cancel", "812"]).op.request(None).is_err());
+    }
+
+    #[test]
+    fn a2a_get_wait_and_cancel_name_a_task() {
+        assert_eq!(a2a(&["get", "812"]).op.request(None).expect("a request"), LeadRequest::Get { task: task("812") });
+        assert_eq!(a2a(&["wait", "812"]).op.request(None).expect("a request"), LeadRequest::Wait { task: task("812"), timeout_s: 540 });
+        assert_eq!(
+            a2a(&["wait", "812", "--timeout", "30"]).op.request(None).expect("a request"),
+            LeadRequest::Wait { task: task("812"), timeout_s: 30 }
+        );
+        assert_eq!(
+            a2a(&["cancel", "812"]).op.request(Some("lead-1".into())).expect("a request"),
+            LeadRequest::Cancel { from: "lead-1".into(), task: task("812") }
+        );
+        assert!(Cli::try_parse_from(["redil", "a2a", "get"]).is_err());
     }
 }

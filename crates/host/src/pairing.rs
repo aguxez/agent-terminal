@@ -607,9 +607,10 @@ async fn bind_mint(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-/// A socket folder nobody else can write to, so nobody else can swap the mint
-/// socket for their own. A folder we create is ours; a shared one is refused.
-fn ensure_private_dir(parent: &Path) -> Result<()> {
+/// A socket folder nobody else can write to, so nobody else can swap one of
+/// the host's sockets for their own. A folder we create is ours; a shared one
+/// is refused.
+pub(crate) fn ensure_private_dir(parent: &Path) -> Result<()> {
     if !parent.exists() {
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         #[cfg(unix)]
@@ -630,7 +631,7 @@ fn ensure_private_dir(parent: &Path) -> Result<()> {
         let mode = metadata.permissions().mode() & 0o777;
         if mode & 0o022 != 0 {
             bail!(
-                "{} has mode {mode:o}; the mint socket's folder must not be writable by others (chmod go-w {})",
+                "{} has mode {mode:o}; a socket folder must not be writable by others (chmod go-w {})",
                 parent.display(),
                 parent.display()
             );
@@ -1391,6 +1392,18 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).expect("chmod");
         let error = bind_mint(&shared.join("pair.sock")).await.expect_err("others could swap the socket");
         assert!(format!("{error:#}").contains("writable by others"), "{error:#}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_shared_socket_folder_is_refused_without_naming_the_mint_socket() {
+        let dir = scratch("shared-folder");
+        let shared = dir.join("drivers");
+        std::fs::create_dir_all(&shared).expect("shared dir");
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        let error = format!("{:#}", ensure_private_dir(&shared).expect_err("others could swap a socket in it"));
+        assert!(error.contains("a socket folder must not be writable by others"), "{error}");
+        assert!(!error.contains("mint"), "the folder may hold any of the host's sockets: {error}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

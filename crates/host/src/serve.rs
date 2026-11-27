@@ -141,6 +141,13 @@ pub struct ServeOptions {
     /// The Firebase service account file FCM notes are sent with. Only its
     /// path is configuration: the key inside is read at start and goes nowhere.
     pub fcm_service_account: Option<PathBuf>,
+    /// Hermes workers run as headless drivers the host hands tasks
+    /// to, instead of TUIs the doorbell rings.
+    pub driver_workers: bool,
+    /// Where leads reach the host with `redil a2a`, instead of
+    /// `$XDG_RUNTIME_DIR/redil/a2a.sock`. Bound only with a board and driver
+    /// workers on.
+    pub a2a_socket: Option<PathBuf>,
 }
 
 /// What the host read off a pane's screen, owned so it can cross awaits.
@@ -1035,7 +1042,7 @@ impl Host {
 
         // herdr keeps the detection manifest it started with (DECISIONS 9), so a
         // Hermes pane waiting on a panel still reads `working`: ask the adapter.
-        let fallback = self.probe_waiting(&built).await;
+        let fallback = self.probe_waiting(&built, &snapshot).await;
         {
             let waiting = self.lock_waiting();
             waiting::apply(&mut built, waiting.overrides());
@@ -1053,7 +1060,7 @@ impl Host {
             let renamed = fleet::changed_workspaces(&previous, &built);
             let rechanneled = fleet::channels_changed(&previous, &built);
             let resolved = resolved_questions(&state.asked, &built);
-            let blocked = blocked_panes(&built);
+            let blocked = blocked_panes(&built, &snapshot);
             for (pane, _) in &resolved {
                 state.asked.remove(pane);
             }
@@ -1100,11 +1107,12 @@ impl Host {
 
     /// Read every working Hermes pane the fallback is due to look at, so a pane
     /// hidden behind a panel shows as blocked. Returns the questions it found.
-    async fn probe_waiting(&self, fleet: &Fleet) -> Vec<(PaneId, u64, Question)> {
+    async fn probe_waiting(&self, fleet: &Fleet, snapshot: &RuntimeFleet) -> Vec<(PaneId, u64, Question)> {
+        let screened = without_drivers(fleet, snapshot);
         let due = {
             let mut waiting = self.lock_waiting();
-            waiting.retain(fleet);
-            waiting.due(fleet, Instant::now())
+            waiting.retain(&screened);
+            waiting.due(&screened, Instant::now())
         };
         let mut asked = Vec::new();
         for (pane, episode) in due {
@@ -1135,8 +1143,11 @@ impl Host {
     /// Whether a working Hermes pane still needs the fallback's periodic read,
     /// or a blocked pane may move on to its next question.
     async fn waiting_in_use(&self) -> bool {
-        let fleet = self.fleet().await;
-        if !blocked_panes(&fleet).is_empty() {
+        let (fleet, blocked) = {
+            let state = self.state.read().await;
+            (without_drivers(&state.fleet, &state.snapshot), blocked_panes(&state.fleet, &state.snapshot))
+        };
+        if !blocked.is_empty() {
             return true;
         }
         let waiting = self.lock_waiting();
@@ -1147,7 +1158,7 @@ impl Host {
     async fn current_questions(&self) -> Vec<Question> {
         let blocked = {
             let state = self.state.read().await;
-            blocked_panes(&state.fleet)
+            blocked_panes(&state.fleet, &state.snapshot)
         };
         let mut questions = Vec::new();
         for (pane, episode, adapter) in blocked {
@@ -1290,7 +1301,11 @@ impl Host {
 
     /// The pane's kind as herdr reports it now, not as the last snapshot did.
     /// Refusals name what herdr has instead, because the phone shows the reason.
+    /// A driver is refused too: it takes its tasks and answers over its socket.
     async fn live_kind(&self, pane: &PaneId) -> Result<PaneKind, String> {
+        if is_driver_pane(&self.state.read().await.snapshot, pane) {
+            return Err(format!("{} is a headless worker; it takes no typed input", pane.0));
+        }
         match self.runtime.agent(&pane.0).await {
             Ok(Some(agent)) => Ok(fleet::kind_of(&agent)),
             Ok(None) => Err(match self.runtime.pane(&pane.0).await {
@@ -1323,7 +1338,7 @@ impl Host {
     async fn scan_failures(&self) -> Vec<(PaneId, Option<Failure>)> {
         let panes = {
             let state = self.state.read().await;
-            agent_panes(&state.fleet)
+            agent_panes(&state.fleet, &state.snapshot)
         };
         let mut failures = Vec::with_capacity(panes.len());
         for (pane, adapter) in panes {
@@ -1341,7 +1356,7 @@ impl Host {
     async fn read_subagents(&self) -> Result<()> {
         let panes = {
             let state = self.state.read().await;
-            agent_panes(&state.fleet)
+            agent_panes(&state.fleet, &state.snapshot)
         };
         let mut counts = HashMap::new();
         for (pane, adapter) in panes {
@@ -1361,6 +1376,9 @@ impl Host {
     /// The zen turns, the status rule, the subagents and the background
     /// processes, from one read of the pane.
     async fn read_zen(&self, pane: &PaneId) -> Option<(Vec<Turn>, Option<Busy>, Background)> {
+        if is_driver_pane(&self.state.read().await.snapshot, pane) {
+            return None;
+        }
         let kind = self.pane(pane).await?.0.kind;
         let adapter = adapters::for_pane(&kind)?;
         let working = matches!(kind, PaneKind::Agent { status: AgentStatus::Working, .. });
@@ -1749,6 +1767,48 @@ impl Host {
         Ok(PaneId(launched.pane))
     }
 
+    /// Open a `redil agent` driver worker under its lead, in the lead's
+    /// workspace, as `start_worker` opens a TUI one: under the `starting`
+    /// serial, marked with when it started, and in the channel log's starts.
+    /// Returns its tab and pane.
+    pub(crate) async fn open_driver_worker(
+        &self,
+        lead: &str,
+        channel: &str,
+        cwd: &str,
+        argv: &[String],
+        labels: &[(&str, &str)],
+    ) -> Result<(String, String), String> {
+        let workspace = self.workspace_of(lead).await.ok_or_else(|| format!("{lead} is not in this session"))?;
+        let at = crate::board::glue::unix_now();
+        let started = at.to_string();
+        let mut labels = labels.to_vec();
+        labels.push((crate::board::STARTED_LABEL, &started));
+        let opened = {
+            let _serial = self.starting.lock().await;
+            self.runtime.open_driver(&workspace, cwd, argv, Some(lead), &labels).await
+        };
+        let (tab, pane) = opened.map_err(|error| format!("could not open a driver: {error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a driver start failed: {error:#}");
+        }
+        if let Ok(mut starts) = self.started.lock() {
+            starts.push(channels::Start { at, channel: channel.to_owned(), lead: PaneId(lead.to_owned()), worker: PaneId(pane.clone()) });
+        }
+        self.directory.bump();
+        Ok((tab, pane))
+    }
+
+    /// Close a driver worker's pane.
+    pub(crate) async fn close_driver(&self, pane: &str) -> Result<(), String> {
+        self.runtime.close_pane(pane).await.map_err(|error| format!("closing {pane} failed: {error:#}"))?;
+        if let Err(error) = self.refresh().await {
+            eprintln!("refresh after a driver ended failed: {error:#}");
+        }
+        self.directory.bump();
+        Ok(())
+    }
+
     /// Start a goal's lead (decision 61): no parent, in the channel's own
     /// workspace and repo checkout, labelled `goal=<root id>` before its agent
     /// starts, so it is never once read as the channel's lead. It is not
@@ -1856,7 +1916,7 @@ impl Host {
     /// board binding and the folder to work in. One prompt, once the agent is
     /// ready to take it.
     async fn greet(&self, pane: &str, kind: &str, binding: Option<crate::board::Binding>) {
-        if kind != HERMES {
+        if kind != HERMES || is_driver_pane(&self.state.read().await.snapshot, &PaneId(pane.to_owned())) {
             return;
         }
         let Some(binding) = binding else { return };
@@ -2045,14 +2105,30 @@ fn terminable(kind: Option<&PaneKind>, pane: &PaneId) -> Result<(), String> {
     }
 }
 
-/// Every agent pane the fleet holds, with the adapter that reads it.
-fn agent_panes(fleet: &Fleet) -> Vec<(PaneId, &'static dyn Adapter)> {
+/// Every agent pane the fleet holds, with the adapter that reads it. A driver
+/// is left out: its screen is a transcript no adapter reads.
+fn agent_panes(fleet: &Fleet, snapshot: &RuntimeFleet) -> Vec<(PaneId, &'static dyn Adapter)> {
     fleet
         .workspaces
         .iter()
         .flat_map(|workspace| &workspace.panes)
+        .filter(|pane| !is_driver_pane(snapshot, &pane.id))
         .filter_map(|pane| Some((pane.id.clone(), adapters::for_pane(&pane.kind)?)))
         .collect()
+}
+
+/// The fleet with its driver panes left out, for what reads screens.
+fn without_drivers(fleet: &Fleet, snapshot: &RuntimeFleet) -> Fleet {
+    let mut screened = fleet.clone();
+    for workspace in &mut screened.workspaces {
+        workspace.panes.retain(|pane| !is_driver_pane(snapshot, &pane.id));
+    }
+    screened
+}
+
+/// Whether the runtime labels `pane` as a `redil agent` driver.
+fn is_driver_pane(snapshot: &RuntimeFleet, pane: &PaneId) -> bool {
+    snapshot.panes.iter().any(|candidate| candidate.id == pane.0 && crate::board::is_driver(&candidate.labels))
 }
 
 fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
@@ -2062,12 +2138,14 @@ fn is_blocked_episode(kind: &PaneKind, episode: u64) -> bool {
     )
 }
 
-/// Blocked agents whose adapter can read their question, with the episode.
-fn blocked_panes(state: &Fleet) -> Vec<(PaneId, u64, &'static dyn Adapter)> {
+/// Blocked agents whose adapter can read their question, with the episode. A
+/// driver is left out: its questions come over its socket, not its screen.
+fn blocked_panes(state: &Fleet, snapshot: &RuntimeFleet) -> Vec<(PaneId, u64, &'static dyn Adapter)> {
     state
         .workspaces
         .iter()
         .flat_map(|workspace| workspace.panes.iter())
+        .filter(|pane| !is_driver_pane(snapshot, &pane.id))
         .filter_map(|pane| match &pane.kind {
             PaneKind::Agent { status: AgentStatus::Blocked, state_change_seq, .. } => {
                 Some((pane.id.clone(), *state_change_seq, adapters::for_pane(&pane.kind)?))
@@ -2800,13 +2878,27 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             eprintln!("redil: {kind} models: {}", crate::agents::summary(&offer));
         }
     });
+    let board_cli = options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb"));
+    let drivers = match &board {
+        Some(client) if serves_leads(true, options.driver_workers) => {
+            let dir = crate::board::drivers::conn::socket_dir().context("a folder for driver sockets (--driver-workers=false runs without)")?;
+            let exe = std::env::current_exe().context("the redil a driver worker runs as")?;
+            let lead_socket = match options.a2a_socket.clone() {
+                Some(path) => path,
+                None => crate::a2a::socket_path().map_err(|_| anyhow!("XDG_RUNTIME_DIR is not set; pass --a2a-socket"))?,
+            };
+            let vb = crate::board::as_profile::Vb::new(board_cli.display().to_string(), client.url());
+            eprintln!("redil: Hermes workers run as drivers, sockets in {}", dir.display());
+            Some(Arc::new(
+                crate::board::drivers::Drivers::new(vb, client.clone(), dir, exe, options.hermes_home.clone()).with_lead_socket(lead_socket),
+            ))
+        }
+        _ => None,
+    };
     let glue = board.map(|client| {
         Arc::new(
-            crate::board::glue::Glue::new(
-                client,
-                options.board_cli.clone().unwrap_or_else(|| PathBuf::from("vb")),
-                host.directory(),
-            )
+            crate::board::glue::Glue::new(client, board_cli.clone(), host.directory())
+            .with_drivers(drivers.clone())
             .with_agents(agents.clone())
             .with_channel_settings(channel_settings.clone())
             .with_cursor(crate::board::cursor::Cursor::default_path().ok().map(crate::board::cursor::Cursor::at)),
@@ -2826,6 +2918,26 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         None => crate::pairing::mint_socket_path()?,
     };
     crate::pairing::serve(pairing, options.pair_port, mint_socket.clone()).await?;
+    // Only a host with drivers has leads to answer: a host without a board
+    // never touches the socket, so two hosts sharing XDG_RUNTIME_DIR do not
+    // fight over it.
+    let a2a_server = match drivers.as_ref().and_then(|drivers| drivers.lead_socket().map(|path| (drivers.clone(), path.to_owned()))) {
+        None => None,
+        Some((drivers, path)) => match crate::a2a::bind(&path).await {
+            Ok(listener) => {
+                let server = crate::a2a::spawn(listener, Some(drivers), host.clone());
+                eprintln!("redil: leads reach this host at {}", path.display());
+                Some((path, server))
+            }
+            Err(error) => {
+                // The mint socket is already bound: a start that fails here leaves nothing behind.
+                if let Err(release) = crate::pairing::release_mint_socket(&mint_socket) {
+                    eprintln!("redil: could not remove {}: {release}", mint_socket.display());
+                }
+                return Err(error);
+            }
+        },
+    };
 
     eprintln!(
         "redil: session {} | gateway 127.0.0.1:{} | pair 127.0.0.1:{} | mint {}",
@@ -2845,7 +2957,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     // no "fleet unknown" message, so an accepted client would be told an empty
     // Fleet and the app would read that as a session with no workspaces.
     if !wait_for_herdr(&host, &options.session, &mut stopping).await? {
-        return stop_serving(&mint_socket).await;
+        return stop_serving(&mint_socket, a2a_server).await;
     }
 
     // the host's own session is read for as long as it runs
@@ -2889,7 +3001,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             },
         }
     }
-    stop_serving(&mint_socket).await
+    stop_serving(&mint_socket, a2a_server).await
 }
 
 /// SIGTERM (`systemctl stop`) or SIGINT ends the host.
@@ -2954,10 +3066,16 @@ async fn wait_for_herdr(
     }
 }
 
-/// Removes the mint socket this host bound. A file left behind is worse than no
+/// Removes the sockets this host bound. A file left behind is worse than no
 /// file: `pair` would connect to nothing, and the next start would have to guess
 /// whether the path is live.
-async fn stop_serving(mint_socket: &std::path::Path) -> Result<()> {
+async fn stop_serving(mint_socket: &std::path::Path, a2a: Option<(PathBuf, crate::a2a::Server)>) -> Result<()> {
+    if let Some((path, server)) = a2a {
+        server.stop().await;
+        if let Err(error) = crate::a2a::release(&path) {
+            eprintln!("redil: stopped; could not remove {}: {error}", path.display());
+        }
+    }
     match tokio::fs::remove_file(mint_socket).await {
         Ok(()) => eprintln!("redil: stopped; removed {}", mint_socket.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -2968,6 +3086,12 @@ async fn stop_serving(mint_socket: &std::path::Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a host answers leads on `a2a.sock`: only with a board to hand
+/// their work through and driver workers on.
+fn serves_leads(board: bool, driver_workers: bool) -> bool {
+    board && driver_workers
 }
 
 /// Counts the connections the client cap turned away, one line per window.
@@ -3537,6 +3661,14 @@ async fn write_message(write: &mut tokio::net::tcp::OwnedWriteHalf, message: &Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_host_with_a_board_and_drivers_serves_leads() {
+        assert!(serves_leads(true, true));
+        assert!(!serves_leads(false, true), "a host with no board never binds a2a.sock");
+        assert!(!serves_leads(true, false));
+        assert!(!serves_leads(false, false));
+    }
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
     use crate::runtime::tui::fake_herdr::{FakeHerdr, Reply};
     use crate::runtime::{Episode, RuntimeAgent, RuntimePane, RuntimeWorkspace, RuntimeWorktree};
@@ -4277,6 +4409,7 @@ mod tests {
                 ready: true,
                 since: 1,
                 goal: None,
+                driver: false,
             },
             Terminal {
                 pane: "t5".into(),
@@ -4291,6 +4424,7 @@ mod tests {
                 ready: true,
                 since: 2,
                 goal: None,
+                driver: false,
             },
         ];
         let lead = crate::board::workers::lead_of("agent-terminal", &workers).expect("a lead");
@@ -4972,6 +5106,85 @@ mod tests {
             }),
             "{calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn driver_panes_are_not_screen_read() {
+        let driven = |id: &str| {
+            let mut pane = fake_pane(id, "w1", Some("/src/a"));
+            pane.labels.insert(crate::board::DRIVER_LABEL.into(), format!("/run/redil/{id}.sock"));
+            pane
+        };
+        let agent = |pane: &str, status: Status| RuntimeAgent { status, ..runtime_agent(pane, "hermes", None) };
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "a", None)],
+            vec![driven("w1:p1"), driven("w1:p2"), fake_pane("w1:p3", "w1", Some("/src/a"))],
+            vec![agent("w1:p1", Status::Working), agent("w1:p2", Status::Blocked), agent("w1:p3", Status::Blocked)],
+        );
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime.clone());
+        host.refresh().await.expect("the fleet");
+        host.current_questions().await;
+        host.scan_failures().await;
+        host.read_subagents().await.expect("subagents");
+        for pane in ["w1:p1", "w1:p2", "w1:p3"] {
+            host.read_zen(&PaneId(pane.into())).await;
+        }
+        let read: Vec<String> = runtime
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Screen(pane) => Some(pane),
+                _ => None,
+            })
+            .collect();
+        assert!(read.iter().all(|pane| pane == "w1:p3"), "a driver prints a transcript, not a TUI: {read:?}");
+        assert!(read.iter().any(|pane| pane == "w1:p3"), "the Hermes TUI beside them is still read: {read:?}");
+    }
+
+    fn driver_fleet() -> RuntimeFleet {
+        let driven = |id: &str| {
+            let mut pane = fake_pane(id, "w1", Some("/src/a"));
+            pane.labels.insert(crate::board::DRIVER_LABEL.into(), format!("/run/redil/{id}.sock"));
+            pane
+        };
+        let agent = |pane: &str, status: Status| RuntimeAgent { status, ..runtime_agent(pane, "hermes", None) };
+        fleet_with(
+            vec![fake_workspace("w1", "a", None)],
+            vec![driven("w1:p1"), driven("w1:p2")],
+            vec![agent("w1:p1", Status::Idle), agent("w1:p2", Status::Blocked)],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_driver_pane_takes_no_typed_message_or_answer() {
+        let runtime = Arc::new(FakeRuntime::new(driver_fleet()));
+        let host = host_with_runtime(runtime.clone());
+        host.refresh().await.expect("the fleet");
+        assert!(host.send(&PaneId("w1:p1".into()), "hi", &[], &[]).await.is_err(), "its tasks come over its socket");
+        assert!(host.ring("w1:p1", "board: task #1 is ready").await.is_err());
+        assert!(host.answer(&PaneId("w1:p2".into()), 1, &Answer::Pick(0)).await.is_err(), "its questions are answered over its socket");
+        let typed: Vec<Call> = runtime
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::TypeRaw { .. } | Call::TypeInput { .. } | Call::Press { .. } | Call::Prompt { .. } | Call::Screen(_)))
+            .collect();
+        assert!(typed.is_empty(), "nothing reached a driver through an adapter: {typed:?}");
+    }
+
+    #[tokio::test]
+    async fn the_waiting_fallback_never_ticks_for_a_working_driver() {
+        let mut fleet = driver_fleet();
+        fleet.agents.retain(|agent| agent.pane_id == "w1:p1");
+        fleet.agents[0].status = Status::Working;
+        let runtime = Arc::new(FakeRuntime::new(fleet));
+        let host = host_with_runtime(runtime.clone());
+        host.refresh().await.expect("the fleet");
+        tokio::time::sleep(crate::waiting::POLL_INTERVAL).await;
+        assert!(!host.waiting_in_use().await, "a driver's questions come over its socket, so nothing is due");
+        host.refresh().await.expect("the fleet");
+        assert!(host.lock_waiting().overrides().is_empty());
+        assert!(!runtime.calls().iter().any(|call| matches!(call, Call::Screen(_))), "{:?}", runtime.calls());
     }
 
     #[tokio::test]

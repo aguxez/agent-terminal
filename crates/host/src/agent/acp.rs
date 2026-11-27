@@ -158,18 +158,30 @@ impl Acp {
     }
 
     pub async fn answer(&self, request: Value, choice: &str) -> anyhow::Result<()> {
-        if let Ok(mut asked) = self.asked.lock() {
-            asked.retain(|id| *id != request);
+        if !self.take_asked(&request) {
+            return Ok(());
         }
         self.peer.respond(request, json!({"outcome": {"outcome": "selected", "optionId": choice}}))
     }
 
     /// Answers one permission request as cancelled.
     pub async fn decline(&self, request: Value) -> anyhow::Result<()> {
-        if let Ok(mut asked) = self.asked.lock() {
-            asked.retain(|id| *id != request);
+        if !self.take_asked(&request) {
+            return Ok(());
         }
         self.peer.respond(request, json!({"outcome": {"outcome": "cancelled"}}))
+    }
+
+    /// False when a cancel already answered the request, so it must not be answered twice.
+    fn take_asked(&self, request: &Value) -> bool {
+        match self.asked.lock() {
+            Ok(mut asked) => {
+                let before = asked.len();
+                asked.retain(|id| id != request);
+                asked.len() != before
+            }
+            Err(_) => true,
+        }
     }
 
     /// ACP has the client answer every permission request still open as
@@ -542,6 +554,40 @@ mod tests {
         timeout(WAIT, acp.cancel()).await.expect("cancel timed out").expect("cancel");
         let cancel = fake.recv().await;
         assert_eq!(cancel["method"], "session/cancel");
+        timeout(WAIT, acp.prompt("next")).await.expect("prompt timed out").expect("prompt");
+        assert_eq!(fake.recv().await["method"], "session/prompt");
+    }
+
+    async fn cancelled_request(fake: &mut Fake, acp: &Acp, events: &mut mpsc::Receiver<Event>) -> Value {
+        fake.send(json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {
+            "sessionId": "s1", "toolCall": {"toolCallId": "t1", "title": "rm"},
+            "options": [{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}]}}))
+            .await;
+        let Event::Permission { request, .. } = next(events).await else {
+            panic!("expected a permission event");
+        };
+        timeout(WAIT, acp.cancel()).await.expect("cancel timed out").expect("cancel");
+        assert_eq!(fake.recv().await["method"], "session/cancel");
+        assert_eq!(fake.recv().await["id"], 7);
+        request
+    }
+
+    #[tokio::test]
+    async fn answer_after_cancel_sends_nothing() {
+        let (client, mut fake) = pair();
+        let (acp, _session, mut events) = started(&mut fake, client).await;
+        let request = cancelled_request(&mut fake, &acp, &mut events).await;
+        timeout(WAIT, acp.answer(request, "allow_once")).await.expect("answer timed out").expect("answer");
+        timeout(WAIT, acp.prompt("next")).await.expect("prompt timed out").expect("prompt");
+        assert_eq!(fake.recv().await["method"], "session/prompt");
+    }
+
+    #[tokio::test]
+    async fn decline_after_cancel_sends_nothing() {
+        let (client, mut fake) = pair();
+        let (acp, _session, mut events) = started(&mut fake, client).await;
+        let request = cancelled_request(&mut fake, &acp, &mut events).await;
+        timeout(WAIT, acp.decline(request)).await.expect("decline timed out").expect("decline");
         timeout(WAIT, acp.prompt("next")).await.expect("prompt timed out").expect("prompt");
         assert_eq!(fake.recv().await["method"], "session/prompt");
     }
