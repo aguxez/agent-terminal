@@ -797,28 +797,3 @@ class AtSegmented<T> extends StatelessWidget {
         ),
       );
 }
-
-/// The priority mark (decision AP): a 6px diamond in orange text beside a
-/// priority workspace's name. Orange because it is a choice you made, never an
-/// agent's state; a diamond because no status uses that shape. The word
-/// itself lives only in the accessible name.
-class PriorityMark extends StatelessWidget {
-  const PriorityMark({this.leading = false, super.key});
-
-  /// Before its text (the drawer's folder line) instead of after a name.
-  final bool leading;
-
-  @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-        child: Padding(
-          padding: leading ? const EdgeInsets.only(left: 2, right: 9) : const EdgeInsets.only(left: 9, right: 2),
-          child: Transform.rotate(
-            angle: math.pi / 4,
-            child: SizedBox(width: 6, height: 6, child: ColoredBox(color: AtColors.accText)),
-          ),
-        ),
-      );
-}
-
-/// [PriorityMark] inside a line of text, centred on it.
-const priorityMarkSpan = WidgetSpan(alignment: PlaceholderAlignment.middle, child: PriorityMark());

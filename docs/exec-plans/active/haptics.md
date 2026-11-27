@@ -43,7 +43,6 @@ haptic while a value merely changes.
 | Voice (AF) | done ✓ / cancel ✕ / swipe cancel | `lightImpact` on done, none on cancel | `_finishVoice`, `_cancelVoice` |
 | Answer (F) | an approve / choose / text answer is sent | `lightImpact` once sent | `question_controls.dart` |
 | Send | a prompt leaves the composer | none, or `lightImpact`; decide | `_sendComposer`, `_sendRaw` |
-| Next (AG) | the next agent opens in place | none (a tap) | next row in `terminal.dart` |
 | Stop (U) | interrupt sent | `lightImpact` | `onStop` |
 
 ## Questions to settle

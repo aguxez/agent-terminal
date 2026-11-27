@@ -12,7 +12,6 @@ import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/slash_list.dart';
 import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/mention_list.dart';
-import 'package:agent_terminal/screens/next_row.dart';
 import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
@@ -270,7 +269,6 @@ Widget _screen(
   VoidCallback? onUnwatch,
   VoiceInputFake? voice,
   String? focusTask,
-  void Function(Pane)? onNext,
   Future<List<PickedFile>?> Function()? pickFiles,
   VoidCallback? onSettings,
 }) =>
@@ -293,7 +291,6 @@ Widget _screen(
           },
           onRetryPost: onRetryPost ?? (_) {},
           onRetry: () {},
-          onNext: onNext,
           voice: voice,
           pickFiles: pickFiles ?? () async => null,
           pickMedia: (_, _) async => null,
@@ -1430,15 +1427,6 @@ void main() {
       expect(find.textContaining('**'), findsNothing);
       expect(find.textContaining('`'), findsNothing);
       expect(find.byType(SelectionArea), findsOneWidget);
-    });
-
-    testWidgets('the next agent waiting heads the foot, as in zen', (tester) async {
-      _phone(tester);
-      Pane? next;
-      await tester.pumpWidget(_screen(_state(), onNext: (pane) => next = pane));
-      expect(find.byType(NextRow), findsOneWidget);
-      await tester.tap(find.byType(NextRow));
-      expect(next?.id, 'w17:pZ1');
     });
 
     testWidgets('the channel reopens where it was left', (tester) async {

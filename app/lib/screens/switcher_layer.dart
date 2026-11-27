@@ -30,7 +30,6 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
 
   ValueChanged<Workspace>? get switcherWorkspaceMenu;
   ValueChanged<Pane>? get switcherAgentMenu;
-  Set<String> get switcherPriority;
   bool get switcherActiveOnly;
   ValueChanged<bool>? get switcherOnActiveOnly;
 
@@ -333,7 +332,6 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
         onClose: closeSwitcher,
         onWorkspaceMenu: switcherWorkspaceMenu,
         onAgentMenu: switcherAgentMenu,
-        priority: switcherPriority,
         activeOnly: switcherActiveOnly,
         onActiveOnly: switcherOnActiveOnly,
         docked: docked,

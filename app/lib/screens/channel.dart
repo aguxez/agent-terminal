@@ -43,7 +43,7 @@ import 'markdown_view.dart';
 import 'media_tiles.dart';
 import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn, BlurOnChange;
-import 'next_row.dart';
+import 'fold_slot.dart';
 import 'page_turn.dart';
 import 'quiet_lines.dart';
 import 'surface.dart';
@@ -77,9 +77,6 @@ class ChannelScreen extends StatefulWidget {
     required this.onRetryPost,
     required this.onRetry,
     this.focusTask,
-    this.onNext,
-    this.skipped = const {},
-    this.priority = const {},
     this.pickMedia = _mediaSheet,
     this.pickFiles = pickPhoneFiles,
     this.voice,
@@ -136,12 +133,6 @@ class ChannelScreen extends StatefulWidget {
 
   /// The connection line's Retry now (decision AN).
   final VoidCallback onRetry;
-
-  /// The next row's way to the agent waiting after this channel (decision
-  /// AG); without it the foot has no next row.
-  final void Function(Pane)? onNext;
-  final Map<String, int> skipped;
-  final Set<String> priority;
 
   /// Picks what the box carries, replacing what it holds; null keeps it.
   final Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached) pickMedia;
@@ -353,8 +344,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   ValueChanged<Workspace>? get switcherWorkspaceMenu => widget.onWorkspaceMenu;
   @override
   ValueChanged<Pane>? get switcherAgentMenu => widget.onAgentMenu;
-  @override
-  Set<String> get switcherPriority => widget.priority;
   @override
   bool get switcherActiveOnly => widget.switcherActive;
   @override
@@ -2257,10 +2246,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         children: [
           // Keyed, as zen's foot is: a line coming or going above the box
           // must not rebuild the box, or the keyboard loses what it was composing.
-          FoldSlot(
-            key: const ValueKey('next'),
-            row: nextRowFor(widget.state, skipped: widget.skipped, priority: widget.priority, onNext: widget.onNext),
-          ),
           // Decision AN: while devbox is away the connection line takes the
           // place above the box; the board's own line waits behind it.
           if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)

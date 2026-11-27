@@ -1,4 +1,3 @@
-import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
@@ -112,7 +111,6 @@ Widget _frame(Widget child) => MaterialApp(
 Widget _home(
   AppState state, {
   VoiceSession? voice,
-  ValueChanged<Pane>? onNext,
 }) =>
     HomeScreen(
       state: state,
@@ -124,7 +122,6 @@ Widget _home(
       onSettings: () {},
       onRetry: () {},
       onPairAgain: () {},
-      onNext: onNext,
       voice: voice,
     );
 
@@ -160,25 +157,20 @@ VoiceBandState _says(WidgetTester tester) => tester.widget<VoiceBandContent>(fin
 void main() {
   setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
 
-  testWidgets('the glyph sits 16px above the foot and never moves', (tester) async {
+  testWidgets('the glyph sits 16px above the bottom and never moves', (tester) async {
     _phone(tester);
-    await tester.pumpWidget(_frame(_home(_state(), voice: _Voice(), onNext: (_) {})));
+    await tester.pumpWidget(_frame(_home(_state(), voice: _Voice())));
     await tester.pumpAndSettle();
 
     final glyph = tester.getRect(find.byType(VoiceGlyph));
-    final next = tester.getRect(find.widgetWithText(AtButton, 'Next'));
-    // the foot: a hairline, then 14 of padding above its content
-    final footTop = next.top - 15;
     expect(glyph.size, const Size(48, 48));
     expect(glyph.right, 412 - AtSpace.edgeHome);
-    expect(glyph.bottom, footTop - 16);
-    expect(tester.getRect(find.byType(VoiceBand)).bottom, footTop);
+    expect(glyph.bottom, 915 - 16);
     expect(tester.getRect(find.byType(VoiceBand)).width, 412);
 
-    // with nothing ready Home has no foot: the glyph keeps its place at the bottom
-    await tester.pumpWidget(_frame(_home(_state(fleet: _quiet), voice: _Voice(), onNext: (_) {})));
+    // agents waiting or not, the glyph keeps its place
+    await tester.pumpWidget(_frame(_home(_state(fleet: _quiet), voice: _Voice())));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AtButton, 'Next'), findsNothing);
     expect(tester.getRect(find.byType(VoiceGlyph)).bottom, 915 - 16);
   });
 
@@ -551,30 +543,30 @@ void main() {
       ..about = 'w1:p2'
       ..hear(0.75);
 
-    await _shot(tester, _home(_state(), voice: _Voice(), onNext: (_) {}), '../docs/screens/home-voice-off.png');
+    await _shot(tester, _home(_state(), voice: _Voice()), '../docs/screens/home-voice-off.png');
     await _shot(
       tester,
-      _home(_state(), voice: _Voice(phase: VoicePhase.on), onNext: (_) {}),
+      _home(_state(), voice: _Voice(phase: VoicePhase.on)),
       '../docs/screens/home-voice-on.png',
     );
 
     final listening = _Voice(phase: VoicePhase.listening)..hear(0.85);
     await _shot(
       tester,
-      _home(_state(), voice: listening, onNext: (_) {}),
+      _home(_state(), voice: listening),
       '../docs/screens/home-voice-listening.png',
     );
 
     final speaking = _Voice(phase: VoicePhase.speaking)..hear(0.6);
     await _shot(
       tester,
-      _home(_state(), voice: speaking, onNext: (_) {}),
+      _home(_state(), voice: speaking),
       '../docs/screens/home-voice-speaking.png',
     );
     // The light starts when `about` names a row, so it is named after Home is up.
     lit.about = null;
     _phone(tester);
-    await tester.pumpWidget(_frame(_home(_state(), voice: lit, onNext: (_) {})));
+    await tester.pumpWidget(_frame(_home(_state(), voice: lit)));
     lit.speak(VoicePhase.speaking, of: 'w1:p2');
     // the light's clock starts on the first frame after it mounts
     await tester.pump();

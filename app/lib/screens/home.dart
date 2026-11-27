@@ -52,9 +52,7 @@ class HomeScreen extends StatefulWidget {
     this.onOpenDrawer,
     this.onSessions,
     this.onHosts,
-    this.onNext,
     this.freshWorkspace,
-    this.priority = const {},
     this.voice,
     this.channelSwipe,
     super.key,
@@ -62,10 +60,6 @@ class HomeScreen extends StatefulWidget {
 
   final AppState state;
   final Settings settings;
-
-  /// Folders marked priority (decision AP): their rows carry the mark and
-  /// their agents lead Next.
-  final Set<String> priority;
   final ValueChanged<Pane> onOpenAgent;
 
   /// Holds a workspace row: the workspace menu for that row.
@@ -76,9 +70,6 @@ class HomeScreen extends StatefulWidget {
 
   /// Holds an agent icon: that agent's options.
   final ValueChanged<Pane> onAgentMenu;
-
-  /// The foot's **Next** (decision AG): opens that agent's terminal.
-  final ValueChanged<Pane>? onNext;
 
   /// Holds empty space: the Home menu (decision AA).
   final VoidCallback onHomeMenu;
@@ -226,10 +217,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final state = _state;
     final showFoot = state.connection == Connection.offline;
-    final ready = state.connection == Connection.live
-        ? readyQueue(state, priority: widget.priority)
-        : const <Pane>[];
-    final onNext = widget.onNext;
     final voice = widget.voice;
     return ColoredBox(
       color: AtColors.bg,
@@ -273,7 +260,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            if (ready.isNotEmpty && onNext != null) _NextFoot(queue: ready, onNext: onNext),
             if (showFoot)
               Container(
                 decoration: BoxDecoration(
@@ -328,7 +314,6 @@ class _HomeScreenState extends State<HomeScreen> {
           onOpenDrawer: widget.onOpenDrawer,
           onAgentMenu: widget.onAgentMenu,
           fresh: widget.freshWorkspace,
-          priority: widget.priority,
           light: light,
           swipe: widget.channelSwipe,
           nudged: nudged,
@@ -440,48 +425,6 @@ class _Rail extends StatelessWidget {
   }
 }
 
-/// Home's foot when agents wait on you (decision AG): how many, what kind, and
-/// one way in. Drawn only when the queue has someone in it.
-class _NextFoot extends StatelessWidget {
-  const _NextFoot({required this.queue, required this.onNext});
-
-  final List<Pane> queue;
-  final ValueChanged<Pane> onNext;
-
-  @override
-  Widget build(BuildContext context) {
-    final needs = queue.where((p) => p.shown == AgentStatus.blocked).length;
-    final finished = queue.length - needs;
-    final words = [
-      if (needs > 0) '$needs need${needs == 1 ? 's' : ''} you',
-      if (finished > 0) '$finished finished',
-    ].join(' · ');
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: AtColors.line)),
-      ),
-      padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 14, AtSpace.edgeHome, 20),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('${queue.length} ready', style: AtText.title.copyWith(fontSize: 24, height: 1.1)),
-                const SizedBox(height: 4),
-                Lbl(words),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          SizedBox(width: 120, child: AtButton(label: 'Next', onPressed: () => onNext(queue.first))),
-        ],
-      ),
-    );
-  }
-}
-
 class _ProjectBlock extends StatelessWidget {
   const _ProjectBlock({
     required this.project,
@@ -495,7 +438,6 @@ class _ProjectBlock extends StatelessWidget {
     required this.onAgentMenu,
     this.onOpenDrawer,
     this.fresh,
-    this.priority = const {},
     this.light,
     this.swipe,
     this.nudged,
@@ -503,7 +445,6 @@ class _ProjectBlock extends StatelessWidget {
 
   final Project project;
   final String? fresh;
-  final Set<String> priority;
   final AppState state;
   final Map<String, String> numbers;
   final bool labels;
@@ -547,7 +488,6 @@ class _ProjectBlock extends StatelessWidget {
               onOpenWorkspace: onOpenWorkspace,
               onOpenDrawer: onOpenDrawer,
               onAgentMenu: onAgentMenu,
-              priority: isPriority(priority, main),
               light: light,
               swipe: swipe,
               nudge: nudged == main.id,
@@ -590,7 +530,6 @@ class _ProjectBlock extends StatelessWidget {
                       onOpenWorkspace: onOpenWorkspace,
                       onOpenDrawer: onOpenDrawer,
                       onAgentMenu: onAgentMenu,
-                      priority: isPriority(priority, tree),
                       indent: true,
                       light: light,
                       swipe: swipe,
@@ -618,7 +557,6 @@ class _WorkspaceRow extends StatelessWidget {
     this.onOpenDrawer,
     this.indent = false,
     this.fresh = false,
-    this.priority = false,
     this.light,
     this.swipe,
     this.nudge = false,
@@ -635,7 +573,6 @@ class _WorkspaceRow extends StatelessWidget {
   final ValueChanged<Pane> onAgentMenu;
   final bool indent;
   final bool fresh;
-  final bool priority;
 
   /// The row voice last named (decision AS); the same light a new row takes.
   final VoiceLight? light;
@@ -706,7 +643,7 @@ class _WorkspaceRow extends StatelessWidget {
         child: Row(
           children: [
             HoldName(
-              label: [workspace.label, if (priority) 'priority', if (meta.isNotEmpty) meta].join(', '),
+              label: [workspace.label, if (meta.isNotEmpty) meta].join(', '),
               onOpen: () => onOpenWorkspace(workspace),
               onTap: open,
               pressWithRow: true,
@@ -716,21 +653,13 @@ class _WorkspaceRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            workspace.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AtText.ui.copyWith(
-                              color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
-                            ),
-                          ),
-                        ),
-                        if (priority) const PriorityMark(),
-                      ],
+                    Text(
+                      workspace.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AtText.ui.copyWith(
+                        color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
+                      ),
                     ),
                     const SizedBox(height: 3),
                     Lbl(meta, maxLines: 1),

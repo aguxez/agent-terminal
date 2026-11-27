@@ -19,7 +19,6 @@ class WorkspaceDrawer extends StatelessWidget {
     required this.workspace,
     required this.onOpenTerminal,
     this.onAgentMenu,
-    this.priority = false,
     super.key,
   });
 
@@ -29,9 +28,6 @@ class WorkspaceDrawer extends StatelessWidget {
 
   /// Holding an agent's row: its options, as holding its tile on Home.
   final ValueChanged<Pane>? onAgentMenu;
-
-  /// Marked priority (decision AP): the mark leads the folder line.
-  final bool priority;
 
   bool get _stale => state.connection == Connection.offline || state.connection == Connection.reconnecting;
 
@@ -51,7 +47,7 @@ class WorkspaceDrawer extends StatelessWidget {
       if (agents.isNotEmpty) '${agents.length} agent${agents.length == 1 ? '' : 's'}',
       if (shells.isNotEmpty) '${shells.length} shell${shells.length == 1 ? '' : 's'}',
     ].join(' · ');
-    final name = priority ? '${workspace.label}, priority' : workspace.label;
+    final name = workspace.label;
     return Semantics(
       label: tally.isEmpty ? name : '$name, $tally',
       explicitChildNodes: true,
@@ -64,7 +60,6 @@ class WorkspaceDrawer extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  if (priority) const PriorityMark(leading: true),
                   Expanded(child: Lbl(folder)),
                   const SizedBox(width: AtSpace.space3),
                   Lbl(tally),

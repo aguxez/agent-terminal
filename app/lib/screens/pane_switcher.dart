@@ -23,7 +23,6 @@ class PaneSwitcher extends StatefulWidget {
     required this.onClose,
     this.onWorkspaceMenu,
     this.onAgentMenu,
-    this.priority = const {},
     this.activeOnly = false,
     this.onActiveOnly,
     this.docked = false,
@@ -45,9 +44,6 @@ class PaneSwitcher extends StatefulWidget {
 
   /// Holds an agent's row: the same agent menu as on Home.
   final ValueChanged<Pane>? onAgentMenu;
-
-  /// Folders marked priority (decision AP): their headings carry the mark.
-  final Set<String> priority;
 
   /// `active` is picked: only agents working, needing you or finished are
   /// listed, while any is.
@@ -86,7 +82,6 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final priority = widget.priority;
     final onWorkspaceMenu = widget.onWorkspaceMenu;
     final onAgentMenu = widget.onAgentMenu;
     final active = state.workspaces
@@ -115,7 +110,6 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
           _ProjectGroup(
             project: project,
             number: number,
-            marked: (w) => isPriority(priority, w),
             keep: any,
             onMenu: onWorkspaceMenu,
             rows: (workspace, where) => [
@@ -229,7 +223,6 @@ class _ProjectGroup extends StatelessWidget {
     required this.project,
     required this.number,
     required this.rows,
-    required this.marked,
     required this.keep,
     this.onMenu,
   });
@@ -239,7 +232,6 @@ class _ProjectGroup extends StatelessWidget {
   /// Whether a workspace has a row under the filter.
   final bool Function(Workspace?) keep;
   final String Function(Workspace) number;
-  final bool Function(Workspace?) marked;
   final List<Widget> Function(Workspace workspace, String where) rows;
   final ValueChanged<Workspace>? onMenu;
 
@@ -247,7 +239,7 @@ class _ProjectGroup extends StatelessWidget {
     final open = onMenu;
     if (workspace == null || open == null) return child;
     return HoldName(
-      label: '${workspace.label}${marked(workspace) ? ', priority' : ''}, workspace menu',
+      label: '${workspace.label}, workspace menu',
       onOpen: () => open(workspace),
       child: child,
     );
@@ -278,10 +270,7 @@ class _ProjectGroup extends StatelessWidget {
                 textBaseline: TextBaseline.alphabetic,
                 children: [
                   Expanded(
-                    child: Text.rich(
-                      TextSpan(children: [TextSpan(text: project.head), if (marked(main)) priorityMarkSpan]),
-                      style: AtText.ui,
-                    ),
+                    child: Text(project.head, style: AtText.ui),
                   ),
                   if (main != null) Lbl(number(main)),
                 ],
@@ -314,8 +303,8 @@ class _ProjectGroup extends StatelessWidget {
                         textBaseline: TextBaseline.alphabetic,
                         children: [
                           Expanded(
-                            child: Text.rich(
-                              TextSpan(children: [TextSpan(text: tree.label), if (marked(tree)) priorityMarkSpan]),
+                            child: Text(
+                              tree.label,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AtText.ui,

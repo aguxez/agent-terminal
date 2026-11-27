@@ -2,8 +2,8 @@
 /// an open terminal keeps the screen on, which notifications reach this phone,
 /// whether it answers them while locked, and whether the message box takes
 /// dictation, the pane switcher's filter, plus the slash commands used last
-/// per harness, which head the slash list, the workspaces marked priority, and
-/// when each channel and thread was last open.
+/// per harness, which head the slash list, and when each channel and thread was
+/// last open.
 /// They live on the phone and fall back to memory when storage is blocked.
 library;
 
@@ -32,7 +32,6 @@ final class Settings {
     this.recentCommands = const {},
     this.worktreeStart = '',
     this.dictation = true,
-    this.priority = const {},
     this.captureArmed = false,
     this.captureRaw = true,
     this.lastSession = const {},
@@ -80,10 +79,6 @@ final class Settings {
   /// A recorded session also opens the mic without Android's call processing.
   final bool captureRaw;
 
-  /// Priority workspaces (decision AP): `host/session` to the folders marked
-  /// there. Keyed by folder because herdr reuses workspace ids after a restart.
-  final Map<String, List<String>> priority;
-
   /// The herdr session last open on each host (decision AX), which the phone
   /// asks for when it connects. Pairing names only the first one.
   final Map<String, String> lastSession;
@@ -110,21 +105,6 @@ final class Settings {
         host: ?session,
       });
 
-  Set<String> priorityIn(String host, String session) => {...?priority[_where(host, session)]};
-
-  /// [folder] joins or leaves the priority workspaces of [host]'s [session].
-  Settings togglePriority(String host, String session, String folder) {
-    final where = _where(host, session);
-    final marked = priorityIn(host, session);
-    if (!marked.remove(folder)) marked.add(folder);
-    return copyWith(priority: {
-      for (final MapEntry(:key, :value) in priority.entries)
-        if (key != where) key: value,
-      if (marked.isNotEmpty) where: marked.toList(growable: false),
-    });
-  }
-
-  static String _where(String host, String session) => '$host/$session';
   /// The notification kinds this phone takes (decision AL), all on by default.
   /// The host keeps them too and filters before sending.
   Set<NotifyKind> get notifyKinds => _kinds ?? allNotifyKinds;
@@ -141,7 +121,6 @@ final class Settings {
     Map<String, List<String>>? recentCommands,
     String? worktreeStart,
     bool? dictation,
-    Map<String, List<String>>? priority,
     bool? captureArmed,
     bool? captureRaw,
     Map<String, String>? lastSession,
@@ -160,7 +139,6 @@ final class Settings {
         recentCommands: recentCommands ?? this.recentCommands,
         worktreeStart: worktreeStart ?? this.worktreeStart,
         dictation: dictation ?? this.dictation,
-        priority: priority ?? this.priority,
         captureArmed: captureArmed ?? this.captureArmed,
         captureRaw: captureRaw ?? this.captureRaw,
         lastSession: lastSession ?? this.lastSession,
@@ -189,7 +167,6 @@ final class Settings {
         'recent_commands': recentCommands,
         'worktree_start': worktreeStart,
         'dictation': dictation,
-        'priority': priority,
         'capture_armed': captureArmed,
         'capture_raw': captureRaw,
         'last_session': lastSession,
@@ -207,7 +184,6 @@ final class Settings {
         theme: ThemeChoice.values.firstWhere((t) => t.name == m['theme'], orElse: () => ThemeChoice.system),
         keepAwake: m['keep_awake'] == true,
         recentCommands: _recent(m['recent_commands']),
-        priority: _recent(m['priority']),
         lastSession: switch (m['last_session']) {
           final Map<String, Object?> raw => {
               for (final MapEntry(:key, :value) in raw.entries)

@@ -36,10 +36,9 @@ import 'composer.dart';
 import 'conversation.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
-import 'next_row.dart';
-import 'page_turn.dart';
 import 'media_sheet.dart';
 import 'menu_parts.dart' show BlurIn;
+import 'page_turn.dart';
 import 'question_controls.dart';
 import 'slash_list.dart';
 import 'switcher_layer.dart';
@@ -70,12 +69,8 @@ class TerminalScreen extends StatefulWidget {
     this.pickFiles = pickPhoneFiles,
     this.onWorkspaceMenu,
     this.onAgentMenu,
-    this.onNext,
-    this.skipped = const {},
-    this.priority = const {},
     this.switcherActive = false,
     this.onSwitcherActive,
-    this.turned = false,
     this.voice,
     this.onVoiceSettings,
     this.zoomFor,
@@ -129,24 +124,9 @@ class TerminalScreen extends StatefulWidget {
   final ValueChanged<Workspace>? onWorkspaceMenu;
   final ValueChanged<Pane>? onAgentMenu;
 
-  /// The ready agent after this one, tapped in the foot's next row: opens it
-  /// here (decision AG). Without it the row is not drawn.
-  final void Function(Pane)? onNext;
-
-  /// Agents left through that row with their question open, from the controller.
-  final Map<String, int> skipped;
-
-  /// Folders marked priority (decision AP): their agents lead the next row,
-  /// and the next row and the switcher carry their mark.
-  final Set<String> priority;
-
   /// The switcher hides resting agents and shells (decision AZ); the phone keeps the pick.
   final bool switcherActive;
   final ValueChanged<bool>? onSwitcherActive;
-
-  /// This terminal replaced one through Next, so its title and chat come in
-  /// like a page turning (decision AI).
-  final bool turned;
 
   /// What this agent's harness accepts after a `/`; empty for shells and unknown harnesses.
   final List<SlashCommand> commands;
@@ -333,8 +313,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   ValueChanged<Workspace>? get switcherWorkspaceMenu => widget.onWorkspaceMenu;
   @override
   ValueChanged<Pane>? get switcherAgentMenu => widget.onAgentMenu;
-  @override
-  Set<String> get switcherPriority => widget.priority;
   @override
   bool get switcherActiveOnly => widget.switcherActive;
   @override
@@ -855,7 +833,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _top(pane, trouble, twoViews),
-            _pageTurn(_head(pane)),
+            _head(pane),
             Expanded(
               child: _sliding(
                 // The foot gets at most the whole view, so a tall question
@@ -866,7 +844,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     Expanded(
                       child: Listener(
                         onPointerDown: (_) => setAttach(false),
-                        child: withNewBelow(_pageTurn(_view == TerminalView.raw ? _raw(pane) : _zen(pane))),
+                        child: withNewBelow(_view == TerminalView.raw ? _raw(pane) : _zen(pane)),
                       ),
                     ),
                     ConstrainedBox(
@@ -1019,13 +997,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         ],
       ),
     );
-  }
-
-  /// Decision AI: the terminal Next opened comes in from 16 px right, title and
-  /// chat together, like turning a page; the foot stays where it is.
-  Widget _pageTurn(Widget child) {
-    if (!widget.turned) return child;
-    return PageTurn(child: child);
   }
 
   Widget _head(Pane pane) => Container(
@@ -1210,16 +1181,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
-  /// The agent waiting after this one (decision AG): the queue without this
-  /// pane, its head as the row that heads the zen foot.
-  Widget? _nextRow() => nextRowFor(
-        widget.state,
-        exclude: widget.paneId,
-        skipped: widget.skipped,
-        priority: widget.priority,
-        onNext: widget.onNext,
-      );
-
   /// The zen message box is the foot: no raw view, and no question to answer.
   bool _composing(Pane pane, AgentKind? agent) =>
       _view == TerminalView.zen && widget.hasRawPath && _question(pane, agent) == null;
@@ -1242,7 +1203,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            FoldSlot(row: _nextRow()),
             ?_connectionLine(),
             Flexible(
               child: Padding(
@@ -1353,7 +1313,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final processes = trouble ? null : widget.state.processes[pane.id];
     final background = subagents != null || processes != null;
     return _footWith(
-      next: _nextRow(),
       lead: _connectionLine() ?? (working || background
           ? Column(
               mainAxisSize: MainAxisSize.min,
@@ -1383,11 +1342,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (_slashRows == null) focus.unfocus();
   }
 
-  /// The foot: the next row (decision AG), then the working line (zen, while
-  /// the agent works), the slash list when open, then the input. One keyed
+  /// The foot: the working line (zen, while the agent works), the slash list when open, then the input. One keyed
   /// Column, so the input keeps its state and focus while the row, the line
   /// and the list come and go.
-  Widget _footWith({required Widget input, Widget? lead, Widget? next}) {
+  Widget _footWith({required Widget input, Widget? lead}) {
     final rows = widget.state.connection == Connection.live ? _slashRows : null;
     return Container(
       decoration: BoxDecoration(
@@ -1397,7 +1355,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          FoldSlot(row: next),
           ?lead,
           if (rows != null)
             Padding(

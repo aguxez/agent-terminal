@@ -319,9 +319,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                     onHomeMenu: _openHomeMenu,
                     onSessions: _openSessions,
                     onHosts: _openHosts,
-                    onNext: _openNext,
                     freshWorkspace: _freshWorkspace,
-                    priority: _controller.priority,
                     voice: _controller.voice,
                     onSettings: () => setState(() => _settingsOpen = true),
                     channelSwipe: ChannelSwipe(
@@ -409,7 +407,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       );
 
-  Route<void> _push(Widget screen, {bool replace = false, bool fade = true, String? name}) {
+  Route<void> _push(Widget screen, {bool replace = false, String? name}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
     final duration = still ? Duration.zero : AtMotion.tExit;
     final route = PageRouteBuilder<void>(
@@ -424,8 +422,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           child: screen,
         ),
       ),
-      // After Next the new terminal turns its own page in (decision AI).
-      transitionDuration: fade ? duration : Duration.zero,
+      transitionDuration: duration,
       reverseTransitionDuration: duration,
       transitionsBuilder: (_, animation, _, child) =>
           RouteFade(animation: animation, child: child),
@@ -497,7 +494,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             workspace: current ?? workspace,
             onOpenTerminal: (pane) => Navigator.of(sheet).pop(pane),
             onAgentMenu: _openAgentMenu,
-            priority: isPriority(_controller.priority, current ?? workspace),
           );
         },
       ),
@@ -543,8 +539,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                 _controller.createWorktree(shown, branch, base: base, start: start),
             worktreeStart: _controller.settings.worktreeStart,
             onWorktreeStart: (kind) => unawaited(_controller.setWorktreeStart(kind)),
-            priority: isPriority(_controller.priority, shown),
-            onPriority: () => unawaited(_controller.togglePriority(shown)),
           );
         },
       ),
@@ -568,7 +562,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   /// The workspace's channel (decision BG): its agents' log, the holds waiting
   /// on you, and zen's box. The host streams it only while it is open.
   ///
-  /// [focusTask] is the hold Next opened on: the log brings that task's
+  /// [focusTask] is the hold a notification opened on: the log brings that task's
   /// question into view instead of landing at the end.
   void _openChannel(Workspace workspace, {String? focusTask}) {
     final channel = _controller.state.channelOf(workspace.id);
@@ -624,14 +618,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         onResume: (task) => _controller.resumeHold(id, task),
         onRetryPost: _controller.retryPost,
         onRetry: _controller.retry,
-        skipped: _controller.skipped,
-        priority: _controller.priority,
-        // The channel stays under the terminal Next opens, so Back comes here.
-        onNext: (next) {
-          final since = isReady(next);
-          _controller.noteOpened(next);
-          _openTerminal(next, since: since, turned: true);
-        },
         voice: _controller.settings.dictation ? _voice : null,
         onVoiceSettings: _openSettingsOver,
         onWorkspaceMenu: _openWorkspaceMenu,
@@ -899,22 +885,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
   }
 
-  /// Next on Home (decision AG): the first agent waiting's terminal at once,
-  /// never its sheet — unless what waits on you is a task on hold, which lives
-  /// in its channel (decision BG).
-  void _openNext(Pane pane) {
-    final current = _controller.state.paneById(pane.id) ?? pane;
-    final since = isReady(current);
-    _controller.noteOpened(current);
-    switch (nextTarget(_controller.state, current)) {
-      case NextChannel(:final workspace):
-        _openChannel(workspace, focusTask: current.member?.hold);
-      case NextTerminal():
-        _openTerminal(current, since: since);
-    }
-  }
-
-  void _openTerminal(Pane pane, {required bool since, bool replace = false, String? startedIn, bool turned = false}) {
+  void _openTerminal(Pane pane, {required bool since, bool replace = false, String? startedIn}) {
     final agent = pane.agent;
     final view = agent == null
         ? TerminalView.raw
@@ -928,9 +899,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           paneId: pane.id,
           native: widget.native,
           initialView: view,
-          turned: turned,
-          skipped: _controller.skipped,
-          priority: _controller.priority,
           switcherActive: _controller.settings.switcherActive,
           onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
           sinceLeft: since,
@@ -963,13 +931,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             _controller.noteOpened(next);
             _openTerminal(next, since: since, replace: true);
           },
-          onNext: (next) {
-            _controller.skip(pane.id);
-            _controller.unwatch(pane.id);
-            final since = isReady(next);
-            _controller.noteOpened(next);
-            _openTerminal(next, since: since, replace: true, turned: true);
-          },
           onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
           onAgentMenu: _openAgentMenu,
           startedIn: startedIn,
@@ -978,7 +939,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
       ),
       replace: replace,
-      fade: !turned,
       name: terminalRoute,
     );
   }
