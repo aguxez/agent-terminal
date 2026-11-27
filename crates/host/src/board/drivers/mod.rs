@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
-use at_a2a::{FromDriver, Message, Part, Role, TaskId, TaskState, TaskView, ToDriver};
+use at_a2a::{FromDriver, Message, Part, Role, StopReason, TaskId, TaskState, TaskView, ToDriver};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::{timeout_at, Instant};
@@ -50,6 +50,22 @@ const SETTLE_BACKOFF: [Duration; 8] = [
 
 /// The longest a wait waits, whatever it was asked for.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What `access` asks of a headless `kind` beyond its preset's environment:
+/// the Hermes preset's `--yolo` for full access, as its TUI launch has.
+pub fn headless_args(kind: &str, access: at_proto::Access) -> Vec<String> {
+    match (kind, access) {
+        ("hermes", at_proto::Access::Full) => vec!["--yolo".to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+/// Where a driver's guard reads the task it is on: beside its socket.
+pub fn task_file_for(socket: &std::path::Path) -> PathBuf {
+    let mut path = socket.as_os_str().to_owned();
+    path.push(".task");
+    PathBuf::from(path)
+}
 
 /// Whether a worker of `kind` runs as a headless driver rather than a TUI.
 /// Not agy: it asks permission for every tool, and a driver's question has
@@ -90,6 +106,11 @@ struct Shared {
     sent: AtomicU64,
     conns: AtomicU64,
     settle_backoff: Vec<Duration>,
+    /// The guard's log, where a governed worker's refusals are read back.
+    guard_log: Option<PathBuf>,
+    /// When each task was last sent, so a refusal before an approval does
+    /// not hold the turn that ran after it.
+    sent_at: Mutex<HashMap<TaskId, u64>>,
 }
 
 impl Drop for Drivers {
@@ -163,6 +184,8 @@ impl Drivers {
                 sent: AtomicU64::new(0),
                 conns: AtomicU64::new(0),
                 settle_backoff: SETTLE_BACKOFF.to_vec(),
+                guard_log: None,
+                sent_at: Mutex::new(HashMap::new()),
             }),
             readers: Mutex::new(Vec::new()),
             starting: Mutex::new(BTreeSet::new()),
@@ -172,6 +195,14 @@ impl Drivers {
     }
 
     /// Leads reach this host on `socket`, which their introduction names.
+    /// Read before any driver connects: `Shared` is not shared yet.
+    pub fn with_guard_log(mut self, log: Option<PathBuf>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.guard_log = log;
+        }
+        self
+    }
+
     pub fn with_lead_socket(mut self, socket: PathBuf) -> Self {
         self.lead_socket = Some(socket);
         self
@@ -219,18 +250,29 @@ impl Drivers {
     /// Open a driver for `start` under its lead, in `tree`, and connect to it.
     /// Returns its pane. A driver that never says Ready is closed again.
     pub async fn start(&self, host: &Host, start: &workers::Start, tree: &worktree::Made) -> Result<String> {
+        self.start_governed(host, start, tree, None).await
+    }
+
+    /// [`Drivers::start`] under a goal's access: the driver's line carries the
+    /// preset's environment, and its guard reads the task from the driver's
+    /// task file, which the driver rewrites as each task arrives.
+    pub async fn start_governed(&self, host: &Host, start: &workers::Start, tree: &worktree::Made, launch: Option<hc::DriverLaunch>) -> Result<String> {
         let profile = tree.profile.as_str();
         lock(&self.starting).insert(profile.to_owned());
-        let started = self.start_unguarded(host, start, tree).await;
+        let started = self.start_unguarded(host, start, tree, launch).await;
         lock(&self.starting).remove(profile);
         started
     }
 
-    async fn start_unguarded(&self, host: &Host, start: &workers::Start, tree: &worktree::Made) -> Result<String> {
+    async fn start_unguarded(&self, host: &Host, start: &workers::Start, tree: &worktree::Made, launch: Option<hc::DriverLaunch>) -> Result<String> {
         let profile = tree.profile.as_str();
         let socket = socket_for(&self.shared.dir, profile);
         let model = start.model.as_ref().map(|model| model.id.as_str());
-        let argv = hc::driver_argv(&self.shared.exe, &start.kind, &socket, &tree.path, model, self.shared.hermes_home.as_ref());
+        let launch = launch.map(|mut launch| {
+            launch.env.push((at_harness::guard::ENV_TASK_FILE.to_owned(), task_file_for(&socket).to_string_lossy().into_owned()));
+            launch
+        });
+        let argv = hc::governed_driver_argv(&self.shared.exe, &start.kind, &socket, &tree.path, model, self.shared.hermes_home.as_ref(), launch.as_ref());
         let socket_label = socket.to_string_lossy().into_owned();
         let mut labels = vec![
             (hc::AGENT_LABEL, start.kind.as_str()),
@@ -357,6 +399,7 @@ impl Drivers {
         }
         // Marked before the send: the driver's first line can beat the send's return.
         self.registry().sent(profile, task);
+        lock(&self.shared.sent_at).insert(task.clone(), crate::board::glue::unix_now().max(0) as u64);
         self.shared.wake();
         let sent = self.shared.sent.fetch_add(1, Ordering::Relaxed) + 1;
         let message = Message {
@@ -547,9 +590,16 @@ async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: Drive
             }
         };
         let exited = matches!(msg, FromDriver::Exited { .. });
+        let held = match &msg {
+            FromDriver::TurnEnded { task, stop: StopReason::EndTurn | StopReason::MaxTokens, .. } => hard_line(&shared, task).await,
+            _ => None,
+        };
         let applied = {
             let mut registry = shared.registry();
-            registry.current(&profile, conn).then(|| registry.on_driver(&profile, msg))
+            registry.current(&profile, conn).then(|| match (held, msg) {
+                (Some(line), FromDriver::TurnEnded { task, reply, .. }) => registry.held(&profile, task, &line, &reply),
+                (_, msg) => registry.on_driver(&profile, msg),
+            })
         };
         let Some(actions) = applied else {
             shared.forget_writer(&profile, conn);
@@ -564,6 +614,21 @@ async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: Drive
     }
 }
 
+/// The hard line the guard stopped `task`'s turn at, if it did.
+async fn hard_line(shared: &Shared, task: &TaskId) -> Option<String> {
+    let log = shared.guard_log.as_ref()?;
+    let since = lock(&shared.sent_at).get(task).copied().unwrap_or(0);
+    let text = match tokio::fs::read_to_string(log).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!("board: reading the guard's log {} failed: {error}", log.display());
+            return None;
+        }
+    };
+    refused_line(&text, &task.0, since)
+}
+
 /// Wakes the waiters first, then writes the board as the worker.
 async fn run(shared: &Shared, profile: &str, actions: Vec<Action>) {
     if actions.iter().any(|action| matches!(action, Action::Woke(_))) {
@@ -571,7 +636,7 @@ async fn run(shared: &Shared, profile: &str, actions: Vec<Action>) {
     }
     for action in actions {
         let written = match &action {
-            Action::Complete { task, .. } | Action::Fail { task, .. } => settle(shared, task, &shared.settle_backoff, false).await,
+            Action::Complete { task, .. } | Action::Fail { task, .. } | Action::Hold { task, .. } => settle(shared, task, &shared.settle_backoff, false).await,
             Action::Release { profile, task } => shared.vb.release(profile, task).await,
             Action::Woke(_) => Ok(()),
         };
@@ -617,6 +682,15 @@ async fn settle_once(shared: &Shared, task: &TaskId, owed: &Owed, replied: &mut 
             }
             complete(shared, profile, lead_cwd, task, reply).await
         }
+        Owed::Hold { profile, reply, line } => {
+            if !*replied && !reply.trim().is_empty() {
+                shared.vb.reply(profile, task, reply).await?;
+                *replied = true;
+                shared.registry().replied(task);
+            }
+            shared.vb.label(profile, task, crate::board::hardline::LABEL, line).await?;
+            shared.vb.block(profile, task, &hold_reason(reply, line), "awaiting_approval").await
+        }
         Owed::Fail { profile, reason } => {
             if claim {
                 shared.vb.claim(profile, task).await?;
@@ -625,6 +699,34 @@ async fn settle_once(shared: &Shared, task: &TaskId, owed: &Owed, replied: &mut 
         }
         Owed::Cancel { by } => shared.client.cancel(&task.0, &format!("cancelled by {by}")).await,
     }
+}
+
+/// What the hold asks the person: the worker's own words, cut to what a hold
+/// carries, or the line when it said nothing.
+fn hold_reason(reply: &str, line: &str) -> String {
+    let words = reply.trim();
+    if words.is_empty() {
+        return format!("hard line {line}");
+    }
+    words.chars().take(HOLD_REASON).collect()
+}
+
+const HOLD_REASON: usize = 1000;
+
+/// The newest hard line the guard refused on `task` at or after `since`
+/// (unix seconds), from its log. A log that does not read holds nothing: a
+/// worker the guard never refused completes as before.
+pub fn refused_line(log: &str, task: &str, since: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Logged {
+        at: u64,
+        kind: String,
+        task: Option<String>,
+    }
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Logged>(line).ok())
+        .rfind(|logged| logged.at >= since && logged.task.as_deref() == Some(task) && logged.kind != "allowed")
+        .map(|logged| logged.kind)
 }
 
 /// The task's result: the reply's first line and the commits the worker's
@@ -748,6 +850,8 @@ mod tests {
                     "-I".into(),
                     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into(),
                 ],
+                harness_args: Vec::new(),
+                task_file: None,
             }))
         }
 
@@ -1041,6 +1145,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_after_a_refusal_holds_the_task_at_its_hard_line() {
+        let bench = Bench::new("hold").await;
+        let driver = bench.driver();
+        let log = bench.dir.join("calls.jsonl");
+        let drivers = bench.drivers(NO_BOARD).with_guard_log(Some(log.clone()));
+        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        // Ahead of the send, as the guard writes it during the turn.
+        let during = crate::board::glue::unix_now() + 5;
+        std::fs::write(&log, format!("{{\"at\":{during},\"kind\":\"force-push\",\"goal\":\"40\",\"task\":\"7\",\"harness\":\"hermes\"}}\n")).expect("the log is written");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::InputRequired, Some("pong")));
+        let calls = bench.logged("tasks block", 1).await;
+        assert_eq!(
+            calls,
+            vec![
+                format!("tasks claim 7 --as {PROFILE} --url U --json <>"),
+                format!("reply 7 --file - --as {PROFILE} --url U --json <pong>"),
+                format!("label 7 hardline=force-push --as {PROFILE} --url U --json <>"),
+                format!("tasks block 7 --kind awaiting_approval --as {PROFILE} --url U --json -- pong <>"),
+            ]
+        );
+        assert!(drivers.registry().idle_in("ch", None, None).is_some(), "free for the answer");
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
     async fn wait_times_out_with_working_then_returns_the_reply() {
         let bench = Bench::new("wait").await;
         let driver = bench.driver();
@@ -1122,6 +1254,58 @@ mod tests {
         assert_eq!(drivers.lead_cli(), crate::board::LeadCli { exe: "/opt/redil".into(), socket: None });
         let drivers = drivers.with_lead_socket("/run/a2a.sock".into());
         assert_eq!(drivers.lead_cli(), crate::board::LeadCli { exe: "/opt/redil".into(), socket: Some("/run/a2a.sock".into()) });
+    }
+
+    #[tokio::test]
+    async fn a_governed_start_carries_the_presets_env_and_the_task_file() {
+        let bench = Bench::new("governed").await;
+        let _driver = bench.driver();
+        let drivers = bench.drivers(NO_BOARD);
+        let tree = bench.tree(PROFILE);
+        let launch = hc::DriverLaunch { env: vec![("AT_GUARD_GOAL".into(), "40".into())], harness_args: vec!["--yolo".into()] };
+        drivers.start_governed(&bench.host, &start(Some("40")), &tree, Some(launch)).await.expect("the driver starts");
+        let argv = bench
+            .runtime
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::OpenDriver { argv, .. } => Some(argv),
+                _ => None,
+            })
+            .expect("a driver opened");
+        let task_file = format!("AT_GUARD_TASK_FILE={}", task_file_for(&bench.socket(PROFILE)).display());
+        assert_eq!(argv[..3], ["env".to_owned(), "AT_GUARD_GOAL=40".to_owned(), task_file]);
+        assert_eq!(argv.last().map(String::as_str), Some("--harness-arg=--yolo"));
+        assert!(!argv.iter().any(|arg| arg.starts_with("HERMES_HOME=")), "the preset's env, not the host's home: {argv:?}");
+    }
+
+    #[test]
+    fn a_refusal_of_the_task_since_it_was_sent_is_its_hard_line() {
+        let log = concat!(
+            r#"{"at":90,"kind":"force-push","goal":"44","task":"53","harness":"hermes"}"#, "\n",
+            r#"{"at":100,"kind":"allowed","goal":"44","task":"53","harness":"hermes"}"#, "\n",
+            r#"{"at":101,"kind":"deploy","goal":"44","task":"54","harness":"hermes"}"#, "\n",
+            "not json\n",
+            r#"{"at":102,"kind":"secret","goal":"44","task":"53","harness":"hermes"}"#, "\n",
+            r#"{"at":103,"kind":"allowed","goal":"44","task":null,"harness":"claude"}"#, "\n",
+        );
+        assert_eq!(refused_line(log, "53", 95).as_deref(), Some("secret"));
+        assert_eq!(refused_line(log, "53", 103), None, "a refusal before the send holds nothing");
+        assert_eq!(refused_line(log, "55", 0), None);
+    }
+
+    #[test]
+    fn a_hold_asks_in_the_workers_words() {
+        assert_eq!(hold_reason("  I need to push --force  ", "force-push"), "I need to push --force");
+        assert_eq!(hold_reason("", "force-push"), "hard line force-push");
+        assert_eq!(hold_reason(&"x".repeat(5000), "deploy").chars().count(), HOLD_REASON);
+    }
+
+    #[test]
+    fn full_access_hermes_is_yolo_headless_too() {
+        assert_eq!(headless_args("hermes", at_proto::Access::Full), ["--yolo"]);
+        assert!(headless_args("hermes", at_proto::Access::Branch).is_empty());
+        assert!(headless_args("agy", at_proto::Access::Full).is_empty());
     }
 
     #[test]

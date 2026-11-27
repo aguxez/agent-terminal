@@ -27,6 +27,10 @@ pub const ENV_WORKTREE: &str = "AT_GUARD_WORKTREE";
 pub const ENV_GRANTS: &str = "AT_GUARD_GRANTS";
 pub const ENV_POLICY: &str = "AT_GUARD_POLICY";
 pub const ENV_LOG: &str = "AT_GUARD_LOG";
+/// A file holding the task the agent works on now, for an agent that outlives
+/// one task: a headless driver writes it as each task arrives. It also marks
+/// the agent as one that cannot reach the board itself.
+pub const ENV_TASK_FILE: &str = "AT_GUARD_TASK_FILE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -232,6 +236,17 @@ pub fn refusal_words(line: HardLine, ctx: &Context) -> String {
         "Refused: hard line {kind} ({}). Do not run it again or find another way round it. \
          Ask the person: first `vb label {task} hardline={kind}`, then \
          `vb tasks block {task} \"<what you need to run and why>\" --kind awaiting_approval`. An approval lets you run it once.",
+        line.means()
+    )
+}
+
+/// What a headless agent is told when a command is refused: it has no board
+/// to ask on, so it ends its turn with the ask and its host asks the person.
+pub fn headless_refusal_words(line: HardLine) -> String {
+    let kind = line.kind();
+    format!(
+        "Refused: hard line {kind} ({}). Do not run it again or find another way round it. \
+         End your turn now and say what you need to run and why: the person is asked, and an approval lets you run it once.",
         line.means()
     )
 }

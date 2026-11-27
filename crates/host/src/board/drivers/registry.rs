@@ -51,6 +51,8 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owed {
     Complete { profile: String, reply: String, lead_cwd: String },
+    /// The guard stopped the turn at hard line `line`: the reply is the ask.
+    Hold { profile: String, reply: String, line: String },
     Fail { profile: String, reason: String },
     Cancel { by: String },
 }
@@ -60,6 +62,8 @@ pub enum Owed {
 pub enum Action {
     Complete { profile: String, task: TaskId, reply: String },
     Fail { profile: String, task: TaskId, reason: String },
+    /// Put the task on hold for the person at a hard line.
+    Hold { profile: String, task: TaskId },
     Release { profile: String, task: TaskId },
     /// The task's record changed: whoever waits on it reads it again.
     Woke(TaskId),
@@ -250,6 +254,13 @@ impl Registry {
     }
 
     /// Whether the board has not been told yet how the task ended here.
+    /// Whether a worker is busy with `task` now: a turn of it runs, or waits
+    /// on a question inside that turn. A task held at a hard line ended its
+    /// turn, so it is not, though its record still reads input-required.
+    pub fn running(&self, task: &TaskId) -> bool {
+        self.workers.values().any(|worker| worker.busy.as_ref() == Some(task))
+    }
+
     pub fn owes(&self, task: &TaskId) -> bool {
         self.records.get(task).is_some_and(|record| record.owed.is_some())
     }
@@ -367,11 +378,37 @@ impl Registry {
         match &action {
             Some(Action::Complete { profile, .. }) => self.owe(&task, Owed::Complete { profile: profile.clone(), reply: text, lead_cwd }),
             Some(Action::Fail { profile, reason, .. }) => self.owe(&task, Owed::Fail { profile: profile.clone(), reason: reason.clone() }),
-            Some(Action::Release { .. } | Action::Woke(_)) | None => {}
+            Some(Action::Release { .. } | Action::Hold { .. } | Action::Woke(_)) | None => {}
         }
         let mut actions: Vec<Action> = action.into_iter().collect();
         actions.push(Action::Woke(task));
         actions
+    }
+
+    /// A turn that ended after the guard refused one of its commands: the
+    /// task waits on the person, not done, with the reply as the ask. A
+    /// waiter returns on it as on any question.
+    pub fn held(&mut self, profile: &str, task: TaskId, line: &str, reply: &Message) -> Vec<Action> {
+        self.idle(profile, &task);
+        let record = self.records.entry(task.clone()).or_insert_with(|| Record {
+            task: task.clone(),
+            worker: profile.to_owned(),
+            state: TaskState::Working,
+            reply: None,
+            waiters: 0,
+            collected: false,
+            owed: None,
+            replied: false,
+            settling: false,
+        });
+        if ended(record.state) {
+            return Vec::new();
+        }
+        let text = text_of(reply);
+        record.state = TaskState::InputRequired;
+        record.reply = Some(text.clone());
+        self.owe(&task, Owed::Hold { profile: profile.to_owned(), reply: text, line: line.to_owned() });
+        vec![Action::Hold { profile: profile.to_owned(), task: task.clone() }, Action::Woke(task)]
     }
 
     /// The driver would not take the task: it goes back to the board.
@@ -459,6 +496,50 @@ mod tests {
                 parts: vec![Part::Text { text: text.into() }],
             },
         }
+    }
+
+    fn reply(task: &str, text: &str) -> Message {
+        match turn_ended(task, StopReason::EndTurn, text) {
+            FromDriver::TurnEnded { reply, .. } => reply,
+            _ => unreachable!("turn_ended makes a TurnEnded"),
+        }
+    }
+
+    #[test]
+    fn a_turn_the_guard_stopped_holds_the_task_instead_of_completing_it() {
+        let mut registry = Registry::default();
+        registry.add(worker("w1", "ch", None, "hermes"));
+        registry.sent("w1", &tid("53"));
+        assert!(registry.watch(&tid("53")));
+        let actions = registry.held("w1", tid("53"), "force-push", &reply("53", "I need to force-push"));
+        assert_eq!(actions, vec![Action::Hold { profile: "w1".into(), task: tid("53") }, Action::Woke(tid("53"))]);
+        let view = registry.view(&tid("53")).expect("known");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::InputRequired, Some("I need to force-push")));
+        assert!(!registry.collected(&tid("53")), "nothing ended, so no Done ring is owed or spared");
+        assert_eq!(registry.idle_in("ch", None, None).map(|w| w.profile.as_str()), Some("w1"), "the worker is free for the answer");
+        assert!(matches!(registry.take_owed(&tid("53")), Some((Owed::Hold { line, .. }, false)) if line == "force-push"));
+    }
+
+    #[test]
+    fn a_held_task_is_not_running_but_an_asked_one_is() {
+        let mut registry = Registry::default();
+        registry.add(worker("w1", "ch", None, "hermes"));
+        registry.sent("w1", &tid("53"));
+        assert!(registry.running(&tid("53")));
+        registry.held("w1", tid("53"), "force-push", &reply("53", "I need to force-push"));
+        assert!(!registry.running(&tid("53")), "its turn is over: the answer may go to it again");
+        registry.sent("w1", &tid("54"));
+        registry.on_driver("w1", FromDriver::Asked { task: tid("54"), question: at_a2a::Question { id: "q1".into(), title: "Run ls?".into(), options: Vec::new() } });
+        assert!(registry.running(&tid("54")), "a question inside a turn keeps the turn");
+    }
+
+    #[test]
+    fn a_hold_for_a_task_that_ended_holds_nothing() {
+        let mut registry = Registry::default();
+        registry.add(worker("w1", "ch", None, "hermes"));
+        registry.sent("w1", &tid("53"));
+        registry.on_driver("w1", turn_ended("53", StopReason::EndTurn, "done"));
+        assert!(registry.held("w1", tid("53"), "force-push", &reply("53", "again")).is_empty());
     }
 
     #[test]

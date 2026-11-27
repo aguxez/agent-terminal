@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use at_harness::guard::{self, Call, Context, Grants, Hook, HookAnswer, Policy, Verdict, ENV_GRANTS, ENV_LOG, ENV_POLICY};
+use at_harness::guard::{self, Call, Context, Grants, Hook, HookAnswer, Policy, Verdict, ENV_GRANTS, ENV_LOG, ENV_POLICY, ENV_TASK_FILE};
 use at_harness::Adapter;
 use at_proto::Harness;
 
@@ -45,13 +45,25 @@ impl Checkout for GitCheckout {
 #[derive(Debug)]
 pub struct Setup {
     pub ctx: Option<Context>,
+    /// The agent is a headless driver's: it has no board to ask on.
+    pub headless: bool,
     pub policy: Policy,
     pub grants: Grants,
 }
 
 impl Setup {
     pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let ctx = Context::from_env(get)?;
+        let mut ctx = Context::from_env(get)?;
+        let task_file = get(ENV_TASK_FILE).filter(|path| !path.is_empty());
+        if let (Some(ctx), Some(path)) = (ctx.as_mut(), task_file.as_deref()) {
+            // A driver writes the file before its first turn, so a missing one
+            // means no task has reached it yet.
+            match fs::read_to_string(path) {
+                Ok(task) => ctx.task = Some(task.trim().to_owned()).filter(|task| !task.is_empty()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctx.task = None,
+                Err(e) => return Err(format!("the task file {path} does not read: {e}")),
+            }
+        }
         let policy = match get(ENV_POLICY) {
             Some(path) => toml::from_str(&fs::read_to_string(&path).map_err(|e| format!("the policy {path} does not read: {e}"))?).map_err(|e| format!("the policy {path} is not valid: {e}"))?,
             None => Policy::default(),
@@ -60,7 +72,7 @@ impl Setup {
             Some(path) => read_grants(Path::new(&path))?,
             None => Grants::default(),
         };
-        Ok(Self { ctx, policy, grants })
+        Ok(Self { ctx, headless: task_file.is_some(), policy, grants })
     }
 }
 
@@ -130,7 +142,10 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
     };
     match guard::decide(&call, ctx, &setup.policy, &setup.grants) {
         Verdict::Allow { spent } => Judged::allow(adapter.hook_allow(), spent),
-        Verdict::Refuse(line) => Judged::refuse(adapter.hook_deny(&guard::refusal_words(line, ctx)), line.kind()),
+        Verdict::Refuse(line) => {
+            let words = if setup.headless { guard::headless_refusal_words(line) } else { guard::refusal_words(line, ctx) };
+            Judged::refuse(adapter.hook_deny(&words), line.kind())
+        }
     }
 }
 
@@ -165,18 +180,21 @@ pub fn run(harness: &Harness, payload: &str, get: &dyn Fn(&str) -> Option<String
         // hook runs: Codex and Hermes skip an untrusted hook without a word.
         if let Some(log) = get(ENV_LOG) {
             let kind = judged.kind.unwrap_or("allowed");
-            let goal = setup.as_ref().ok().and_then(|s| s.ctx.as_ref()).map(|c| c.goal.clone());
-            append_log(Path::new(&log), kind, goal.as_deref(), adapter.agent());
+            let ctx = setup.as_ref().ok().and_then(|s| s.ctx.as_ref());
+            let goal = ctx.map(|c| c.goal.as_str());
+            let task = ctx.and_then(|c| c.task.as_deref());
+            append_log(Path::new(&log), kind, goal, task, adapter.agent());
         }
         return judged.answer;
     }
 }
 
-/// One JSON line: the hard line or `allowed`, the goal and the harness. Never
-/// the command, which may carry a secret.
-fn append_log(path: &Path, kind: &str, goal: Option<&str>, agent: &str) {
+/// One JSON line: the hard line or `allowed`, the goal, the task and the
+/// harness. Never the command, which may carry a secret. The host reads a
+/// headless worker's refusals back from it by task (`board::drivers`).
+fn append_log(path: &Path, kind: &str, goal: Option<&str>, task: Option<&str>, agent: &str) {
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let line = serde_json::json!({ "at": at, "kind": kind, "goal": goal, "harness": agent });
+    let line = serde_json::json!({ "at": at, "kind": kind, "goal": goal, "task": task, "harness": agent });
     // One write per line: guards of agents running at once append to the same
     // file, and a line written in two pieces interleaves with another's.
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -305,6 +323,44 @@ mod tests {
         let text = fs::read_to_string(&log).expect("the log is written");
         assert!(text.contains("\"kind\":\"allowed\"") && text.contains("\"goal\":\"3726\""), "{text}");
         assert!(!text.contains("git status"), "{text}");
+        fs::remove_dir_all(dir).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn a_headless_agent_reads_its_task_from_the_file_and_is_told_to_end_its_turn() {
+        let dir = scratch("headless");
+        let (task, log) = (dir.join("task"), dir.join("guard.log"));
+        fs::write(&task, "4426\n").expect("the file is written");
+        let vars = env(&[("AT_GUARD_TASK_FILE", task.to_str().expect("utf-8 path")), ("AT_GUARD_LOG", log.to_str().expect("utf-8 path"))]);
+        let answer = run(&Harness::Hermes, HERMES, &vars, &OnBranch);
+        assert_eq!(answer.exit, 2);
+        let said = format!("{}{}", answer.stdout, answer.stderr);
+        assert!(said.contains("hard line force-push") && said.contains("End your turn"), "{said}");
+        assert!(!said.contains("vb tasks block"), "{said}");
+        let text = fs::read_to_string(&log).expect("the log is written");
+        assert!(text.contains("\"task\":\"4426\"") && text.contains("\"kind\":\"force-push\""), "{text}");
+        fs::remove_dir_all(dir).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn an_allow_once_for_the_task_in_the_file_runs_once() {
+        let dir = scratch("headless-once");
+        let (task, grants) = (dir.join("task"), dir.join("grants.json"));
+        fs::write(&task, "4426").expect("the file is written");
+        fs::write(&grants, r#"{"allow_once":[{"id":"4426-1","line":"force-push","task":"4426"}]}"#).expect("the file is written");
+        let vars = env(&[("AT_GUARD_TASK_FILE", task.to_str().expect("utf-8 path")), ("AT_GUARD_GRANTS", grants.to_str().expect("utf-8 path"))]);
+        assert_eq!(run(&Harness::Codex, CODEX, &vars, &OnBranch), HookAnswer::allow());
+        assert_eq!(run(&Harness::Codex, CODEX, &vars, &OnBranch).exit, 2);
+        fs::remove_dir_all(dir).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn a_headless_agent_before_its_first_task_has_none() {
+        let dir = scratch("headless-none");
+        let vars = env(&[("AT_GUARD_TASK_FILE", dir.join("missing").to_str().expect("utf-8 path"))]);
+        let setup = Setup::read(&vars).expect("it reads");
+        assert!(setup.headless);
+        assert_eq!(setup.ctx.and_then(|ctx| ctx.task), None);
         fs::remove_dir_all(dir).expect("the scratch folder goes");
     }
 

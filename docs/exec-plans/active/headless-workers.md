@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-27
 
-Status: implementing (phases 1–2 merged; Hermes workers are headless by default, agy waits for phase 4's approvals; phase 3 next)
+Status: implementing (phases 1–2 merged; Hermes workers are headless by default, also under a goal's Branch or Full access; agy waits for phase 4's approvals; phase 3 next)
 Owner: orchestrator
 Final outcome:
 
@@ -196,6 +196,37 @@ app-server's terms), Claude with the user's settings allow rules, Hermes with
 `approvals.mode` as configured (`smart` by default), agy with its defaults.
 Only what those pass on reaches the phone. The prototype tests the protocol,
 not a policy change; tightening it is a decision of its own.
+
+### Goal access (27 Nov 2026)
+
+Every goal the phone sends carries terms, and #186 kept every worker of a
+goal with terms a TUI, so no phone goal got a headless worker. A driver now
+carries its goal's access as a TUI launch does:
+
+- Branch and Full run headless. The host writes the preset (its Hermes
+  home with `approvals.mode` and the guard's `pre_tool_call` hook) and puts
+  its environment on the driver's line; Full adds `hermes --yolo acp`. Ask
+  stays a TUI: it asks before every command, and a driver's question has
+  nowhere to go until phase 4.
+- A Hermes driver has a preset home of its own,
+  `launch/<access>/hermes-<profile>`. A Hermes home runs one gateway owner
+  (`$HERMES_HOME/gateway.sock`), and every agent on it runs its turns there
+  with the environment of the agent that started it, so on the shared home
+  the guard judged a worker's commands as its lead's task and tree.
+- The driver writes its current task to `AT_GUARD_TASK_FILE` as each task
+  arrives; the guard reads it on every call, so task-scoped grants match,
+  and tells such an agent to end its turn with the ask instead of running
+  `vb`. The guard's log names the task.
+- When a driver's turn ends after a refusal of its task, the host posts the
+  reply, labels the task `hardline=<kind>` and holds it as the worker,
+  instead of completing it. The person's answer lifts the hold, and the
+  task goes back to its driver with the answer after its text.
+- `hermes acp` asks before every file write; a Hermes TUI under Branch or
+  Full never does, so a Hermes driver answers edit requests itself.
+
+Checked on a scratch core, board and host on devbox: an edit-and-commit
+task completed headless with its commit; a `cat .env` was refused as the
+worker's task, held, allowed once, run once and completed.
 
 ### What the phone sees
 

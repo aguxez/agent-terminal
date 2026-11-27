@@ -415,6 +415,11 @@ impl Host {
     }
 
     /// Start agents on the agents config's roles and offer its model lists.
+    /// Where every governed agent's guard logs its calls.
+    pub(crate) fn guard_log(&self) -> Option<std::path::PathBuf> {
+        self.launch_roots.as_ref().map(|roots| roots.state.join("guard").join("calls.jsonl"))
+    }
+
     pub(crate) fn with_launch_roots(mut self, roots: Option<crate::launch::Roots>) -> Self {
         self.launch_roots = roots;
         self
@@ -430,11 +435,22 @@ impl Host {
         held: &launch::Held,
         tree: &str,
     ) -> Result<launch::Governed, String> {
+        self.govern_as(kind, model, held, tree, None).await
+    }
+
+    async fn govern_as(
+        &self,
+        kind: &str,
+        model: Option<&at_harness::models::Model>,
+        held: &launch::Held,
+        tree: &str,
+        own: Option<&str>,
+    ) -> Result<launch::Governed, String> {
         let roots = self
             .launch_roots
             .as_ref()
             .ok_or_else(|| "this host has no folder to keep an access preset's files in".to_owned())?;
-        let governed = launch::governed(kind, model, held, roots, std::path::Path::new(tree))
+        let governed = launch::governed_as(kind, model, held, roots, std::path::Path::new(tree), own)
             .ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let written = governed.clone();
         tokio::task::spawn_blocking(move || written.write())
@@ -442,6 +458,34 @@ impl Host {
             .map_err(|error| format!("writing the access preset's files failed: {error}"))?
             .map_err(|error| format!("the access preset's files for {kind} were not written: {error}"))?;
         Ok(governed)
+    }
+
+    /// A headless worker's launch under its goal's terms: the preset's files
+    /// written and its environment, as [`Host::start_worker`] gives a TUI.
+    pub(crate) async fn driver_launch(
+        &self,
+        kind: &str,
+        goal: &str,
+        task: &str,
+        terms: &at_proto::GoalTerms,
+        tree: &worktree::Made,
+    ) -> Result<crate::runtime::core::hc::DriverLaunch, String> {
+        let held = launch::Held {
+            goal: goal.to_owned(),
+            task: Some(task.to_owned()),
+            terms: *terms,
+            branch: tree.branch.clone(),
+            worktree: tree.path.clone().into(),
+        };
+        // The model goes to the driver by id, not as the TUI's arguments. A
+        // Hermes driver has a home of its own, so its turns run with its own
+        // guard context rather than in the gateway its lead started.
+        let own = (kind == "hermes").then_some(tree.profile.as_str());
+        let governed = self.govern_as(kind, None, &held, &tree.path, own).await?;
+        Ok(crate::runtime::core::hc::DriverLaunch {
+            env: governed.env,
+            harness_args: crate::board::drivers::headless_args(kind, terms.access),
+        })
     }
 
     pub(crate) fn with_agents(mut self, agents: Option<Arc<crate::agents::AgentsConfig>>) -> Self {
@@ -3050,7 +3094,9 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             let vb = crate::board::as_profile::Vb::new(board_cli.display().to_string(), client.url());
             eprintln!("redil: Hermes workers run as drivers, sockets in {}", dir.display());
             Some(Arc::new(
-                crate::board::drivers::Drivers::new(vb, client.clone(), dir, exe, options.hermes_home.clone()).with_lead_socket(lead_socket),
+                crate::board::drivers::Drivers::new(vb, client.clone(), dir, exe, options.hermes_home.clone())
+                    .with_guard_log(host.guard_log())
+                    .with_lead_socket(lead_socket),
             ))
         }
         _ => None,

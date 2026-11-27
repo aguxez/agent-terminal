@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use at_harness::guard::{decide, refusal_words, AllowOnce, Call, Context, Grants, HardLine, Policy, Verdict, Widen, ENV_ACCESS, ENV_BRANCH, ENV_DONE, ENV_GOAL, ENV_TASK, ENV_WORKTREE};
+use at_harness::guard::{decide, headless_refusal_words, refusal_words, AllowOnce, Call, Context, Grants, HardLine, Policy, Verdict, Widen, ENV_ACCESS, ENV_BRANCH, ENV_DONE, ENV_GOAL, ENV_TASK, ENV_WORKTREE};
 use at_proto::{Access, DoneMeans};
 
 const WORKTREE: &str = "/w/goal";
@@ -375,6 +375,14 @@ fn a_refusal_says_the_line_and_how_to_ask() {
     assert!(words.contains("hard line force-push"), "{words}");
     assert!(words.contains("vb tasks block 3738"), "{words}");
     assert!(words.contains("hardline=force-push"), "{words}");
+}
+
+#[test]
+fn a_headless_refusal_says_to_end_the_turn_and_names_no_board() {
+    let words = headless_refusal_words(HardLine::ForcePush);
+    assert!(words.contains("hard line force-push"), "{words}");
+    assert!(words.contains("End your turn"), "{words}");
+    assert!(!words.contains("vb "), "{words}");
 }
 
 #[test]

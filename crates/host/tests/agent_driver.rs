@@ -16,6 +16,10 @@ fn fixture() -> PathBuf {
 }
 
 fn start(name: &str) -> (PathBuf, JoinHandle<anyhow::Result<()>>) {
+    start_with(name, None)
+}
+
+fn start_with(name: &str, task_file: Option<PathBuf>) -> (PathBuf, JoinHandle<anyhow::Result<()>>) {
     let socket =
         std::env::temp_dir().join(format!("redil-agent-{}-{name}.sock", std::process::id()));
     let options = AgentOptions {
@@ -29,6 +33,8 @@ fn start(name: &str) -> (PathBuf, JoinHandle<anyhow::Result<()>>) {
             "-I".into(),
             fixture().to_string_lossy().into_owned(),
         ],
+        harness_args: Vec::new(),
+        task_file,
     };
     (socket, tokio::spawn(run(options)))
 }
@@ -109,6 +115,23 @@ async fn a_prompt_round_trips_through_the_driver() {
     }
 
     driver.abort();
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn a_send_names_its_task_in_the_task_file_before_the_turn() {
+    let task_file =
+        std::env::temp_dir().join(format!("redil-agent-{}-taskfile", std::process::id()));
+    let _ = std::fs::remove_file(&task_file);
+    let (socket, driver) = start_with("taskfile", Some(task_file.clone()));
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+    client.send(&send("4426", "ping")).await.expect("send");
+    assert!(matches!(next(&mut client).await, FromDriver::Status { .. }));
+    assert_eq!(std::fs::read_to_string(&task_file).expect("the task file is written"), "4426");
+    client.send(&send("4427", "ping")).await.expect("send");
+    driver.abort();
+    let _ = std::fs::remove_file(&task_file);
     cleanup(&socket);
 }
 

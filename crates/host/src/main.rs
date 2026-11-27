@@ -144,6 +144,9 @@ struct AgentArgs {
     /// ACP session id to load instead of opening a new one.
     #[arg(long)]
     resume: Option<String>,
+    /// An argument for the harness before `acp`, as `--harness-arg=--yolo`.
+    #[arg(long = "harness-arg", allow_hyphen_values = true)]
+    harness_args: Vec<String>,
     /// Harness command, instead of `<harness> acp`.
     #[arg(last = true)]
     command: Vec<String>,
@@ -376,6 +379,8 @@ fn main() -> Result<()> {
                 model: args.model,
                 resume: args.resume,
                 command: args.command,
+                harness_args: args.harness_args,
+                task_file: std::env::var_os(at_harness::guard::ENV_TASK_FILE).filter(|path| !path.is_empty()).map(PathBuf::from),
             }))
         }
         Command::A2a(args) => {
@@ -480,6 +485,13 @@ mod tests {
         assert_eq!(args.resume, None);
         assert_eq!(args.command, ["agy", "acp", "--x"]);
         assert!(agent(&["hermes", "--socket", "/s", "--cwd", "/w"]).command.is_empty());
+    }
+
+    #[test]
+    fn agent_takes_harness_args_that_look_like_flags() {
+        let args = agent(&["hermes", "--socket", "/s", "--cwd", "/w", "--harness-arg=--yolo"]);
+        assert_eq!(args.harness_args, ["--yolo"]);
+        assert!(args.command.is_empty());
     }
 
     fn a2a(argv: &[&str]) -> A2aArgs {

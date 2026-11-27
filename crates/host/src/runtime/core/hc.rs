@@ -601,12 +601,37 @@ pub fn driver_argv(
     model: Option<&str>,
     hermes_home: Option<&HermesHome>,
 ) -> Vec<String> {
-    let hermes = hermes_env(kind, hermes_home);
+    governed_driver_argv(exe, kind, socket, cwd, model, hermes_home, None)
+}
+
+/// What a goal's access puts on a driver's line: the preset's environment
+/// (its own Hermes home, the guard's context) and the harness's arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DriverLaunch {
+    pub env: Vec<(String, String)>,
+    pub harness_args: Vec<String>,
+}
+
+/// [`driver_argv`] under a goal's access. The preset's environment replaces
+/// the host's Hermes home: the preset's home is made from it.
+pub fn governed_driver_argv(
+    exe: &Path,
+    kind: &str,
+    socket: &Path,
+    cwd: &str,
+    model: Option<&str>,
+    hermes_home: Option<&HermesHome>,
+    launch: Option<&DriverLaunch>,
+) -> Vec<String> {
+    let env: Vec<String> = match launch {
+        Some(launch) => launch.env.iter().map(|(name, value)| format!("{name}={value}")).collect(),
+        None => hermes_env(kind, hermes_home).into_iter().map(|(name, value)| format!("{name}={value}")).collect(),
+    };
     let mut argv = Vec::new();
-    if !hermes.is_empty() {
+    if !env.is_empty() {
         argv.push("env".to_owned());
     }
-    argv.extend(hermes.into_iter().map(|(name, value)| format!("{name}={value}")));
+    argv.extend(env);
     argv.push(exe.to_string_lossy().into_owned());
     argv.extend(["agent", kind, "--socket"].map(str::to_owned));
     argv.push(socket.to_string_lossy().into_owned());
@@ -614,6 +639,7 @@ pub fn driver_argv(
     if let Some(model) = model {
         argv.extend(["--model".to_owned(), model.to_owned()]);
     }
+    argv.extend(launch.into_iter().flat_map(|launch| launch.harness_args.iter().map(|arg| format!("--harness-arg={arg}"))));
     argv
 }
 
@@ -816,6 +842,31 @@ mod tests {
         assert_eq!(
             driver_argv(Path::new("/usr/bin/redil"), "agy", Path::new("/run/redil/w2.sock"), "/src/b", None, Some(&own)),
             ["/usr/bin/redil", "agent", "agy", "--socket", "/run/redil/w2.sock", "--cwd", "/src/b"]
+        );
+    }
+
+    #[test]
+    fn a_governed_driver_takes_the_presets_env_instead_of_the_hosts_home() {
+        let own = HermesHome { home: "/srv/hermes-board".into(), lock_dir: "/srv/hermes-board-locks".into() };
+        let launch = DriverLaunch {
+            env: vec![("HERMES_HOME".into(), "/state/launch/full/hermes/hermes".into()), ("AT_GUARD_GOAL".into(), "4416".into())],
+            harness_args: vec!["--yolo".into()],
+        };
+        assert_eq!(
+            governed_driver_argv(Path::new("/usr/bin/redil"), "hermes", Path::new("/run/redil/w1.sock"), "/src/a", None, Some(&own), Some(&launch)),
+            [
+                "env",
+                "HERMES_HOME=/state/launch/full/hermes/hermes",
+                "AT_GUARD_GOAL=4416",
+                "/usr/bin/redil",
+                "agent",
+                "hermes",
+                "--socket",
+                "/run/redil/w1.sock",
+                "--cwd",
+                "/src/a",
+                "--harness-arg=--yolo",
+            ]
         );
     }
 

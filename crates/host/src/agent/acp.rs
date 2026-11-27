@@ -93,6 +93,7 @@ struct PermissionOption {
 #[derive(Deserialize)]
 struct PermissionTool {
     title: Option<String>,
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,10 +116,28 @@ impl Acp {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::start_with(reader, writer, cwd, resume, model, false).await
+    }
+
+    /// [`Acp::start`], answering the agent's file-edit requests itself when
+    /// `allow_edits`: `hermes acp` asks before every write, which its TUI
+    /// never does, and a driver's question reaches nobody yet.
+    pub async fn start_with<R, W>(
+        reader: R,
+        writer: W,
+        cwd: &Path,
+        resume: Option<&str>,
+        model: Option<&str>,
+        allow_edits: bool,
+    ) -> anyhow::Result<(Acp, String, mpsc::Receiver<Event>)>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (peer, incoming) = Peer::spawn(reader, writer);
         let (events, events_rx) = mpsc::channel(256);
         let asked = Asked::default();
-        tokio::spawn(pump(peer.clone(), asked.clone(), incoming, events));
+        tokio::spawn(pump(peer.clone(), asked.clone(), incoming, events, allow_edits));
 
         peer.call(
             "initialize",
@@ -217,12 +236,12 @@ async fn set_model(peer: &Peer, session: &str, opened: Value, model: &str) -> an
     Ok(())
 }
 
-async fn pump(peer: Peer, asked: Asked, mut incoming: mpsc::UnboundedReceiver<Incoming>, events: mpsc::Sender<Event>) {
+async fn pump(peer: Peer, asked: Asked, mut incoming: mpsc::UnboundedReceiver<Incoming>, events: mpsc::Sender<Event>, allow_edits: bool) {
     while let Some(message) = incoming.recv().await {
         let (event, last) = match message {
             Incoming::Notification { method, params } => (notification(&method, params), false),
             Incoming::Request { id, method, params } => {
-                let event = request(&peer, id, &method, params);
+                let event = request(&peer, id, &method, params, allow_edits);
                 if let (Some(Event::Permission { request, .. }), Ok(mut asked)) = (&event, asked.lock()) {
                     asked.push(request.clone());
                 }
@@ -258,7 +277,7 @@ fn notification(method: &str, params: Value) -> Option<Event> {
     }
 }
 
-fn request(peer: &Peer, id: Value, method: &str, params: Value) -> Option<Event> {
+fn request(peer: &Peer, id: Value, method: &str, params: Value, allow_edits: bool) -> Option<Event> {
     let asked = (method == "session/request_permission")
         .then(|| serde_json::from_value::<PermissionParams>(params).ok())
         .flatten();
@@ -268,6 +287,14 @@ fn request(peer: &Peer, id: Value, method: &str, params: Value) -> Option<Event>
         }
         return None;
     };
+    if allow_edits && asked.tool_call.kind.as_deref() == Some("edit") {
+        if let Some(allow) = asked.options.iter().find(|option| option.kind == "allow_once") {
+            if let Err(error) = peer.respond(id, json!({"outcome": {"outcome": "selected", "optionId": allow.option_id}})) {
+                transcript::warn(&format!("could not allow an edit: {error}"));
+            }
+            return None;
+        }
+    }
     let question = Question {
         id: match &id {
             Value::String(text) => text.clone(),
@@ -428,6 +455,60 @@ mod tests {
         assert_eq!(next(&mut events).await, Event::Text("he".into()));
         assert_eq!(next(&mut events).await, Event::Text("llo".into()));
         assert_eq!(next(&mut events).await, Event::TurnEnded(StopReason::EndTurn));
+    }
+
+    async fn started_allowing_edits(fake: &mut Fake, client: Client) -> (Acp, String, mpsc::Receiver<Event>) {
+        let (read, write) = client;
+        let (started, _) = timeout(WAIT, async {
+            tokio::join!(
+                Acp::start_with(read, write, Path::new("/work"), None, None, true),
+                fake.handshake(json!({"sessionId": "s1"}))
+            )
+        })
+        .await
+        .expect("start timed out");
+        started.expect("start")
+    }
+
+    fn edit_request(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "edit-approval-1", "title": "Approve edit: /w/hello.txt", "kind": "edit"},
+            "options": [
+                {"optionId": "allow_once", "name": "Allow edit", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+            ]}})
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_allowed_without_asking_when_edits_are_allowed() {
+        let (client, mut fake) = pair();
+        let (_acp, _session, mut events) = started_allowing_edits(&mut fake, client).await;
+        fake.send(edit_request(9)).await;
+        let reply = fake.recv().await;
+        assert_eq!(reply["id"], 9);
+        assert_eq!(reply["result"], json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}}));
+        assert!(events.try_recv().is_err(), "nothing is asked");
+    }
+
+    #[tokio::test]
+    async fn a_command_is_still_asked_when_edits_are_allowed() {
+        let (client, mut fake) = pair();
+        let (_acp, _session, mut events) = started_allowing_edits(&mut fake, client).await;
+        fake.send(json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "t1", "title": "rm -rf build", "kind": "execute"},
+            "options": [{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}]}}))
+            .await;
+        assert!(matches!(next(&mut events).await, Event::Permission { .. }));
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_asked_by_default() {
+        let (client, mut fake) = pair();
+        let (_acp, _session, mut events) = started(&mut fake, client).await;
+        fake.send(edit_request(9)).await;
+        assert!(matches!(next(&mut events).await, Event::Permission { .. }));
     }
 
     #[tokio::test]

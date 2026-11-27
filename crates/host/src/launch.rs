@@ -105,10 +105,22 @@ pub struct Governed {
 /// `kind` started on `model` under `held`'s access. None when `kind` is not an
 /// agent this host starts.
 pub fn governed(kind: &str, model: Option<&at_harness::models::Model>, held: &Held, roots: &Roots, tree: &Path) -> Option<Governed> {
+    governed_as(kind, model, held, roots, tree, None)
+}
+
+/// [`governed`], with the preset's files in a folder of `own`'s rather than
+/// the one every agent of the preset shares. A Hermes home runs one gateway
+/// owner, and every agent on the home runs its turns there with the
+/// environment of the agent that started it, guard context and all.
+pub fn governed_as(kind: &str, model: Option<&at_harness::models::Model>, held: &Held, roots: &Roots, tree: &Path, own: Option<&str>) -> Option<Governed> {
     let adapter = adapters::by_agent(kind)?;
+    let folder = match own {
+        Some(own) => format!("{kind}-{own}"),
+        None => kind.to_owned(),
+    };
     let guard = Guard {
         program: roots.program.clone(),
-        dir: roots.state.join("launch").join(at_harness::launch::access_word(held.terms.access)).join(kind),
+        dir: roots.state.join("launch").join(at_harness::launch::access_word(held.terms.access)).join(folder),
         user_home: roots.user_home.clone(),
         hermes_base: roots.hermes_base.clone(),
         tree: tree.to_path_buf(),

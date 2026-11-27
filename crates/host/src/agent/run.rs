@@ -48,6 +48,11 @@ pub struct AgentOptions {
     pub resume: Option<String>,
     /// Empty runs `<harness> acp`.
     pub command: Vec<String>,
+    /// Put before `acp`, where the harness reads its own flags: what a goal's
+    /// access asks of it (`hermes --yolo acp`; after `acp` Hermes refuses it).
+    pub harness_args: Vec<String>,
+    /// Where the guard reads the task this driver works on now (`AT_GUARD_TASK_FILE`).
+    pub task_file: Option<PathBuf>,
 }
 
 struct Host {
@@ -72,6 +77,7 @@ struct Loop {
     outbox: Outbox,
     stdout: Stdout,
     app: String,
+    task_file: Option<PathBuf>,
 }
 
 /// The error is flattened and cleaned: `main` prints it on the worker's terminal, and it can
@@ -97,12 +103,14 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
         kill(&mut child).await;
         bail!("the harness has no stdio pipes");
     };
-    let started = Acp::start(
+    // A Hermes TUI never asks before an edit; agy's TUI does, so its driver asks too.
+    let started = Acp::start_with(
         stdout,
         stdin,
         &options.cwd,
         options.resume.as_deref(),
         options.model.as_deref(),
+        options.harness == Harness::Hermes,
     )
     .await;
     let (acp, session, events) = match started {
@@ -123,6 +131,7 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
         outbox: Outbox::default(),
         stdout: terminal,
         app,
+        task_file: options.task_file.clone(),
     };
     let started = state.driver.started();
     state.apply(started).await;
@@ -132,12 +141,30 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The harness's command line: `<harness> <access's arguments> acp`, or the
+/// given command as it is.
+pub fn command_line(options: &AgentOptions) -> Vec<String> {
+    if !options.command.is_empty() {
+        return options.command.clone();
+    }
+    let mut command = vec![options.harness.name().to_string()];
+    command.extend(options.harness_args.iter().cloned());
+    command.push("acp".to_string());
+    command
+}
+
+/// Written whole and swapped in, so a hook reading it mid-write sees the old
+/// task or the new one, never half of one.
+pub fn write_task_file(path: &Path, task: &str) -> std::io::Result<()> {
+    let mut staged = OsString::from(path.as_os_str());
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    std::fs::write(&staged, task)?;
+    std::fs::rename(&staged, path)
+}
+
 fn spawn(options: &AgentOptions) -> anyhow::Result<Child> {
-    let command = if options.command.is_empty() {
-        vec![options.harness.name().to_string(), "acp".to_string()]
-    } else {
-        options.command.clone()
-    };
+    let command = command_line(options);
     let Some((program, args)) = command.split_first() else {
         bail!("no harness command");
     };
@@ -190,6 +217,11 @@ impl Loop {
                 line = next_line(&mut self.host) => match line {
                     Ok(Some(line)) => match decode::<ToDriver>(&line) {
                         Ok(msg) => {
+                            if let (ToDriver::Send { task, .. }, Some(path)) = (&msg, self.task_file.as_deref()) {
+                                if let Err(error) = write_task_file(path, &task.0) {
+                                    transcript::warn(&format!("writing the task file {} failed: {error}", path.display()));
+                                }
+                            }
                             let effects = self.driver.on_host(msg);
                             self.apply(effects).await;
                         }
@@ -306,5 +338,43 @@ impl Loop {
         if let Err(error) = self.stdout.write_all(text.as_bytes()).await {
             transcript::warn(&format!("stdout: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(command: &[&str], harness_args: &[&str]) -> AgentOptions {
+        AgentOptions {
+            harness: Harness::Hermes,
+            socket: PathBuf::from("/s"),
+            cwd: PathBuf::from("/w"),
+            model: None,
+            resume: None,
+            command: command.iter().map(|word| (*word).to_owned()).collect(),
+            harness_args: harness_args.iter().map(|word| (*word).to_owned()).collect(),
+            task_file: None,
+        }
+    }
+
+    #[test]
+    fn harness_args_go_before_acp() {
+        assert_eq!(command_line(&options(&[], &["--yolo"])), ["hermes", "--yolo", "acp"]);
+        assert_eq!(command_line(&options(&[], &[])), ["hermes", "acp"]);
+    }
+
+    #[test]
+    fn a_given_command_is_run_as_it_is() {
+        assert_eq!(command_line(&options(&["python3", "fake.py"], &["--yolo"])), ["python3", "fake.py"]);
+    }
+
+    #[test]
+    fn the_task_file_is_replaced_whole() {
+        let path = std::env::temp_dir().join(format!("redil-task-file-{}", std::process::id()));
+        write_task_file(&path, "7").expect("written");
+        write_task_file(&path, "8").expect("written again");
+        assert_eq!(std::fs::read_to_string(&path).expect("it reads"), "8");
+        let _ = std::fs::remove_file(&path);
     }
 }

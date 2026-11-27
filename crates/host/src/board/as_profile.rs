@@ -123,6 +123,25 @@ impl Vb {
         Ok(())
     }
 
+    pub async fn label(&self, profile: &str, task: &TaskId, key: &str, value: &str) -> Result<()> {
+        let ran = self.run(profile, &["label".into(), task.0.clone(), format!("{key}={value}")], &[], None).await?;
+        if !ran.ok {
+            bail!("labelling task {} {key}={value} failed: {}", task.0, ran.refusal());
+        }
+        Ok(())
+    }
+
+    /// Holds the task for the person, ending the claim. A task already on hold
+    /// is as held as it gets.
+    pub async fn block(&self, profile: &str, task: &TaskId, reason: &str, kind: &str) -> Result<()> {
+        let args = ["tasks".into(), "block".into(), task.0.clone(), "--kind".into(), kind.into()];
+        let ran = self.run(profile, &args, &[reason.into()], None).await?;
+        if ran.ok || ran.reason() == "task_blocked" {
+            return Ok(());
+        }
+        bail!("holding task {} failed: {}", task.0, ran.refusal())
+    }
+
     /// `positional` follows `--`, so free text that starts with `-` is not read
     /// as an option.
     async fn run(&self, profile: &str, args: &[String], positional: &[String], stdin: Option<&str>) -> Result<Ran> {

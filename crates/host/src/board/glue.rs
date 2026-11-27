@@ -528,26 +528,41 @@ impl Glue {
                     },
                     None => None,
                 };
-                // A goal sent with terms is held by its preset and the guard, which
-                // only a terminal launch carries: its workers never run headless.
-                if let (Some(drivers), None) = (drivers, terms.as_ref()) {
+                // A driver carries its goal's preset and guard as a terminal does.
+                // Ask access stays a terminal: it asks before every command, and
+                // a driver's question has nowhere to go yet.
+                let asks = terms.as_ref().is_some_and(|terms| terms.access == at_proto::Access::Ask);
+                if let (Some(drivers), false) = (drivers, asks) {
                     match worktree::make(&folder, &start.kind, &taken).await {
-                        Ok(tree) => match drivers.start(&host, &start, &tree).await {
-                            Ok(_) => {
-                                if let Err(error) = hand_over(&drivers, &client, &tree.profile, &start.task).await {
-                                    eprintln!("board: handing task #{} to {} failed: {error:#}", start.task, tree.profile);
+                        Ok(tree) => {
+                            let launch = match (start.goal.as_deref(), terms.as_ref()) {
+                                (Some(goal), Some(terms)) => match host.driver_launch(&start.kind, goal, &start.task, terms, &tree).await {
+                                    Ok(launch) => Some(launch),
+                                    Err(error) => {
+                                        eprintln!("board: worker for task #{} in {} not started: {error}", start.task, start.channel);
+                                        lock(&ledger).failed(&start, retry);
+                                        return;
+                                    }
+                                },
+                                _ => None,
+                            };
+                            match drivers.start_governed(&host, &start, &tree, launch).await {
+                                Ok(_) => {
+                                    if let Err(error) = hand_over(&drivers, &client, &tree.profile, &start.task).await {
+                                        eprintln!("board: handing task #{} to {} failed: {error:#}", start.task, tree.profile);
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!(
+                                        "board: worker for task #{} in {} failed, another starts in {}s: {error:#}",
+                                        start.task,
+                                        start.channel,
+                                        retry.as_secs()
+                                    );
+                                    lock(&ledger).failed(&start, retry);
                                 }
                             }
-                            Err(error) => {
-                                eprintln!(
-                                    "board: worker for task #{} in {} failed, another starts in {}s: {error:#}",
-                                    start.task,
-                                    start.channel,
-                                    retry.as_secs()
-                                );
-                                lock(&ledger).failed(&start, retry);
-                            }
-                        },
+                        }
                         Err(error) => eprintln!("board: worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel),
                     }
                     return;
@@ -598,7 +613,7 @@ impl Glue {
             let task = at_a2a::TaskId(id.clone());
             let owed = {
                 let registry = drivers.registry();
-                let in_flight = registry.view(&task).is_some_and(|view| matches!(view.state, at_a2a::TaskState::Working | at_a2a::TaskState::InputRequired));
+                let in_flight = registry.running(&task);
                 if in_flight {
                     served.insert(id.clone());
                     continue;
@@ -1425,11 +1440,26 @@ fn done_by_worker(event: &Event, terminals: &[Terminal]) -> Option<Note> {
 /// `false` when the board would not let it claim the task.
 async fn hand_over(drivers: &Drivers, client: &Client, profile: &str, id: &str) -> Result<bool> {
     let detail = client.thread(id).await.with_context(|| format!("reading task #{id}"))?;
-    let handed = drivers.dispatch(profile, &at_a2a::TaskId(id.to_owned()), &detail.message.text).await?;
+    let handed = drivers.dispatch(profile, &at_a2a::TaskId(id.to_owned()), &handed_text(&detail)).await?;
     if handed {
         eprintln!("board: task #{id} went to {profile}");
     }
     Ok(handed)
+}
+
+/// What a driver is sent for a task: its text, and for one that came back
+/// from a hard line, the person's answer after it (the newest reply no
+/// profile wrote), which is how the worker learns whether it may run it.
+fn handed_text(detail: &crate::board::client::Detail) -> String {
+    let text = detail.message.text.clone();
+    if !detail.message.labels.contains_key(crate::board::hardline::LABEL) {
+        return text;
+    }
+    let answer = detail.replies.iter().rev().find(|reply| reply.actor().is_some_and(|actor| !actor.contains('+')));
+    match answer {
+        Some(answer) if !answer.text.trim().is_empty() => format!("{text}\n\n{}", answer.text.trim()),
+        _ => text,
+    }
 }
 
 /// Whether every commit is in `repo`'s `main`; a check git cannot answer is a no.
@@ -3048,6 +3078,11 @@ mod tests {
 
     impl Rig {
         async fn new(name: &str, tabs: &[(&str, &str)]) -> Self {
+            Self::led(name, tabs, "40").await
+        }
+
+        /// A rig whose lead leads `goal`.
+        async fn led(name: &str, tabs: &[(&str, &str)], goal: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("gd-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let repo_dir = dir.join("repo");
@@ -3060,14 +3095,16 @@ mod tests {
                 ("GET", "/messages/51", 200, r#"{"message":{"id":"51","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#),
                 // Goal #40 was sent without terms, so its workers may run headless.
                 ("GET", "/messages/40", 200, r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"}},"replies":[]}"#),
-                // Goal #44 was sent with terms: its workers are held by the preset.
+                // Goal #44 was sent with full access: its workers run headless under the preset.
                 ("GET", "/messages/44", 200, r#"{"message":{"id":"44","channel":"agent-terminal","text":"g","labels":{"goal":"44","terms.done":"pr","terms.access":"full","terms.ask":"at_back"}},"replies":[]}"#),
+                // Goal #45 asks before every command: its workers stay terminals.
+                ("GET", "/messages/45", 200, r#"{"message":{"id":"45","channel":"agent-terminal","text":"g","labels":{"goal":"45","terms.done":"pr","terms.access":"ask","terms.ask":"at_back"}},"replies":[]}"#),
             ])
             .await;
             let mut lead = fake_pane("w1:p1", "w1", Some(&repo));
             lead.labels.insert(crate::board::PROFILE_LABEL.into(), "hermes-lead".into());
             lead.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
-            lead.labels.insert(goals::GOAL_LABEL.into(), "40".into());
+            lead.labels.insert(goals::GOAL_LABEL.into(), goal.into());
             let fleet = fleet_with(
                 vec![fake_workspace("w1", CHANNEL, Some((&repo, false)))],
                 vec![lead],
@@ -3078,14 +3115,18 @@ mod tests {
                 runtime = runtime.with_tab(tab, pane);
             }
             let runtime = Arc::new(runtime);
-            let host = Arc::new(Host::new(
-                runtime.clone(),
-                "at-gd".into(),
-                "devbox".into(),
-                crate::uploads::Uploads::new(dir.join("uploads")),
-                Arc::default(),
-                Some(Client::for_test(&url, PRINCIPAL)),
-            ));
+            let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
+            let host = Arc::new(
+                Host::new(
+                    runtime.clone(),
+                    "at-gd".into(),
+                    "devbox".into(),
+                    crate::uploads::Uploads::new(dir.join("uploads")),
+                    Arc::default(),
+                    Some(Client::for_test(&url, PRINCIPAL)),
+                )
+                .with_launch_roots(Some(roots)),
+            );
             host.refresh().await.expect("the fleet");
             let drivers = Arc::new(crate::board::drivers::Drivers::new(
                 crate::board::as_profile::Vb::new(vb.display().to_string(), url.clone()),
@@ -3108,6 +3149,8 @@ mod tests {
                 model: None,
                 resume: None,
                 command: vec!["python3".into(), "-I".into(), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into()],
+                harness_args: Vec::new(),
+                task_file: None,
             }))
         }
 
@@ -3191,15 +3234,69 @@ mod tests {
         rig.cleanup();
     }
 
+    fn detail(json: &str) -> crate::board::client::Detail {
+        serde_json::from_str(json).expect("a thread")
+    }
+
+    #[test]
+    fn a_task_back_from_a_hard_line_is_sent_with_the_persons_answer() {
+        let back = detail(
+            r#"{"message":{"id":"53","text":"push it","labels":{"hardline":"force-push"}},"replies":[
+                {"id":"60","text":"I need to force-push","by":"local:user:ada+hermes-2"},
+                {"id":"61","text":"allowed once: force-push. Run it again; it is allowed one time.","by":"local:user:ada"}]}"#,
+        );
+        assert_eq!(handed_text(&back), "push it\n\nallowed once: force-push. Run it again; it is allowed one time.");
+        let first = detail(r#"{"message":{"id":"53","text":"push it","labels":{}},"replies":[{"id":"61","text":"hi","by":"local:user:ada"}]}"#);
+        assert_eq!(handed_text(&first), "push it", "a task never held is sent as it is");
+    }
+
+    fn opened_argv(runtime: &crate::runtime::fake::FakeRuntime) -> Option<Vec<String>> {
+        runtime.calls().into_iter().find_map(|call| match call {
+            Call::OpenDriver { argv, .. } => Some(argv),
+            _ => None,
+        })
+    }
+
     #[tokio::test]
-    async fn a_worker_of_a_goal_with_terms_never_runs_headless() {
-        let rig = Rig::new("terms", &[("w1:t2", "w1:p2")]).await;
+    async fn a_worker_of_a_full_access_goal_runs_headless_under_its_preset_and_guard() {
+        let rig = Rig::led("terms-full", &[("w1:t2", "w1:p2")], "44").await;
         let terminals = rig.terminals().await;
         let ledger = Arc::new(Mutex::new(Ledger::default()));
         let held = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("hermes".into()), goal: Some("44".into()) };
         rig.glue.work(&rig.host, &terminals, vec![held], &ledger).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(opened_drivers(&rig.runtime), 0, "a driver carries no preset and no guard");
+        until("a driver opens", || opened_drivers(&rig.runtime) == 1).await;
+        let argv = opened_argv(&rig.runtime).expect("a driver opened");
+        let profile = rig
+            .runtime
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::OpenDriver { labels, .. } => labels.get(crate::runtime::core::hc::NAME_LABEL).cloned(),
+                _ => None,
+            })
+            .expect("the driver is named");
+        let preset_home = rig.dir.join(format!("state/launch/full/hermes-{profile}/hermes")).display().to_string();
+        for want in ["AT_GUARD_GOAL=44", "AT_GUARD_ACCESS=full", "AT_GUARD_TASK=53", "HERMES_ACCEPT_HOOKS=1", "--harness-arg=--yolo"] {
+            assert!(argv.iter().any(|arg| arg == want), "{want} missing: {argv:?}");
+        }
+        assert!(argv.iter().any(|arg| arg == &format!("HERMES_HOME={preset_home}")), "the preset's own home: {argv:?}");
+        assert!(argv.iter().any(|arg| arg.starts_with("AT_GUARD_TASK_FILE=") && arg.ends_with(".sock.task")), "{argv:?}");
+        let locks = rig.dir.join(format!("state/launch/full/hermes-{profile}/hermes-locks")).display().to_string();
+        assert!(argv.iter().any(|arg| arg == &format!("HERMES_GATEWAY_LOCK_DIR={locks}")), "its own gateway, not the lead's: {argv:?}");
+        assert!(std::path::Path::new(&preset_home).join("config.yaml").is_file(), "the preset's files are written first");
+        assert!(starts_of_agents(&rig.runtime).is_empty(), "no terminal worker");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_worker_of_an_ask_goal_stays_a_terminal() {
+        let rig = Rig::led("terms-ask", &[("w1:t2", "w1:p2")], "45").await;
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let held = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("hermes".into()), goal: Some("45".into()) };
+        rig.glue.work(&rig.host, &terminals, vec![held], &ledger).await;
+        until("a terminal worker starts", || starts_of_agents(&rig.runtime).len() == 1).await;
+        assert_eq!(opened_drivers(&rig.runtime), 0, "its every command asks, and a driver's question reaches nobody yet");
         rig.cleanup();
     }
 
