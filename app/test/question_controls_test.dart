@@ -243,19 +243,20 @@ void main() {
     });
   });
 
-  testWidgets('the composer keeps its focus and text while the keyboard comes and goes', (tester) async {
+  testWidgets('the composer keeps its text while the keyboard comes and goes, and lets go once it is away', (tester) async {
     await _pumpTerminal(tester, null, const HermesHarness(), keyboard: 0, status: AgentStatus.idle);
     final composer = find.byType(TextField).last;
     await tester.showKeyboard(composer);
     await tester.enterText(composer, 'half a prompt');
     final editable = tester.state<EditableTextState>(find.byType(EditableText).last);
 
-    for (final keyboard in [_keyboard / 2, _keyboard, 0.0, _keyboard]) {
+    for (final keyboard in [_keyboard / 2, _keyboard, _keyboard / 2, 0.0]) {
       tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(tester.state<EditableTextState>(find.byType(EditableText).last), same(editable));
-      expect(editable.widget.focusNode.hasFocus, isTrue);
+      // Put away, the keyboard takes the box's focus with it, so nothing reopens it on its own (goal #3866).
+      expect(editable.widget.focusNode.hasFocus, keyboard > 0);
       expect(editable.textEditingValue.text, 'half a prompt');
       expect(tester.getRect(composer).bottom, lessThanOrEqualTo(_visible(tester)));
     }

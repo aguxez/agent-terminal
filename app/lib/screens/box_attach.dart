@@ -97,8 +97,10 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     if (!canAttach) return;
     // A Mac has no camera plugin, and asking for its photo library without a
     // usage string gets the app killed, so only Files is left: open it directly.
+    // The keyboard comes back after a pick only if it was up before it.
+    final refocus = boxFocus.hasFocus;
     if (defaultTargetPlatform == TargetPlatform.macOS) {
-      await _openFiles();
+      await _openFiles(refocus: refocus);
       return;
     }
     final choice = await showAttachMenu(context);
@@ -107,14 +109,14 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
     if (!mounted) return;
     if (choice == AttachChoice.media) {
-      await _openMedia();
+      await _openMedia(refocus: refocus);
     } else {
-      await _openFiles();
+      await _openFiles(refocus: refocus);
     }
   }
 
   /// The sheet only picks; what it attached waits in the box for Enter.
-  Future<void> _openMedia() async {
+  Future<void> _openMedia({required bool refocus}) async {
     boxFocus.unfocus();
     final picked = await pickMedia(context, attached);
     if (!mounted) return;
@@ -125,18 +127,18 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
         fileNote = null;
       });
     }
-    boxFocus.requestFocus();
+    _giveBackBox(refocus);
   }
 
   /// Android's picker, multi-select. Files that fit join the box after the
   /// media; the first one over 25 MB stays out and the ink note says why.
-  Future<void> _openFiles() async {
+  Future<void> _openFiles({required bool refocus}) async {
     boxFocus.unfocus();
     final FilePick pick;
     try {
       final picked = await pickFiles();
       if (picked == null || picked.isEmpty) {
-        if (mounted) boxFocus.requestFocus();
+        if (mounted) _giveBackBox(refocus);
         return;
       }
       pick = await attachFiles(picked);
@@ -144,7 +146,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
       debugPrint('file pick failed: $error');
       if (!mounted) return;
       setState(() => fileNote = '// that file could not be read · try again');
-      boxFocus.requestFocus();
+      _giveBackBox(refocus);
       return;
     }
     if (!mounted) return;
@@ -154,7 +156,11 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
       attached = [...attached, ...pick.attached.where((a) => held.add(a.id))];
       fileNote = _tooBigNote(pick.tooBig);
     });
-    boxFocus.requestFocus();
+    _giveBackBox(refocus);
+  }
+
+  void _giveBackBox(bool refocus) {
+    if (refocus) boxFocus.requestFocus();
   }
 
   /// What the keyboard pasted into the box joins it as a pick would: photos

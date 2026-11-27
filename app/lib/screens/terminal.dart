@@ -410,11 +410,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (typed != _typed) setState(() => _typed = typed);
   }
 
-  void _stop() {
-    widget.onStop();
-    _composerFocus.requestFocus();
-  }
-
   void _restore() {
     if (!_since) return restoreScroll();
     final rows = catchUpRows(_turns(widget.state), now: DateTime.now());
@@ -1243,7 +1238,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final Widget enter = _EnterSlot(
       stop: working && empty && !waiting,
       name: name,
-      onStop: _stop,
+      onStop: widget.onStop,
       onSend: trouble || waiting || empty ? null : _sendComposer,
     );
     final row = ComposerRow(
@@ -1504,29 +1499,32 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     alignment: Alignment.centerLeft,
-                    child: TextField(
-                      controller: _rawInput,
-                      focusNode: _rawFocus,
-                      obscureText: secret != null,
-                      enableIMEPersonalizedLearning: secret == null,
-                      textInputAction: TextInputAction.send,
-                      onEditingComplete: () {
-                        if (!trouble) _keepFocusForSlash(_rawFocus);
-                      },
-                      onSubmitted: (_) {
-                        if (!trouble) _sendRaw();
-                      },
-                      style: AtText.mono.copyWith(fontSize: 16),
-                      cursorColor: AtColors.ink,
-                      cursorWidth: 1.5,
-                      cursorRadius: Radius.zero,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: InputDecoration.collapsed(
-                        hintText: '',
-                        hintStyle: AtText.mono.copyWith(
-                          fontSize: 16,
-                          color: AtColors.mu,
+                    child: KeyboardFocusGuard(
+                      focus: _rawFocus,
+                      child: TextField(
+                        controller: _rawInput,
+                        focusNode: _rawFocus,
+                        obscureText: secret != null,
+                        enableIMEPersonalizedLearning: secret == null,
+                        textInputAction: TextInputAction.send,
+                        onEditingComplete: () {
+                          if (!trouble) _keepFocusForSlash(_rawFocus);
+                        },
+                        onSubmitted: (_) {
+                          if (!trouble) _sendRaw();
+                        },
+                        style: AtText.mono.copyWith(fontSize: 16),
+                        cursorColor: AtColors.ink,
+                        cursorWidth: 1.5,
+                        cursorRadius: Radius.zero,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration.collapsed(
+                          hintText: '',
+                          hintStyle: AtText.mono.copyWith(
+                            fontSize: 16,
+                            color: AtColors.mu,
+                          ),
                         ),
                       ),
                     ),

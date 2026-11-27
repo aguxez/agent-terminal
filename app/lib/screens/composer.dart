@@ -78,8 +78,8 @@ final class Dictation extends ChangeNotifier {
   /// Where the transcribed words land.
   final TextEditingController controller;
 
-  /// The box's focus, taken back once dictation is done with the row, so the
-  /// keyboard returns where the person was.
+  /// The box's focus, taken back once dictation is done with the row if the
+  /// box had it when the mic opened, so the keyboard returns only where it was.
   final FocusNode? boxFocus;
 
   /// Asked before the row animates: reduced motion holds a still wave.
@@ -105,6 +105,10 @@ final class Dictation extends ChangeNotifier {
   DictationPhase _phase = DictationPhase.idle;
   VoiceNote? _note;
   String _draft = '';
+
+  /// Whether the box had the keyboard as the mic opened; only then does it
+  /// get it back, so dictation never opens a keyboard that was down.
+  bool _boxHadFocus = false;
   bool _starting = false;
   bool _disposed = false;
   Timer? _clock;
@@ -167,6 +171,7 @@ final class Dictation extends ChangeNotifier {
     }
     final still = reduceMotion();
     _draft = controller.text;
+    _boxHadFocus = boxFocus?.hasFocus ?? false;
     focusNode.unfocus();
     _seconds.value = 0;
     _phase = DictationPhase.listening;
@@ -200,7 +205,7 @@ final class Dictation extends ChangeNotifier {
     if (_disposed) return;
     _phase = DictationPhase.idle;
     focusNode.unfocus();
-    boxFocus?.requestFocus();
+    _giveBackBox();
     notifyListeners();
   }
 
@@ -242,8 +247,13 @@ final class Dictation extends ChangeNotifier {
         unawaited(_landed.forward(from: 0));
       }
     }
-    boxFocus?.requestFocus();
+    _giveBackBox();
     notifyListeners();
+  }
+
+  void _giveBackBox() {
+    if (_boxHadFocus) boxFocus?.requestFocus();
+    _boxHadFocus = false;
   }
 
   /// The box can't take a message any more: stop the mic at once, keep the draft.
@@ -303,6 +313,59 @@ final class Dictation extends ChangeNotifier {
     _landed.dispose();
     super.dispose();
   }
+}
+
+/// Whether the soft keyboard just went away: it was up and now takes no room.
+/// A hardware keyboard never takes room, so it never reads as going away.
+bool keyboardWentAway({required double before, required double now}) => before > 0 && now <= 0;
+
+/// Lets the box go when the keyboard is put away (Android's back or the
+/// keyboard's own ✕) with the box still focused. A box left focused under a
+/// hidden keyboard reopens it on its own: when a sheet closes, the app comes
+/// back, or a route hands focus back. So the box holds focus only while the
+/// keyboard is up, and only a tap brings it back (goal #3866).
+class KeyboardFocusGuard extends StatefulWidget {
+  const KeyboardFocusGuard({required this.focus, required this.child, super.key});
+
+  final FocusNode focus;
+  final Widget child;
+
+  @override
+  State<KeyboardFocusGuard> createState() => _KeyboardFocusGuardState();
+}
+
+class _KeyboardFocusGuardState extends State<KeyboardFocusGuard> with WidgetsBindingObserver {
+  double _inset = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _inset = View.of(context).viewInsets.bottom;
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final now = View.of(context).viewInsets.bottom;
+    final before = _inset;
+    _inset = now;
+    if (widget.focus.hasFocus && keyboardWentAway(before: before, now: now)) widget.focus.unfocus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// The composer row as the terminal and a channel draw it: the box, the tray
@@ -367,9 +430,12 @@ class ComposerRow extends StatelessWidget {
     final dictation = this.dictation;
     final idle = dictation?.idle ?? true;
     final tray = this.tray;
-    final row = AnimatedBuilder(
-      animation: Listenable.merge([?dictation, ?tray]),
-      builder: (context, _) => _row(context, dictation, idle),
+    final row = KeyboardFocusGuard(
+      focus: focus,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([?dictation, ?tray]),
+        builder: (context, _) => _row(context, dictation, idle),
+      ),
     );
     return wrapper == null ? row : wrapper!(row);
   }
