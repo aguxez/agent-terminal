@@ -1,0 +1,18 @@
+{"method":"mcpServer/startupStatus/updated","params":{"threadId":"thr-1","name":"codex-security","status":"ready"}}
+{"method":"account/updated","params":{"authMode":"chatgpt","planType":"plus"}}
+{"method":"warning","params":{"threadId":"thr-1","message":"Exceeded skills context budget."}}
+{"method":"hook/started","params":{"threadId":"thr-1","turnId":"turn-1","run":{"id":"hook-1","eventName":"sessionStart","status":"running"}}}
+{"method":"hook/completed","params":{"threadId":"thr-1","turnId":"turn-1","run":{"id":"hook-1","eventName":"sessionStart","status":"completed"}}}
+{"method":"thread/status/changed","params":{"threadId":"thr-1","status":{"type":"active","activeFlags":[]}}}
+{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"inProgress","error":null}}}
+{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"Run touch probe.txt and reply done"}]}}}
+{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"Run touch probe.txt and reply done"}]}}}
+{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"agentMessage","id":"m-1","text":"","phase":"commentary"}}}
+{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"agentMessage","id":"m-1","text":"I will run the command in the workspace.","phase":"commentary"}}}
+{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"commandExecution","id":"exec-1","command":"touch probe.txt","cwd":"/work","status":"inProgress"}}}
+{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"commandExecution","id":"exec-1","command":"touch probe.txt","cwd":"/work","status":"completed","exitCode":0}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"thr-1","turnId":"turn-1","tokenUsage":{"total":{"totalTokens":100}}}}
+{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"agentMessage","id":"m-2","text":"","phase":"final_answer"}}}
+{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"agentMessage","id":"m-2","text":"done","phase":"final_answer"}}}
+{"method":"thread/status/changed","params":{"threadId":"thr-1","status":{"type":"idle"}}}
+{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed","error":null}}}

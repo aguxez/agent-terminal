@@ -1,0 +1,8 @@
+{"method":"warning","params":{"threadId":"thr-1","message":"Model metadata for `not-a-real-model` not found."}}
+{"method":"thread/status/changed","params":{"threadId":"thr-1","status":{"type":"active","activeFlags":[]}}}
+{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"inProgress","error":null}}}
+{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"hi"}]}}}
+{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"hi"}]}}}
+{"method":"thread/status/changed","params":{"threadId":"thr-1","status":{"type":"systemError"}}}
+{"method":"error","params":{"threadId":"thr-1","turnId":"turn-1","willRetry":false,"error":{"message":"The 'not-a-real-model' model is not supported.","codexErrorInfo":"modelNotFound"}}}
+{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"failed","error":{"message":"The 'not-a-real-model' model is not supported.","codexErrorInfo":"modelNotFound"}}}}

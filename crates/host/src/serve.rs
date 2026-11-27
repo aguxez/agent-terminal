@@ -21,6 +21,7 @@ use crate::adapters;
 use crate::attachments;
 use crate::asked::Asked;
 use crate::board::{channels, client, goals, log, worktree};
+pub use crate::board::drivers::DriverKinds;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
 use crate::launch;
@@ -141,9 +142,11 @@ pub struct ServeOptions {
     /// The Firebase service account file FCM notes are sent with. Only its
     /// path is configuration: the key inside is read at start and goes nowhere.
     pub fcm_service_account: Option<PathBuf>,
-    /// Hermes workers run as headless drivers the host hands tasks
-    /// to, instead of TUIs the doorbell rings.
+    /// Workers of the configured driver kinds run as headless drivers the host
+    /// hands tasks to, instead of TUIs the doorbell rings.
     pub driver_workers: bool,
+    /// Which worker harnesses run as headless drivers when `driver_workers` is on.
+    pub driver_kinds: crate::board::drivers::DriverKinds,
     /// Where leads reach the host with `redil a2a`, instead of
     /// `$XDG_RUNTIME_DIR/redil/a2a.sock`. Bound only with a board and driver
     /// workers on.
@@ -484,7 +487,8 @@ impl Host {
         let governed = self.govern_as(kind, None, &held, &tree.path, own).await?;
         Ok(crate::runtime::core::hc::DriverLaunch {
             env: governed.env,
-            harness_args: crate::board::drivers::headless_args(kind, terms.access),
+            harness_args: crate::board::drivers::headless_args(kind, terms.access, &governed.launcher.args),
+            access: Some(terms.access),
         })
     }
 
@@ -3092,7 +3096,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
                 None => crate::a2a::socket_path().map_err(|_| anyhow!("XDG_RUNTIME_DIR is not set; pass --a2a-socket"))?,
             };
             let vb = crate::board::as_profile::Vb::new(board_cli.display().to_string(), client.url());
-            eprintln!("redil: Hermes workers run as drivers, sockets in {}", dir.display());
+            eprintln!("redil: {} workers run as drivers, sockets in {}", options.driver_kinds, dir.display());
             Some(Arc::new(
                 crate::board::drivers::Drivers::new(vb, client.clone(), dir, exe, options.hermes_home.clone())
                     .with_guard_log(host.guard_log())
@@ -3105,6 +3109,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         Arc::new(
             crate::board::glue::Glue::new(client, board_cli.clone(), host.directory())
             .with_drivers(drivers.clone())
+            .with_driver_kinds(options.driver_kinds.clone())
             .with_agents(agents.clone())
             .with_channel_settings(channel_settings.clone())
             .with_cursor(crate::board::cursor::Cursor::default_path().ok().map(crate::board::cursor::Cursor::at)),

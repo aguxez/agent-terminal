@@ -128,6 +128,25 @@ impl A2aOp {
 enum HarnessArg {
     Hermes,
     Agy,
+    Codex,
+    Claude,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AccessArg {
+    Ask,
+    Branch,
+    Full,
+}
+
+impl AccessArg {
+    fn access(self) -> at_proto::Access {
+        match self {
+            Self::Ask => at_proto::Access::Ask,
+            Self::Branch => at_proto::Access::Branch,
+            Self::Full => at_proto::Access::Full,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -141,13 +160,16 @@ struct AgentArgs {
     cwd: PathBuf,
     #[arg(long)]
     model: Option<String>,
-    /// ACP session id to load instead of opening a new one.
+    /// Session or thread id to resume instead of opening a new one.
     #[arg(long)]
     resume: Option<String>,
-    /// An argument for the harness before `acp`, as `--harness-arg=--yolo`.
+    /// Goal access preset for bindings that set access on the wire (Codex).
+    #[arg(long, value_enum)]
+    access: Option<AccessArg>,
+    /// An argument for the harness, as `--harness-arg=--yolo`.
     #[arg(long = "harness-arg", allow_hyphen_values = true)]
     harness_args: Vec<String>,
-    /// Harness command, instead of `<harness> acp`.
+    /// Harness command, instead of the binding's default.
     #[arg(last = true)]
     command: Vec<String>,
 }
@@ -227,6 +249,15 @@ struct ServeArgs {
         value_parser = clap::builder::BoolishValueParser::new()
     )]
     driver_workers: bool,
+    /// Comma-separated worker harnesses to run as headless drivers when
+    /// `--driver-workers` is on (default: `hermes,codex`). Env: AT_DRIVER_KINDS.
+    #[arg(
+        long = "driver-kinds",
+        env = "AT_DRIVER_KINDS",
+        value_name = "KINDS",
+        default_value = "hermes,codex"
+    )]
+    driver_kinds: serve::DriverKinds,
     /// Where leads reach this host with `redil a2a`, instead of
     /// $XDG_RUNTIME_DIR/redil/a2a.sock.
     #[arg(long)]
@@ -329,6 +360,7 @@ fn main() -> Result<()> {
                 push_outbox: args.push_outbox,
                 fcm_service_account: args.fcm_service_account,
                 driver_workers: args.driver_workers,
+                driver_kinds: args.driver_kinds,
                 a2a_socket: args.a2a_socket,
             }))
         }
@@ -373,6 +405,8 @@ fn main() -> Result<()> {
                 harness: match args.harness {
                     HarnessArg::Hermes => Harness::Hermes,
                     HarnessArg::Agy => Harness::Agy,
+                    HarnessArg::Codex => Harness::Codex,
+                    HarnessArg::Claude => Harness::Claude,
                 },
                 socket: args.socket,
                 cwd: args.cwd,
@@ -381,6 +415,7 @@ fn main() -> Result<()> {
                 command: args.command,
                 harness_args: args.harness_args,
                 task_file: std::env::var_os(at_harness::guard::ENV_TASK_FILE).filter(|path| !path.is_empty()).map(PathBuf::from),
+                access: args.access.map(AccessArg::access),
             }))
         }
         Command::A2a(args) => {
@@ -441,6 +476,24 @@ mod tests {
     }
 
     #[test]
+    fn serve_args_default_to_hermes_and_codex() {
+        let kinds = serve(&[]).expect("the flags parse").driver_kinds;
+        assert!(kinds.has("hermes") && kinds.has("codex"));
+        assert!(!kinds.has("claude") && !kinds.has("agy"));
+        let widened = serve(&["--driver-kinds", "hermes,codex,claude"]).expect("widened").driver_kinds;
+        assert!(widened.has("claude"));
+        assert!(serve(&["--driver-kinds", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn driver_kinds_env_is_read() {
+        let cmd = Cli::command();
+        let serve_cmd = cmd.find_subcommand("serve").expect("serve subcommand");
+        let arg = serve_cmd.get_arguments().find(|a| a.get_id() == "driver_kinds").expect("driver_kinds arg");
+        assert_eq!(arg.get_env(), Some(std::ffi::OsStr::new("AT_DRIVER_KINDS")));
+    }
+
+    #[test]
     fn hermes_home_flags_name_a_home_and_its_lock_directory() {
         let own = home_of(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("a core home is taken");
         assert_eq!(own, Some(hc::HermesHome { home: "/srv/h".into(), lock_dir: "/srv/l".into() }));
@@ -492,6 +545,14 @@ mod tests {
         let args = agent(&["hermes", "--socket", "/s", "--cwd", "/w", "--harness-arg=--yolo"]);
         assert_eq!(args.harness_args, ["--yolo"]);
         assert!(args.command.is_empty());
+    }
+
+    #[test]
+    fn agent_takes_codex_and_claude() {
+        let codex = agent(&["codex", "--socket", "/s", "--cwd", "/w"]);
+        assert!(matches!(codex.harness, HarnessArg::Codex));
+        let claude = agent(&["claude", "--socket", "/s", "--cwd", "/w"]);
+        assert!(matches!(claude.harness, HarnessArg::Claude));
     }
 
     fn a2a(argv: &[&str]) -> A2aArgs {

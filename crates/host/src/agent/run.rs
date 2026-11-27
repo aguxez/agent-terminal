@@ -13,7 +13,7 @@ use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use super::acp::{Acp, Event};
+use super::binding::{self, Event, Session};
 use super::driver::{Driver, Effect};
 use super::osc::{self, OscState};
 use super::socket::{listen, Outbox, SocketFile};
@@ -28,6 +28,8 @@ const HOST_WRITE: Duration = Duration::from_secs(5);
 pub enum Harness {
     Hermes,
     Agy,
+    Codex,
+    Claude,
 }
 
 impl Harness {
@@ -35,6 +37,8 @@ impl Harness {
         match self {
             Harness::Hermes => "hermes",
             Harness::Agy => "agy",
+            Harness::Codex => "codex",
+            Harness::Claude => "claude",
         }
     }
 }
@@ -53,6 +57,8 @@ pub struct AgentOptions {
     pub harness_args: Vec<String>,
     /// Where the guard reads the task this driver works on now (`AT_GUARD_TASK_FILE`).
     pub task_file: Option<PathBuf>,
+    /// Goal access when started under a goal's terms (`--access <ask|branch|full>`).
+    pub access: Option<at_proto::Access>,
 }
 
 struct Host {
@@ -72,7 +78,7 @@ impl Host {
 
 struct Loop {
     driver: Driver,
-    acp: Acp,
+    session: Session,
     host: Option<Host>,
     outbox: Outbox,
     stdout: Stdout,
@@ -103,54 +109,37 @@ async fn drive(options: AgentOptions) -> anyhow::Result<()> {
         kill(&mut child).await;
         bail!("the harness has no stdio pipes");
     };
-    // A Hermes TUI never asks before an edit; agy's TUI does, so its driver asks too.
-    let started = Acp::start_with(
-        stdout,
-        stdin,
-        &options.cwd,
-        options.resume.as_deref(),
-        options.model.as_deref(),
-        options.harness == Harness::Hermes,
-    )
-    .await;
-    let (acp, session, events) = match started {
+    let started = match binding::start(options.harness, stdout, stdin, &options).await {
         Ok(started) => started,
         Err(error) => {
             kill(&mut child).await;
             return Err(error.context(format!(
-                "starting {} over ACP (its stderr is in {})",
+                "starting {} (its stderr is in {})",
                 options.harness.name(),
                 log_path(&options.socket).display()
             )));
         }
     };
     let mut state = Loop {
-        driver: Driver::new(options.harness.name(), &session),
-        acp,
+        driver: Driver::new(options.harness.name(), &started.id),
+        session: started.session,
         host: None,
         outbox: Outbox::default(),
         stdout: terminal,
         app,
         task_file: options.task_file.clone(),
     };
-    let started = state.driver.started();
-    state.apply(started).await;
-    state.serve(&listener, events).await;
+    let started_effects = state.driver.started();
+    state.apply(started_effects).await;
+    state.serve(&listener, started.events).await;
     state.grace(&listener).await;
     kill(&mut child).await;
     Ok(())
 }
 
-/// The harness's command line: `<harness> <access's arguments> acp`, or the
-/// given command as it is.
+/// The harness's command line, or the given command as it is.
 pub fn command_line(options: &AgentOptions) -> Vec<String> {
-    if !options.command.is_empty() {
-        return options.command.clone();
-    }
-    let mut command = vec![options.harness.name().to_string()];
-    command.extend(options.harness_args.iter().cloned());
-    command.push("acp".to_string());
-    command
+    binding::command_line(options)
 }
 
 /// Written whole and swapped in, so a hook reading it mid-write sees the old
@@ -289,22 +278,22 @@ impl Loop {
         for effect in effects {
             match effect {
                 Effect::Prompt(text) => {
-                    if let Err(error) = self.acp.prompt(&text).await {
+                    if let Err(error) = self.session.prompt(&text).await {
                         transcript::warn(&format!("prompt failed: {error}"));
                     }
                 }
                 Effect::Answer { request, choice } => {
-                    if let Err(error) = self.acp.answer(request, &choice).await {
+                    if let Err(error) = self.session.answer(request, &choice).await {
                         transcript::warn(&format!("answer failed: {error}"));
                     }
                 }
                 Effect::Decline(request) => {
-                    if let Err(error) = self.acp.decline(request).await {
+                    if let Err(error) = self.session.decline(request).await {
                         transcript::warn(&format!("decline failed: {error}"));
                     }
                 }
                 Effect::CancelTurn => {
-                    if let Err(error) = self.acp.cancel().await {
+                    if let Err(error) = self.session.cancel().await {
                         transcript::warn(&format!("cancel failed: {error}"));
                     }
                 }
@@ -355,6 +344,7 @@ mod tests {
             command: command.iter().map(|word| (*word).to_owned()).collect(),
             harness_args: harness_args.iter().map(|word| (*word).to_owned()).collect(),
             task_file: None,
+            access: None,
         }
     }
 

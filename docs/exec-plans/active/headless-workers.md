@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-27
 
-Status: implementing (phases 1–2 merged; Hermes workers are headless by default, also under a goal's Branch or Full access; agy waits for phase 4's approvals; phase 3 next)
+Status: implementing (phases 1–3 merged; Hermes and Codex workers are headless by default, also under a goal's Branch or Full access; Claude and agy wait for phase 4's approvals behind `--driver-kinds`; phase 4 next)
 Owner: orchestrator
 Final outcome:
 
@@ -85,6 +85,18 @@ the board's `created_at`, the host's journal, `hc events` and the lead's
 | Task created → worker's first turn, idle driver reused | 1.35 s (most of it the claim through `vb`) |
 | Turn end → the lead's `redil a2a` returns | ~5 ms (within the clock's resolution); the board's `completed` follows +0.65 s |
 | Turn end → the lead knowing, old ring path | 58 s (the doorbell waits for the lead to go idle) |
+
+## Measured, phase 3 (2026-11-27)
+
+Same scratch core, board and host on devbox (`--driver-kinds hermes,codex,claude`), Codex 0.171.0 and Claude Code 2.1.332. Both ran their `PreToolUse` guard hooks in their own process with the worker's own task id (`AT_GUARD_TASK_FILE`), held `cat .env` at `hardline=production-or-secrets`, and resumed after Allow once + unblock.
+
+| | Time |
+| --- | --- |
+| Task created → worker's first turn, new Codex driver | 1.31–1.36 s |
+| Task created → worker's first turn, idle Codex driver reused | 1.36–1.46 s (reuse turn end-to-end 2.78 s) |
+| Task created → worker's first turn, new Claude driver | 1.61 s (full commit turn end-to-end 7.46 s) |
+| Task created → worker's first turn, idle Claude driver reused | 1.46 s (reuse turn end-to-end 2.54 s) |
+| Turn end → the lead's `redil a2a` returns | ~5 ms (same host path as phase 2) |
 
 ## Approaches
 

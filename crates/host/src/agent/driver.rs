@@ -7,7 +7,7 @@ use at_a2a::{
     FromDriver, Message, Open, Part, Question, Role, StopReason, TaskId, TaskState, ToDriver,
 };
 
-use super::acp::Event;
+use super::binding::Event;
 use super::osc::OscState;
 use super::transcript::Line;
 
@@ -104,6 +104,11 @@ impl Driver {
                 if let Some(t) = self.open.as_mut().filter(|t| t.turn_running) {
                     t.reply.push_str(&chunk);
                 }
+                Vec::new()
+            }
+            Event::Note(text) => vec![Effect::Transcript(Line::Agent, text)],
+            Event::Session(id) => {
+                self.session = id;
                 Vec::new()
             }
             Event::Tool { id, title, status } => self.tool(id, title, status),
@@ -914,6 +919,38 @@ mod tests {
         assert_eq!(
             fx,
             vec![Effect::Transcript(Line::Tool, "c1 completed".into())]
+        );
+    }
+
+    #[test]
+    fn a_note_is_transcript_only() {
+        let mut d = Driver::new("h", "s");
+        d.on_host(send("t1", "hi"));
+        assert_eq!(
+            d.on_event(Event::Note("thinking".into())),
+            vec![Effect::Transcript(Line::Agent, "thinking".into())]
+        );
+        let fx = d.on_event(Event::TurnEnded(StopReason::EndTurn));
+        assert!(matches!(
+            fx.as_slice(),
+            [
+                Effect::ToHost(FromDriver::TurnEnded { reply, .. }),
+                Effect::Osc(OscState::Idle, None),
+            ] if reply.parts == vec![Part::Text { text: String::new() }]
+        ));
+    }
+
+    #[test]
+    fn session_from_the_harness_reaches_the_next_ready() {
+        let mut d = Driver::new("claude", "");
+        assert!(d.on_event(Event::Session("cs-9".into())).is_empty());
+        assert_eq!(
+            d.ready(),
+            FromDriver::Ready {
+                harness: "claude".into(),
+                session: "cs-9".into(),
+                open: None,
+            }
         );
     }
 }

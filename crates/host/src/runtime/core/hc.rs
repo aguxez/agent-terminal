@@ -605,11 +605,13 @@ pub fn driver_argv(
 }
 
 /// What a goal's access puts on a driver's line: the preset's environment
-/// (its own Hermes home, the guard's context) and the harness's arguments.
+/// (its own Hermes home, the guard's context), the harness's arguments, and
+/// the access word for bindings that configure access on the wire (Codex).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DriverLaunch {
     pub env: Vec<(String, String)>,
     pub harness_args: Vec<String>,
+    pub access: Option<at_proto::Access>,
 }
 
 /// [`driver_argv`] under a goal's access. The preset's environment replaces
@@ -638,6 +640,9 @@ pub fn governed_driver_argv(
     argv.extend(["--cwd".to_owned(), cwd.to_owned()]);
     if let Some(model) = model {
         argv.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(access) = launch.and_then(|launch| launch.access) {
+        argv.extend(["--access".to_owned(), at_harness::launch::access_word(access).to_owned()]);
     }
     argv.extend(launch.into_iter().flat_map(|launch| launch.harness_args.iter().map(|arg| format!("--harness-arg={arg}"))));
     argv
@@ -846,11 +851,21 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_driver_has_no_env_prefix() {
+        let own = HermesHome { home: "/srv/hermes-board".into(), lock_dir: "/srv/hermes-board-locks".into() };
+        assert_eq!(
+            driver_argv(Path::new("/usr/bin/redil"), "codex", Path::new("/run/redil/w3.sock"), "/src/c", None, Some(&own)),
+            ["/usr/bin/redil", "agent", "codex", "--socket", "/run/redil/w3.sock", "--cwd", "/src/c"]
+        );
+    }
+
+    #[test]
     fn a_governed_driver_takes_the_presets_env_instead_of_the_hosts_home() {
         let own = HermesHome { home: "/srv/hermes-board".into(), lock_dir: "/srv/hermes-board-locks".into() };
         let launch = DriverLaunch {
             env: vec![("HERMES_HOME".into(), "/state/launch/full/hermes/hermes".into()), ("AT_GUARD_GOAL".into(), "4416".into())],
             harness_args: vec!["--yolo".into()],
+            access: None,
         };
         assert_eq!(
             governed_driver_argv(Path::new("/usr/bin/redil"), "hermes", Path::new("/run/redil/w1.sock"), "/src/a", None, Some(&own), Some(&launch)),

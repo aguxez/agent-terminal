@@ -35,6 +35,7 @@ fn start_with(name: &str, task_file: Option<PathBuf>) -> (PathBuf, JoinHandle<an
         ],
         harness_args: Vec::new(),
         task_file,
+        access: None,
     };
     (socket, tokio::spawn(run(options)))
 }
@@ -318,5 +319,182 @@ async fn a_failed_prompt_prints_no_agent_escape() {
         ),
         "stdout: {stdout:?}"
     );
+    cleanup(&socket);
+}
+
+fn start_harness(
+    harness: Harness,
+    fixture_name: &str,
+    name: &str,
+) -> (PathBuf, JoinHandle<anyhow::Result<()>>) {
+    let socket =
+        std::env::temp_dir().join(format!("redil-agent-{}-{name}.sock", std::process::id()));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture_name);
+    let options = AgentOptions {
+        harness,
+        socket: socket.clone(),
+        cwd: std::env::temp_dir(),
+        model: None,
+        resume: None,
+        command: vec![
+            "python3".into(),
+            "-I".into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        harness_args: Vec::new(),
+        task_file: None,
+        access: None,
+    };
+    (socket, tokio::spawn(run(options)))
+}
+
+#[tokio::test]
+async fn codex_driver_round_trips_a_turn() {
+    let (socket, driver) = start_harness(Harness::Codex, "fake_codex.py", "codex-turn");
+    let mut client = connect(&socket).await;
+
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Ready {
+            harness: "codex".into(),
+            session: "thr-1".into(),
+            open: None,
+        }
+    );
+    client.send(&send("21", "ping")).await.expect("send");
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("21".into()),
+            state: TaskState::Working,
+        }
+    );
+    match next(&mut client).await {
+        FromDriver::TurnEnded { task, stop, reply } => {
+            assert_eq!(task, TaskId("21".into()));
+            assert_eq!(stop, StopReason::EndTurn);
+            assert_eq!(reply.parts, vec![Part::Text { text: "done".into() }]);
+        }
+        other => panic!("expected TurnEnded, got {other:?}"),
+    }
+
+    driver.abort();
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn codex_exiting_mid_turn_reports_exited() {
+    let (socket, driver) = start_harness(Harness::Codex, "fake_codex.py", "codex-exit");
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+
+    client.send(&send("22", "die")).await.expect("send");
+    assert!(matches!(next(&mut client).await, FromDriver::Status { .. }));
+    assert!(matches!(
+        next(&mut client).await,
+        FromDriver::TurnEnded {
+            task,
+            stop: StopReason::Exited,
+            ..
+        } if task.0 == "22"
+    ));
+    assert!(matches!(next(&mut client).await, FromDriver::Exited { .. }));
+    timeout(WAIT, driver)
+        .await
+        .expect("the driver kept running")
+        .expect("join")
+        .expect("run ends cleanly");
+
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn claude_driver_round_trips_a_turn_and_an_ask() {
+    let (socket, driver) = start_harness(Harness::Claude, "fake_claude.py", "claude-ask");
+    let mut client = connect(&socket).await;
+
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Ready {
+            harness: "claude".into(),
+            session: String::new(),
+            open: None,
+        }
+    );
+    client.send(&send("31", "ask")).await.expect("send");
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("31".into()),
+            state: TaskState::Working,
+        }
+    );
+    let question_id = match next(&mut client).await {
+        FromDriver::Asked { task, question } => {
+            assert_eq!(task, TaskId("31".into()));
+            assert_eq!(question.title, "Create probe.txt");
+            question.id
+        }
+        other => panic!("expected Asked, got {other:?}"),
+    };
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("31".into()),
+            state: TaskState::InputRequired,
+        }
+    );
+    client
+        .send(&ToDriver::Answer {
+            question: question_id,
+            choice: "allow".into(),
+        })
+        .await
+        .expect("answer");
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("31".into()),
+            state: TaskState::Working,
+        }
+    );
+    match next(&mut client).await {
+        FromDriver::TurnEnded { task, stop, reply } => {
+            assert_eq!(task, TaskId("31".into()));
+            assert_eq!(stop, StopReason::EndTurn);
+            assert_eq!(reply.parts, vec![Part::Text { text: "allowed".into() }]);
+        }
+        other => panic!("expected TurnEnded, got {other:?}"),
+    }
+
+    driver.abort();
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn claude_exiting_mid_turn_reports_exited() {
+    let (socket, driver) = start_harness(Harness::Claude, "fake_claude.py", "claude-exit");
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+
+    client.send(&send("32", "die")).await.expect("send");
+    assert!(matches!(next(&mut client).await, FromDriver::Status { .. }));
+    assert!(matches!(
+        next(&mut client).await,
+        FromDriver::TurnEnded {
+            task,
+            stop: StopReason::Exited,
+            ..
+        } if task.0 == "32"
+    ));
+    assert!(matches!(next(&mut client).await, FromDriver::Exited { .. }));
+    timeout(WAIT, driver)
+        .await
+        .expect("the driver kept running")
+        .expect("join")
+        .expect("run ends cleanly");
+
     cleanup(&socket);
 }

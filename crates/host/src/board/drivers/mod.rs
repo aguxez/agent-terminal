@@ -52,10 +52,14 @@ const SETTLE_BACKOFF: [Duration; 8] = [
 pub const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What `access` asks of a headless `kind` beyond its preset's environment:
-/// the Hermes preset's `--yolo` for full access, as its TUI launch has.
-pub fn headless_args(kind: &str, access: at_proto::Access) -> Vec<String> {
+/// Hermes takes `--yolo` for full access, Codex takes `-c features.hooks=true`
+/// before `app-server`, and Claude keeps its governed launcher's
+/// `--permission-mode <mode> --settings <file>`.
+pub fn headless_args(kind: &str, access: at_proto::Access, launcher_args: &[String]) -> Vec<String> {
     match (kind, access) {
         ("hermes", at_proto::Access::Full) => vec!["--yolo".to_owned()],
+        ("codex", _) => vec!["-c".to_owned(), "features.hooks=true".to_owned()],
+        ("claude", _) => launcher_args.to_vec(),
         _ => Vec::new(),
     }
 }
@@ -67,11 +71,64 @@ pub fn task_file_for(socket: &std::path::Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Whether a worker of `kind` runs as a headless driver rather than a TUI.
-/// Not agy: it asks permission for every tool, and a driver's question has
-/// nowhere to go until approvals reach the phone.
-pub fn driver_kind(kind: &str) -> bool {
-    kind == "hermes"
+const KNOWN_DRIVER_KINDS: [&str; 4] = ["hermes", "agy", "codex", "claude"];
+
+/// Which worker harnesses run as headless `redil agent` drivers rather than
+/// TUIs. Defaults to `hermes,codex`; `claude` and `agy` stay TUIs until
+/// approvals reach the phone (phase 4) unless opted in with `--driver-kinds`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverKinds(BTreeSet<String>);
+
+impl Default for DriverKinds {
+    fn default() -> Self {
+        Self(BTreeSet::from(["hermes".to_owned(), "codex".to_owned()]))
+    }
+}
+
+impl DriverKinds {
+    pub fn parse(list: &str) -> Result<Self> {
+        let mut kinds = BTreeSet::new();
+        for raw in list.split(',') {
+            let kind = raw.trim();
+            if kind.is_empty() {
+                continue;
+            }
+            if !KNOWN_DRIVER_KINDS.contains(&kind) {
+                bail!(
+                    "unknown driver kind {kind:?} (expected one of: {})",
+                    KNOWN_DRIVER_KINDS.join(", ")
+                );
+            }
+            kinds.insert(kind.to_owned());
+        }
+        Ok(Self(kinds))
+    }
+
+    pub fn has(&self, kind: &str) -> bool {
+        self.0.contains(kind)
+    }
+}
+
+impl std::str::FromStr for DriverKinds {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for DriverKinds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut iter = self.0.iter();
+        if let Some(first) = iter.next() {
+            f.write_str(first)?;
+            for kind in iter {
+                f.write_str(",")?;
+                f.write_str(kind)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The driver workers this host is connected to. Dropping it stops every
@@ -852,6 +909,7 @@ mod tests {
                 ],
                 harness_args: Vec::new(),
                 task_file: None,
+                access: None,
             }))
         }
 
@@ -1262,7 +1320,7 @@ mod tests {
         let _driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
         let tree = bench.tree(PROFILE);
-        let launch = hc::DriverLaunch { env: vec![("AT_GUARD_GOAL".into(), "40".into())], harness_args: vec!["--yolo".into()] };
+        let launch = hc::DriverLaunch { env: vec![("AT_GUARD_GOAL".into(), "40".into())], harness_args: vec!["--yolo".into()], access: None };
         drivers.start_governed(&bench.host, &start(Some("40")), &tree, Some(launch)).await.expect("the driver starts");
         let argv = bench
             .runtime
@@ -1303,16 +1361,37 @@ mod tests {
 
     #[test]
     fn full_access_hermes_is_yolo_headless_too() {
-        assert_eq!(headless_args("hermes", at_proto::Access::Full), ["--yolo"]);
-        assert!(headless_args("hermes", at_proto::Access::Branch).is_empty());
-        assert!(headless_args("agy", at_proto::Access::Full).is_empty());
+        assert_eq!(headless_args("hermes", at_proto::Access::Full, &[]), ["--yolo"]);
+        assert!(headless_args("hermes", at_proto::Access::Branch, &[]).is_empty());
+        assert_eq!(headless_args("codex", at_proto::Access::Full, &[]), ["-c", "features.hooks=true"]);
+        assert_eq!(
+            headless_args("claude", at_proto::Access::Branch, &["--permission-mode".into(), "acceptEdits".into(), "--settings".into(), "/s.json".into()]),
+            ["--permission-mode", "acceptEdits", "--settings", "/s.json"]
+        );
+        assert!(headless_args("agy", at_proto::Access::Full, &[]).is_empty());
     }
 
     #[test]
-    fn only_hermes_workers_are_drivers() {
-        assert!(driver_kind("hermes"));
-        assert!(!driver_kind("agy"), "agy stays a TUI worker until its approvals can be answered");
-        assert!(!driver_kind("claude") && !driver_kind("codex") && !driver_kind(""));
+    fn hermes_and_codex_are_drivers_by_default() {
+        let kinds = DriverKinds::default();
+        assert!(kinds.has("hermes"));
+        assert!(kinds.has("codex"));
+        assert!(!kinds.has("agy"), "agy stays a TUI worker until its approvals can be answered");
+        assert!(!kinds.has("claude") && !kinds.has(""));
+    }
+
+    #[test]
+    fn driver_kinds_parse_a_list() {
+        let kinds = DriverKinds::parse("hermes, codex, claude").expect("parses");
+        assert!(kinds.has("hermes") && kinds.has("codex") && kinds.has("claude"));
+        assert!(!kinds.has("agy"));
+        assert!(!DriverKinds::parse("").expect("empty parses").has("hermes"));
+    }
+
+    #[test]
+    fn an_unknown_driver_kind_is_refused() {
+        let err = DriverKinds::parse("hermes,bogus").expect_err("refused");
+        assert!(err.to_string().contains("bogus"), "err: {err}");
     }
 
     #[tokio::test]

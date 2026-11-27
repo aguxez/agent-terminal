@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","cwd":"/work","session_id":"sess-1","model":"claude-opus-5-5","permissionMode":"default"}
+{"type":"assistant","message":{"id":"msg-1","role":"assistant","content":[{"type":"tool_use","id":"toolu-1","name":"Bash","input":{"command":"touch probe.txt","description":"Create empty probe file"}}]},"session_id":"sess-1"}
+{"type":"control_request","request_id":"req-ask-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch probe.txt","description":"Create empty probe file"},"description":"Create empty probe file","tool_use_id":"toolu-1"}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"},"session_id":"sess-1"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu-1","type":"tool_result","content":"(Bash completed with no output)","is_error":false}]},"session_id":"sess-1"}
+{"type":"assistant","message":{"id":"msg-2","role":"assistant","content":[{"type":"text","text":"done"}]},"session_id":"sess-1"}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"done","session_id":"sess-1"}

@@ -10,18 +10,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use super::binding::Event;
 use super::jsonrpc::{Incoming, Peer, Reply, METHOD_NOT_FOUND};
 use super::transcript;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    Text(String),
-    Tool { id: String, title: String, status: Option<String> },
-    /// `request` is the JSON-RPC id to hand back to [`Acp::answer`].
-    Permission { request: Value, question: Question },
-    TurnEnded(StopReason),
-    Exited(String),
-}
 
 /// The ids of permission requests the agent is still waiting on.
 type Asked = Arc<Mutex<Vec<Value>>>;

@@ -18,7 +18,7 @@ use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
 
 use crate::board::client::{Client, Event, Message, TaskThread};
-use crate::board::drivers::{driver_kind, Drivers};
+use crate::board::drivers::{DriverKinds, Drivers};
 use crate::board::{channels, goals, worktree};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
@@ -92,8 +92,10 @@ pub struct Glue {
     /// Why each leftover tree stays, said once per reason.
     kept: Mutex<BTreeMap<String, String>>,
     goals: Arc<Mutex<GoalRuns>>,
-    /// The channel's Hermes workers as headless drivers, when on.
+    /// The channel's headless worker drivers, when on.
     drivers: Option<Arc<Drivers>>,
+    /// Which worker kinds run as headless drivers.
+    driver_kinds: DriverKinds,
     /// How long a task whose driver did not start waits before a pass
     /// starts one for it again.
     driver_retry: Duration,
@@ -125,6 +127,7 @@ impl Glue {
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
             drivers: None,
+            driver_kinds: DriverKinds::default(),
             driver_retry: DRIVER_RETRY,
         }
     }
@@ -135,10 +138,15 @@ impl Glue {
         self
     }
 
-    /// Start Hermes workers as `drivers` and hand them their tasks,
+    /// Start configured worker kinds as `drivers` and hand them their tasks,
     /// rather than ringing TUIs.
     pub fn with_drivers(mut self, drivers: Option<Arc<Drivers>>) -> Self {
         self.drivers = drivers;
+        self
+    }
+
+    pub fn with_driver_kinds(mut self, kinds: DriverKinds) -> Self {
+        self.driver_kinds = kinds;
         self
     }
 
@@ -512,7 +520,7 @@ impl Glue {
             let host = host.clone();
             let ledger = ledger.clone();
             let client = self.client.clone();
-            let drivers = self.drivers.clone().filter(|_| driver_kind(&start.kind));
+            let drivers = self.drivers.clone().filter(|_| self.driver_kinds.has(&start.kind));
             let retry = self.driver_retry;
             tokio::spawn(async move {
                 // A worker takes its goal's access; one whose terms cannot be read
@@ -3099,6 +3107,8 @@ mod tests {
                 ("GET", "/messages/44", 200, r#"{"message":{"id":"44","channel":"agent-terminal","text":"g","labels":{"goal":"44","terms.done":"pr","terms.access":"full","terms.ask":"at_back"}},"replies":[]}"#),
                 // Goal #45 asks before every command: its workers stay terminals.
                 ("GET", "/messages/45", 200, r#"{"message":{"id":"45","channel":"agent-terminal","text":"g","labels":{"goal":"45","terms.done":"pr","terms.access":"ask","terms.ask":"at_back"}},"replies":[]}"#),
+                // Goal #46 has branch access: its workers run headless under the branch preset.
+                ("GET", "/messages/46", 200, r#"{"message":{"id":"46","channel":"agent-terminal","text":"g","labels":{"goal":"46","terms.done":"pr","terms.access":"branch","terms.ask":"at_back"}},"replies":[]}"#),
             ])
             .await;
             let mut lead = fake_pane("w1:p1", "w1", Some(&repo));
@@ -3151,6 +3161,7 @@ mod tests {
                 command: vec!["python3".into(), "-I".into(), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_acp.py").into()],
                 harness_args: Vec::new(),
                 task_file: None,
+                access: None,
             }))
         }
 
@@ -3319,6 +3330,103 @@ mod tests {
         assert_eq!(tuis, ["claude"], "{runtime:?}");
         assert_eq!(runtime.iter().filter(|call| matches!(call, Call::CreateTab { .. })).count(), 1, "{runtime:?}");
         driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_codex_start_opens_a_driver_and_a_claude_start_a_tui() {
+        let rig = Rig::new("codex-claude", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("codex")), ready_in_40("51", Some("claude"))], &ledger).await;
+        until("the codex driver opens and the claude tui starts", || {
+            opened_drivers(&rig.runtime) == 1 && starts_of_agents(&rig.runtime).len() == 1
+        })
+        .await;
+        let runtime = rig.runtime.calls();
+        let drivers: Vec<&Vec<String>> = runtime.iter().filter_map(|call| match call { Call::OpenDriver { argv, .. } => Some(argv), _ => None }).collect();
+        assert_eq!(drivers.len(), 1, "{runtime:?}");
+        assert!(drivers[0].iter().any(|arg| arg == "codex"), "{:?}", drivers[0]);
+        let tuis: Vec<&str> = runtime.iter().filter_map(|call| match call { Call::StartAgent { kind, .. } => Some(kind.as_str()), _ => None }).collect();
+        assert_eq!(tuis, ["claude"], "{runtime:?}");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn with_claude_in_the_kinds_a_claude_start_opens_a_driver() {
+        let mut rig = Rig::new("claude-optin", &[("w1:t2", "w1:p2")]).await;
+        rig.glue = rig.glue.with_driver_kinds(DriverKinds::parse("hermes,codex,claude").expect("parses"));
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("claude"))], &ledger).await;
+        until("a claude driver opens", || opened_drivers(&rig.runtime) == 1).await;
+        let argv = opened_argv(&rig.runtime).expect("a driver opened");
+        assert!(argv.iter().any(|arg| arg == "claude"), "{argv:?}");
+        assert!(starts_of_agents(&rig.runtime).is_empty(), "no terminal worker");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_full_access_codex_driver_has_the_presets_codex_home_hooks_and_access() {
+        let rig = Rig::led("codex-full", &[("w1:t2", "w1:p2")], "44").await;
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let held = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("codex".into()), goal: Some("44".into()) };
+        rig.glue.work(&rig.host, &terminals, vec![held], &ledger).await;
+        until("a codex driver opens", || opened_drivers(&rig.runtime) == 1).await;
+        let argv = opened_argv(&rig.runtime).expect("a driver opened");
+        let preset_home = rig.dir.join("state/launch/full/codex/codex").display().to_string();
+        for want in [
+            format!("CODEX_HOME={preset_home}"),
+            "--harness-arg=-c".to_owned(),
+            "--harness-arg=features.hooks=true".to_owned(),
+            "--access".to_owned(),
+            "full".to_owned(),
+        ] {
+            assert!(argv.iter().any(|arg| arg == &want), "{want} missing: {argv:?}");
+        }
+        assert!(std::path::Path::new(&preset_home).join("hooks.json").is_file(), "the preset's hooks are written");
+        assert!(starts_of_agents(&rig.runtime).is_empty(), "no terminal worker");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_branch_claude_driver_has_the_presets_mode_and_settings() {
+        let mut rig = Rig::led("claude-branch", &[("w1:t2", "w1:p2")], "46").await;
+        rig.glue = rig.glue.with_driver_kinds(DriverKinds::parse("hermes,codex,claude").expect("parses"));
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let held = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("claude".into()), goal: Some("46".into()) };
+        rig.glue.work(&rig.host, &terminals, vec![held], &ledger).await;
+        until("a claude driver opens", || opened_drivers(&rig.runtime) == 1).await;
+        let argv = opened_argv(&rig.runtime).expect("a driver opened");
+        let settings = rig.dir.join("state/launch/branch/claude/claude-settings.json").display().to_string();
+        for want in [
+            "--harness-arg=--permission-mode".to_owned(),
+            "--harness-arg=acceptEdits".to_owned(),
+            "--harness-arg=--settings".to_owned(),
+            format!("--harness-arg={settings}"),
+            "--access".to_owned(),
+            "branch".to_owned(),
+        ] {
+            assert!(argv.iter().any(|arg| arg == &want), "{want} missing: {argv:?}");
+        }
+        assert!(std::path::Path::new(&settings).is_file(), "the preset's settings are written");
+        assert!(starts_of_agents(&rig.runtime).is_empty(), "no terminal worker");
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn an_ask_goal_keeps_codex_and_claude_workers_terminals() {
+        let mut rig = Rig::led("ask-codex-claude", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")], "45").await;
+        rig.glue = rig.glue.with_driver_kinds(DriverKinds::parse("hermes,codex,claude").expect("parses"));
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let c = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("codex".into()), goal: Some("45".into()) };
+        let l = Note::Ready { id: "54".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("claude".into()), goal: Some("45".into()) };
+        rig.glue.work(&rig.host, &terminals, vec![c, l], &ledger).await;
+        until("both terminal workers start", || starts_of_agents(&rig.runtime).len() == 2).await;
+        assert_eq!(opened_drivers(&rig.runtime), 0, "ask goals keep every harness a terminal");
         rig.cleanup();
     }
 
