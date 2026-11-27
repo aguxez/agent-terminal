@@ -542,7 +542,7 @@ Widget seated(
         MediaQuery(
           data: view.copyWith(size: Size(width, view.size.height)),
           child: DecoratedBox(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               border: Border(left: BorderSide(color: AtColors.line)),
             ),
             child: Builder(builder: page),

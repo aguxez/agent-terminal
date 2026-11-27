@@ -124,7 +124,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Lbl('attachments', color: AtColors.paper),
                       ),
                       Semantics(
@@ -144,7 +144,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                             autofocus: true,
                             label: 'Close image viewer',
                             onPressed: _close,
-                            child: const Glyph(
+                            child: Glyph(
                               GlyphShape.close,
                               color: AtColors.paper,
                             ),
@@ -155,7 +155,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                   ),
                 ),
               ),
-              const Rule(color: AtColors.inkSoft),
+              Rule(color: AtColors.inkSoft),
               Expanded(
                 child: Stack(
                   alignment: Alignment.center,
@@ -184,7 +184,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                         child: _ViewerButton(
                           label: 'Previous image',
                           onPressed: () => _show(_index - 1),
-                          child: const RotatedBox(
+                          child: RotatedBox(
                             quarterTurns: 1,
                             child: Glyph(
                               GlyphShape.chevronDown,
@@ -199,7 +199,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                         child: _ViewerButton(
                           label: 'Next image',
                           onPressed: () => _show(_index + 1),
-                          child: const RotatedBox(
+                          child: RotatedBox(
                             quarterTurns: 3,
                             child: Glyph(
                               GlyphShape.chevronDown,
@@ -212,7 +212,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                 ),
               ),
               if (many) ...[
-                const Rule(color: AtColors.inkSoft),
+                Rule(color: AtColors.inkSoft),
                 Center(
                   child: SizedBox(
                     width:
@@ -306,7 +306,7 @@ class _ViewerImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bytes = preview?.bytes;
-    const placeholder = Center(child: Lbl('photo', color: AtColors.muInv));
+    final placeholder = Center(child: Lbl('photo', color: AtColors.muInv));
     if (bytes == null || bytes.isEmpty) return placeholder;
     return Image.memory(
       bytes,

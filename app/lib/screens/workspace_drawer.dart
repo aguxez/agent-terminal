@@ -127,7 +127,7 @@ class _Row extends StatelessWidget {
     final row = Container(
       constraints: const BoxConstraints(minHeight: AtSizes.rowMin),
       padding: const EdgeInsets.symmetric(vertical: 10),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: AtColors.line)),
       ),
       child: Row(
@@ -280,7 +280,7 @@ class _ShellRow extends StatelessWidget {
           width: 40,
           height: 40,
           decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-          child: const Center(child: Glyph(GlyphShape.shell, size: 20, color: AtColors.dim)),
+          child: Center(child: Glyph(GlyphShape.shell, size: 20, color: AtColors.dim)),
         ),
         name: 'shell',
         tab: pane.tab,

@@ -76,13 +76,16 @@ final class RawTerminalImpl extends ChangeNotifier
   int _windowFirstRow = -1;
   int _windowRows = -1;
 
-  static const CellStyle _defaultStyle = CellStyle(
-    fg: Color(palette.terminalForeground),
-    bg: Color(palette.terminalBackground),
-  );
+  /// The palette the cached window and styles were read under.
+  int _paletteGeneration = palette.terminalPaletteGeneration;
 
-  static const Color _background = Color(palette.terminalBackground);
-  static const Color _foreground = Color(palette.terminalForeground);
+  static CellStyle get _defaultStyle => CellStyle(
+        fg: Color(palette.terminalForeground),
+        bg: Color(palette.terminalBackground),
+      );
+
+  static Color get _background => Color(palette.terminalBackground);
+  static Color get _foreground => Color(palette.terminalForeground);
 
   @override
   int get cols => _cols;
@@ -274,6 +277,13 @@ final class RawTerminalImpl extends ChangeNotifier
   /// the bottom, where the mirror's output expects it.
   @override
   TerminalSnapshot captureWindow({required int firstRow, required int rows}) {
+    if (_paletteGeneration != palette.terminalPaletteGeneration) {
+      // The app's theme changed: default colours and indexed ones resolve anew.
+      _paletteGeneration = palette.terminalPaletteGeneration;
+      _styles.clear();
+      _version++;
+      _window = null;
+    }
     final cached = _window;
     if (cached != null && _windowFirstRow == firstRow && _windowRows == rows) {
       return cached;

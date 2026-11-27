@@ -152,7 +152,7 @@ class AgentSheetScaffold extends StatelessWidget {
   Widget build(BuildContext context) => Stack(
         children: [
           Positioned.fill(child: background),
-          const Positioned.fill(child: ColoredBox(color: AtColors.scrim)),
+          Positioned.fill(child: ColoredBox(color: AtColors.scrim)),
           Align(alignment: Alignment.bottomCenter, child: sheet),
         ],
       );

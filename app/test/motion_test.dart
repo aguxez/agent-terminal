@@ -98,6 +98,7 @@ Widget _settings(void Function() onForget) => SettingsScreen(
       onForget: onForget,
       onLabels: (_) {},
       onTerminalView: (_) {},
+      onTheme: (_) {},
         onKeepAwake: (_) {},
       onNotifyKind: (_, _) {},
       onAnswerWhileLocked: (_) {},

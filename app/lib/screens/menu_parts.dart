@@ -19,7 +19,7 @@ class MenuRows extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         margin: const EdgeInsets.only(top: 12),
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: Column(
@@ -78,7 +78,7 @@ class MenuRow extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: 60),
           padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: AtColors.line)),
           ),
           child: Row(

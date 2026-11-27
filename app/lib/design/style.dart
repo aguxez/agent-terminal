@@ -29,46 +29,74 @@ TextStyle _style({
     );
 
 /// The type scale, in the app's terms rather than the CSS tokens' numbers.
+/// Each style carries the palette in force (decision BZ), built once per
+/// palette rather than on every read.
 abstract final class AtText {
-  static final display = _style(
+  static AtPalette? _for;
+  static _Scale _scale = _Scale();
+
+  static _Scale get _now {
+    final palette = AtColors.current;
+    if (!identical(palette, _for)) {
+      _for = palette;
+      _scale = _Scale();
+    }
+    return _scale;
+  }
+
+  static TextStyle get display => _now.display;
+  static TextStyle get title => _now.title;
+  static TextStyle get question => _now.question;
+  static TextStyle get body => _now.body;
+  static TextStyle get bodySoft => _now.bodySoft;
+  static TextStyle get ui => _now.ui;
+  static TextStyle get small => _now.small;
+  static TextStyle get mono => _now.mono;
+  static TextStyle get monoSmall => _now.monoSmall;
+  static TextStyle get label => _now.label;
+  static TextStyle get micro => _now.micro;
+}
+
+final class _Scale {
+  final display = _style(
     size: AtType.text2xl, weight: 300, height: AtType.leadingTight,
     trackingEm: AtType.trackingDisplay, color: AtColors.ink,
   );
-  static final title = _style(
+  final title = _style(
     size: AtType.textXl, weight: 300, height: 1.2,
     trackingEm: AtType.trackingTitle, color: AtColors.ink,
   );
-  static final question = _style(
+  final question = _style(
     size: AtType.textLg, weight: 400, height: 1.4,
     trackingEm: AtType.trackingUi, color: AtColors.ink,
   );
-  static final body = _style(
+  final body = _style(
     size: AtType.textBody, weight: 400, height: AtType.leadingBody,
     trackingEm: 0, color: AtColors.ink,
   );
-  static final bodySoft = _style(
+  final bodySoft = _style(
     size: AtType.textBody, weight: 400, height: 1.5, trackingEm: 0, color: AtColors.ink2,
   );
-  static final ui = _style(
+  final ui = _style(
     size: AtType.textUi, weight: 400, height: AtType.leadingUi,
     trackingEm: AtType.trackingUi, color: AtColors.ink,
   );
-  static final small = _style(
+  final small = _style(
     size: AtType.textSm, weight: 400, height: 1.5, trackingEm: 0, color: AtColors.ink,
   );
-  static final mono = _style(
+  final mono = _style(
     size: AtType.textMono, weight: 400, height: AtType.leadingMono,
     trackingEm: 0, color: AtColors.ink2, family: AtFonts.mono,
   );
-  static final monoSmall = _style(
+  final monoSmall = _style(
     size: AtType.textMonoSm, weight: 400, height: AtType.leadingMono,
     trackingEm: 0, color: AtColors.ink2, family: AtFonts.mono,
   );
-  static final label = _style(
+  final label = _style(
     size: AtType.textLabel, weight: 400, height: 1.5,
     trackingEm: AtType.trackingLabel, color: AtColors.mu, family: AtFonts.mono,
   );
-  static final micro = _style(
+  final micro = _style(
     size: AtType.textMicro, weight: 400, height: 1.4,
     trackingEm: 0, color: AtColors.mu, family: AtFonts.mono,
   );
@@ -296,13 +324,18 @@ class AgentLogo extends StatelessWidget {
   }
 }
 
-/// The app mark, the fold: ink posts and rail, the one orange dot.
+/// The app mark, the fold: ink posts and rail, the one orange dot. The posts
+/// are `currentColor` in the asset, so they take the ink of the theme in force.
 class AppMark extends StatelessWidget {
   const AppMark({super.key});
 
   @override
-  Widget build(BuildContext context) =>
-      SvgPicture.asset('assets/logos/redil.svg', width: 24, height: 24);
+  Widget build(BuildContext context) => SvgPicture.asset(
+        'assets/logos/redil.svg',
+        width: 24,
+        height: 24,
+        theme: SvgTheme(currentColor: AtColors.ink),
+      );
 }
 
 /// A line glyph, drawn rather than taken from an icon font, so the app ships
@@ -624,7 +657,7 @@ class SheetSurface extends StatelessWidget {
       return Column(mainAxisSize: MainAxisSize.max, children: [body]);
     }
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AtColors.paper,
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
@@ -781,7 +814,7 @@ class PriorityMark extends StatelessWidget {
           padding: leading ? const EdgeInsets.only(left: 2, right: 9) : const EdgeInsets.only(left: 9, right: 2),
           child: Transform.rotate(
             angle: math.pi / 4,
-            child: const SizedBox(width: 6, height: 6, child: ColoredBox(color: AtColors.accText)),
+            child: SizedBox(width: 6, height: 6, child: ColoredBox(color: AtColors.accText)),
           ),
         ),
       );

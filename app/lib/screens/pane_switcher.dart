@@ -142,7 +142,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
           : BoxConstraints(maxHeight: maxHeight, minHeight: math.min(_held ?? 0, maxHeight)),
       decoration: docked
           ? null
-          : const BoxDecoration(
+          : BoxDecoration(
               color: AtColors.paper,
               border: Border(top: BorderSide(color: AtColors.line)),
             ),
@@ -258,7 +258,7 @@ class _ProjectGroup extends StatelessWidget {
     final main = project.main;
     return Container(
       padding: const EdgeInsets.only(top: 10, bottom: 6),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
       child: Column(
@@ -294,7 +294,7 @@ class _ProjectGroup extends StatelessWidget {
             // never a peer of it.
             Container(
               margin: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 4, 0, 2),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(left: BorderSide(color: AtColors.line)),
               ),
               child: Column(
@@ -389,7 +389,7 @@ class _PaneRow extends StatelessWidget {
         decoration: BoxDecoration(
           color: current ? AtColors.tile : null,
           border: current
-              ? const Border(left: BorderSide(color: AtColors.ink, width: 2))
+              ? Border(left: BorderSide(color: AtColors.ink, width: 2))
               : null,
         ),
         child: Row(

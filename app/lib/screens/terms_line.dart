@@ -35,7 +35,7 @@ class TermsLine extends StatelessWidget {
           now: at,
           onChanged: onChanged,
         );
-    const sep = Text(' · ', style: TextStyle(color: AtColors.dim));
+    final sep = Text(' · ', style: TextStyle(color: AtColors.dim));
     return Semantics(
       container: true,
       label: 'Terms for this goal',
@@ -158,7 +158,7 @@ class _TermState extends State<_Term> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text.rich(
                   TextSpan(children: [
-                    const TextSpan(text: '× ', style: TextStyle(color: AtColors.mu)),
+                    TextSpan(text: '× ', style: TextStyle(color: AtColors.mu)),
                     TextSpan(text: line),
                   ]),
                   style: AtText.mono.copyWith(color: AtColors.ink, height: 1.7),
@@ -290,7 +290,7 @@ class _Choices extends StatelessWidget {
                       SizedBox(
                         width: 20,
                         child: option.value == held
-                            ? const Glyph(GlyphShape.check, size: 18, color: AtColors.ink)
+                            ? Glyph(GlyphShape.check, size: 18, color: AtColors.ink)
                             : null,
                       ),
                     ],
@@ -324,7 +324,7 @@ class _Card extends StatelessWidget {
         label: semanticsLabel,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AtColors.paper,
             boxShadow: [
               BoxShadow(color: AtColors.line, spreadRadius: 1),

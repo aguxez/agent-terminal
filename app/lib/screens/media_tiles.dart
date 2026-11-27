@@ -61,7 +61,7 @@ class DurationBadge extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Glyph(GlyphShape.play, size: 10, color: AtColors.paper),
+            Glyph(GlyphShape.play, size: 10, color: AtColors.paper),
             const SizedBox(width: 4),
             Lbl(mediaClock(seconds), color: AtColors.paper),
           ],
@@ -339,7 +339,7 @@ class _PhotoStackState extends State<_PhotoStack>
                     Expanded(child: Lbl(label, color: AtColors.paper)),
                     RotationTransition(
                       turns: _chevron,
-                      child: const Glyph(
+                      child: Glyph(
                         GlyphShape.chevronDown,
                         size: 17,
                         color: AtColors.paper,
@@ -529,7 +529,7 @@ class FileTile extends StatelessWidget {
                   children: [
                     TextSpan(
                       text: ext.toUpperCase(),
-                      style: const TextStyle(color: AtColors.ink, fontWeight: FontWeight.w500),
+                      style: TextStyle(color: AtColors.ink, fontWeight: FontWeight.w500),
                     ),
                     TextSpan(text: ' · ${fileSize(file.bytes)}'),
                   ],
@@ -574,7 +574,7 @@ class _FileRow extends StatelessWidget {
         decoration: BoxDecoration(border: Border.all(color: AtColors.muInv)),
         child: Row(
           children: [
-            const Glyph(GlyphShape.file, size: 18, color: AtColors.paper),
+            Glyph(GlyphShape.file, size: 18, color: AtColors.paper),
             const SizedBox(width: 10),
             Expanded(
               child: Text(

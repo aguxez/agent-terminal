@@ -147,5 +147,32 @@ void main() {
       expect(palette[0], isNot(0xFF000000));
       expect(palette[15], isNot(0xFFFFFFFF));
     });
+ 
+    group('the app theme (decision BZ)', () {
+      tearDown(() => useTerminalPalette(TerminalPalette.light));
+
+      test('light draws --ink-2 on --tile', () {
+        expect(terminalBackground, 0xFFF7F6F3);
+        expect(terminalForeground, 0xFF2A2A28);
+      });
+
+      test('dark draws the dark --ink-2 on the dark --tile, and defaults follow it', () {
+        final before = terminalPaletteGeneration;
+        useTerminalPalette(TerminalPalette.dark);
+        expect(terminalPaletteGeneration, before + 1);
+        expect(terminalBackground, 0xFF1B1B19);
+        expect(terminalForeground, 0xFFD4D3CE);
+        expect(terminalLine, 0xFF33332F);
+        expect(resolveStyleColor(0, 0, 0, terminalForeground), 0xFFD4D3CE);
+        expect(palette, hasLength(256));
+        expect(palette.sublist(0, 16), TerminalPalette.dark.base16);
+      });
+
+      test('setting the palette in force again changes nothing', () {
+        final before = terminalPaletteGeneration;
+        useTerminalPalette(TerminalPalette.light);
+        expect(terminalPaletteGeneration, before);
+      });
+    });
   });
 }

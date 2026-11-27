@@ -138,7 +138,7 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
                         child: Transform(
                           alignment: Alignment.centerLeft,
                           transform: Matrix4.diagonal3Values(muted ? 0 : fill, 1, 1),
-                          child: const ColoredBox(color: AtColors.ink),
+                          child: ColoredBox(color: AtColors.ink),
                         ),
                       ),
                       Positioned.fill(

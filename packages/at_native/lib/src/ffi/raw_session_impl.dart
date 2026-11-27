@@ -174,7 +174,7 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
 
 /// The JSON osewa hands the host so remote programs see the app's palette.
 String appearanceJson() => jsonEncode(<String, Object>{
-      'color_scheme': 'light',
+      'color_scheme': palette.terminalPalette.isDark ? 'dark' : 'light',
       'fg': _hex(palette.terminalForeground),
       'bg': _hex(palette.terminalBackground),
       'palette': <String>[

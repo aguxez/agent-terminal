@@ -78,7 +78,7 @@ class QuietResult extends StatefulWidget {
 class _QuietResultState extends State<QuietResult> {
   late bool _open = widget.open;
 
-  static final _verbStyle = AtText.mono.copyWith(fontSize: 12, color: AtColors.mu);
+  static TextStyle get _verbStyle => AtText.mono.copyWith(fontSize: 12, color: AtColors.mu);
 
   @override
   Widget build(BuildContext context) {

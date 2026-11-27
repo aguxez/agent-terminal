@@ -6,29 +6,135 @@
 import "dart:ui" show Color;
 import "package:flutter/animation.dart" show Cubic, FlippedCurve;
 
+/// One theme's colours (decision BZ): light, and dark from tokens.css's
+/// `:root[data-theme="dark"]` block.
+final class AtPalette {
+  const AtPalette({
+    required this.bg,
+    required this.tile,
+    required this.paper,
+    required this.line,
+    required this.ink,
+    required this.ink2,
+    required this.inkSoft,
+    required this.inkHover,
+    required this.mu,
+    required this.muInv,
+    required this.dim,
+    required this.acc,
+    required this.accHover,
+    required this.accInk,
+    required this.accText,
+    required this.need,
+    required this.needInk,
+    required this.stWorking,
+    required this.stDone,
+    required this.stIdle,
+    required this.stFailed,
+    required this.scrim,
+  });
+
+  final Color bg;
+  final Color tile;
+  final Color paper;
+  final Color line;
+  final Color ink;
+  final Color ink2;
+  final Color inkSoft;
+  final Color inkHover;
+  final Color mu;
+  final Color muInv;
+  final Color dim;
+  final Color acc;
+  final Color accHover;
+  final Color accInk;
+  final Color accText;
+  final Color need;
+  final Color needInk;
+  final Color stWorking;
+  final Color stDone;
+  final Color stIdle;
+  final Color stFailed;
+  final Color scrim;
+
+  static const light = AtPalette(
+    bg: Color(0xFFECEBE8),
+    tile: Color(0xFFF7F6F3),
+    paper: Color(0xFFFBFAF8),
+    line: Color(0xFFDAD9D4),
+    ink: Color(0xFF141414),
+    ink2: Color(0xFF2A2A28),
+    inkSoft: Color(0xFF3A3A37),
+    inkHover: Color(0xFF000000),
+    mu: Color(0xFF64635E),
+    muInv: Color(0xFFA9A8A3),
+    dim: Color(0xFFB4B3AE),
+    acc: Color(0xFFFF4A1C),
+    accHover: Color(0xFFFF6236),
+    accInk: Color(0xFF141414),
+    accText: Color(0xFFB93000),
+    need: Color(0xFFFFD400),
+    needInk: Color(0xFF141414),
+    stWorking: Color(0xFF2F5FB8),
+    stDone: Color(0xFF1F7543),
+    stIdle: Color(0xFF64635E),
+    stFailed: Color(0xFFB3123A),
+    scrim: Color(0x2E141414),
+  );
+
+  static const dark = AtPalette(
+    bg: Color(0xFF121211),
+    tile: Color(0xFF1B1B19),
+    paper: Color(0xFF20201E),
+    line: Color(0xFF33332F),
+    ink: Color(0xFFECEBE8),
+    ink2: Color(0xFFD4D3CE),
+    inkSoft: Color(0xFFBDBCB6),
+    inkHover: Color(0xFFFFFFFF),
+    mu: Color(0xFF94938D),
+    muInv: Color(0xFF64635E),
+    dim: Color(0xFF55544F),
+    acc: Color(0xFFFF4A1C),
+    accHover: Color(0xFFFF6236),
+    accInk: Color(0xFF141414),
+    accText: Color(0xFFFF7A52),
+    need: Color(0xFFFFD400),
+    needInk: Color(0xFF141414),
+    stWorking: Color(0xFF6E9CF0),
+    stDone: Color(0xFF4CB87A),
+    stIdle: Color(0xFF94938D),
+    stFailed: Color(0xFFF2607F),
+    scrim: Color(0x80000000),
+  );
+}
+
+/// The palette in force. `AtTheme` (design/theme.dart) sets it and rebuilds
+/// the tree when it changes, so a read in `build` or `paint` is current.
 abstract final class AtColors {
-  static const bg = Color(0xFFECEBE8);
-  static const tile = Color(0xFFF7F6F3);
-  static const paper = Color(0xFFFBFAF8);
-  static const line = Color(0xFFDAD9D4);
-  static const ink = Color(0xFF141414);
-  static const ink2 = Color(0xFF2A2A28);
-  static const inkSoft = Color(0xFF3A3A37);
-  static const inkHover = Color(0xFF000000);
-  static const mu = Color(0xFF64635E);
-  static const muInv = Color(0xFFA9A8A3);
-  static const dim = Color(0xFFB4B3AE);
-  static const acc = Color(0xFFFF4A1C);
-  static const accHover = Color(0xFFFF6236);
-  static const accInk = Color(0xFF141414);
-  static const accText = Color(0xFFB93000);
-  static const need = Color(0xFFFFD400);
-  static const needInk = Color(0xFF141414);
-  static const stWorking = Color(0xFF2F5FB8);
-  static const stDone = Color(0xFF1F7543);
-  static const stIdle = Color(0xFF64635E);
-  static const stFailed = Color(0xFFB3123A);
-  static const scrim = Color(0x2E141414);
+  static AtPalette current = AtPalette.light;
+
+  static Color get bg => current.bg;
+  static Color get tile => current.tile;
+  static Color get paper => current.paper;
+  static Color get line => current.line;
+  static Color get ink => current.ink;
+  static Color get ink2 => current.ink2;
+  static Color get inkSoft => current.inkSoft;
+  static Color get inkHover => current.inkHover;
+  static Color get mu => current.mu;
+  static Color get muInv => current.muInv;
+  static Color get dim => current.dim;
+  static Color get acc => current.acc;
+  static Color get accHover => current.accHover;
+  static Color get accInk => current.accInk;
+  static Color get accText => current.accText;
+  static Color get need => current.need;
+  static Color get needInk => current.needInk;
+  static Color get stWorking => current.stWorking;
+  static Color get stDone => current.stDone;
+  static Color get stIdle => current.stIdle;
+  static Color get stFailed => current.stFailed;
+  static Color get scrim => current.scrim;
 }
 
 abstract final class AtType {

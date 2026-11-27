@@ -211,7 +211,7 @@ class _CameraViewState extends State<CameraView> with WidgetsBindingObserver {
                                 height: AtSizes.hit,
                                 alignment: Alignment.center,
                                 color: const Color(0x8C141414),
-                                child: const Glyph(GlyphShape.close, size: 22, color: AtColors.paper),
+                                child: Glyph(GlyphShape.close, size: 22, color: AtColors.paper),
                               ),
                             ),
                           ),
@@ -299,7 +299,7 @@ class _Trouble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Lbl('// no camera', color: AtColors.muInv),
+            Lbl('// no camera', color: AtColors.muInv),
             const SizedBox(height: 12),
             Text(text, style: AtText.body.copyWith(color: AtColors.paper)),
             const SizedBox(height: 16),

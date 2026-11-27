@@ -349,7 +349,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
         width: width,
         height: double.infinity,
         child: DecoratedBox(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AtColors.paper,
             border: Border(left: BorderSide(color: AtColors.line)),
           ),
@@ -414,7 +414,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
                 onTap: closeSwitcher,
                 child: Opacity(
                   opacity: v.clamp(0.0, 1.0),
-                  child: const ColoredBox(color: AtColors.scrim),
+                  child: ColoredBox(color: AtColors.scrim),
                 ),
               ),
             ),
@@ -438,7 +438,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
                       onVerticalDragEnd: (d) => pullEnd(-(d.primaryVelocity ?? 0), opening: false),
                       child: DecoratedBox(
                         // Paper below the sheet fills the gap a pull past the top opens.
-                        decoration: const BoxDecoration(
+                        decoration: BoxDecoration(
                           boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
                         ),
                         child: KeyedSubtree(

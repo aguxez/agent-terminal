@@ -252,7 +252,7 @@ class VoiceGlyph extends StatelessWidget {
                 valueListenable: ink,
                 builder: (context, part, _) => EdgeRevealClip(
                   part: part,
-                  child: const ColoredBox(
+                  child: ColoredBox(
                     color: AtColors.ink,
                     child: Center(
                       child: Glyph(GlyphShape.mic, size: 20, strokeWidth: 1.4, color: AtColors.paper),
@@ -293,7 +293,7 @@ class VoiceBand extends StatelessWidget {
         child: Container(
           height: height,
           padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 0, 84, 0),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AtColors.bg,
             border: Border(top: BorderSide(color: AtColors.line)),
           ),

@@ -73,7 +73,7 @@ class NextRow extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: 52),
           padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AtColors.paper,
             border: Border(bottom: BorderSide(color: AtColors.line)),
           ),

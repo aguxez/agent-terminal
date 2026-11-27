@@ -736,7 +736,7 @@ class DoneSquare extends StatelessWidget {
               Positioned.fill(
                 child: FadeTransition(
                   opacity: animation,
-                  child: const ColoredBox(color: AtColors.ink),
+                  child: ColoredBox(color: AtColors.ink),
                 ),
               ),
               AnimatedBuilder(
@@ -748,7 +748,7 @@ class DoneSquare extends StatelessWidget {
                     child: Transform.scale(scale: 0.6 + 0.4 * t, child: mark),
                   );
                 },
-                child: const Glyph(GlyphShape.check, size: 18, color: AtColors.paper),
+                child: Glyph(GlyphShape.check, size: 18, color: AtColors.paper),
               ),
             ],
           ),
@@ -850,7 +850,7 @@ class AttachedStrip extends StatelessWidget {
                         width: _side,
                         height: _side,
                         decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-                        child: const Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
+                        child: Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
                       ),
                     ),
                   ),
@@ -925,7 +925,7 @@ class AttachedStrip extends StatelessWidget {
                     color: AtColors.ink,
                     border: Border.all(color: AtColors.paper, width: 2),
                   ),
-                  child: const Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
+                  child: Center(child: Glyph(GlyphShape.close, size: 12, color: AtColors.paper)),
                 ),
               ),
             ),

@@ -60,7 +60,7 @@ final _tableEdgeLeft = RegExp(r'^\|');
 final _tableEdgeRight = RegExp(r'\|$');
 final _inlineMarks = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|<((?:https?://|mailto:)[^>\s]+)>');
 
-final TextStyle _headingStyle = AtText.body.copyWith(
+TextStyle get _headingStyle => AtText.body.copyWith(
   fontSize: 17,
   fontWeight: FontWeight.w500,
   letterSpacing: -0.17,
@@ -82,6 +82,10 @@ int markdownMeasures = 0;
 final _parsed = <String, List<_Block>>{};
 const _parsedKept = 512;
 
+/// Runs keep the colours of the palette they were parsed under (inline code's
+/// tile), so a theme switch (decision BZ) parses each row again once.
+AtPalette? _parsedFor;
+
 @visibleForTesting
 void forgetMarkdown() {
   _parsed.clear();
@@ -89,6 +93,10 @@ void forgetMarkdown() {
 }
 
 List<_Block> _blocksOf(String source) {
+  if (!identical(_parsedFor, AtColors.current)) {
+    _parsed.clear();
+    _parsedFor = AtColors.current;
+  }
   final held = _parsed.remove(source);
   if (held != null) {
     _parsed[source] = held;

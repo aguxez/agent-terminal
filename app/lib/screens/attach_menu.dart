@@ -79,7 +79,7 @@ class _AttachRow extends StatelessWidget {
           child: Container(
             constraints: const BoxConstraints(minHeight: 64),
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
-            decoration: divided ? const BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))) : null,
+            decoration: divided ? BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))) : null,
             child: Row(
               children: [
                 SizedBox(width: 24, child: Center(child: Glyph(shape, size: 22))),

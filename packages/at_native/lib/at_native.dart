@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'src/ffi/at_native_ffi.dart';
 import 'src/terminal/terminal_view.dart' show TerminalZoom;
 
+export 'src/terminal/palette.dart' show TerminalPalette, terminalPalette, useTerminalPalette;
 export 'src/terminal/terminal_view.dart' show TerminalZoom;
 
 enum LinkState { connecting, connected, reconnecting, closed }

@@ -1,11 +1,65 @@
 /// The app's palette: xterm's 256 colours with the first 16 tuned for the
 /// design system's warm off-white ground, so palette-indexed output stays
-/// readable instead of assuming a dark terminal.
+/// readable instead of assuming a dark terminal. In dark (Open Design decision
+/// BZ) the default colours are the dark theme's `--ink-2` on `--tile`.
 library;
 
-const int terminalBackground = 0xFFF7F6F3; // --tile
-const int terminalForeground = 0xFF2A2A28; // --ink-2
-const int terminalLine = 0xFFDAD9D4; // --line
+/// The raw terminal's colours for one app theme, as 0xAARRGGBB.
+final class TerminalPalette {
+  const TerminalPalette({
+    required this.background,
+    required this.foreground,
+    required this.line,
+    required this.base16,
+    required this.isDark,
+  });
+
+  final int background;
+  final int foreground;
+  final int line;
+
+  /// ANSI colours 0-15; 16-255 are xterm's cube and greys in either theme.
+  final List<int> base16;
+
+  /// What osewa tells the host's programs the scheme is.
+  final bool isDark;
+
+  static const light = TerminalPalette(
+    background: 0xFFF7F6F3, // --tile
+    foreground: 0xFF2A2A28, // --ink-2
+    line: 0xFFDAD9D4, // --line
+    base16: _base16,
+    isDark: false,
+  );
+
+  static const dark = TerminalPalette(
+    background: 0xFF1B1B19, // dark --tile
+    foreground: 0xFFD4D3CE, // dark --ink-2
+    line: 0xFF33332F, // dark --line
+    base16: _base16,
+    isDark: true,
+  );
+}
+
+TerminalPalette _current = TerminalPalette.light;
+int _generation = 0;
+
+/// The palette in force; the app sets it from its theme.
+TerminalPalette get terminalPalette => _current;
+
+/// Bumped on every change, so a terminal can tell its cached rows are stale.
+int get terminalPaletteGeneration => _generation;
+
+void useTerminalPalette(TerminalPalette next) {
+  if (identical(next, _current)) return;
+  _current = next;
+  _generation++;
+  _paletteCache = null;
+}
+
+int get terminalBackground => _current.background;
+int get terminalForeground => _current.foreground;
+int get terminalLine => _current.line;
 
 const List<int> _base16 = <int>[
   0xFF1A1A1A, 0xFFB3261E, 0xFF1F7543, 0xFF8A6200,
@@ -23,7 +77,7 @@ List<int> get palette => _paletteCache ??= _buildPalette();
 
 List<int> _buildPalette() {
   final out = List<int>.filled(256, 0);
-  out.setRange(0, 16, _base16);
+  out.setRange(0, 16, _current.base16);
   var i = 16;
   for (final r in _cubeLevels) {
     for (final g in _cubeLevels) {

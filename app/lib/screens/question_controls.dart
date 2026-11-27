@@ -96,7 +96,7 @@ class _QuestionControlsState extends State<QuestionControls> {
             Flexible(
               child: Container(
               padding: const EdgeInsets.only(top: 16),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: AtColors.line)),
               ),
               child: Column(
@@ -324,7 +324,7 @@ class _Unreadable extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.only(top: 16),
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: Column(

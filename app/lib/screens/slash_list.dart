@@ -91,8 +91,8 @@ class SuggestionPanel extends StatelessWidget {
         decoration: BoxDecoration(
           color: AtColors.paper,
           border: Border(
-            top: ruleAbove ? const BorderSide(color: AtColors.line) : BorderSide.none,
-            bottom: const BorderSide(color: AtColors.line),
+            top: ruleAbove ? BorderSide(color: AtColors.line) : BorderSide.none,
+            bottom: BorderSide(color: AtColors.line),
           ),
         ),
         child: Semantics(
@@ -149,7 +149,7 @@ class SuggestionRow extends StatelessWidget {
             padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet - (selected ? 2 : 0), 0, AtSpace.edgeSheet, 0),
             decoration: BoxDecoration(
               color: selected ? AtColors.tile : null,
-              border: selected ? const Border(left: BorderSide(color: AtColors.ink, width: 2)) : null,
+              border: selected ? Border(left: BorderSide(color: AtColors.ink, width: 2)) : null,
             ),
             child: child,
           ),

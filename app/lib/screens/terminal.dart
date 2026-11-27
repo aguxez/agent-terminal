@@ -1035,7 +1035,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       AtSpace.edgeSheet,
       14,
     ),
-    decoration: const BoxDecoration(
+    decoration: BoxDecoration(
       border: Border(bottom: BorderSide(color: AtColors.line)),
     ),
     child: Text(pane.displayTitle, style: AtText.title),
@@ -1235,7 +1235,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final question = _question(pane, agent);
     if (question != null) {
       return Container(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: Column(
@@ -1390,7 +1390,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   Widget _footWith({required Widget input, Widget? lead, Widget? next}) {
     final rows = widget.state.connection == Connection.live ? _slashRows : null;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
       child: Column(
@@ -1617,7 +1617,7 @@ class _BackgroundStrip extends StatelessWidget {
       ...?processes?.shown.map(_ProcessRow.new),
     ];
     return DecoratedBox(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AtColors.paper,
         border: Border(bottom: BorderSide(color: AtColors.line)),
       ),
@@ -1637,13 +1637,13 @@ class _BackgroundStrip extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 child: Row(
                   children: [
-                    const StatusDot(color: AtColors.stWorking),
+                    StatusDot(color: AtColors.stWorking),
                     const SizedBox(width: 8),
                     Expanded(child: Lbl(counts.join(' · '), color: AtColors.ink)),
                     if (rows.isNotEmpty)
                       RotatedBox(
                         quarterTurns: open ? 2 : 0,
-                        child: const Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
+                        child: Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
                       ),
                   ],
                 ),
@@ -1657,7 +1657,7 @@ class _BackgroundStrip extends StatelessWidget {
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
                 itemCount: rows.length,
-                separatorBuilder: (_, _) => const ColoredBox(color: AtColors.line, child: SizedBox(height: 1)),
+                separatorBuilder: (_, _) => ColoredBox(color: AtColors.line, child: SizedBox(height: 1)),
                 itemBuilder: (_, i) => rows[i],
               ),
             ),
@@ -1720,7 +1720,7 @@ class _StripRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 6),
             child: StatusDot(color: AtColors.stWorking),
           ),
@@ -1796,7 +1796,7 @@ class _WorkingLineState extends State<_WorkingLine> {
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Row(
           children: [
-            const StatusDot(color: AtColors.stWorking),
+            StatusDot(color: AtColors.stWorking),
             const SizedBox(width: 8),
             Lbl(working?.busy.verb ?? 'working', color: AtColors.ink),
             if (elapsed != null) ...[
@@ -1886,7 +1886,7 @@ class _EnterSlotState extends State<_EnterSlot> with SingleTickerProviderStateMi
     final ring = stop ? AtColors.ink : widget.onSend == null ? AtColors.line : AtColors.acc;
     final outline = DecoratedBox(
       decoration: BoxDecoration(border: Border.all(color: ring, width: 1.5)),
-      child: const Center(child: SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))),
+      child: Center(child: SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))),
     );
     return SizedBox(
       width: 48,
@@ -2012,14 +2012,14 @@ class _CompactedMark extends StatelessWidget {
       padding: const EdgeInsets.only(top: 24, bottom: 4),
       child: Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Divider(height: 1, thickness: 1, color: AtColors.line),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Lbl('// context compacted$time'),
           ),
-          const Expanded(
+          Expanded(
             child: Divider(height: 1, thickness: 1, color: AtColors.line),
           ),
         ],

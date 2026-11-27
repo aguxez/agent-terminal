@@ -27,6 +27,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/theme_switch.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -88,6 +90,11 @@ Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
   await tester.pumpAndSettle();
   await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
 }
+
+/// A screen switched light, dark and back while open (decision BZ), its dark
+/// state written to [darkPath].
+Future<void> _darkWhileOpen(WidgetTester tester, Widget child, String darkPath) =>
+    switchesWhileOpen(tester, () => _frame(child), darkPath: darkPath);
 
 Widget _switchable(
   AppState state,
@@ -1430,6 +1437,7 @@ void main() {
         onForget: () {},
         onLabels: (_) {},
         onTerminalView: (_) {},
+        onTheme: (_) {},
         onKeepAwake: (_) {},
         onNotifyKind: (_, _) {},
         onAnswerWhileLocked: (_) {},
@@ -1438,5 +1446,87 @@ void main() {
       ),
       '../docs/screens/settings.png',
     );
+  });
+
+  group('dark (BZ), switched while open', () {
+    testWidgets('home', (tester) async {
+      await _darkWhileOpen(
+        tester,
+        HomeScreen(
+          state: _state(extra: const [_askedApprove]),
+          settings: const Settings(),
+          onOpenAgent: (_) {},
+          onOpenWorkspace: (_) {},
+          onAgentMenu: (_) {},
+          onHomeMenu: () {},
+          onSettings: () {},
+          onRetry: () {},
+          onPairAgain: () {},
+        ),
+        '../docs/screens/home-dark.png',
+      );
+    });
+
+    testWidgets('agent sheet, approve', (tester) async {
+      final state = _state(extra: const [_askedApprove]);
+      await _darkWhileOpen(
+        tester,
+        AgentSheetScaffold(
+          background: HomeScreen(
+            state: state,
+            settings: const Settings(),
+            onOpenAgent: (_) {},
+            onOpenWorkspace: (_) {},
+            onAgentMenu: (_) {},
+            onHomeMenu: () {},
+            onSettings: () {},
+            onRetry: () {},
+            onPairAgain: () {},
+          ),
+          sheet: AgentSheet(
+            state: state,
+            pane: state.paneById('w1:p1')!,
+            onAnswer: (_) {},
+            onOpenTerminal: () {},
+          ),
+        ),
+        '../docs/screens/sheet-approve-dark.png',
+      );
+    });
+
+    testWidgets('connect, scan', (tester) async {
+      await _darkWhileOpen(
+        tester,
+        ConnectScreen(
+          pair: (_) async => const PairFailed(PairProblemKind.notACode),
+          initial: ConnectState.scan,
+        ),
+        '../docs/screens/connect-scan-dark.png',
+      );
+    });
+
+    testWidgets('settings', (tester) async {
+      await _darkWhileOpen(
+        tester,
+        SettingsScreen(
+          pairing: _pairing(),
+          connection: Connection.live,
+          settings: const Settings(theme: ThemeChoice.dark),
+          buildInfo: 'osewa 0.1.2 · libghostty-vt 1.2.3',
+          onBack: () {},
+          onPairAgain: () {},
+          onForget: () {},
+          onLabels: (_) {},
+          onTerminalView: (_) {},
+          onTheme: (_) {},
+          onKeepAwake: (_) {},
+          onNotifyKind: (_, _) {},
+          onAnswerWhileLocked: (_) {},
+          onDictation: (_) {},
+          models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
+        ),
+        '../docs/screens/settings-dark.png',
+      );
+    });
   });
 }

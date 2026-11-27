@@ -809,7 +809,7 @@ class YouBlock extends StatelessWidget {
   /// its size when it turns ink.
   Widget _face({required bool outlined, required String label}) => Container(
     padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-    decoration: outlined ? null : const BoxDecoration(color: AtColors.ink),
+    decoration: outlined ? null : BoxDecoration(color: AtColors.ink),
     foregroundDecoration: outlined ? BoxDecoration(border: Border.all(color: AtColors.ink)) : null,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,

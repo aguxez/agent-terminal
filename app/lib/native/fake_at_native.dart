@@ -260,12 +260,12 @@ class FakeTerminalView extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Text(
             terminal.visibleText(),
-            style: const TextStyle(
+            style: TextStyle(
               fontFamily: 'GeistMono',
               fontSize: 11.5,
               height: 1.5,
               letterSpacing: 0,
-              color: Color(0xFF2A2A28),
+              color: Color(terminalPalette.foreground),
             ),
           ),
         ),

@@ -45,7 +45,7 @@ class ConnectionLine extends StatelessWidget {
               child: Row(
                 children: [
                   connection == Connection.live
-                      ? const StatusDot(color: AtColors.stDone)
+                      ? StatusDot(color: AtColors.stDone)
                       : const StatusDot(hollow: true),
                   const SizedBox(width: 8),
                   Lbl(word, color: AtColors.ink),

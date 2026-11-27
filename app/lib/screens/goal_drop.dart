@@ -345,7 +345,7 @@ class DropScrim extends StatelessWidget {
           onTap: () => controller.settle(false),
           child: Opacity(
             opacity: p,
-            child: const SizedBox.expand(
+            child: SizedBox.expand(
               child: ColoredBox(color: AtColors.scrim),
             ),
           ),
@@ -465,7 +465,7 @@ class _GoalDropLayerState extends State<GoalDropLayer> {
                                 onTap: () => widget.controller.settle(false),
                                 child: Opacity(
                                   opacity: p,
-                                  child: const SizedBox.expand(
+                                  child: SizedBox.expand(
                                     child: ColoredBox(color: AtColors.scrim),
                                   ),
                                 ),
@@ -685,7 +685,7 @@ class _SheetState extends State<_Sheet> {
     );
     if (widget.docked) {
       return DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           color: AtColors.paper,
           border: Border(left: BorderSide(color: AtColors.line)),
         ),
@@ -695,7 +695,7 @@ class _SheetState extends State<_Sheet> {
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: widget.maxHeight),
       child: DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           color: AtColors.paper,
           border: Border(bottom: BorderSide(color: AtColors.line)),
         ),
@@ -782,9 +782,9 @@ class _FoldLine extends StatelessWidget {
 
 Widget _stateDot(TaskState state) => switch (state) {
   TaskState.blocked => const StatusDot(blocked: true),
-  TaskState.failed => const StatusDot(color: AtColors.stFailed),
-  TaskState.working => const StatusDot(color: AtColors.stWorking),
-  TaskState.done => const StatusDot(color: AtColors.stDone),
+  TaskState.failed => StatusDot(color: AtColors.stFailed),
+  TaskState.working => StatusDot(color: AtColors.stWorking),
+  TaskState.done => StatusDot(color: AtColors.stDone),
   TaskState.waiting ||
   TaskState.ready ||
   TaskState.canceled => const StatusDot(),
@@ -957,7 +957,7 @@ class _RowTileState extends State<_RowTile>
           const CustomSemanticsAction(label: 'Later'): widget.onLater,
       },
       child: DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
         ),
         child: LayoutBuilder(

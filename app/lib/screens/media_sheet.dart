@@ -205,7 +205,7 @@ class _MediaSheetState extends State<MediaSheet> {
   Widget _body(ScrollController scroll) {
     final picked = _picked.length;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AtColors.paper,
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
@@ -270,7 +270,7 @@ class _MediaSheetState extends State<MediaSheet> {
         excludeSemantics: true,
         child: Pressable(
           onTap: _camera,
-          child: const ColoredBox(
+          child: ColoredBox(
             color: AtColors.ink2,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -310,7 +310,7 @@ class _MediaSheetState extends State<MediaSheet> {
               ),
             ),
             if (on)
-              const DecoratedBox(
+              DecoratedBox(
                 decoration: BoxDecoration(
                   border: Border.fromBorderSide(BorderSide(color: AtColors.ink, width: 3)),
                 ),
@@ -339,7 +339,7 @@ class _MediaSheetState extends State<MediaSheet> {
           curve: shown ? AtMotion.easeOut : AtMotion.easeDrawer,
           child: Container(
             padding: EdgeInsets.fromLTRB(20, 10, 12, bottomGap(context)),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: AtColors.paper,
               border: Border(top: BorderSide(color: AtColors.line)),
             ),

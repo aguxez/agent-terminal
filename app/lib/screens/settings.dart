@@ -32,6 +32,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onForget,
     required this.onLabels,
     required this.onTerminalView,
+    required this.onTheme,
     required this.onKeepAwake,
     required this.onNotifyKind,
     required this.onAnswerWhileLocked,
@@ -54,6 +55,9 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onForget;
   final ValueChanged<bool> onLabels;
   final ValueChanged<TerminalView> onTerminalView;
+
+  /// Appearance (decision BZ): System, Light or Dark.
+  final ValueChanged<ThemeChoice> onTheme;
   final ValueChanged<bool> onKeepAwake;
   final void Function(NotifyKind kind, bool on) onNotifyKind;
   final ValueChanged<bool> onAnswerWhileLocked;
@@ -162,7 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ? Container(
                                               width: AtSizes.dot,
                                               height: AtSizes.dot,
-                                              decoration: const BoxDecoration(
+                                              decoration: BoxDecoration(
                                                 color: AtColors.ink,
                                                 shape: BoxShape.circle,
                                               ),
@@ -209,6 +213,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _section(
                         label: '// display',
                         children: [
+                          _row(
+                            name: 'Appearance',
+                            help: 'System follows the phone.',
+                            control: AtSegmented<ThemeChoice>(
+                              options: [
+                                for (final theme in ThemeChoice.values)
+                                  (value: theme, text: theme.name, label: 'Appearance ${theme.name}', enabled: true),
+                              ],
+                              value: widget.settings.theme,
+                              onChanged: widget.onTheme,
+                            ),
+                          ),
                           _row(
                             name: 'Labels',
                             help: 'Names under agent icons on Home.',
@@ -363,7 +379,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             Container(
               padding: const EdgeInsets.only(bottom: 8),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: AtColors.line)),
               ),
               child: Lbl(label),
@@ -383,7 +399,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         constraints: const BoxConstraints(minHeight: 64),
         padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
-          border: rule ? const Border(bottom: BorderSide(color: AtColors.line)) : null,
+          border: rule ? Border(bottom: BorderSide(color: AtColors.line)) : null,
         ),
         child: Row(
           children: [
@@ -459,7 +475,7 @@ class _VoiceModels extends StatelessWidget {
           children: [
             Container(
               padding: const EdgeInsets.only(top: 4, bottom: 8),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: AtColors.line)),
               ),
               child: const Lbl('// model'),
@@ -590,7 +606,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
         Container(
           constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: AtColors.line)),
           ),
           child: Row(

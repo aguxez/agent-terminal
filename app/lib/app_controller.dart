@@ -1143,6 +1143,13 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  Future<void> setTheme(ThemeChoice theme) async {
+    if (_settings.theme == theme) return;
+    _settings = _settings.copyWith(theme: theme);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   Future<void> setTerminalView(TerminalView view) async {
     _settings = _settings.copyWith(terminalView: view);
     _notify();

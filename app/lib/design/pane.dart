@@ -118,7 +118,7 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
           width: width,
           height: double.infinity,
           child: DecoratedBox(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: AtColors.paper,
               border: Border(left: BorderSide(color: AtColors.line)),
             ),

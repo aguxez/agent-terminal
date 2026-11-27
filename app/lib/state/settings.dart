@@ -17,6 +17,9 @@ import 'goal_terms.dart';
 
 enum TerminalView { zen, raw }
 
+/// Appearance (decision BZ): follow the phone, or always light or dark.
+enum ThemeChoice { system, light, dark }
+
 /// How many recently used slash commands the list keeps per harness.
 const recentCommandsKept = 3;
 
@@ -24,6 +27,7 @@ final class Settings {
   const Settings({
     this.labelsOn = false,
     this.terminalView = TerminalView.zen,
+    this.theme = ThemeChoice.system,
     this.keepAwake = false,
     this.recentCommands = const {},
     this.worktreeStart = '',
@@ -51,6 +55,9 @@ final class Settings {
 
   /// Which view an agent pane opens in; shells always open raw.
   final TerminalView terminalView;
+
+  /// Appearance (decision BZ); System, the default, follows the phone.
+  final ThemeChoice theme;
 
   /// Keep screen on (decision AQ): while a terminal is open, zen or raw, the
   /// phone doesn't sleep.
@@ -129,6 +136,7 @@ final class Settings {
   Settings copyWith({
     bool? labelsOn,
     TerminalView? terminalView,
+    ThemeChoice? theme,
     bool? keepAwake,
     Map<String, List<String>>? recentCommands,
     String? worktreeStart,
@@ -147,6 +155,7 @@ final class Settings {
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
         terminalView: terminalView ?? this.terminalView,
+        theme: theme ?? this.theme,
         keepAwake: keepAwake ?? this.keepAwake,
         recentCommands: recentCommands ?? this.recentCommands,
         worktreeStart: worktreeStart ?? this.worktreeStart,
@@ -175,6 +184,7 @@ final class Settings {
   Map<String, Object?> toJson() => {
         'labels': labelsOn,
         'terminal_view': terminalView.name,
+        'theme': theme.name,
         'keep_awake': keepAwake,
         'recent_commands': recentCommands,
         'worktree_start': worktreeStart,
@@ -194,6 +204,7 @@ final class Settings {
   static Settings fromJson(Map<String, Object?> m) => Settings(
         labelsOn: m['labels'] == true,
         terminalView: m['terminal_view'] == TerminalView.raw ? TerminalView.raw : TerminalView.zen,
+        theme: ThemeChoice.values.firstWhere((t) => t.name == m['theme'], orElse: () => ThemeChoice.system),
         keepAwake: m['keep_awake'] == true,
         recentCommands: _recent(m['recent_commands']),
         priority: _recent(m['priority']),

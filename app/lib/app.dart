@@ -15,6 +15,7 @@ import 'app_controller.dart';
 import 'design/layout.dart';
 import 'design/pane.dart';
 import 'design/style.dart';
+import 'design/theme.dart';
 import 'design/tokens.dart';
 import 'notify/actions.dart';
 import 'notify/background.dart';
@@ -274,7 +275,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   @override
   Widget build(BuildContext context) {
     final state = _controller.state;
-    return MaterialApp(
+    return AtTheme(
+      choice: _controller.settings.theme,
+      builder: (context) => MaterialApp(
       title: 'Redil',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -295,7 +298,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
               bottom: MediaQuery.viewInsetsOf(context).bottom,
             ),
             child: !_controller.ready
-                ? const ColoredBox(color: AtColors.bg)
+                ? ColoredBox(color: AtColors.bg)
                 : !_controller.isPaired
                 ? ConnectScreen(
                     key: ValueKey(_incomingLink),
@@ -345,6 +348,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ),
         ),
       ),
+      ),
     );
   }
 
@@ -378,6 +382,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         },
         onLabels: (on) => _controller.setLabels(on: on),
         onTerminalView: _controller.setTerminalView,
+        onTheme: _controller.setTheme,
         onKeepAwake: (on) => _controller.setKeepAwake(on: on),
         onNotifyKind: (kind, on) => _controller.setNotifyKind(kind, on: on),
         onAnswerWhileLocked: (on) async {

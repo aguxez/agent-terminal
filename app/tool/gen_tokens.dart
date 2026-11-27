@@ -52,12 +52,31 @@ void main(List<String> args) {
   }
   final css = File(args[0]).readAsLinesSync();
   final values = <String, String>{};
+  // The dark block (decision BZ) overrides colours only; it opens with this
+  // selector and closes at the next `}` on a line of its own.
+  final dark = <String, String>{};
+  var inDark = false;
   for (final line in css) {
+    if (line.startsWith(':root[data-theme="dark"]')) {
+      inDark = true;
+      continue;
+    }
+    if (inDark && line.trim() == '}') {
+      inDark = false;
+      continue;
+    }
     final m = _decl.firstMatch(line);
     if (m == null) continue;
     final token = m.group(1)!;
     if (!_groups.containsKey(token)) continue;
-    values[token] = m.group(2)!.trim();
+    (inDark ? dark : values)[token] = m.group(2)!.trim();
+  }
+  final missing = values.keys
+      .where((k) => _groups[k] == 'colors' && !dark.containsKey(k))
+      .toList();
+  if (missing.isNotEmpty) {
+    stderr.writeln('the dark block lacks: ${missing.join(', ')}');
+    exit(65);
   }
 
   String hexDart(String hex) {
@@ -96,6 +115,8 @@ void main(List<String> args) {
   }
 
   final colors = <String>[];
+  final lightColors = <String>[];
+  final darkColors = <String>[];
   final types = <String>[];
   final space = <String>[];
   final sizes = <String>[];
@@ -107,7 +128,9 @@ void main(List<String> args) {
     final raw = entry.value;
     switch (_groups[entry.key]!) {
       case 'colors':
-        colors.add('  static const $name = ${hexDart(raw)};');
+        colors.add(name);
+        lightColors.add('    $name: ${hexDart(raw)},');
+        darkColors.add('    $name: ${hexDart(dark[entry.key]!)},');
       case 'type':
         if (raw.startsWith('cubic')) continue;
         if (entry.key.startsWith('weight-')) {
@@ -135,10 +158,32 @@ void main(List<String> args) {
     ..writeln('// ignore_for_file: constant_identifier_names')
     ..writeln()
     ..writeln('import "dart:ui" show Color;')
-    ..writeln('import "package:flutter/animation.dart" show Cubic;')
+    ..writeln('import "package:flutter/animation.dart" show Cubic, FlippedCurve;')
     ..writeln()
+    ..writeln('/// One theme\'s colours (decision BZ): light, and dark from tokens.css\'s')
+    ..writeln('/// `:root[data-theme="dark"]` block.')
+    ..writeln('final class AtPalette {')
+    ..writeln('  const AtPalette({')
+    ..writeln(colors.map((c) => '    required this.$c,').join('\n'))
+    ..writeln('  });')
+    ..writeln()
+    ..writeln(colors.map((c) => '  final Color $c;').join('\n'))
+    ..writeln()
+    ..writeln('  static const light = AtPalette(')
+    ..writeln(lightColors.join('\n'))
+    ..writeln('  );')
+    ..writeln()
+    ..writeln('  static const dark = AtPalette(')
+    ..writeln(darkColors.join('\n'))
+    ..writeln('  );')
+    ..writeln('}')
+    ..writeln()
+    ..writeln('/// The palette in force. `AtTheme` (design/theme.dart) sets it and rebuilds')
+    ..writeln('/// the tree when it changes, so a read in `build` or `paint` is current.')
     ..writeln('abstract final class AtColors {')
-    ..writeln(colors.join('\n'))
+    ..writeln('  static AtPalette current = AtPalette.light;')
+    ..writeln()
+    ..writeln(colors.map((c) => '  static Color get $c => current.$c;').join('\n'))
     ..writeln('}')
     ..writeln()
     ..writeln('abstract final class AtType {')
@@ -156,6 +201,11 @@ void main(List<String> args) {
     ..writeln('abstract final class AtMotion {')
     ..writeln(motion.join('\n'))
     ..writeln(curves.join('\n'))
+    ..writeln()
+    ..writeln('  /// For a `reverseCurve`: Flutter runs it from 1 back to 0, so an unflipped')
+    ..writeln('  /// ease-out would leave an exit standing still for its first half.')
+    ..writeln('  static const reverseEaseOut = FlippedCurve(easeOut);')
+    ..writeln('  static const reverseDrawer = FlippedCurve(easeDrawer);')
     ..writeln('}')
     ..writeln()
     ..writeln('abstract final class AtFonts {')

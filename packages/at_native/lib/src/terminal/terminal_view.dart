@@ -950,7 +950,7 @@ class _TerminalPainter extends CustomPainter {
     if (ref is! SnapshotSource) {
       canvas.drawRect(
         Offset.zero & size,
-        Paint()..color = const Color(terminalBackground),
+        Paint()..color = Color(terminalBackground),
       );
       return;
     }

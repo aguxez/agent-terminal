@@ -72,7 +72,7 @@ class _VoiceBandContentState extends State<VoiceBandContent> with SingleTickerPr
   /// The height a bar never goes below, and the height it rests at.
   static const _floor = 0.1;
 
-  static final _wordStyle = AtText.monoSmall.copyWith(color: AtColors.ink);
+  static TextStyle get _wordStyle => AtText.monoSmall.copyWith(color: AtColors.ink);
 
   /// When the hand-over to [state] has finished, every bar having arrived.
   static double _handoverEnd(VoiceBandState state) => switch (state) {

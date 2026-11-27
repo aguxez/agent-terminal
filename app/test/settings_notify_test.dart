@@ -46,6 +46,7 @@ Widget _screen({
       onForget: () {},
       onLabels: (_) {},
       onTerminalView: (_) {},
+      onTheme: (_) {},
       onKeepAwake: (_) {},
       onNotifyKind: (kind, on) => onNotifyKind?.call(kind, on),
       onAnswerWhileLocked: (on) => onAnswerWhileLocked?.call(on),
@@ -153,6 +154,8 @@ void main() {
     for (final name in _names) {
       expect(find.text(name), findsNothing, reason: '$name folds away');
     }
+    await tester.ensureVisible(find.text('Open settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Open settings'));
     await tester.pumpAndSettle();
     expect(blocked.opened, 1);

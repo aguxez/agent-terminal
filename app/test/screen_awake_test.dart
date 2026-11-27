@@ -59,6 +59,7 @@ void main() {
           onForget: () {},
           onLabels: (_) {},
           onTerminalView: (_) {},
+          onTheme: (_) {},
           onKeepAwake: (on) => setState(() => settings = settings.copyWith(keepAwake: on)),
           onNotifyKind: (_, _) {},
           onAnswerWhileLocked: (_) {},

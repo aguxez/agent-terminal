@@ -1129,7 +1129,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                 excludeSemantics: true,
                 child: Pressable(
                   onTap: open,
-                  child: const Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
+                  child: Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
                 ),
               ),
               null => null,
@@ -1172,7 +1172,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       ),
     );
     const padding = EdgeInsets.fromLTRB(AtSpace.space5, 2, AtSpace.space5, 14);
-    const edge = BoxDecoration(
+    final edge = BoxDecoration(
       border: Border(bottom: BorderSide(color: AtColors.line)),
     );
     final head = LayoutBuilder(
@@ -1243,7 +1243,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         enabled: drop != null && !_docksBeside(),
         child: Container(
           padding: EdgeInsets.fromLTRB(AtSpace.space5, 4, drop == null ? AtSpace.space5 : AtSpace.space2, 12),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: AtColors.line)),
           ),
           child: Row(
@@ -2026,7 +2026,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         onHold: onHold,
         focus: focus,
         child: DecoratedBox(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(top: BorderSide(color: AtColors.line)),
           ),
           child: Container(
@@ -2247,7 +2247,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   Widget _foot(Workspace workspace) {
     final mention = _mention;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
       padding: EdgeInsets.only(bottom: bottomGap(context)),
@@ -2343,7 +2343,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                             height: AtSizes.hit,
                             child: Pressable(
                               onTap: () => setState(() => _reply = null),
-                              child: const Center(child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu)),
+                              child: Center(child: Glyph(GlyphShape.close, size: 14, color: AtColors.mu)),
                             ),
                           ),
                         ),
@@ -2630,7 +2630,7 @@ class _Mark extends StatelessWidget {
             left: 0,
             right: 0,
             bottom: -barGap,
-            child: const SizedBox(height: 2, child: ColoredBox(color: AtColors.ink)),
+            child: SizedBox(height: 2, child: ColoredBox(color: AtColors.ink)),
           ),
       ],
     ),

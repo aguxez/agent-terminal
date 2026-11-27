@@ -276,7 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (ready.isNotEmpty && onNext != null) _NextFoot(queue: ready, onNext: onNext),
             if (showFoot)
               Container(
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   border: Border(top: BorderSide(color: AtColors.line)),
                 ),
                 padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, AtSpace.edgeHome, 20),
@@ -431,7 +431,7 @@ class _Rail extends StatelessWidget {
             height: 44,
             child: Pressable(
               onTap: onSettings,
-              child: const Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
+              child: Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
             ),
           ),
         ],
@@ -457,7 +457,7 @@ class _NextFoot extends StatelessWidget {
       if (finished > 0) '$finished finished',
     ].join(' · ');
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: AtColors.line)),
       ),
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 14, AtSpace.edgeHome, 20),
@@ -528,8 +528,8 @@ class _ProjectBlock extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         border: Border(
-          top: const BorderSide(color: AtColors.line),
-          bottom: last ? const BorderSide(color: AtColors.line) : BorderSide.none,
+          top: BorderSide(color: AtColors.line),
+          bottom: last ? BorderSide(color: AtColors.line) : BorderSide.none,
         ),
       ),
       child: Column(
@@ -572,7 +572,7 @@ class _ProjectBlock extends StatelessWidget {
           if (trees.isNotEmpty)
             Container(
               margin: const EdgeInsets.only(left: AtSpace.edgeHome, bottom: 10),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(left: BorderSide(color: AtColors.line)),
               ),
               child: Column(
@@ -1259,7 +1259,7 @@ class AgentTile extends StatelessWidget {
                 painter: _CornerPainter(),
               ),
             ),
-          if (working) const Positioned(top: 5, right: 5, child: StatusDot(color: AtColors.stWorking)),
+          if (working) Positioned(top: 5, right: 5, child: StatusDot(color: AtColors.stWorking)),
           if (done)
             Positioned(
               top: 3,
@@ -1341,7 +1341,7 @@ class _ShellTile extends StatelessWidget {
               width: AtSizes.tileSize,
               height: AtSizes.tileSize,
               decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-              child: const Center(
+              child: Center(
                 child: Glyph(GlyphShape.shell, size: AtSizes.glyphSize, color: AtColors.dim),
               ),
             ),
