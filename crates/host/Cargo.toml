@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = "1"
+at-a2a.workspace = true
 at-antigravity.workspace = true
 at-claude.workspace = true
 at-codex.workspace = true
@@ -31,7 +32,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 toml = "0.8"
 socket2 = { version = "0.6", features = ["all"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "process", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "sync", "time", "fs", "process", "signal"] }
 unicode-width = "0.2"
 
 # The phone's side of the seal, used only by tests and the fixture example to

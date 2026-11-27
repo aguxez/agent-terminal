@@ -95,6 +95,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "at-a2a"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "at-antigravity"
 version = "0.1.0"
 dependencies = [
@@ -1320,6 +1328,7 @@ name = "redil"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "at-a2a",
  "at-antigravity",
  "at-claude",
  "at-codex",

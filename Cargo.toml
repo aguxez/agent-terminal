@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/harness", "crates/hermes", "crates/claude", "crates/codex", "crates/antigravity", "crates/host", "crates/voice"]
+members = ["crates/a2a", "crates/proto", "crates/harness", "crates/hermes", "crates/claude", "crates/codex", "crates/antigravity", "crates/host", "crates/voice"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+at-a2a = { path = "crates/a2a" }
 at-proto = { path = "crates/proto" }
 at-harness = { path = "crates/harness" }
 at-hermes = { path = "crates/hermes" }

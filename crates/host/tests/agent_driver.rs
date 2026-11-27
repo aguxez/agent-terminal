@@ -1,0 +1,299 @@
+//! `redil agent` end to end: the run loop over a fake ACP agent, driven through its socket.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use at_a2a::{FromDriver, Message, Open, Part, Role, StopReason, TaskId, TaskState, ToDriver};
+use at_host::agent::client::DriverClient;
+use at_host::agent::run::{run, AgentOptions, Harness};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py")
+}
+
+fn start(name: &str) -> (PathBuf, JoinHandle<anyhow::Result<()>>) {
+    let socket =
+        std::env::temp_dir().join(format!("redil-agent-{}-{name}.sock", std::process::id()));
+    let options = AgentOptions {
+        harness: Harness::Hermes,
+        socket: socket.clone(),
+        cwd: std::env::temp_dir(),
+        model: None,
+        resume: None,
+        command: vec![
+            "python3".into(),
+            "-I".into(),
+            fixture().to_string_lossy().into_owned(),
+        ],
+    };
+    (socket, tokio::spawn(run(options)))
+}
+
+async fn connect(socket: &Path) -> DriverClient {
+    timeout(WAIT, async {
+        loop {
+            if let Ok(client) = DriverClient::connect(socket).await {
+                return client;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the driver never listened")
+}
+
+async fn next(client: &mut DriverClient) -> FromDriver {
+    timeout(WAIT, client.next())
+        .await
+        .expect("driver timed out")
+        .expect("read")
+        .expect("driver closed")
+}
+
+fn send(task: &str, text: &str) -> ToDriver {
+    ToDriver::Send {
+        task: TaskId(task.into()),
+        message: Message {
+            message_id: "m1".into(),
+            task: TaskId(task.into()),
+            role: Role::User,
+            parts: vec![Part::Text { text: text.into() }],
+        },
+    }
+}
+
+fn cleanup(socket: &Path) {
+    let _ = std::fs::remove_file(socket);
+    let mut log = socket.as_os_str().to_owned();
+    log.push(".log");
+    let _ = std::fs::remove_file(PathBuf::from(log));
+}
+
+#[tokio::test]
+async fn a_prompt_round_trips_through_the_driver() {
+    let (socket, driver) = start("turn");
+    let mut client = connect(&socket).await;
+
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Ready {
+            harness: "hermes".into(),
+            session: "s1".into(),
+            open: None
+        }
+    );
+    client.send(&send("7", "ping")).await.expect("send");
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("7".into()),
+            state: TaskState::Working
+        }
+    );
+    match next(&mut client).await {
+        FromDriver::TurnEnded { task, stop, reply } => {
+            assert_eq!(task, TaskId("7".into()));
+            assert_eq!(stop, StopReason::EndTurn);
+            assert_eq!(
+                reply.parts,
+                vec![Part::Text {
+                    text: "pong".into()
+                }]
+            );
+        }
+        other => panic!("expected TurnEnded, got {other:?}"),
+    }
+
+    driver.abort();
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn the_driver_reports_the_harness_exit_and_ends() {
+    let (socket, driver) = start("exit");
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+
+    client.send(&send("8", "bye")).await.expect("send");
+    assert!(matches!(next(&mut client).await, FromDriver::Status { .. }));
+    assert!(matches!(
+        next(&mut client).await,
+        FromDriver::TurnEnded {
+            stop: StopReason::Exited,
+            ..
+        }
+    ));
+    assert!(matches!(next(&mut client).await, FromDriver::Exited { .. }));
+    timeout(WAIT, driver)
+        .await
+        .expect("the driver kept running")
+        .expect("join")
+        .expect("run ends cleanly");
+
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn a_reply_made_while_no_host_is_connected_is_held_for_the_next() {
+    let (socket, driver) = start("away");
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+    client.send(&send("10", "slow")).await.expect("send");
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Status {
+            task: TaskId("10".into()),
+            state: TaskState::Working
+        }
+    );
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+
+    let mut client = connect(&socket).await;
+    assert_eq!(
+        next(&mut client).await,
+        FromDriver::Ready {
+            harness: "hermes".into(),
+            session: "s1".into(),
+            open: Some(Open {
+                task: TaskId("10".into()),
+                state: TaskState::Submitted,
+                question: None,
+            })
+        }
+    );
+    match next(&mut client).await {
+        FromDriver::TurnEnded { task, stop, reply } => {
+            assert_eq!(task, TaskId("10".into()));
+            assert_eq!(stop, StopReason::EndTurn);
+            assert_eq!(
+                reply.parts,
+                vec![Part::Text {
+                    text: "pong".into()
+                }]
+            );
+        }
+        other => panic!("expected the held TurnEnded, got {other:?}"),
+    }
+
+    driver.abort();
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn a_host_that_reconnects_after_the_exit_collects_what_was_held() {
+    let (socket, driver) = start("held");
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+    client.send(&send("9", "bye")).await.expect("send");
+    drop(client);
+    // Inside the driver's exit grace, after the harness has exited.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+    let mut held = Vec::new();
+    loop {
+        let msg = next(&mut client).await;
+        let exited = matches!(msg, FromDriver::Exited { .. });
+        held.push(msg);
+        if exited {
+            break;
+        }
+    }
+    assert!(held.iter().any(|msg| matches!(
+        msg,
+        FromDriver::TurnEnded { task, stop: StopReason::Exited, .. } if task.0 == "9"
+    )));
+    timeout(WAIT, driver)
+        .await
+        .expect("the driver kept running")
+        .expect("join")
+        .expect("run ends cleanly");
+
+    cleanup(&socket);
+}
+
+/// Runs the `redil agent` binary, so what `main` prints is what is checked.
+fn binary(name: &str, extra: &[&str]) -> (PathBuf, tokio::process::Child) {
+    let socket =
+        std::env::temp_dir().join(format!("redil-agent-{}-{name}.sock", std::process::id()));
+    let fixture = fixture();
+    let mut args = vec![
+        "agent".to_string(),
+        "hermes".into(),
+        "--socket".into(),
+        socket.to_string_lossy().into_owned(),
+        "--cwd".into(),
+        std::env::temp_dir().to_string_lossy().into_owned(),
+        "--".into(),
+        "python3".into(),
+        "-I".into(),
+        fixture.to_string_lossy().into_owned(),
+    ];
+    args.extend(extra.iter().map(|a| a.to_string()));
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_redil"))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn redil");
+    (socket, child)
+}
+
+#[tokio::test]
+async fn a_failed_start_prints_no_agent_escape_and_reads_working_until_then() {
+    let (socket, child) = binary("failnew", &["--fail-new"]);
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .expect("redil kept running")
+        .expect("wait");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("]7501;state=idle"), "stderr: {stderr:?}");
+    assert!(!stderr.contains('\x1b'), "stderr: {stderr:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        "\x1b]7501;state=working:app=redil-agent-hermes\x1b\\"
+    );
+    cleanup(&socket);
+}
+
+#[tokio::test]
+async fn a_failed_prompt_prints_no_agent_escape() {
+    let (socket, mut child) = binary("failprompt", &[]);
+    let mut client = connect(&socket).await;
+    assert!(matches!(next(&mut client).await, FromDriver::Ready { .. }));
+    client.send(&send("11", "fail")).await.expect("send");
+    assert!(matches!(next(&mut client).await, FromDriver::Status { .. }));
+    assert!(matches!(
+        next(&mut client).await,
+        FromDriver::TurnEnded {
+            stop: StopReason::Refused,
+            ..
+        }
+    ));
+    child.start_kill().expect("kill");
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .expect("redil kept running")
+        .expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("]7501;state=idle"), "stderr: {stderr:?}");
+    assert!(!stderr.contains('\x1b'), "stderr: {stderr:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with(
+            "\x1b]7501;state=working:app=redil-agent-hermes\x1b\\\x1b]7501;state=idle:app=redil-agent-hermes\x1b\\"
+        ),
+        "stdout: {stdout:?}"
+    );
+    cleanup(&socket);
+}

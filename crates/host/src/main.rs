@@ -1,8 +1,9 @@
-//! CLI entry point: `serve`, `pair`, `mirror`.
+//! CLI entry point: `serve`, `pair`, `mirror`, `agent`.
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Result};
+use at_host::agent::run::{self as agent, AgentOptions, Harness};
 use at_host::{hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -26,6 +27,33 @@ enum Command {
     Pair(PairArgs),
     /// Repaint one pane into this terminal and relay stdin to it.
     Mirror(MirrorArgs),
+    /// Run one headless harness over ACP and serve its driver socket.
+    Agent(AgentArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum HarnessArg {
+    Hermes,
+    Agy,
+}
+
+#[derive(Debug, Args)]
+struct AgentArgs {
+    harness: HarnessArg,
+    /// Unix socket the host connects to.
+    #[arg(long)]
+    socket: PathBuf,
+    /// Working directory of the harness session.
+    #[arg(long)]
+    cwd: PathBuf,
+    #[arg(long)]
+    model: Option<String>,
+    /// ACP session id to load instead of opening a new one.
+    #[arg(long)]
+    resume: Option<String>,
+    /// Harness command, instead of `<harness> acp`.
+    #[arg(last = true)]
+    command: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -214,6 +242,20 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Command::Agent(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(agent::run(AgentOptions {
+                harness: match args.harness {
+                    HarnessArg::Hermes => Harness::Hermes,
+                    HarnessArg::Agy => Harness::Agy,
+                },
+                socket: args.socket,
+                cwd: args.cwd,
+                model: args.model,
+                resume: args.resume,
+                command: args.command,
+            }))
+        }
     }
 }
 
@@ -260,5 +302,24 @@ mod tests {
     fn one_hermes_home_flag_without_the_other_is_refused() {
         assert!(serve(&["--hermes-home", "/srv/h"]).is_err());
         assert!(serve(&["--hermes-gateway-lock-dir", "/srv/l"]).is_err());
+    }
+
+    fn agent(argv: &[&str]) -> AgentArgs {
+        let argv = ["redil", "agent"].into_iter().chain(argv.iter().copied());
+        match Cli::try_parse_from(argv).expect("the flags parse").command {
+            Command::Agent(args) => args,
+            _ => unreachable!("the argv names agent"),
+        }
+    }
+
+    #[test]
+    fn agent_takes_a_harness_its_flags_and_a_command_after_the_dashes() {
+        let args = agent(&["agy", "--socket", "/tmp/a.sock", "--cwd", "/w", "--model", "m1", "--", "agy", "acp", "--x"]);
+        assert!(matches!(args.harness, HarnessArg::Agy));
+        assert_eq!(args.socket, PathBuf::from("/tmp/a.sock"));
+        assert_eq!(args.model.as_deref(), Some("m1"));
+        assert_eq!(args.resume, None);
+        assert_eq!(args.command, ["agy", "acp", "--x"]);
+        assert!(agent(&["hermes", "--socket", "/s", "--cwd", "/w"]).command.is_empty());
     }
 }

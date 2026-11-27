@@ -6,6 +6,7 @@ A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISION
 
 | Path | Owner | What |
 | --- | --- | --- |
+| `crates/a2a` (`at-a2a`) | orchestrator | The A2A shapes (`TaskId`, `TaskState`, `Message`, `Question`) and the line-delimited JSON wire a headless worker driver and the host speak over a unix socket (`ToDriver`, `FromDriver`). |
 | `crates/proto` (`at-proto`) | orchestrator | The gateway contract. Change it only through the orchestrator; both ends compile against it. |
 | `crates/harness` (`at-harness`) | orchestrator | The adapter contract: `Adapter`, `PaneView`, `KeyAction`, and the shared shapes every adapter reads into (`approval::Approval`, `list::CursorList`). Every harness action the host performs is a method here; `docs/HARNESSES.md` records what each harness draws for it. |
 | `crates/hermes` (`at-hermes`) | hermes adapter work | Pure Hermes adapter (`Hermes: Adapter`), classic CLI and TUI. New screen shapes come with a captured fixture. |

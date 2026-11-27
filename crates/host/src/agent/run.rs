@@ -1,0 +1,310 @@
+//! `redil agent`: runs one headless harness over ACP and serves its driver socket.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use at_a2a::{decode, encode, FromDriver, ToDriver};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, Stdout};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::UnixListener;
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+
+use super::acp::{Acp, Event};
+use super::driver::{Driver, Effect};
+use super::osc::{self, OscState};
+use super::socket::{listen, Outbox, SocketFile};
+use super::transcript;
+
+/// How long a driver whose harness exited waits for a host to collect what it still holds.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// A host that stops reading is dropped rather than stalling the harness.
+const HOST_WRITE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Harness {
+    Hermes,
+    Agy,
+}
+
+impl Harness {
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Hermes => "hermes",
+            Harness::Agy => "agy",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentOptions {
+    pub harness: Harness,
+    pub socket: PathBuf,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub resume: Option<String>,
+    /// Empty runs `<harness> acp`.
+    pub command: Vec<String>,
+}
+
+struct Host {
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    writer: OwnedWriteHalf,
+}
+
+impl Host {
+    async fn write(&mut self, msg: &FromDriver) -> anyhow::Result<()> {
+        let line = encode(msg)?;
+        timeout(HOST_WRITE, self.writer.write_all(line.as_bytes()))
+            .await
+            .context("host stopped reading")??;
+        Ok(())
+    }
+}
+
+struct Loop {
+    driver: Driver,
+    acp: Acp,
+    host: Option<Host>,
+    outbox: Outbox,
+    stdout: Stdout,
+    app: String,
+}
+
+/// The error is flattened and cleaned: `main` prints it on the worker's terminal, and it can
+/// carry the agent's own text.
+pub async fn run(options: AgentOptions) -> anyhow::Result<()> {
+    drive(options)
+        .await
+        .map_err(|error| anyhow::anyhow!(transcript::clean(&format!("{error:#}"))))
+}
+
+async fn drive(options: AgentOptions) -> anyhow::Result<()> {
+    let app = format!("redil-agent-{}", options.harness.name());
+    let mut terminal = tokio::io::stdout();
+    // Starting can take seconds; the terminal reads working, not unknown, meanwhile.
+    terminal
+        .write_all(osc::record(OscState::Working, &app, None).as_bytes())
+        .await?;
+    terminal.flush().await?;
+    let listener = listen(&options.socket).await?;
+    let _socket = SocketFile::new(&options.socket)?;
+    let mut child = spawn(&options)?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        kill(&mut child).await;
+        bail!("the harness has no stdio pipes");
+    };
+    let started = Acp::start(
+        stdout,
+        stdin,
+        &options.cwd,
+        options.resume.as_deref(),
+        options.model.as_deref(),
+    )
+    .await;
+    let (acp, session, events) = match started {
+        Ok(started) => started,
+        Err(error) => {
+            kill(&mut child).await;
+            return Err(error.context(format!(
+                "starting {} over ACP (its stderr is in {})",
+                options.harness.name(),
+                log_path(&options.socket).display()
+            )));
+        }
+    };
+    let mut state = Loop {
+        driver: Driver::new(options.harness.name(), &session),
+        acp,
+        host: None,
+        outbox: Outbox::default(),
+        stdout: terminal,
+        app,
+    };
+    let started = state.driver.started();
+    state.apply(started).await;
+    state.serve(&listener, events).await;
+    state.grace(&listener).await;
+    kill(&mut child).await;
+    Ok(())
+}
+
+fn spawn(options: &AgentOptions) -> anyhow::Result<Child> {
+    let command = if options.command.is_empty() {
+        vec![options.harness.name().to_string(), "acp".to_string()]
+    } else {
+        options.command.clone()
+    };
+    let Some((program, args)) = command.split_first() else {
+        bail!("no harness command");
+    };
+    let log_path = log_path(&options.socket);
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("open {}", log_path.display()))?;
+    Command::new(program)
+        .args(args)
+        .current_dir(&options.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log))
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("spawn {program}"))
+}
+
+fn log_path(socket: &Path) -> PathBuf {
+    let mut path = OsString::from(socket.as_os_str());
+    path.push(".log");
+    PathBuf::from(path)
+}
+
+async fn kill(child: &mut Child) {
+    let _ = child.start_kill();
+    let _ = timeout(EXIT_GRACE, child.wait()).await;
+}
+
+async fn next_line(host: &mut Option<Host>) -> std::io::Result<Option<String>> {
+    match host {
+        Some(host) => host.lines.next_line().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Loop {
+    /// Runs until the harness exits.
+    async fn serve(
+        &mut self,
+        listener: &UnixListener,
+        mut events: tokio::sync::mpsc::Receiver<Event>,
+    ) {
+        loop {
+            // Lines the old host already sent are read before a new host replaces it.
+            tokio::select! {
+                biased;
+                line = next_line(&mut self.host) => match line {
+                    Ok(Some(line)) => match decode::<ToDriver>(&line) {
+                        Ok(msg) => {
+                            let effects = self.driver.on_host(msg);
+                            self.apply(effects).await;
+                        }
+                        Err(error) => transcript::warn(&format!("ignored a host line: {error}")),
+                    },
+                    Ok(None) => self.host = None,
+                    Err(error) => {
+                        transcript::warn(&format!("host dropped: {error}"));
+                        self.host = None;
+                    }
+                },
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, _)) => self.attach(stream).await,
+                    Err(error) => transcript::warn(&format!("accept failed: {error}")),
+                },
+                event = events.recv() => {
+                    let event = event.unwrap_or_else(|| Event::Exited("the binding stopped".into()));
+                    let exited = matches!(event, Event::Exited(_));
+                    let effects = self.driver.on_event(event);
+                    self.apply(effects).await;
+                    if exited {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gives a host a moment to connect and collect what the outbox still holds.
+    async fn grace(&mut self, listener: &UnixListener) {
+        if self.host.is_some() || self.outbox.is_empty() {
+            return;
+        }
+        if let Ok(Ok((stream, _))) = timeout(EXIT_GRACE, listener.accept()).await {
+            self.attach(stream).await;
+        }
+    }
+
+    /// A new host replaces the old one: it gets `Ready`, then whatever was held for it.
+    async fn attach(&mut self, stream: tokio::net::UnixStream) {
+        let (read, writer) = stream.into_split();
+        let mut host = Host {
+            lines: BufReader::new(read).lines(),
+            writer,
+        };
+        if let Err(error) = host.write(&self.driver.ready()).await {
+            transcript::warn(&format!("host dropped: {error}"));
+            self.host = None;
+            return;
+        }
+        let mut held = self.outbox.drain().into_iter();
+        while let Some(msg) = held.next() {
+            if let Err(error) = host.write(&msg).await {
+                transcript::warn(&format!("host dropped: {error}"));
+                self.outbox.push(msg);
+                held.for_each(|msg| self.outbox.push(msg));
+                self.host = None;
+                return;
+            }
+        }
+        self.host = Some(host);
+    }
+
+    async fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Prompt(text) => {
+                    if let Err(error) = self.acp.prompt(&text).await {
+                        transcript::warn(&format!("prompt failed: {error}"));
+                    }
+                }
+                Effect::Answer { request, choice } => {
+                    if let Err(error) = self.acp.answer(request, &choice).await {
+                        transcript::warn(&format!("answer failed: {error}"));
+                    }
+                }
+                Effect::Decline(request) => {
+                    if let Err(error) = self.acp.decline(request).await {
+                        transcript::warn(&format!("decline failed: {error}"));
+                    }
+                }
+                Effect::CancelTurn => {
+                    if let Err(error) = self.acp.cancel().await {
+                        transcript::warn(&format!("cancel failed: {error}"));
+                    }
+                }
+                Effect::ToHost(msg) => self.send_host(msg).await,
+                Effect::Osc(state, kind) => self.print(&osc::record(state, &self.app, kind)).await,
+                Effect::Transcript(kind, text) => {
+                    let mut line = transcript::line(kind, &text);
+                    line.push('\n');
+                    self.print(&line).await;
+                }
+            }
+        }
+        if let Err(error) = self.stdout.flush().await {
+            transcript::warn(&format!("stdout: {error}"));
+        }
+    }
+
+    async fn send_host(&mut self, msg: FromDriver) {
+        let Some(host) = self.host.as_mut() else {
+            self.outbox.push(msg);
+            return;
+        };
+        if let Err(error) = host.write(&msg).await {
+            transcript::warn(&format!("host dropped: {error}"));
+            self.host = None;
+            self.outbox.push(msg);
+        }
+    }
+
+    async fn print(&mut self, text: &str) {
+        if let Err(error) = self.stdout.write_all(text.as_bytes()).await {
+            transcript::warn(&format!("stdout: {error}"));
+        }
+    }
+}
