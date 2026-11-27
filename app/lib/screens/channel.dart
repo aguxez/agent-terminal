@@ -90,6 +90,7 @@ class ChannelScreen extends StatefulWidget {
     this.onReadOlder,
     this.onRetryOlder,
     this.onGoalMenu,
+    this.onHardLine,
     this.onSettings,
     this.terms = const TermsChoice(),
     this.onTerms,
@@ -153,6 +154,10 @@ class ChannelScreen extends StatefulWidget {
   /// to the line when it closes. A goal that is over has Close goal disabled.
   final FutureOr<void> Function(ChannelGoal)? onGoalMenu;
 
+  /// Answers the hard-line question of a task held on one (decision BX); false
+  /// when the link cannot carry it. Null leaves the question without answers.
+  final bool Function(String task, HardLineAnswer answer)? onHardLine;
+
   /// The switcher's active-only pick (decision AZ), the same setting as zen's.
   final bool switcherActive;
   final ValueChanged<bool>? onSwitcherActive;
@@ -214,6 +219,7 @@ final class _Rows {
     required this.dividerAt,
     required this.holdAt,
     required this.keyed,
+    this.question,
   }) : _drawn = List.filled(_rows.length, null);
 
   final List<Widget Function()> _rows;
@@ -222,6 +228,10 @@ final class _Rows {
   final int above;
   final int? dividerAt;
   final int? holdAt;
+
+  /// The goal's question, asked now: the row it sits at and the key it is
+  /// drawn under, for the thread to open on it (decision BX).
+  final ({int row, GlobalKey key})? question;
 
   /// Where each row drawn under a key of its own sits (a hold), so the list
   /// keeps its state when it moves.
@@ -361,6 +371,13 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// The hold [ChannelScreen.focusTask] names, for bringing it into view once
   /// the log is laid out.
   final _holdKey = GlobalKey();
+
+  /// The goal's question, asked now: a thread opens on it rather than at its
+  /// end, where a lazy log would never build it (decision BX).
+  final _questionKey = GlobalKey();
+
+  /// The hard-line questions answered here, so a second tap cannot answer twice.
+  final _answeredHardLines = <String>{};
 
   /// Decision BK: when you last had the channel open, read once as it opens.
   DateTime? _left;
@@ -624,7 +641,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final thread = _thread;
     return [
       for (final post in id == null ? const <PendingPost>[] : state.pendingPosts(id))
-        if (thread == null || post.thread == thread.id) post,
+        // An answer to a hard line has no words of its own to draw: the host's
+        // reply is its record, and only a failed one stays, with its retry.
+        if ((thread == null || post.thread == thread.id) && (post.hardline == null || post.delivery == Delivery.failed)) post,
     ];
   }
 
@@ -801,18 +820,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final held = _holdKey.currentContext;
     if (!mounted) return;
     _seekHold = false;
-    void atHold() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final more = !atBottom;
-        follow = !more;
-        if (more != newBelow) setState(() => newBelow = more);
-      });
-    }
-
     if (held != null) {
       unawaited(Scrollable.ensureVisible(held, alignment: 0.2, duration: Duration.zero));
-      atHold();
+      _settleBelow();
       return;
     }
     final rows = _rows;
@@ -822,7 +832,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       // there. Not following, or the list's re-estimates during the seek send
       // it to the end instead.
       follow = false;
-      seekRow(_holdKey, index: at, count: rows.length, alignment: 0.2, onSettled: atHold);
+      seekRow(_holdKey, index: at, count: rows.length, alignment: 0.2, onSettled: _settleBelow);
     } else if (_entries(widget.state).isEmpty) {
       // The log has not come yet: wait for it.
       _seekHold = true;
@@ -830,6 +840,30 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       // It came without the hold: open as usual.
       restoreScroll();
     }
+  }
+
+  /// A goal's question that asks now is what its thread opens on (decision
+  /// BX): aimed at its row, as Next's hold is, rather than left at the end —
+  /// a goal's rows can fill the log above it, and a lazy one never builds a
+  /// row it is never scrolled to. False when this thread asks nothing.
+  bool _openOnQuestion() {
+    final rows = _rows;
+    final question = rows?.question;
+    if (rows == null || question == null) return false;
+    follow = false;
+    seekRow(question.key, index: question.row, count: rows.length, alignment: 0.2, onSettled: _settleBelow);
+    return true;
+  }
+
+  /// A jump to a row that is not the end leaves `new below ↓` over the foot,
+  /// as the divider's does.
+  void _settleBelow() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final more = !atBottom;
+      follow = !more;
+      if (more != newBelow) setState(() => newBelow = more);
+    });
   }
 
   void _openAtDivider() {
@@ -1479,7 +1513,18 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     var split = center == 0 ? 0 : -1;
     int? dividerAt;
     int? holdAt;
+    ({int row, GlobalKey key})? question;
     final keyed = <Key, int>{};
+    // A lead that stopped at a hard line itself holds the goal, not a task
+    // (decision BX): its question stands under the goal's own rows.
+    final ask = goal?.hardline;
+    if (_goalThread && goal != null && ask != null && !ask.parked && ask.task == goal.id) {
+      final key = goal.id == widget.focusTask ? _holdKey : ValueKey('hold-${goal.id}');
+      if (goal.id == widget.focusTask) holdAt = out.length;
+      keyed[key] = out.length;
+      question = (row: out.length, key: _questionKey);
+      out.add(() => _hardLine(goal, ask, holder: goal.hold?.by ?? goal.lead, key: key));
+    }
     void addHold(ChannelTask task, Hold drawn) {
       if (task.id == widget.focusTask) holdAt = out.length;
       keyed[_holdKeyOf(task)] = out.length;
@@ -1574,6 +1619,19 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           // A goal's chat draws no task line: the tasks live in the strip's
           // drop (decision 72). A question held for you still stands here.
           if (_goalThread) {
+            // The goal's one hard-line question has answers of its own (decision
+            // BX); parked, it is not drawn until the check-back time.
+            final ask = goal?.hardline;
+            if (drawn != null && ask != null && ask.task == entry.id) {
+              if (!ask.parked) {
+                final open = goal;
+                if (entry.id == widget.focusTask) holdAt = out.length;
+                keyed[_holdKeyOf(entry)] = out.length;
+                question = (row: out.length, key: _questionKey);
+                out.add(() => _hardLine(open!, ask, holder: entry.hold?.by ?? entry.holder, key: _holdKeyOf(entry)));
+              }
+              break;
+            }
             if (drawn != null) addHold(entry, drawn);
             break;
           }
@@ -1623,7 +1681,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     for (final post in drawPosts ? _posts(widget.state) : const <PendingPost>[]) {
       out.add(() => _pending(post));
     }
-    return _Rows(out, split: split, above: center, dividerAt: dividerAt, holdAt: holdAt, keyed: keyed);
+    return _Rows(out, split: split, above: center, dividerAt: dividerAt, holdAt: holdAt, keyed: keyed, question: question);
   }
 
   /// What the host did, in quiet mono.
@@ -1881,7 +1939,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             onTerminal: leadPane == null ? null : () => widget.onOpenAgent(leadPane),
           ));
     } else if (goal.state != TaskState.blocked && terms != null) {
-      rows.add(() => RestLine(text: restLine(terms)));
+      final waits = parkedLine(goal);
+      rows.add(() => RestLine(text: restLine(terms), note: waits));
     }
     final details = 'details:${goal.id}';
     final open = _unfolded.contains(details);
@@ -2129,12 +2188,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     setAttach(false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // A goal's question, asked now, is the one row that needs you: the
+      // thread opens on it, with `new below ↓` for what is under it.
+      if (_openOnQuestion()) return;
       if (_divider(_entries(widget.state)) != null) {
         _openAtDivider();
-      } else {
-        _threadFrom = null;
-        restoreScroll();
+        return;
       }
+      _threadFrom = null;
+      restoreScroll();
     });
   }
 
@@ -2219,6 +2281,41 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// The goal's hard-line question (design `stop`): Deny and Allow once. One
+  /// answer is sent once; the host lifts the hold and the question goes.
+  Widget _hardLine(ChannelGoal goal, HardLineAsk ask, {required Author? holder, required Key key}) {
+    final name = holder == null ? 'an agent' : authorName(widget.state, holder);
+    final logo = switch (holder) {
+      AgentAuthor(:final pane, :final profile) => (pane == null ? null : widget.state.paneById(pane))?.agent?.harness.name ?? profile,
+      _ => name,
+    };
+    final send = widget.onHardLine;
+    final open = send != null && _live && !_answeredHardLines.contains(ask.task);
+    void answer(HardLineAnswer answer) {
+      if (send == null || !send(ask.task, answer)) return;
+      setState(() {
+        _answeredHardLines.add(ask.task);
+        _built = null;
+      });
+    }
+
+    return KeyedSubtree(
+      key: key,
+      child: HardLineQuestion(
+        key: _questionKey,
+        name: name,
+        logo: logo,
+        words: ask.words,
+        held: heldFor(goal),
+        onDeny: open ? () => answer(HardLineAnswer.deny) : null,
+        onAllowOnce: open ? () => answer(HardLineAnswer.allowOnce) : null,
+        goal: goal.id,
+        kind: ask.kind,
+        onWiden: open ? () => answer(HardLineAnswer.widen) : null,
       ),
     );
   }

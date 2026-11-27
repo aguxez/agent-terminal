@@ -171,6 +171,7 @@ fn main() -> serde_json::Result<()> {
                     terms: None,
                     readback: None,
                     stalled: false,
+                    hardline: None,
                     receipt: None,
                 };
                 let g = ChannelEntry::Goal;
@@ -201,8 +202,21 @@ fn main() -> serde_json::Result<()> {
                             tests: Some(Checks::Passed),
                             diff: Some(DiffSize { files: 6, added: 184, removed: 21 }),
                             commit: Some("9f2c1aa".into()),
+                            past: vec!["force-push".into()],
                         }),
                         ..goal("32", 1_795_340_070, "Ask for a review when a booking is done.", TaskState::Done)
+                    }),
+                    g(ChannelGoal {
+                        lead: Some(lead()),
+                        tasks: 2,
+                        hardline: Some(Box::new(HardLineAsk { task: TaskId("36".into()), kind: "force-push".into(), words: "May I force-push goal-34?".into(), parked: true, until: Some(1_795_344_720) })),
+                        ..goal("34", 1_795_340_080, "Rebase the reminder branch onto main.", TaskState::Working)
+                    }),
+                    g(ChannelGoal {
+                        lead: Some(lead()),
+                        tasks: 2,
+                        hardline: Some(Box::new(HardLineAsk { task: TaskId("38".into()), kind: "delete-data".into(), words: "May I remove the old export folder?".into(), parked: false, until: None })),
+                        ..goal("35", 1_795_340_090, "Clean up the old exports.", TaskState::Blocked)
                     }),
                     g(ChannelGoal { waiting: Some(3), ..goal("29", 1_795_340_050, "Send a digest of the week's bookings every Monday.", TaskState::Waiting) }),
                 ]
@@ -258,7 +272,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::WatchChannel { channel: ChannelId("nails".into()) },
         ClientMsg::ReadOlder { channel: ChannelId("nails".into()), before: "2".into() },
         ClientMsg::UnwatchChannel { channel: ChannelId("nails".into()) },
-        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false, terms: None, agrees: None },
+        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false, terms: None, agrees: None, hardline: None },
         ClientMsg::Post {
             request: 27,
             channel: ChannelId("nails".into()),
@@ -270,6 +284,20 @@ fn main() -> serde_json::Result<()> {
             resume: false,
             terms: Some(GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(1_795_344_720), ask: AskWhen::AtBack }),
             agrees: None,
+            hardline: None,
+        },
+        ClientMsg::Post {
+            request: 29,
+            channel: ChannelId("nails".into()),
+            text: String::new(),
+            thread: Some("36".into()),
+            mentions: Vec::new(),
+            media: Vec::new(),
+            files: Vec::new(),
+            resume: false,
+            terms: None,
+            agrees: None,
+            hardline: Some(HardLineAnswer::AllowOnce),
         },
         ClientMsg::Post {
             request: 28,
@@ -282,6 +310,7 @@ fn main() -> serde_json::Result<()> {
             resume: false,
             terms: None,
             agrees: Some("31".into()),
+            hardline: None,
         },
         ClientMsg::Post {
             request: 21,
@@ -294,6 +323,7 @@ fn main() -> serde_json::Result<()> {
             resume: true,
             terms: None,
             agrees: None,
+            hardline: None,
         },
         ClientMsg::Resume { request: 22, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
         ClientMsg::CloseGoal { request: 24, channel: ChannelId("nails".into()), goal: TaskId("20".into()) },

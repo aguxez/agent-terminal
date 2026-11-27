@@ -22,7 +22,8 @@
 //!   start already made and starts no second one. A driver start that
 //!   failed is the exception: its task may start one again after a wait.
 //!
-//! And when a worker ends ([`retirable`]): it is idle, holds no task, is owed
+//! And when a worker ends ([`retirable`]): its program is gone and it holds no
+//! task, or it is idle, holds no task, is owed
 //! no ring, has finished at least one task as its actor, and a lead is there
 //! to have its branch: the one that started it, else its goal's lead, else the
 //! channel's (every lead works in the channel's checkout, which shares the
@@ -148,9 +149,9 @@ pub fn retirable(
     terminals
         .iter()
         .filter(|terminal| terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
-        .filter(|terminal| terminal.ready && matches!(terminal.status, Status::Idle | Status::Done))
+        .filter(|terminal| matches!(terminal.status, Status::Idle | Status::Done))
         .filter(|terminal| !holding.contains(&terminal.actor) && !owed.contains(&terminal.profile))
-        .filter(|terminal| finished.contains(&terminal.actor))
+        .filter(|terminal| terminal.exited || (terminal.ready && finished.contains(&terminal.actor)))
         .filter_map(|terminal| {
             let parent = terminal.parent.as_deref()?;
             let lead = terminals
@@ -226,6 +227,7 @@ mod tests {
             cwd: Some("/home/u/src/agent-terminal".into()),
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 1,
             goal: None,
             driver: false,
@@ -271,6 +273,21 @@ mod tests {
         ];
         let starts = plan(&[ready_in("50", "40"), ready_in("51", "41")], &terminals, &Ledger::default());
         assert_eq!(starts.len(), 2, "three workers are there and both tasks still get one");
+    }
+
+    fn exited_worker(pane: &str, parent: &str) -> Terminal {
+        Terminal { exited: true, ready: false, ..terminal(pane, "hermes", Some(parent)) }
+    }
+
+    #[test]
+    fn a_worker_whose_harness_exited_retires_without_a_finished_task() {
+        let mut gone = exited_worker("t3", "t2");
+        gone.cwd = Some("/home/u/src/agent-terminal-t3".into());
+        let terminals = vec![lead(), gone];
+        let retired = retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(retired.iter().map(|retire| (&retire.pane[..], &retire.lead[..])).collect::<Vec<_>>(), [("t3", "t2")]);
+        assert_eq!(retirable(&terminals, &actors(&["t3"]), &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "unless it holds a task");
+        assert_eq!(retirable(&terminals, &BTreeSet::new(), &profiles(&["t3"]), &BTreeSet::new()), Vec::new(), "or is owed a ring");
     }
 
     #[test]

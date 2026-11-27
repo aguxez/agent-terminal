@@ -249,6 +249,7 @@ impl Runtime for CoreRuntime {
         pane: &'a str,
         args: &'a [String],
         binding: Option<&'a Binding>,
+        env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let mut labels = vec![(hc::AGENT_LABEL, kind), (hc::NAME_LABEL, name)];
@@ -257,7 +258,7 @@ impl Runtime for CoreRuntime {
                 labels.push((crate::board::CHANNEL_LABEL, binding.channel.as_str()));
             }
             self.client.label(pane, &labels).await?;
-            self.client.send(pane, &hc::agent_line(kind, args, binding, self.hermes_home.as_ref())).await
+            self.client.send(pane, &hc::agent_line(kind, args, binding, self.hermes_home.as_ref(), env)).await
         })
     }
 

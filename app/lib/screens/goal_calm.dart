@@ -37,6 +37,217 @@ String restLine(GoalTerms terms) => switch (terms.back) {
       null => 'Nothing needs you.',
     };
 
+/// The line under a resting goal's own while its hard-line question waits for
+/// the check-back time (design `waiting`); null when none is parked.
+String? parkedLine(ChannelGoal goal) {
+  final ask = goal.hardline;
+  if (ask == null || !ask.parked) return null;
+  final until = ask.until;
+  final when = until == null ? "when it's stuck" : clockOf(DateTime.fromMillisecondsSinceEpoch(until * 1000));
+  return '1 question waits for $when';
+}
+
+/// Whether the goal's question is asked now: a hard line that is not parked.
+bool hardLineAsks(ChannelGoal goal, String task) {
+  final ask = goal.hardline;
+  return ask != null && !ask.parked && ask.task == task;
+}
+
+/// Where the question's head says it waited: `held for 11:12` when the goal
+/// asked at its check-back time.
+String? heldFor(ChannelGoal goal) {
+  final terms = goal.terms;
+  final back = terms?.back;
+  if (terms == null || terms.ask != AskWhen.atBack || back == null) return null;
+  return 'held for ${clockOf(DateTime.fromMillisecondsSinceEpoch(back * 1000))}';
+}
+
+/// A task held on a hard line, asked now (design `stop`): who stopped, the
+/// agent's own question, and Deny or Allow once.
+class HardLineQuestion extends StatelessWidget {
+  const HardLineQuestion({
+    super.key,
+    required this.name,
+    required this.logo,
+    required this.words,
+    required this.held,
+    required this.onDeny,
+    required this.onAllowOnce,
+    required this.goal,
+    required this.kind,
+    required this.onWiden,
+  });
+
+  final String name;
+  final String logo;
+  final String words;
+
+  /// The goal's id and the refused line's kind, which name Widen's one grant.
+  final String goal;
+  final String kind;
+
+  /// `held for 11:12`, when the question waited for the check-back time.
+  final String? held;
+
+  /// Null while the answer cannot be sent, and once one went.
+  final VoidCallback? onDeny;
+  final VoidCallback? onAllowOnce;
+  final VoidCallback? onWiden;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(0, 10, 0, 12),
+        child: Semantics(
+          container: true,
+          label: '$name asks: $words',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(color: AtColors.need, border: Border.all(color: AtColors.needInk)),
+                    child: Center(child: AgentLogo(logo, size: 18, color: AtColors.needInk)),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(text: name, style: AtText.mono.copyWith(color: AtColors.ink)),
+                        TextSpan(
+                          text: ' · outside access${held == null ? '' : ' · $held'}',
+                          style: AtText.label.copyWith(color: AtColors.mu),
+                        ),
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              Padding(padding: const EdgeInsets.only(top: 10), child: Text(words, style: AtText.question)),
+              if (held != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    "It waited for the time you said you'd look; the other tasks kept going and are done.",
+                    style: AtText.small.copyWith(color: AtColors.mu),
+                  ),
+                ),
+              SelectionContainer.disabled(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Row(
+                    children: [
+                      Expanded(child: AtButton(label: 'Deny', look: ButtonLook.ghost, small: true, onPressed: onDeny)),
+                      const SizedBox(width: 8),
+                      Expanded(child: AtButton(label: 'Allow once', small: true, onPressed: onAllowOnce)),
+                    ],
+                  ),
+                ),
+              ),
+              SelectionContainer.disabled(child: WidenFold(goal: goal, kind: kind, onWiden: onWiden)),
+            ],
+          ),
+        ),
+      );
+}
+
+/// Widen's one grant for a refused line (decision BX, #4163): the line lifted
+/// for this goal until it closes. Off the branch is lifted by going full, short
+/// of the hard lines, which is how Open Design's `stopwiden` words it.
+({String title, String detail}) widenGrant(String kind, String goal) => switch (kind) {
+      'off-branch' => (title: 'Full, short of the hard lines, for #$goal', detail: 'stops only at ${hardLines.join(' · ')}'),
+      _ => (title: '${hardLineWords(kind)}, for #$goal', detail: 'until #$goal closes'),
+    };
+
+/// A hard line's kind as the person reads it: `force-push`, `merge to main`.
+String hardLineWords(String kind) => switch (kind) {
+      'force-push' => 'Force-push',
+      'merge-to-main' => 'Merge to main',
+      'delete-data' => 'Delete data',
+      'production-or-secrets' => 'Production or secrets',
+      'off-branch' => 'Off the branch',
+      _ => kind,
+    };
+
+/// `Widen access for #38` under the question's answers (design `stopwiden`):
+/// a tap unfolds the grant, a tap on the grant answers.
+class WidenFold extends StatefulWidget {
+  const WidenFold({super.key, required this.goal, required this.kind, required this.onWiden});
+
+  final String goal;
+  final String kind;
+
+  /// Null while the answer cannot be sent, and once one went.
+  final VoidCallback? onWiden;
+
+  @override
+  State<WidenFold> createState() => _WidenFoldState();
+}
+
+class _WidenFoldState extends State<WidenFold> {
+  var _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final grant = widenGrant(widget.kind, widget.goal);
+    final still = MediaQuery.disableAnimationsOf(context);
+    final send = widget.onWiden;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Semantics(
+            expanded: _open,
+            child: AtButton(
+              label: 'Widen access for #${widget.goal}',
+              look: ButtonLook.ghost,
+              small: true,
+              onPressed: send == null ? null : () => setState(() => _open = !_open),
+            ),
+          ),
+        ),
+        if (_open && send != null)
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: still ? Duration.zero : AtMotion.tEnter,
+            curve: AtMotion.easeOut,
+            builder: (context, t, child) => Opacity(opacity: t, child: Transform.translate(offset: Offset(0, -4 * (1 - t)), child: child)),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(
+                button: true,
+                label: '${grant.title}, ${grant.detail}',
+                excludeSemantics: true,
+                child: Pressable(
+                  onTap: send,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: AtSizes.optH),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(grant.title, style: AtText.ui.copyWith(color: AtColors.ink, height: 1.3)),
+                        const SizedBox(height: 2),
+                        Text(grant.detail, style: AtText.label.copyWith(height: 1.4)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// Looks right and Change, under the lead's read-back.
 class ReadBackAnswers extends StatelessWidget {
   const ReadBackAnswers({super.key, required this.onAgree, required this.onChange});
@@ -60,9 +271,12 @@ class ReadBackAnswers extends StatelessWidget {
 /// The line the thread rests on; stalled, the lead's stop and the way to its
 /// terminal.
 class RestLine extends StatelessWidget {
-  const RestLine({super.key, required this.text, this.onTerminal});
+  const RestLine({super.key, required this.text, this.note, this.onTerminal});
 
   final String text;
+
+  /// The quiet line under it: `1 question waits for 11:12`.
+  final String? note;
 
   /// Stalled only: opens the lead's terminal.
   final VoidCallback? onTerminal;
@@ -74,6 +288,7 @@ class RestLine extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(text, style: AtText.title.copyWith(fontWeight: FontWeight.w300, height: 1.3, color: AtColors.ink)),
+            if (note case final note?) Padding(padding: const EdgeInsets.only(top: 4), child: Lbl(note)),
             if (onTerminal case final open?) ...[
               const SizedBox(height: 16),
               AtButton(label: 'Open the terminal', look: ButtonLook.ghost, onPressed: open),
@@ -214,6 +429,7 @@ List<ReceiptCheck> receiptChecks(ChannelGoal goal) {
         Checks.failed => (line: 'Tests failed', fact: null),
         Checks.none => (line: 'No tests ran', fact: 'the repo has no test command'),
       },
+    if (receipt.past.isNotEmpty) (line: 'Nothing past a hard line without you', fact: 'you allowed ${receipt.past.join(' · ')}'),
   ];
 }
 

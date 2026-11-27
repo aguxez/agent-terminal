@@ -247,6 +247,7 @@ mod tests {
             cwd: Some("/work".into()),
             status: crate::runtime::Status::Working,
             ready: true,
+            exited: false,
             since: 1,
             goal: None,
             driver: false,
@@ -272,7 +273,7 @@ mod tests {
         );
         let channel = at_proto::ChannelId("work".into());
         let posted = host
-            .post(crate::serve::Posting { channel: &channel, text: "the hold is lifted", thread: None, mentions: &[], media: &[], files: &[], resume: false, terms: None, agrees: None })
+            .post(crate::serve::Posting { channel: &channel, text: "the hold is lifted", thread: None, mentions: &[], media: &[], files: &[], resume: false, terms: None, agrees: None, hardline: None })
             .await
             .expect("the person posts");
         assert!(!posted.is_empty(), "the board named the post");
@@ -334,6 +335,7 @@ mod tests {
                 resume: true,
                 terms: None,
                 agrees: None,
+                hardline: None,
             })
             .await
             .expect("the reply posts and lifts the hold");

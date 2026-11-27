@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use at_harness::guard::HardLine;
 use at_proto::{Access, AskWhen, DoneMeans, GoalTerms};
 
 use crate::board::doorbell::Terminal;
 use crate::board::goals::Goal;
+use crate::board::hardline::LABEL;
 use crate::runtime::Status;
 
 pub const DONE_LABEL: &str = "terms.done";
@@ -122,13 +124,21 @@ pub fn lead_words(goal: &str, terms: &GoalTerms, now: i64) -> String {
         AskWhen::AtBack => "keep working on what it does not block; the person answers at the check-back time",
         AskWhen::RightAway => "the person answers right away",
     };
+    let kinds: Vec<&str> = [HardLine::ForcePush, HardLine::MergeToMain, HardLine::DeleteData, HardLine::ProductionOrSecrets, HardLine::OffBranch]
+        .into_iter()
+        .map(HardLine::kind)
+        .collect();
     format!(
         " Its terms: done means {done}. Access: {access}. Hard lines always stop, whatever the access: \
-         force-push, merging to main yourself (unless done means merge), deleting data, production or secrets, \
-         spending money{off_branch}. At a hard line, stop and ask once with vb tasks block {goal} <question>; \
-         {ask}. {back} Before you plan, say the goal back in two or three plain sentences with \
-         vb reply {goal} <text> --label {READBACK_LABEL}=1, then wait for the person: a reply labelled \
-         {AGREES_LABEL} says it looks right; anything else asks for a change, so say it back again."
+         force-push, merging to main yourself (unless done means merge), deleting data, production or secrets, spending money{off_branch}. \
+         Spending money is a plain question: ask before you spend. Do not ask about a hard line first: run the command and let \
+         the guard decide. When it refuses one, ask once: first run vb label {goal} {LABEL}=<kind>, with <kind> one of \
+         {kinds}, then vb tasks block {goal} \"what you wanted to run and why\" --kind awaiting_approval (the label first, so \
+         the hold is never a plain one); {ask}. {back} \
+         Before you plan, say the goal back in two or three plain sentences with vb reply {goal} <text> --label \
+         {READBACK_LABEL}=1, then wait for the person: a reply labelled {AGREES_LABEL} says it looks right; anything else \
+         asks for a change, so say it back again.",
+        kinds = kinds.join(", ")
     )
 }
 
@@ -209,7 +219,16 @@ mod tests {
         assert!(words.contains("open a pull request"), "{words}");
         assert!(words.contains("stay on the goal's branch"), "{words}");
         assert!(words.contains("force-push") && words.contains("off the goal's branch"), "{words}");
-        assert!(words.contains("vb tasks block 40"), "{words}");
+        assert!(
+            words.contains("vb tasks block 40 \"what you wanted to run and why\" --kind awaiting_approval"),
+            "{words}"
+        );
+        assert!(words.contains("vb label 40 hardline=<kind>"), "{words}");
+        for kind in ["force-push", "merge-to-main", "delete-data", "production-or-secrets", "off-branch"] {
+            assert!(words.contains(kind), "the kind {kind} is named: {words}");
+        }
+        assert!(words.contains("run the command and let the guard decide"), "{words}");
+        assert!(words.contains("Spending money is a plain question"), "{words}");
         assert!(words.contains("about 72 minutes"), "{words}");
         assert!(words.contains("vb reply 40 <text> --label goal.readback=1"), "{words}");
         let full = lead_words("40", &GoalTerms { access: Access::Full, back: None, ..terms() }, 0);
@@ -228,6 +247,7 @@ mod tests {
             cwd: None,
             status,
             ready: true,
+            exited: false,
             since,
             goal: Some(goal.into()),
             driver: false,

@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
-use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
+use at_harness::launch::{Body, File, Guard, Launch, TreeFile};
+use at_harness::{guard, Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
+use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
 mod ask;
 mod composer;
@@ -20,8 +21,39 @@ pub struct Antigravity;
 
 impl Adapter for Antigravity {
     fn harness(&self) -> Harness { Harness::Antigravity }
+    fn hook_call(&self, payload: &str) -> guard::Hook {
+        guard::read_hook(payload, "/toolCall/name", &["run_command"], "/toolCall/args/CommandLine", Some("/cwd"))
+    }
+
+    fn hook_deny(&self, reason: &str) -> guard::HookAnswer {
+        guard::HookAnswer::json(serde_json::json!({"decision": "deny", "reason": reason}))
+    }
+
+    fn hook_allow(&self) -> guard::HookAnswer {
+        guard::HookAnswer::json(serde_json::json!({}))
+    }
+
     fn agent(&self) -> &'static str { "agy" }
     fn launch_args(&self) -> &'static [&'static str] { &[] }
+
+    /// Every preset launches `strict`, asking before each tool: Antigravity
+    /// 1.5.18 never runs its `PreToolUse` hook, nor did its `command(regex:)`
+    /// deny stop a force-push (#4195), so nothing of its own can hold a hard
+    /// line and the person is the guard. The hook is still written (a project
+    /// file in the folder the agent starts in, kept out of git, in the grouped
+    /// shape that fired on 1.5.12), so a version that runs it is guarded.
+    fn launch(&self, _access: Access, guard: &Guard) -> Launch {
+        let path = guard.dir.join("agy-settings.json");
+        let settings = serde_json::json!({ "toolPermission": "strict" });
+        let args = vec!["--settings".to_owned(), path.to_string_lossy().into_owned()];
+        let hooks = serde_json::json!({ "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] });
+        Launch {
+            args,
+            env: Vec::new(),
+            files: vec![File { path, body: Body::Text(format!("{settings:#}\n")) }],
+            in_tree: vec![TreeFile { rel: ".agents/hooks.json".into(), text: format!("{hooks:#}\n") }],
+        }
+    }
     fn fresh_command(&self) -> &'static str { "/clear" }
 
     fn models_read(&self) -> at_harness::models::ModelsRead {

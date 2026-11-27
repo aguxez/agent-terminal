@@ -452,6 +452,7 @@ final class PendingPost extends Mutation {
     this.at,
     this.terms,
     this.agrees,
+    this.hardline,
   }) : super(id: request);
 
   /// The phone's own id, echoed by `posted` / `post_failed`.
@@ -483,6 +484,9 @@ final class PendingPost extends Mutation {
   /// In a goal's thread: Looks right to this read-back, at its time here.
   final ReadBack? agrees;
 
+  /// In a goal's thread: the answer to the hard-line question of [thread].
+  final HardLineAnswer? hardline;
+
   PendingPost _with({Delivery? delivery, String? reason, String? postedId, double? uploaded}) => PendingPost(
         request: request,
         channel: channel,
@@ -497,6 +501,7 @@ final class PendingPost extends Mutation {
         at: at,
         terms: terms,
         agrees: agrees,
+        hardline: hardline,
       );
 
   @override

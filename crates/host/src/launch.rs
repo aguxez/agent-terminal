@@ -3,9 +3,17 @@
 //! already used in the session (`agent_name_taken`), so a second hermes
 //! becomes `hermes-2`.
 
-use at_proto::Launcher;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use at_harness::guard::{Context, ENV_GRANTS, ENV_LOG, ENV_POLICY};
+use at_harness::launch::{Body, File, Guard, Launch, TreeFile};
+use at_proto::{GoalTerms, Launcher};
 
 use crate::adapters;
+use crate::state;
 
 pub fn find(kind: &str) -> Option<Launcher> {
     adapters::launchers().into_iter().find(|launcher| launcher.kind == kind)
@@ -19,6 +27,227 @@ pub fn on_model(kind: &str, model: Option<&at_harness::models::Model>) -> Option
         launcher.args.extend(adapter.model_args(model));
     }
     Some(launcher)
+}
+
+/// Where the host keeps what an access preset launches with, and the programs
+/// and homes it names. One per host, found once at start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    /// The host's own executable, which every harness's hook calls.
+    pub program: PathBuf,
+    /// The host's state folder: `launch/` holds each preset's files and
+    /// `guard/` the grants, the policy and the refusal log.
+    pub state: PathBuf,
+    pub user_home: PathBuf,
+    /// The Hermes home a preset's own is made from.
+    pub hermes_base: PathBuf,
+}
+
+impl Roots {
+    pub fn discover(hermes_home: Option<&Path>) -> io::Result<Self> {
+        let user_home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
+        let program = std::env::current_exe()?;
+        // a binary replaced while this host runs reads back as `<path> (deleted)`
+        let program = PathBuf::from(program.to_string_lossy().trim_end_matches(" (deleted)"));
+        let hermes_base = hermes_home
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("HERMES_HOME").filter(|home| !home.is_empty()).map(PathBuf::from))
+            .unwrap_or_else(|| user_home.join(".hermes"));
+        Ok(Self { program, state: state::dir()?, user_home, hermes_base })
+    }
+}
+
+/// What a goal's agent is held to: the goal, the access and what done means
+/// from its terms, and the branch and tree it works in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub goal: String,
+    pub task: Option<String>,
+    pub terms: GoalTerms,
+    pub branch: String,
+    pub worktree: PathBuf,
+}
+
+impl Held {
+    fn context(&self) -> Context {
+        Context {
+            goal: self.goal.clone(),
+            task: self.task.clone(),
+            access: self.terms.access,
+            done: self.terms.done,
+            branch: self.branch.clone(),
+            worktree: self.worktree.clone(),
+        }
+    }
+}
+
+/// The branch and tree a goal's lead works on: the goal's own, beside the
+/// checkout it starts in (`../<repo>-goal-<id>`), which is where the leads of
+/// this repo make theirs.
+pub fn goal_tree(checkout: &Path, goal: &str) -> Option<(String, PathBuf)> {
+    let name = checkout.file_name()?.to_str()?;
+    Some((format!("goal-{goal}"), checkout.parent()?.join(format!("{name}-goal-{goal}"))))
+}
+
+/// One agent's launch under its goal's terms, decided and not yet written:
+/// the launcher with the preset's arguments, the environment for its line,
+/// and the files both point at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Governed {
+    pub launcher: Launcher,
+    pub env: Vec<(String, String)>,
+    files: Vec<File>,
+    in_tree: Vec<TreeFile>,
+    tree: PathBuf,
+    folders: Vec<PathBuf>,
+}
+
+/// `kind` started on `model` under `held`'s access. None when `kind` is not an
+/// agent this host starts.
+pub fn governed(kind: &str, model: Option<&at_harness::models::Model>, held: &Held, roots: &Roots, tree: &Path) -> Option<Governed> {
+    let adapter = adapters::by_agent(kind)?;
+    let guard = Guard {
+        program: roots.program.clone(),
+        dir: roots.state.join("launch").join(at_harness::launch::access_word(held.terms.access)).join(kind),
+        user_home: roots.user_home.clone(),
+        hermes_base: roots.hermes_base.clone(),
+        tree: tree.to_path_buf(),
+    };
+    let Launch { mut args, env: harness_env, files, in_tree } = adapter.launch(held.terms.access, &guard);
+    if let Some(model) = model {
+        args.extend(adapter.model_args(model));
+    }
+    let guards = roots.state.join("guard");
+    let mut env = harness_env;
+    env.extend(held.context().env());
+    // The very file the host's answers write (`hardline::Store`, whose folder is this `guard/`).
+    env.push((ENV_GRANTS.to_owned(), crate::board::hardline::grants_file(&guards, &held.goal).to_string_lossy().into_owned()));
+    env.push((ENV_LOG.to_owned(), guards.join("calls.jsonl").to_string_lossy().into_owned()));
+    let policy = guards.join("policy.toml");
+    if policy.exists() {
+        env.push((ENV_POLICY.to_owned(), policy.to_string_lossy().into_owned()));
+    }
+    Some(Governed {
+        launcher: Launcher { kind: kind.to_owned(), args },
+        env,
+        files,
+        in_tree,
+        tree: tree.to_path_buf(),
+        folders: vec![guards],
+    })
+}
+
+impl Governed {
+    /// Writes what the line points at. Writing it again changes nothing.
+    pub fn write(&self) -> io::Result<()> {
+        for folder in &self.folders {
+            state::make_private_dir(folder)?;
+        }
+        for file in &self.files {
+            write_file(file)?;
+        }
+        for file in &self.in_tree {
+            write_in_tree(&self.tree, file)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_file(file: &File) -> io::Result<()> {
+    match &file.body {
+        Body::Folder => fs::create_dir_all(&file.path),
+        Body::Text(text) => put(&file.path, text),
+        Body::Derived { base, merge } => {
+            let base = match fs::read_to_string(base) {
+                Ok(text) => text,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(io::Error::new(error.kind(), format!("{} does not read: {error}", base.display()))),
+            };
+            put(&file.path, &merge.apply(&base))
+        }
+        Body::Links { base, names } => {
+            fs::create_dir_all(&file.path)?;
+            let entries = match fs::read_dir(base) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.to_str().is_some_and(|name| names.allows(name)) {
+                    link(&entry.path(), &file.path.join(&name))?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The file at `path` says `text`; one that already does is not touched.
+fn put(path: &Path, text: &str) -> io::Result<()> {
+    if fs::read_to_string(path).is_ok_and(|now| now == text) {
+        return Ok(());
+    }
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    state::write_atomic(path, text.as_bytes())
+}
+
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    match fs::read_link(at) {
+        Ok(now) if now == target => return Ok(()),
+        Ok(_) => fs::remove_file(at)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        // a real file or folder there is not ours to replace
+        Err(_) => return Ok(()),
+    }
+    std::os::unix::fs::symlink(target, at)
+}
+
+/// A file the harness reads from the project: written once into the tree,
+/// listed in git's `info/exclude` so it is never committed, and never laid
+/// over a file somebody else keeps there.
+fn write_in_tree(tree: &Path, file: &TreeFile) -> io::Result<()> {
+    let path = tree.join(&file.rel);
+    match fs::read_to_string(&path) {
+        Ok(now) if now == file.text => {}
+        Ok(now) if !now.contains(" guard --harness ") => {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is somebody else's file, and this goal's hook has to go there", path.display())));
+        }
+        Ok(_) | Err(_) => {
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::write(&path, &file.text)?;
+        }
+    }
+    exclude(tree, &file.rel)
+}
+
+fn exclude(tree: &Path, rel: &Path) -> io::Result<()> {
+    let out = Command::new("git").arg("-C").arg(tree).args(["rev-parse", "--git-path", "info/exclude"]).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("{} is not a git checkout: {}", tree.display(), String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let listed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let list = if Path::new(&listed).is_absolute() { PathBuf::from(listed) } else { tree.join(listed) };
+    let line = format!("/{}", rel.display());
+    let now = fs::read_to_string(&list).unwrap_or_default();
+    if now.lines().any(|existing| existing == line) {
+        return Ok(());
+    }
+    if let Some(folder) = list.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut next = now;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&line);
+    next.push('\n');
+    fs::write(&list, next)
 }
 
 /// `kind` when it is free, else `kind-N` with the smallest free N from 2.
@@ -36,6 +265,198 @@ pub fn free_name<'a>(kind: &str, taken: impl IntoIterator<Item = &'a str>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("at-hh-launch-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch folder");
+        dir
+    }
+
+    fn roots(dir: &Path) -> Roots {
+        Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes-board") }
+    }
+
+    fn held(access: at_proto::Access) -> Held {
+        Held {
+            goal: "3726".into(),
+            task: Some("3740".into()),
+            terms: GoalTerms { done: at_proto::DoneMeans::Pr, access, back: None, ask: at_proto::AskWhen::AtBack },
+            branch: "board/codex-2".into(),
+            worktree: "/src/agent-terminal-codex-2".into(),
+        }
+    }
+
+    fn line(kind: &str, access: at_proto::Access, dir: &Path) -> String {
+        let governed = governed(kind, None, &held(access), &roots(dir), Path::new("/src/agent-terminal-codex-2")).expect("a known agent");
+        crate::runtime::core::hc::agent_line(kind, &governed.launcher.args, None, None, &governed.env)
+    }
+
+    /// What every preset's line carries about the goal, whatever the harness.
+    const GOAL_ENV: &str = "AT_GUARD_GOAL=3726 AT_GUARD_ACCESS=<access> AT_GUARD_DONE=pr AT_GUARD_BRANCH=board/codex-2 AT_GUARD_WORKTREE=/src/agent-terminal-codex-2 AT_GUARD_TASK=3740";
+
+    fn goal_env(access: &str) -> String {
+        GOAL_ENV.replace("<access>", access)
+    }
+
+    #[test]
+    fn the_launch_line_per_harness_per_preset() {
+        use at_proto::Access::{Ask, Branch, Full};
+        let dir = scratch("lines");
+        let state = |access: &str, kind: &str| format!("{}/state/launch/{access}/{kind}", dir.display());
+        let tail = |access: &str| format!("{} AT_GUARD_GRANTS={}/state/guard/3726.json AT_GUARD_LOG={}/state/guard/calls.jsonl", goal_env(access), dir.display(), dir.display());
+        let cases = [
+            ("claude", Ask, "claude --permission-mode manual --settings", "ask", "claude"),
+            ("claude", Branch, "claude --permission-mode acceptEdits --settings", "branch", "claude"),
+            ("claude", Full, "claude --permission-mode bypassPermissions --settings", "full", "claude"),
+            ("codex", Ask, "codex -a on-request -s workspace-write -c features.hooks=true", "ask", "codex"),
+            ("codex", Branch, "codex --approve-for-me -c features.hooks=true", "branch", "codex"),
+            ("codex", Full, "codex -a never -s danger-full-access -c features.hooks=true", "full", "codex"),
+            ("hermes", Ask, "hermes --tui", "ask", "hermes"),
+            ("hermes", Branch, "hermes --tui", "branch", "hermes"),
+            ("hermes", Full, "hermes --tui --yolo", "full", "hermes"),
+            ("agy", Ask, "agy --settings", "ask", "agy"),
+            ("agy", Branch, "agy --settings", "branch", "agy"),
+            ("agy", Full, "agy --settings", "full", "agy"),
+        ];
+        for (kind, access, command, word, folder) in cases {
+            let own = match kind {
+                "codex" => format!("CODEX_HOME={}/codex ", state(word, folder)),
+                "hermes" => format!("HERMES_HOME={0}/hermes HERMES_GATEWAY_LOCK_DIR={0}/hermes-locks HERMES_ACCEPT_HOOKS=1 ", state(word, folder)),
+                _ => String::new(),
+            };
+            let settings = match kind {
+                "claude" => format!(" {}/claude-settings.json", state(word, folder)),
+                "agy" => format!(" {}/agy-settings.json", state(word, folder)),
+                _ => String::new(),
+            };
+            assert_eq!(line(kind, access, &dir), format!("env {own}{} {command}{settings}", tail(word)), "{kind} under {word}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_model_follows_the_presets_arguments() {
+        let dir = scratch("model");
+        let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
+        let governed = governed("hermes", Some(&model), &held(at_proto::Access::Full), &roots(&dir), Path::new("/t")).expect("hermes");
+        assert_eq!(governed.launcher.args, ["--tui", "--yolo", "--provider", "anthropic", "-m", "claude-sonnet-5-5"]);
+        assert!(governed_none("bash", &dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn governed_none(kind: &str, dir: &Path) -> bool {
+        governed(kind, None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).is_none()
+    }
+
+    #[test]
+    fn a_policy_file_the_host_keeps_is_named_and_one_it_lacks_is_not() {
+        let dir = scratch("policy");
+        let env_of = |dir: &Path| governed("claude", None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).expect("claude").env;
+        assert!(!env_of(&dir).iter().any(|(name, _)| name == ENV_POLICY));
+        fs::create_dir_all(dir.join("state/guard")).expect("guard folder");
+        fs::write(dir.join("state/guard/policy.toml"), "units = []\n").expect("policy");
+        assert!(env_of(&dir).iter().any(|(name, value)| name == ENV_POLICY && value.ends_with("/state/guard/policy.toml")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_goals_lead_works_on_the_goals_branch_beside_its_checkout() {
+        assert_eq!(
+            goal_tree(Path::new("/home/u/src/agent-terminal"), "3726"),
+            Some(("goal-3726".to_owned(), PathBuf::from("/home/u/src/agent-terminal-goal-3726")))
+        );
+        assert_eq!(goal_tree(Path::new("/"), "3726"), None);
+    }
+
+    #[test]
+    fn writing_the_files_makes_each_harnesss_home_and_a_second_write_changes_nothing() {
+        let dir = scratch("write");
+        let home = dir.join("home");
+        let board = dir.join("hermes-board");
+        fs::create_dir_all(home.join(".codex/sessions")).expect("codex home");
+        fs::create_dir_all(home.join(".codex/rules")).expect("rules");
+        fs::write(home.join(".codex/auth.json"), "{}").expect("auth");
+        fs::write(home.join(".codex/config.toml"), "[features]\nhooks = true\n").expect("config");
+        fs::write(home.join(".codex/hooks.json"), "{}").expect("his hooks");
+        fs::write(home.join(".codex/rules/default.rules"), "# his\n").expect("his rules");
+        fs::create_dir_all(board.join("skills")).expect("skills");
+        fs::write(board.join("state.db"), "x").expect("store");
+        fs::write(board.join("config.yaml"), "approvals:\n  mode: off\nhooks:\n  subagent_stop:\n    - command: log\n").expect("config");
+        let write = |kind: &str| {
+            let governed = governed(kind, None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect(kind);
+            governed.write().expect("written");
+            governed
+        };
+        write("codex");
+        write("hermes");
+        let codex = dir.join("state/launch/branch/codex/codex");
+        assert_eq!(fs::read_link(codex.join("sessions")).expect("sessions linked"), home.join(".codex/sessions"));
+        assert_eq!(fs::read_link(codex.join("auth.json")).expect("login linked"), home.join(".codex/auth.json"));
+        assert!(fs::symlink_metadata(codex.join("config.toml")).expect("config").is_file(), "its own copy, not his file");
+        let config = fs::read_to_string(codex.join("config.toml")).expect("config");
+        assert!(config.starts_with("[features]\nhooks = true\n\n[hooks.state.\""), "{config}");
+        assert!(fs::read_to_string(codex.join("hooks.json")).expect("hooks").contains("guard --harness codex"));
+        assert_eq!(fs::read_link(codex.join("rules")).expect("his rules linked"), home.join(".codex/rules"));
+        assert_eq!(fs::read_to_string(home.join(".codex/hooks.json")).expect("his hooks"), "{}", "his files are not touched");
+        let hermes = dir.join("state/launch/branch/hermes/hermes");
+        assert_eq!(fs::read_link(hermes.join("skills")).expect("skills linked"), board.join("skills"));
+        assert!(!hermes.join("state.db").exists(), "its store is the home's own");
+        let yaml = fs::read_to_string(hermes.join("config.yaml")).expect("config");
+        assert!(yaml.contains("  mode: smart\n") && yaml.contains("pre_tool_call:") && yaml.contains("subagent_stop:"), "{yaml}");
+        assert!(dir.join("state/launch/branch/hermes/hermes-locks").is_dir());
+        assert!(dir.join("state/guard").is_dir(), "where the grants and their spent marks go");
+        let store = crate::board::hardline::Store::at(dir.join("state/guard"));
+        let told = governed("codex", None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect("codex launches").env;
+        assert_eq!(
+            told.iter().find(|(name, _)| name == ENV_GRANTS).map(|(_, path)| PathBuf::from(path)),
+            store.path("3726"),
+            "the guard reads the very file the host's answers write"
+        );
+
+        let before: Vec<_> = ["hooks.json", "config.toml"].iter().map(|name| fs::metadata(codex.join(name)).and_then(|meta| meta.modified()).expect("mtime")).collect();
+        write("codex");
+        let after: Vec<_> = ["hooks.json", "config.toml"].iter().map(|name| fs::metadata(codex.join(name)).and_then(|meta| meta.modified()).expect("mtime")).collect();
+        assert_eq!(before, after, "the same preset writes the same files once");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn antigravitys_hook_goes_into_the_tree_and_stays_out_of_git() {
+        let dir = scratch("agy");
+        let tree = dir.join("tree");
+        fs::create_dir_all(&tree).expect("tree");
+        git(&tree, &["init", "-q"]);
+        let governed = governed("agy", None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
+        governed.write().expect("written");
+        governed.write().expect("written again");
+        let hooks = fs::read_to_string(tree.join(".agents/hooks.json")).expect("hook file");
+        assert!(hooks.contains("guard --harness antigravity") && hooks.contains("\"PreToolUse\""), "{hooks}");
+        let exclude = fs::read_to_string(tree.join(".git/info/exclude")).expect("exclude");
+        assert_eq!(exclude.lines().filter(|line| *line == "/.agents/hooks.json").count(), 1, "{exclude}");
+        let status = Command::new("git").arg("-C").arg(&tree).args(["status", "--porcelain"]).output().expect("git status");
+        assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty(), "git sees nothing new: {status:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hook_file_somebody_else_keeps_is_not_written_over() {
+        let dir = scratch("agy-theirs");
+        let tree = dir.join("tree");
+        fs::create_dir_all(tree.join(".agents")).expect("folder");
+        git(&tree, &["init", "-q"]);
+        fs::write(tree.join(".agents/hooks.json"), "{\"PreToolUse\": []}\n").expect("theirs");
+        let governed = governed("agy", None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
+        let error = governed.write().expect_err("it is not ours to replace");
+        assert!(error.to_string().contains("somebody else's file"), "{error}");
+        assert_eq!(fs::read_to_string(tree.join(".agents/hooks.json")).expect("still theirs"), "{\"PreToolUse\": []}\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_free_kind_keeps_its_own_name() {

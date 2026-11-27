@@ -168,6 +168,21 @@ pub fn ending(goals: &BTreeMap<String, Vec<Goal>>, terminals: &[Terminal], holdi
         .collect()
 }
 
+/// The tasks of `goal` still open, the goal's own root aside: a goal that is
+/// over leaves nothing of it to work on, and a task left on hold for one
+/// would otherwise wait, and notify, for a lead that has ended (decision 62
+/// closes a goal's tasks when the person closes it; this is the same rule for
+/// every way a goal finishes).
+pub fn open_tasks(goal: &str, tasks: &[TaskThread], terminals: &[Terminal]) -> Vec<String> {
+    tasks
+        .iter()
+        .map(|thread| &thread.message)
+        .filter(|message| message.task.as_ref().is_some_and(|task| !finished(&task.state)))
+        .filter(|message| goal_of(message, terminals).as_deref() == Some(goal))
+        .map(|message| message.id.clone())
+        .collect()
+}
+
 /// When `goal` is done by itself (open question 3): it has tasks, every one
 /// completed, and each one's result names the commit its work is in. The
 /// commits come back for git to check against the checkout's `main`. A result
@@ -239,6 +254,7 @@ mod tests {
             cwd: Some("/home/u/src/agent-terminal".into()),
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 1,
             goal: goal.map(str::to_owned),
             driver: false,
@@ -346,6 +362,28 @@ mod tests {
         let owed: BTreeSet<String> = ["hermes-t6".to_owned()].into();
         assert_eq!(ending(&goals, &terminals, &holding, &owed), Vec::new(), "holding a task, or owed a ring");
         assert_eq!(ending(&BTreeMap::new(), &terminals, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "a goal not read yet is not over");
+    }
+
+    #[test]
+    fn a_finished_goal_leaves_only_its_own_root_and_nothing_open() {
+        let lead = terminal("t5", Some("40"), None);
+        let made: TaskThread = thread(r#"{"message":{"id":"51","channel":"agent-terminal","text":"t","task":{"state":"blocked","by":"local:user:ada+hermes-t5"}}}"#);
+        let tasks = vec![
+            thread(r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"},"task":{"state":"canceled"}}}"#),
+            task("50", "40", "blocked", None),
+            task("52", "40", "ready", None),
+            task("53", "40", "completed", Some("abc1234")),
+            task("54", "40", "canceled", None),
+            made,
+            task("60", "41", "ready", None),
+            thread(r#"{"message":{"id":"61","channel":"agent-terminal","text":"no task"}}"#),
+        ];
+        assert_eq!(
+            open_tasks("40", &tasks, std::slice::from_ref(&lead)),
+            ["50", "52", "51"],
+            "a hold, a ready task and one the goal's lead made without a label; the root, the finished ones and another goal stay"
+        );
+        assert_eq!(open_tasks("41", &tasks, std::slice::from_ref(&lead)), ["60"]);
     }
 
     #[test]

@@ -133,6 +133,7 @@ dependencies = [
  "proptest",
  "rusqlite",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -140,6 +141,7 @@ name = "at-harness"
 version = "0.1.0"
 dependencies = [
  "at-proto",
+ "serde",
  "serde_json",
 ]
 

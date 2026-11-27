@@ -239,6 +239,8 @@ pub struct Host {
     ended: Arc<crate::board::ended::Ended>,
     /// Each channel's own lead and workers harness and model (decision BO).
     channel_settings: Arc<crate::channel_settings::Store>,
+    /// Each goal's grants the guard reads, which the host alone writes.
+    grants: Arc<crate::board::hardline::Store>,
     /// The models each harness lists, one set for every session served.
     model_lists: Arc<crate::model_lists::ModelLists>,
     /// the phones this host notifies, and where a sealed note goes; one for
@@ -248,6 +250,18 @@ pub struct Host {
     /// `events` whether or not one is, so "a phone is connected" cannot be
     /// read from the channel's subscriber count any more.
     clients: AtomicU32,
+    /// Where a goal's access preset keeps its files; a host without them
+    /// starts no agent under terms rather than start one unguarded.
+    launch_roots: Option<crate::launch::Roots>,
+}
+
+/// The goal a worker works for and the task it was started for, with the
+/// goal's terms when it was sent with some: what its launch is held to.
+#[derive(Clone, Copy)]
+pub(crate) struct WorkerOf<'a> {
+    pub goal: &'a str,
+    pub task: &'a str,
+    pub terms: Option<&'a at_proto::GoalTerms>,
 }
 
 /// A goal's lead the host started: its terminal, the profile it writes as,
@@ -274,6 +288,8 @@ pub(crate) struct Posting<'a> {
     pub terms: Option<&'a at_proto::GoalTerms>,
     /// In a goal's thread: the read-back this reply says Looks right to.
     pub agrees: Option<&'a str>,
+    /// With `thread` a task held on a hard line: the person's answer to it.
+    pub hardline: Option<at_proto::HardLineAnswer>,
 }
 
 impl Host {
@@ -314,9 +330,11 @@ impl Host {
             agents: None,
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
             channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
+            grants: Arc::new(crate::board::hardline::Store::none()),
             model_lists: Arc::default(),
             push: Arc::new(Push::none()),
             clients: AtomicU32::new(0),
+            launch_roots: None,
         }
     }
 
@@ -350,6 +368,16 @@ impl Host {
     pub(crate) fn with_channel_settings(mut self, store: Arc<crate::channel_settings::Store>) -> Self {
         self.channel_settings = store;
         self
+    }
+
+    /// Keep each goal's grants in `store`, which outlives this run.
+    pub(crate) fn with_grants(mut self, store: Arc<crate::board::hardline::Store>) -> Self {
+        self.grants = store;
+        self
+    }
+
+    pub(crate) fn grants(&self) -> &crate::board::hardline::Store {
+        &self.grants
     }
 
     pub(crate) fn channel_settings(&self) -> &crate::channel_settings::Store {
@@ -387,6 +415,35 @@ impl Host {
     }
 
     /// Start agents on the agents config's roles and offer its model lists.
+    pub(crate) fn with_launch_roots(mut self, roots: Option<crate::launch::Roots>) -> Self {
+        self.launch_roots = roots;
+        self
+    }
+
+    /// `kind` on `model` held to `held`'s access, with every file its line
+    /// points at written. A preset that cannot be put in place is an error:
+    /// the agent does not start unguarded.
+    async fn govern(
+        &self,
+        kind: &str,
+        model: Option<&at_harness::models::Model>,
+        held: &launch::Held,
+        tree: &str,
+    ) -> Result<launch::Governed, String> {
+        let roots = self
+            .launch_roots
+            .as_ref()
+            .ok_or_else(|| "this host has no folder to keep an access preset's files in".to_owned())?;
+        let governed = launch::governed(kind, model, held, roots, std::path::Path::new(tree))
+            .ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let written = governed.clone();
+        tokio::task::spawn_blocking(move || written.write())
+            .await
+            .map_err(|error| format!("writing the access preset's files failed: {error}"))?
+            .map_err(|error| format!("the access preset's files for {kind} were not written: {error}"))?;
+        Ok(governed)
+    }
+
     pub(crate) fn with_agents(mut self, agents: Option<Arc<crate::agents::AgentsConfig>>) -> Self {
         self.agents = agents;
         self
@@ -414,8 +471,10 @@ impl Host {
         .with_agents(self.agents.clone())
         .with_ended(self.ended.clone())
         .with_channel_settings(self.channel_settings.clone())
+        .with_grants(self.grants.clone())
         .with_model_lists(self.model_lists.clone())
         .with_push(self.push.clone())
+        .with_launch_roots(self.launch_roots.clone())
     }
 
     /// A host that reads the same board cache as another: every session serves
@@ -805,8 +864,11 @@ impl Host {
 
     /// Post to a channel as the person, or answer a hold and resume it.
     pub(crate) async fn post(&self, posting: Posting<'_>) -> Result<String, String> {
-        let Posting { channel, text, thread, mentions, media, files, resume, terms, agrees } = posting;
+        let Posting { channel, text, thread, mentions, media, files, resume, terms, agrees, hardline } = posting;
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        if let Some(answer) = hardline {
+            return self.answer_hardline(board, channel, thread, text, answer).await;
+        }
         let mut actors = BTreeMap::new();
         for pane in mentions {
             let profile = self.mention_profile(pane, channel).await?;
@@ -858,6 +920,49 @@ impl Host {
         Ok(id)
     }
 
+    /// The person's answer to a task held on a hard line: the grant first, so
+    /// a grant the host could not keep leaves the task held; then the words in
+    /// its thread, then the hold lifted.
+    async fn answer_hardline(
+        &self,
+        board: &client::Client,
+        channel: &ChannelId,
+        thread: Option<&str>,
+        text: &str,
+        answer: at_proto::HardLineAnswer,
+    ) -> Result<String, String> {
+        use at_proto::HardLineAnswer;
+        let task = thread.ok_or_else(|| "a hard-line answer needs the task's thread".to_owned())?;
+        let message = board.thread(task).await.map_err(|error| format!("reading #{task} failed: {error}"))?.message;
+        if message.channel != channel.0 {
+            return Err(format!("#{task} is not a task of {}", channel.0));
+        }
+        let line = crate::board::hardline::line_of(&message).ok_or_else(|| format!("#{task} is held on no hard line"))?;
+        let goal = match goals::goal_label(&message.labels) {
+            Some(goal) => goal,
+            None => self
+                .goal_facts(board, &channel.0)
+                .await
+                .goal_of(&message)
+                .ok_or_else(|| format!("#{task} belongs to no goal, so there is nothing to grant"))?,
+        };
+        let granted = match answer {
+            HardLineAnswer::Deny => Ok(()),
+            HardLineAnswer::AllowOnce => self.grants.allow_once(&goal, line, task),
+            HardLineAnswer::Widen => self.grants.widen(&goal, line),
+        };
+        granted.map_err(|error| format!("keeping the grant for #{task} failed: {error:#}"))?;
+        let words = crate::board::hardline::reply(answer, line, text);
+        let words = match answer {
+            HardLineAnswer::Deny => words,
+            _ if text.trim().is_empty() => words,
+            _ => format!("{words}\n{}", text.trim()),
+        };
+        let id = board.post_message(&channel.0, &words, Some(task), &[]).await.map_err(|error| format!("posting to {} failed: {error}", channel.0))?;
+        board.unblock(task).await.map_err(|error| format!("{id} is posted, but lifting the hold on #{task} failed: {error}"))?;
+        Ok(id)
+    }
+
     /// Close a goal as the person (decision BO): cancel it, then every task of
     /// it that has not finished. Its lead ends the way any canceled goal's
     /// does. Once the goal's own cancel went through it is closed: a task that
@@ -883,6 +988,7 @@ impl Host {
             }
             Err(error) => return Err(format!("closing goal #{} failed: {error}", goal.0)),
         }
+        self.grants.forget(&goal.0);
         let tasks = match board.task_threads("all", Some(&channel.0)).await {
             Ok(tasks) => tasks,
             Err(error) => {
@@ -1638,7 +1744,7 @@ impl Host {
         let launched = {
             let _serial = self.starting.lock().await;
             let taken = self.taken_names().await;
-            self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel.as_deref(), None)
+            self.start_when_shell_ready(&launcher, &pane, taken, channel.as_deref(), None, &[])
                 .await
                 .map_err(|error| format!("{kind} did not start: {error:#}"))
         };
@@ -1696,7 +1802,7 @@ impl Host {
         };
         let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let launched = self
-            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None, &[])
+            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None, &[], &[])
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
@@ -1728,16 +1834,30 @@ impl Host {
         channel: &str,
         tree: &worktree::Made,
         model: Option<&at_harness::models::Model>,
-        goal: Option<&str>,
+        of: Option<WorkerOf<'_>>,
     ) -> Result<PaneId, String> {
         let workspace = self
             .workspace_of(lead)
             .await
             .ok_or_else(|| format!("{lead} is not in this session"))?;
-        let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let goal = of.map(|of| of.goal);
+        let (launcher, env) = match of.and_then(|of| of.terms.map(|terms| (of, terms))) {
+            Some((of, terms)) => {
+                let held = launch::Held {
+                    goal: of.goal.to_owned(),
+                    task: Some(of.task.to_owned()),
+                    terms: *terms,
+                    branch: tree.branch.clone(),
+                    worktree: tree.path.clone().into(),
+                };
+                let governed = self.govern(kind, model, &held, &tree.path).await?;
+                (governed.launcher, governed.env)
+            }
+            None => (launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?, Vec::new()),
+        };
         let labels: Vec<(&str, &str)> = goal.map(|goal| (goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
-            .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile), &labels)
+            .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile), &labels, &env)
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // A boot the host stopped watching is not a boot that failed: the
@@ -1821,17 +1941,35 @@ impl Host {
         kind: &str,
         model: Option<&at_harness::models::Model>,
         workers: Option<&crate::agents::Role>,
+        terms: Option<&at_proto::GoalTerms>,
     ) -> Result<GoalLead, String> {
         let (workspace, folder) = self
             .checkout_of(channel)
             .await
             .ok_or_else(|| format!("no workspace in this session serves {channel}"))?;
-        let launcher = launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let (launcher, env, cwd) = match terms {
+            Some(terms) => {
+                let (branch, worktree) = worktree::goal_tree(&folder, goal)
+                    .await
+                    .map_err(|error| format!("goal #{goal}'s tree beside {folder}: {error:#}"))?;
+                let cwd = worktree.to_string_lossy().into_owned();
+                // A lead's task is the goal: its question blocks the goal, and an
+                // Allow once for it is granted on the goal's id.
+                let held = launch::Held { goal: goal.to_owned(), task: Some(goal.to_owned()), terms: *terms, branch, worktree };
+                let governed = self.govern(kind, model, &held, &cwd).await?;
+                (governed.launcher, governed.env, cwd)
+            }
+            None => (
+                launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?,
+                Vec::new(),
+                folder.clone(),
+            ),
+        };
         let recorded = workers.map(crate::channel_settings::labels).unwrap_or_default();
         let mut labels = vec![(goals::GOAL_LABEL, goal)];
         labels.extend(recorded.iter().map(|(key, value)| (*key, value.as_str())));
         let launched = self
-            .open_agent(&launcher, &workspace, Some(&folder), Some(channel), None, None, &labels)
+            .open_agent(&launcher, &workspace, Some(&cwd), Some(channel), None, None, &labels, &env)
             .await?;
         let ready = self.wait_ready(&launched.pane, kind).await;
         if let Err(error) = self.refresh().await {
@@ -1839,7 +1977,7 @@ impl Host {
         }
         ready?;
         self.directory.bump();
-        Ok(GoalLead { pane: launched.pane, profile: launched.name, folder })
+        Ok(GoalLead { pane: launched.pane, profile: launched.name, folder: cwd })
     }
 
     /// The workspace that serves `channel` and its folder: the project's main
@@ -1871,6 +2009,7 @@ impl Host {
         parent: Option<&str>,
         profile: Option<&str>,
         labels: &[(&str, &str)],
+        env: &[(String, String)],
     ) -> Result<Launched, String> {
         let kind = launcher.kind.as_str();
         // Agent names are unique per session and two phones can start at once:
@@ -1892,7 +2031,7 @@ impl Host {
                 return Err(format!("could not label {pane}: {error:#}"));
             }
         }
-        match self.start_when_shell_ready(kind, &pane, &launcher.args, taken, channel, profile).await {
+        match self.start_when_shell_ready(launcher, &pane, taken, channel, profile, env).await {
             Ok(name) => Ok(Launched { pane, name }),
             Err(error) => {
                 // an empty tab left behind would read as a stray shell on Home
@@ -1957,13 +2096,14 @@ impl Host {
     /// with the next free name unless `profile` fixed one.
     async fn start_when_shell_ready(
         &self,
-        kind: &str,
+        launcher: &at_proto::Launcher,
         pane: &str,
-        args: &[String],
         mut taken: Vec<String>,
         channel: Option<&str>,
         profile: Option<&str>,
+        env: &[(String, String)],
     ) -> Result<String> {
+        let (kind, args) = (launcher.kind.as_str(), launcher.args.as_slice());
         let deadline = Instant::now() + SHELL_READY_TIMEOUT;
         let mut collisions = 0;
         loop {
@@ -1978,7 +2118,7 @@ impl Host {
                 profile: name.clone(),
                 channel: channel.to_owned(),
             });
-            match self.runtime.start_agent(&name, kind, pane, args, binding.as_ref()).await {
+            match self.runtime.start_agent(&name, kind, pane, args, binding.as_ref(), env).await {
                 Ok(()) => return Ok(name),
                 Err(error) if code_of(&error) == Some(&Refusal::AgentPaneBusy) && Instant::now() < deadline => {
                     tokio::time::sleep(START_READY_POLL).await;
@@ -2413,12 +2553,16 @@ async fn pump_push(host: Arc<Host>) {
 /// is read in full, since that read goes to the board.
 type BoardMarks = BTreeMap<String, BTreeSet<(String, String, u64)>>;
 
-fn board_marks(tasks: &[crate::board::client::TaskThread]) -> BTreeSet<(String, String, u64)> {
+/// A parked hard-line question marks as `parked`, so the check-back time that
+/// unparks it moves the marks with nothing new on the board.
+fn board_marks(tasks: &[crate::board::client::TaskThread], parked: &BTreeSet<String>) -> BTreeSet<(String, String, u64)> {
     tasks
         .iter()
         .filter_map(|thread| {
             let task = thread.message.task.as_ref()?;
-            matches!(task.state.as_str(), "blocked" | "failed").then(|| (thread.message.id.clone(), task.state.clone(), task.epoch))
+            let id = &thread.message.id;
+            let state = if parked.contains(id) { "parked" } else { task.state.as_str() };
+            matches!(task.state.as_str(), "blocked" | "failed").then(|| (id.clone(), state.to_owned(), task.epoch))
         })
         .collect()
 }
@@ -2434,9 +2578,17 @@ struct BoardNeeds {
 
 fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
     let mut needs = BoardNeeds::default();
+    // A parked hard-line question waits for the check-back: nothing asks yet.
+    let parked: Vec<&TaskId> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ChannelEntry::Goal(goal) => goal.hardline.as_ref().filter(|ask| ask.parked).map(|ask| &ask.task),
+            _ => None,
+        })
+        .collect();
     for entry in entries {
         match entry {
-            ChannelEntry::Task { id, state: TaskState::Blocked, hold: Some(hold), .. } if !hold.answered => {
+            ChannelEntry::Task { id, state: TaskState::Blocked, hold: Some(hold), .. } if !hold.answered && !parked.contains(&id) => {
                 needs.holds.push((id.clone(), false, hold.by.clone(), hold.text.clone()));
             }
             ChannelEntry::Goal(goal) => match (&goal.state, &goal.hold) {
@@ -2465,7 +2617,7 @@ async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks
     }
     let directory = host.directory();
     for channel in directory.channel_names() {
-        let now = board_marks(&directory.tasks(&channel));
+        let now = board_marks(&directory.tasks(&channel), &directory.parked(&channel));
         let first = !marks.contains_key(&channel);
         if marks.get(&channel) == Some(&now) {
             continue;
@@ -2871,6 +3023,14 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     .with_agents(agents.clone())
     .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?)))
     .with_channel_settings(channel_settings.clone())
+    .with_grants(Arc::new(crate::board::hardline::Store::at(crate::board::hardline::Store::default_path()?)))
+    .with_launch_roots(match crate::launch::Roots::discover(options.hermes_home.as_ref().map(|own| own.home.as_path())) {
+        Ok(roots) => Some(roots),
+        Err(error) => {
+            eprintln!("redil: no access presets for goals: {error}");
+            None
+        }
+    })
     .with_push(push));
     let warmed = host.clone();
     tokio::spawn(async move {
@@ -3364,7 +3524,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         };
                         write_message(&mut write, &message).await?;
                     }
-                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume, terms, agrees } => {
+                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume, terms, agrees, hardline } => {
                         let posting = Posting {
                             channel: &channel,
                             text: &text,
@@ -3375,6 +3535,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                             resume,
                             terms: terms.as_ref(),
                             agrees: agrees.as_deref(),
+                            hardline,
                         };
                         match host.post(posting).await {
                             Ok(id) => write_message(&mut write, &ServerMsg::Posted { request, id }).await?,
@@ -3838,6 +3999,7 @@ mod tests {
                 terms: None,
                 readback: None,
                 stalled: false,
+                hardline: None,
                 receipt: None,
             })
         };
@@ -3861,6 +4023,16 @@ mod tests {
             ]
         );
         assert_eq!(needs.failed_goals, vec![(TaskId("30".into()), None, Some("tests failed".into()))], "a failed task is not a failed goal, and a closed goal never notifies");
+
+        let asking = |parked: bool| {
+            let mut entries = entries.to_vec();
+            if let Some(ChannelEntry::Goal(goal)) = entries.iter_mut().find(|entry| matches!(entry, ChannelEntry::Goal(goal) if goal.id.0 == "24")) {
+                goal.hardline = Some(Box::new(at_proto::HardLineAsk { task: TaskId("6".into()), kind: "force-push".into(), words: "commit it?".into(), parked, until: parked.then_some(2_000) }));
+            }
+            board_needs(&entries).holds.into_iter().map(|(task, ..)| task.0).collect::<Vec<_>>()
+        };
+        assert_eq!(asking(true), ["23"], "a parked hard-line question notifies nobody before the check-back");
+        assert_eq!(asking(false), ["6", "23"], "once asked it is a hold like any other");
     }
 
     #[test]
@@ -3868,10 +4040,13 @@ mod tests {
         let thread = |id: &str, state: &str, epoch: u64| -> crate::board::client::TaskThread {
             serde_json::from_value(serde_json::json!({ "message": { "id": id, "task": { "state": state, "epoch": epoch } } })).expect("a task thread")
         };
-        let before = board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)]);
+        let none = BTreeSet::new();
+        let before = board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &none);
         assert_eq!(before.len(), 2);
-        assert_eq!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "completed", 1), thread("9", "failed", 2)]), "work moving elsewhere reads nothing");
-        assert_ne!(before, board_marks(&[thread("6", "blocked", 2), thread("9", "failed", 2)]), "a lift and a new hold on the same task is a change");
+        assert_eq!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "completed", 1), thread("9", "failed", 2)], &none), "work moving elsewhere reads nothing");
+        assert_ne!(before, board_marks(&[thread("6", "blocked", 2), thread("9", "failed", 2)], &none), "a lift and a new hold on the same task is a change");
+        let parked = BTreeSet::from(["6".to_owned()]);
+        assert_ne!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &parked), "a question the check-back unparks is a change");
     }
 
     #[test]
@@ -4156,6 +4331,10 @@ mod tests {
     /// A host with the board at `url`, and a fleet with one bound codex when
     /// `bound`, so a mention has a pane to name.
     async fn host_on(url: &str, bound: bool) -> Arc<Host> {
+        host_granting(url, bound, Arc::new(crate::board::hardline::Store::none())).await
+    }
+
+    async fn host_granting(url: &str, bound: bool, grants: Arc<crate::board::hardline::Store>) -> Arc<Host> {
         let mut pane = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
         let mut fleet = fleet_with(
             vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
@@ -4184,7 +4363,7 @@ mod tests {
             Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
             Some(client::Client::for_test(url, "local:user:ada")),
-        ));
+        ).with_grants(grants));
         host.refresh().await.expect("the fleet");
         host
     }
@@ -4245,6 +4424,7 @@ mod tests {
             resume: false,
             terms: None,
             agrees: None,
+            hardline: None,
         })
         .await
     }
@@ -4407,6 +4587,7 @@ mod tests {
                 cwd: None,
                 status: Status::Idle,
                 ready: true,
+                exited: false,
                 since: 1,
                 goal: None,
                 driver: false,
@@ -4422,6 +4603,7 @@ mod tests {
                 cwd: None,
                 status: Status::Idle,
                 ready: true,
+                exited: false,
                 since: 2,
                 goal: None,
                 driver: false,
@@ -4685,6 +4867,7 @@ mod tests {
                 resume: false,
                 terms: None,
                 agrees: None,
+                hardline: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
@@ -4719,6 +4902,7 @@ mod tests {
             resume: false,
             terms,
             agrees: agrees.map(str::to_owned),
+            hardline: None,
         };
         let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Pr, access: at_proto::Access::Branch, back: Some(1_795_344_720), ask: at_proto::AskWhen::AtBack };
         phone.say(&post(1, None, Some(terms), None)).await;
@@ -4749,6 +4933,7 @@ mod tests {
                 resume: false,
                 terms: None,
                 agrees: None,
+                hardline: None,
             })
             .await;
         phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
@@ -4773,6 +4958,7 @@ mod tests {
                 resume: false,
                 terms: None,
                 agrees: None,
+                hardline: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
@@ -4805,6 +4991,7 @@ mod tests {
                 resume: true,
                 terms: None,
                 agrees: None,
+                hardline: None,
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
@@ -4817,6 +5004,122 @@ mod tests {
             vec!["POST /api/board/messages".to_owned(), "POST /api/board/tasks/5/unblock".to_owned()],
             "the words land before the hold is lifted"
         );
+    }
+
+    const HELD_ON_FORCE_PUSH: &str = r#"{"message":{"id":"5","channel":"nails","text":"push it","labels":{"hardline":"force-push","goal":"30"},"task":{"state":"blocked","blocked":{"reason":"may I force-push?"}}},"replies":[]}"#;
+    const HELD_ON_NOTHING: &str = r#"{"message":{"id":"5","channel":"nails","text":"push it","labels":{"goal":"30"},"task":{"state":"blocked","blocked":{"reason":"which colour?"}}},"replies":[]}"#;
+
+    fn answer(request: u32, answer: at_proto::HardLineAnswer, text: &str) -> ClientMsg {
+        ClientMsg::Post {
+            request,
+            channel: ChannelId("nails".into()),
+            text: text.into(),
+            thread: Some("5".into()),
+            mentions: Vec::new(),
+            media: Vec::new(),
+            files: Vec::new(),
+            resume: false,
+            terms: None,
+            agrees: None,
+            hardline: Some(answer),
+        }
+    }
+
+    fn answered_pages(thread: &'static str) -> Vec<Page> {
+        vec![
+            Page::ok("GET", "/api/board/messages/5", thread),
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"80"}}"#),
+            Page::ok("POST", "/api/board/tasks/5/unblock", "{}"),
+        ]
+    }
+
+    fn requests(seen: &Arc<Mutex<Vec<Saw>>>) -> Vec<String> {
+        seen.lock().expect("the request log").iter().map(|request| format!("{} {}", request.method, request.path)).collect()
+    }
+
+    fn grants_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("at-hardline-serve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_denied_hard_line_posts_the_words_and_lifts_the_hold_with_no_grant() {
+        let (url, seen) = board_pages(answered_pages(HELD_ON_FORCE_PUSH)).await;
+        let dir = grants_folder("deny");
+        let store = Arc::new(crate::board::hardline::Store::at(dir.clone()));
+        let mut phone = phone(host_granting(&url, false, store.clone()).await).await;
+        phone.say(&answer(30, at_proto::HardLineAnswer::Deny, "make a new branch instead")).await;
+        match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
+            ServerMsg::Posted { request, id } => assert_eq!((request, id.as_str()), (30, "80")),
+            other => panic!("expected a post, got {other:?}"),
+        }
+        assert_eq!(requests(&seen), ["GET /api/board/messages/5", "POST /api/board/messages", "POST /api/board/tasks/5/unblock"]);
+        let posted = seen.lock().expect("the request log")[1].body.clone();
+        assert!(posted.contains("denied: make a new branch instead"), "{posted}");
+        assert!(!store.path("30").is_some_and(|path| path.exists()), "a denial grants nothing");
+    }
+
+    #[tokio::test]
+    async fn an_allow_once_writes_a_single_use_grant_for_that_line_on_that_task_then_lifts_the_hold() {
+        let (url, seen) = board_pages(answered_pages(HELD_ON_FORCE_PUSH)).await;
+        let dir = grants_folder("once");
+        let store = Arc::new(crate::board::hardline::Store::at(dir.clone()));
+        let mut phone = phone(host_granting(&url, false, store.clone()).await).await;
+        phone.say(&answer(31, at_proto::HardLineAnswer::AllowOnce, "")).await;
+        phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
+        assert_eq!(requests(&seen), ["GET /api/board/messages/5", "POST /api/board/messages", "POST /api/board/tasks/5/unblock"]);
+        let written = std::fs::read_to_string(store.path("30").expect("a path")).expect("the grants file");
+        let grants: at_harness::guard::Grants = serde_json::from_str(&written).expect("the guard reads it");
+        assert_eq!(grants.allow_once.len(), 1);
+        assert_eq!((grants.allow_once[0].line, grants.allow_once[0].task.as_deref(), grants.allow_once[0].command.as_deref()), (at_harness::guard::HardLine::ForcePush, Some("5"), None));
+        assert!(grants.widen.is_empty());
+        assert!(seen.lock().expect("the request log")[1].body.contains("allowed once: force-push"));
+        std::fs::remove_dir_all(dir).expect("the scratch folder goes");
+    }
+
+    #[tokio::test]
+    async fn a_widened_hard_line_is_granted_for_the_goal_and_the_hold_lifts() {
+        let (url, seen) = board_pages(answered_pages(HELD_ON_FORCE_PUSH)).await;
+        let dir = grants_folder("widen");
+        let store = Arc::new(crate::board::hardline::Store::at(dir.clone()));
+        let mut phone = phone(host_granting(&url, false, store.clone()).await).await;
+        phone.say(&answer(32, at_proto::HardLineAnswer::Widen, "fine for this goal")).await;
+        phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
+        assert_eq!(requests(&seen).last().map(String::as_str), Some("POST /api/board/tasks/5/unblock"));
+        let grants: at_harness::guard::Grants = serde_json::from_str(&std::fs::read_to_string(store.path("30").expect("a path")).expect("the grants file")).expect("the guard reads it");
+        assert_eq!((grants.allow_once.len(), grants.widen.len()), (0, 1));
+        assert_eq!((grants.widen[0].line, grants.widen[0].matching.as_deref()), (at_harness::guard::HardLine::ForcePush, None));
+        let posted = seen.lock().expect("the request log")[1].body.clone();
+        assert!(posted.contains("widened for this goal: force-push") && posted.contains("fine for this goal"), "{posted}");
+        std::fs::remove_dir_all(dir).expect("the scratch folder goes");
+    }
+
+    #[tokio::test]
+    async fn a_grant_the_host_cannot_keep_leaves_the_task_held() {
+        let (url, seen) = board_pages(answered_pages(HELD_ON_FORCE_PUSH)).await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone.say(&answer(33, at_proto::HardLineAnswer::AllowOnce, "")).await;
+        match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
+            ServerMsg::PostFailed { request, reason } => {
+                assert_eq!(request, 33);
+                assert!(reason.contains("keeping the grant"), "{reason}");
+            }
+            other => panic!("expected a failed post, got {other:?}"),
+        }
+        assert_eq!(requests(&seen), ["GET /api/board/messages/5"], "nothing was posted and the hold stays");
+    }
+
+    #[tokio::test]
+    async fn a_task_held_on_no_hard_line_takes_no_hard_line_answer() {
+        let (url, seen) = board_pages(answered_pages(HELD_ON_NOTHING)).await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone.say(&answer(34, at_proto::HardLineAnswer::Widen, "")).await;
+        match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
+            ServerMsg::PostFailed { reason, .. } => assert!(reason.contains("no hard line"), "{reason}"),
+            other => panic!("expected a failed post, got {other:?}"),
+        }
+        assert_eq!(requests(&seen), ["GET /api/board/messages/5"]);
     }
 
     #[tokio::test]
@@ -5088,7 +5391,7 @@ mod tests {
         assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("agent-terminal"));
 
         let name = host
-            .start_when_shell_ready("codex", "w1:p1", &["--tui".to_owned()], Vec::new(), Some("agent-terminal"), None)
+            .start_when_shell_ready(&at_proto::Launcher { kind: "codex".into(), args: vec!["--tui".to_owned()] }, "w1:p1", Vec::new(), Some("agent-terminal"), None, &[])
             .await
             .expect("codex starts");
         assert_eq!(name, "codex");
@@ -5198,7 +5501,7 @@ mod tests {
         let host = host_with_runtime(runtime.clone());
         host.refresh().await.expect("the workspace is in the fleet");
         assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await, None);
-        host.start_when_shell_ready("codex", "w1:p1", &[], Vec::new(), None, None).await.expect("codex starts");
+        host.start_when_shell_ready(&at_proto::Launcher { kind: "codex".into(), args: Vec::new() }, "w1:p1", Vec::new(), None, None, &[]).await.expect("codex starts");
         let calls = runtime.calls();
         assert!(
             calls.iter().any(|call| matches!(call, Call::StartAgent { binding: None, .. })),
@@ -5252,6 +5555,76 @@ mod tests {
         );
     }
 
+    fn branch_terms() -> at_proto::GoalTerms {
+        at_proto::GoalTerms {
+            done: at_proto::DoneMeans::Pr,
+            access: at_proto::Access::Branch,
+            back: None,
+            ask: at_proto::AskWhen::AtBack,
+        }
+    }
+
+    fn codex_tree() -> worktree::Made {
+        worktree::Made {
+            profile: "codex-2".into(),
+            branch: "board/codex-2".into(),
+            path: "/home/u/src/agent-terminal-codex-2".into(),
+        }
+    }
+
+    type Started = (Vec<String>, Vec<(String, String)>);
+
+    fn started_with(runtime: &FakeRuntime) -> Option<Started> {
+        runtime.calls().into_iter().find_map(|call| match call {
+            Call::StartAgent { args, env, .. } => Some((args, env)),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_worker_of_a_goal_with_terms_starts_under_the_goals_access() {
+        let dir = std::env::temp_dir().join(format!("at-hh-governed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
+        let host = host.with_launch_roots(Some(roots));
+        let terms = branch_terms();
+        host.start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
+        let (args, env) = started_with(&runtime).expect("an agent started");
+        assert_eq!(args, ["--approve-for-me", "-c", "features.hooks=true"]);
+        let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        assert_eq!(get("AT_GUARD_GOAL"), Some("40"));
+        assert_eq!(get("AT_GUARD_TASK"), Some("42"));
+        assert_eq!(get("AT_GUARD_ACCESS"), Some("branch"));
+        assert_eq!(get("AT_GUARD_DONE"), Some("pr"));
+        assert_eq!(get("AT_GUARD_BRANCH"), Some("board/codex-2"));
+        assert_eq!(get("AT_GUARD_WORKTREE"), Some("/home/u/src/agent-terminal-codex-2"));
+        assert!(get("CODEX_HOME").is_some_and(|home| home.ends_with("/state/launch/branch/codex/codex")), "{env:?}");
+        assert!(dir.join("state/launch/branch/codex/codex/hooks.json").is_file(), "the hook is there before the line is typed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_terms_starts_exactly_as_before() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        host.start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        let (args, env) = started_with(&runtime).expect("an agent started");
+        assert_eq!(args, ["--approve-for-me"]);
+        assert!(env.is_empty(), "{env:?}");
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cannot_keep_a_presets_files_starts_no_agent_under_terms() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let terms = branch_terms();
+        let error = host
+            .start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
+            .await
+            .expect_err("no unguarded agent");
+        assert!(error.contains("no folder to keep an access preset's files in"), "{error}");
+        assert!(started_with(&runtime).is_none() && !runtime.calls().iter().any(|call| matches!(call, Call::CreateTab { .. })), "{:?}", runtime.calls());
+    }
+
     #[tokio::test]
     async fn a_worker_that_took_a_turn_since_the_pass_read_it_is_not_retired() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
@@ -5281,7 +5654,7 @@ mod tests {
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
-        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, Some("40")).await.expect("the worker starts");
+        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let started = channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
 
         assert!(host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the worker ends"));

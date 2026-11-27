@@ -16,6 +16,8 @@ pub mod approval;
 pub mod background;
 pub mod choices;
 pub mod composer;
+pub mod guard;
+pub mod launch;
 pub mod list;
 pub mod media;
 pub mod models;
@@ -85,6 +87,11 @@ pub trait Adapter: Sync {
     /// herdr's agent kind; also the executable the host launches.
     fn agent(&self) -> &'static str;
     fn launch_args(&self) -> &'static [&'static str];
+    /// How this harness starts under a goal's access preset: its permission
+    /// arguments, the rules and the guard's hook wired in, and the files and
+    /// environment they need. A goal without terms never asks for this and
+    /// launches by [`Adapter::launch_args`] alone.
+    fn launch(&self, access: at_proto::Access, guard: &launch::Guard) -> launch::Launch;
     /// The slash command that starts a new conversation in the same program,
     /// typed through the composer like any prompt: a lead starts each goal
     /// clean (channels plan, phase 5).
@@ -138,6 +145,16 @@ pub trait Adapter: Sync {
     /// after. Its store may keep only a generic notice, or nothing at all.
     fn failure(&self, _view: &PaneView) -> Option<Failure> {
         None
+    }
+    /// What this harness's `PreToolUse`-style hook says is about to run, read
+    /// from the hook's stdin (`redil guard`).
+    fn hook_call(&self, payload: &str) -> guard::Hook;
+    /// How this harness's hook refuses a call, in the form the spike showed it
+    /// honours under every mode (`docs/HARNESSES.md`, Access presets).
+    fn hook_deny(&self, reason: &str) -> guard::HookAnswer;
+    /// How it lets one go; Antigravity wants `{}`.
+    fn hook_allow(&self) -> guard::HookAnswer {
+        guard::HookAnswer::allow()
     }
     /// The harness session the pane runs, so what the host remembers about a
     /// pane's chat ends with it. None when it cannot tell.

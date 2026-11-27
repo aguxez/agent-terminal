@@ -2,9 +2,11 @@
 //!
 //! herdr-core has no worktrees, and a shared tree is not an option: parallel
 //! tasks collide in one git index, and Codex's sandbox cannot commit in a tree
-//! it did not get to itself. So a worker branches off the lead's main checkout
-//! into `<repo parent>/<repo name>-<profile>` on a new branch
-//! `board/<profile>`, and its terminal starts there.
+//! it did not get to itself. So a worker branches off the lead's checkout into
+//! `<repo parent>/<repo name>-<profile>` on a new branch `board/<profile>`,
+//! and its terminal starts there. A goal's lead works in a linked worktree of
+//! its own, so its workers' names come from that tree's folder and their
+//! branches start at its HEAD: the lead absorbs them into its own branch.
 //!
 //! A worktree is removed only once the lead's checkout already has everything
 //! its branch changed ([`absorbed`]), so nothing removed holds work the lead
@@ -12,7 +14,7 @@
 //! without that ([`leftovers`]) is removed later, once it is clean and its
 //! branch is in `main` ([`verdict`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -37,20 +39,43 @@ pub struct Made {
     pub path: String,
 }
 
+/// The goal's tree beside `checkout`, on `goal-<goal>`, branched from `main`.
+///
+/// A tree or a branch already there is reused as it is: a lead that starts
+/// again gets its own work back, and two starts of one goal make one tree.
+pub async fn goal_tree(checkout: &str, goal: &str) -> Result<(String, PathBuf)> {
+    let _one_at_a_time = MAKING.lock().await;
+    let (branch, path) = launch::goal_tree(Path::new(checkout), goal)
+        .ok_or_else(|| anyhow!("{checkout} has no folder name to name goal #{goal}'s tree after"))?;
+    if path.is_dir() {
+        return Ok((branch, path));
+    }
+    // A tree somebody removed by hand leaves its entry behind, and git refuses
+    // to put the branch in a second place while it believes that one is there.
+    let _ = git(checkout, &["worktree", "prune"]).await;
+    if branch_exists(checkout, &branch).await? {
+        git(checkout, &["worktree", "add", &path.to_string_lossy(), &branch]).await?;
+    } else {
+        // A repo whose default branch is not `main` still gets its tree.
+        let base = if branch_exists(checkout, "main").await? { "main" } else { "HEAD" };
+        git(checkout, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), base]).await?;
+    }
+    Ok((branch, path))
+}
+
 /// Branch `board/<profile>` off `lead_cwd`'s checkout into a tree of its own.
 ///
 /// `taken` are the agent names live terminals carry, so a worker's profile is a
 /// name nothing else writes as; a name whose branch or folder already exists is
-/// skipped the same way, so a restart never collides with an old tree.
+/// skipped the same way, so a restart never collides with an old tree. A lead
+/// in a linked worktree (a goal's lead) starts its workers at that tree's HEAD,
+/// so their branch holds what the lead has.
 pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> {
     // Starts run on tasks of their own, so two workers for one repo would
     // otherwise both find the same name free.
     let _one_at_a_time = MAKING.lock().await;
-    let Some(checkout) = crate::checkout::lookup(lead_cwd).await else {
+    if crate::checkout::lookup(lead_cwd).await.is_none() {
         bail!("{lead_cwd} is not a git checkout")
-    };
-    if checkout.linked {
-        bail!("{lead_cwd} is a linked worktree; a worker branches from the main checkout")
     }
     let repo = git(lead_cwd, &["rev-parse", "--show-toplevel"]).await?;
     let repo = repo.trim();
@@ -320,13 +345,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lead_inside_a_linked_worktree_is_refused() {
-        let base = repo("linked");
+    async fn a_goals_tree_is_made_once_and_reused() {
+        let base = repo("goal-tree");
         let lead = base.join("textstats");
-        assert!(command(&lead, &["worktree", "add", "-q", "-b", "feat", "../textstats-feat"]));
-        let linked = base.join("textstats-feat");
-        let error = make(&linked.to_string_lossy(), "codex", &[]).await.expect_err("refused").to_string();
-        assert!(error.contains("linked worktree"), "{error}");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        let made = goal_tree(&lead_cwd, "40").await.expect("a tree");
+        assert_eq!(made.0, "goal-40");
+        assert_eq!(made.1, base.join("textstats-goal-40"));
+        assert!(made.1.is_dir(), "the tree exists");
+        assert_eq!(head(&made.1), head(&lead), "branched from main");
+
+        commit(&made.1, "goal.txt", "goal\n");
+        let tip = head(&made.1);
+        let reused = goal_tree(&lead_cwd, "40").await.expect("the same tree");
+        assert_eq!(reused, made);
+        assert_eq!(head(&reused.1), tip, "a tree that is there is not reset");
+
+        let goal_path = made.1.to_string_lossy().into_owned();
+        assert!(command(&lead, &["worktree", "remove", &goal_path]));
+        let readded = goal_tree(&lead_cwd, "40").await.expect("the branch is reused");
+        assert_eq!(readded, made);
+        assert_eq!(head(&readded.1), tip, "a branch that is there keeps its work");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_worker_of_a_goal_tree_lead_branches_from_the_leads_tree() {
+        let base = repo("goal-worker");
+        let lead = base.join("textstats");
+        let (_, goal) = goal_tree(&lead.to_string_lossy(), "40").await.expect("a goal tree");
+        commit(&goal, "goal.txt", "goal\n");
+        let goal_cwd = goal.to_string_lossy().into_owned();
+        let made = make(&goal_cwd, "codex", &[]).await.expect("a worker tree");
+
+        assert_eq!(made.path, base.join("textstats-goal-40-codex").to_string_lossy(), "beside the goal's tree");
+        assert_eq!(head(Path::new(&made.path)), head(&goal), "the lead tree's HEAD, not main's");
+        assert!(Path::new(&made.path).join("goal.txt").is_file(), "it holds what the lead has");
+
+        commit(Path::new(&made.path), "a.txt", "one\n");
+        assert!(!absorbed(&goal_cwd, &made.path, "codex").await.expect("git"), "the lead has none of it");
+        assert!(command(&goal, &["merge", "-q", "--squash", "board/codex"]));
+        assert!(command(&goal, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "squash"]));
+        assert!(absorbed(&goal_cwd, &made.path, "codex").await.expect("git"), "a squash-merge into the goal tree has it");
+
+        remove(&goal_cwd, &made.path, "codex").await.expect("removed");
+        assert!(!Path::new(&made.path).exists(), "the tree is gone");
         let _ = std::fs::remove_dir_all(&base);
     }
 

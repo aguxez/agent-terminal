@@ -21,6 +21,7 @@ pub mod drivers;
 pub mod ended;
 pub mod glue;
 pub mod goals;
+pub mod hardline;
 pub mod leases;
 pub mod log;
 pub mod receipt;

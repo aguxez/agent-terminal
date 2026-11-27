@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, hc, mirror, pair, serve};
+use at_host::{a2a as lead, guard, hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -28,10 +28,39 @@ enum Command {
     Pair(PairArgs),
     /// Repaint one pane into this terminal and relay stdin to it.
     Mirror(MirrorArgs),
+    /// Judge one tool call a harness's hook is about to run; the hook's stdin
+    /// in, the harness's own answer out.
+    Guard(GuardArgs),
     /// Run one headless harness over ACP and serve its driver socket.
     Agent(AgentArgs),
     /// Hand work to a driver worker through the running host, as a lead.
     A2a(A2aArgs),
+}
+
+#[derive(Debug, Args)]
+struct GuardArgs {
+    /// The harness whose hook is calling.
+    #[arg(long, value_enum)]
+    harness: GuardHarness,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum GuardHarness {
+    Claude,
+    Codex,
+    Hermes,
+    Antigravity,
+}
+
+impl GuardHarness {
+    fn harness(self) -> at_proto::Harness {
+        match self {
+            Self::Claude => at_proto::Harness::Claude,
+            Self::Codex => at_proto::Harness::Codex,
+            Self::Hermes => at_proto::Harness::Hermes,
+            Self::Antigravity => at_proto::Harness::Antigravity,
+        }
+    }
 }
 
 /// How long `wait` waits when not told.
@@ -308,6 +337,17 @@ fn main() -> Result<()> {
                 host: args.host,
                 mint_socket: args.mint_socket,
             }))
+        }
+        Command::Guard(args) => {
+            let mut payload = String::new();
+            let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload);
+            let answer = match read {
+                Ok(_) => guard::run(&args.harness.harness(), &payload, &|name| std::env::var(name).ok(), &guard::GitCheckout),
+                Err(e) => at_harness::guard::HookAnswer::exit_two(&format!("Refused: the guard could not read the hook's input ({e}). Tell the person.")),
+            };
+            print!("{}", answer.stdout);
+            eprint!("{}", answer.stderr);
+            std::process::exit(answer.exit);
         }
         Command::Mirror(args) => {
             let runtime = tokio::runtime::Builder::new_multi_thread()

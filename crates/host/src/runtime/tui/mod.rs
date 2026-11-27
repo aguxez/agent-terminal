@@ -134,8 +134,14 @@ impl Runtime for TuiRuntime {
         pane: &'a str,
         args: &'a [String],
         _binding: Option<&'a Binding>,
+        env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { herdr::Client::start_agent(&self.client, name, kind, pane, args).await })
+        Box::pin(async move {
+            if !env.is_empty() {
+                bail!("herdr's own runtime starts an agent with no environment, so a goal's access preset cannot hold there");
+            }
+            herdr::Client::start_agent(&self.client, name, kind, pane, args).await
+        })
     }
 
     fn create_workspace<'a>(&'a self, cwd: &'a str, label: Option<&'a str>) -> BoxFuture<'a, Result<String>> {

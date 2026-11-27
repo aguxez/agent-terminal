@@ -1073,6 +1073,7 @@ mod tests {
             cwd: Some(cwd.into()),
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 0,
             goal: None,
             driver,

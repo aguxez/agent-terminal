@@ -5,8 +5,9 @@
 //! host does all I/O (herdr calls) and hands this crate what it read.
 
 use at_harness::approval::Ask;
-use at_harness::{Adapter, AnswerError, Attached, Failure, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, QuestionKind, Subagents, Turn};
+use at_harness::launch::{Body, File, Guard, Launch, Merge, Names, YamlEdit};
+use at_harness::{guard, Adapter, AnswerError, Attached, Failure, Interrupt, KeyAction, PaneView};
+use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, QuestionKind, Subagents, Turn};
 
 mod answer;
 mod background;
@@ -69,12 +70,65 @@ impl Adapter for Hermes {
         Harness::Hermes
     }
 
+    fn hook_call(&self, payload: &str) -> guard::Hook {
+        guard::read_hook(payload, "/tool_name", &["terminal"], "/tool_input/command", None)
+    }
+
+    fn hook_deny(&self, reason: &str) -> guard::HookAnswer {
+        guard::HookAnswer::exit_two(reason)
+    }
+
     fn agent(&self) -> &'static str {
         "hermes"
     }
 
     fn launch_args(&self) -> &'static [&'static str] {
         &["--tui"]
+    }
+
+    /// A home of the preset's own beside the board's (decision 66): Hermes reads
+    /// its approvals from the home it starts in. It links the login, skills and
+    /// memories of the base home and carries that home's `config.yaml` with
+    /// `approvals.mode` and the guard's `pre_tool_call` hook put in, and no
+    /// `approvals.deny` for a hard line: a deny beats the hook and every grant,
+    /// so Allow once and Widen could never let it run (#4195). A hook in a home that has not accepted it does not run and says
+    /// nothing, so `HERMES_ACCEPT_HOOKS=1` goes on the line. Its own gateway
+    /// and lock folder come with the home.
+    fn launch(&self, access: Access, guard: &Guard) -> Launch {
+        let home = guard.dir.join("hermes");
+        let locks = guard.dir.join("hermes-locks");
+        let mode = match access {
+            Access::Ask => "manual",
+            Access::Branch | Access::Full => "smart",
+        };
+        let mut args = vec!["--tui".to_owned()];
+        if access == Access::Full {
+            args.push("--yolo".to_owned());
+        }
+        let hook = vec![
+            "    - matcher: terminal".to_owned(),
+            format!("      command: {}", json_string(&guard.hook("hermes"))),
+            "      fail_closed: true".to_owned(),
+        ];
+        let edits = vec![
+            YamlEdit { top: "approvals".into(), key: "mode".into(), lines: vec![format!("  mode: {mode}")], replace: true },
+            YamlEdit { top: "hooks".into(), key: "pre_tool_call".into(), lines: hook, replace: false },
+        ];
+        let linked = ["auth.json", ".env", "SOUL.md", "skills", "memories", "plugins", "hooks", "agent-hooks"].map(str::to_owned).to_vec();
+        Launch {
+            args,
+            env: vec![
+                ("HERMES_HOME".to_owned(), home.to_string_lossy().into_owned()),
+                ("HERMES_GATEWAY_LOCK_DIR".to_owned(), locks.to_string_lossy().into_owned()),
+                ("HERMES_ACCEPT_HOOKS".to_owned(), "1".to_owned()),
+            ],
+            files: vec![
+                File { path: locks, body: Body::Folder },
+                File { path: home.clone(), body: Body::Links { base: guard.hermes_base.clone(), names: Names::Only(linked) } },
+                File { path: home.join("config.yaml"), body: Body::Derived { base: guard.hermes_base.join("config.yaml"), merge: Merge::Yaml(edits) } },
+            ],
+            in_tree: Vec::new(),
+        }
     }
 
     fn fresh_command(&self) -> &'static str {
@@ -162,4 +216,8 @@ impl Adapter for Hermes {
 /// The zen view of a stored transcript, without I/O.
 pub fn turns_from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
     turns::from_messages(messages)
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
 }

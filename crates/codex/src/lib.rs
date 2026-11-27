@@ -5,8 +5,9 @@
 //! streams in. The transcript is the thread's rollout JSONL, found through
 //! Codex's thread index `~/.codex/state_5.sqlite`.
 
-use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
+use at_harness::launch::{Body, File, Guard, Launch, Merge, Names};
+use at_harness::{guard, Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
+use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
 mod ask;
 mod background;
@@ -27,12 +28,58 @@ impl Adapter for Codex {
         Harness::Codex
     }
 
+    fn hook_call(&self, payload: &str) -> guard::Hook {
+        guard::read_hook(payload, "/tool_name", &["Bash"], "/tool_input/command", Some("/cwd"))
+    }
+
+    fn hook_deny(&self, reason: &str) -> guard::HookAnswer {
+        guard::HookAnswer::exit_two(reason)
+    }
+
     fn agent(&self) -> &'static str {
         "codex"
     }
 
     fn launch_args(&self) -> &'static [&'static str] {
         &["--approve-for-me"]
+    }
+
+    /// Codex's own home is made again in the preset's folder: everything of
+    /// Miguel's linked in (login, sessions, history, skills) but `config.toml`
+    /// (his, plus the guard's hook marked trusted: an untrusted hook does not
+    /// run and says nothing), `hooks.json` (the guard's alone) and `rules/`
+    /// (his, plus a `forbidden` rule for force-push). The mode alone does not
+    /// hold: `--approve-for-me` let all three stand-ins through in the run.
+    fn launch(&self, access: Access, guard: &Guard) -> Launch {
+        let mut args: Vec<String> = match access {
+            Access::Ask => vec!["-a", "on-request", "-s", "workspace-write"],
+            Access::Branch => vec!["--approve-for-me"],
+            Access::Full => vec!["-a", "never", "-s", "danger-full-access"],
+        }
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        args.extend(["-c".to_owned(), "features.hooks=true".to_owned()]);
+        let home = guard.dir.join("codex");
+        let base = guard.user_home.join(".codex");
+        let hook = guard.hook("codex");
+        let entry = hook_entry("pre_tool_use", Some("Bash"), &hook);
+        let hooks = serde_json::json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": hook, "timeout": HOOK_TIMEOUT }] }] } });
+        let trust = format!(
+            "[hooks.state.{key}]\ntrusted_hash = \"sha256:{hash}\"\n",
+            key = json_string(&format!("{}:pre_tool_use:0:0", home.join("hooks.json").display())),
+            hash = sha256_hex(entry.as_bytes()),
+        );
+        Launch {
+            args,
+            env: vec![("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned())],
+            files: vec![
+                File { path: home.clone(), body: Body::Links { base: base.clone(), names: Names::Except(vec!["config.toml".into(), "hooks.json".into()]) } },
+                File { path: home.join("config.toml"), body: Body::Derived { base: base.join("config.toml"), merge: Merge::Append(trust) } },
+                File { path: home.join("hooks.json"), body: Body::Text(format!("{hooks:#}\n")) },
+            ],
+            in_tree: Vec::new(),
+        }
     }
 
     /// `/clear`, not `/new`: in a git checkout `/new` first asks where the
@@ -107,5 +154,42 @@ impl Adapter for Codex {
     /// The `N background terminals running` note, named from the rollout.
     fn processes(&self, view: &PaneView) -> Processes {
         background::read(view)
+    }
+}
+
+/// Codex runs a hook only once its hash is in `config.toml`; this is the
+/// timeout the entry carries in `hooks.json` and in that hash.
+const HOOK_TIMEOUT: u32 = 600;
+
+/// The entry as Codex hashes it: compact JSON with sorted keys (the recipe in
+/// `docs/HARNESSES.md`).
+fn hook_entry(event: &str, matcher: Option<&str>, command: &str) -> String {
+    let matcher = matcher.map(|matcher| format!(",\"matcher\":{}", json_string(matcher))).unwrap_or_default();
+    format!(
+        "{{\"event_name\":{},\"hooks\":[{{\"async\":false,\"command\":{},\"timeout\":{HOOK_TIMEOUT},\"type\":\"command\"}}]{matcher}}}",
+        json_string(event),
+        json_string(command)
+    )
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_recipe_reproduces_what_codex_stored_for_its_own_hooks() {
+        let entry = hook_entry("permission_request", None, "'/home/aguxez/.local/bin/moshi-hook' codex-hook");
+        assert_eq!(sha256_hex(entry.as_bytes()), "ace9d068cc74569267604e2fe8477df54f834409cc53e1d9e92f5cec18715c4c");
+        let entry = hook_entry("session_start", None, "'/home/aguxez/.local/bin/moshi-hook' codex-hook");
+        assert_eq!(sha256_hex(entry.as_bytes()), "976999548cc84cba261a598a39004b885705ce3de29edf2311336ae2977a6f41");
     }
 }

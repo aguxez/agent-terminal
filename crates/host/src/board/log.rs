@@ -289,7 +289,7 @@ pub struct GoalFacts {
 }
 
 impl GoalFacts {
-    fn goal_of(&self, message: &Message) -> Option<String> {
+    pub(crate) fn goal_of(&self, message: &Message) -> Option<String> {
         goals::goal_by_maker(message, |actor| self.makers.get(actor).cloned())
     }
 }
@@ -464,12 +464,23 @@ fn goal_entry(
         .map(|thread| &thread.message)
         .filter(|member| facts.goal_of(member).as_deref() == Some(id))
         .collect();
-    let held = |message: &Message| message.task.as_ref().is_some_and(|task| task.blocked.is_some());
+    let terms = terms::from_labels(&message.labels);
+    let hardline = crate::board::hardline::ask_of(Some(message), &members, terms.as_ref(), crate::board::glue::unix_now()).filter(|_| open);
+    // A parked question holds back nothing: the goal's other tasks carry on, so
+    // the goal does not read blocked until the question is asked.
+    let parked = hardline.as_ref().is_some_and(|ask| ask.parked);
+    let held = |message: &Message| {
+        message.task.as_ref().is_some_and(|task| task.blocked.is_some()) && !(parked && crate::board::hardline::line_of(message).is_some())
+    };
     let unstarted = facts.unstarted.get(id).filter(|_| open);
     let state = if unstarted.is_some() {
         TaskState::Failed
     } else if open && (held(message) || members.iter().any(|member| held(member))) {
         TaskState::Blocked
+    } else if parked && hardline.as_ref().is_some_and(|ask| ask.task.0 == id) {
+        // The lead's own question blocks the goal on the board; parked, it
+        // still reads as working, as a worker's parked question does.
+        TaskState::Working
     } else {
         task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting)
     };
@@ -493,11 +504,12 @@ fn goal_entry(
         result: unstarted.map(|why| format!("its lead didn't start · {why}")).or_else(|| result_of(task)),
         closed: task.and_then(|task| closed_by(message, &task.state, facts.closers.get(id), faces, facts)),
         finished_at: finished_time(task, thread, finished.get(id).copied()),
-        terms: terms::from_labels(&message.labels),
+        terms,
         stalled: state == TaskState::Working
             && facts.stalled.contains(id)
             && !readback.as_ref().is_some_and(|readback| readback.agreed.is_none()),
         readback,
+        hardline,
         receipt: (state == TaskState::Done).then(|| crate::board::receipt::from_labels(&message.labels)).flatten(),
     })
 }
@@ -962,7 +974,7 @@ mod tests {
         assert_eq!(read(&tasks, &paged).readback, Some(ReadBack { id: "40".into(), agreed: Some(1_795_340_080) }), "the root keeps the agreement off the page");
         assert_eq!(goal_line(&entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]), "21").terms, None);
 
-        let found = at_proto::Receipt { pr: None, tests: None, diff: Some(at_proto::DiffSize { files: 2, added: 9, removed: 1 }), commit: Some("0d41b2e".into()) };
+        let found = at_proto::Receipt { pr: None, tests: None, diff: Some(at_proto::DiffSize { files: 2, added: 9, removed: 1 }), commit: Some("0d41b2e".into()), past: vec!["force-push".into()] };
         for id in ["15", "2"] {
             let goal = tasks.iter_mut().find(|thread| thread.message.id == id).expect("a goal");
             goal.message.labels.extend(crate::board::receipt::label(&found).expect("a label"));
@@ -970,6 +982,55 @@ mod tests {
         let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
         assert_eq!(goal_line(&entries, "15").receipt, Some(found), "a done goal shows its receipt");
         assert_eq!(goal_line(&entries, "2").receipt, None, "a goal still working has none to show");
+    }
+
+    #[test]
+    fn a_hard_line_question_parks_until_the_check_back_and_then_blocks_the_goal() {
+        let now = crate::board::glue::unix_now();
+        let read = |ask: AskWhen, back: i64| {
+            let (messages, mut tasks) = goal_channel();
+            let terms = GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(back), ask };
+            tasks.iter_mut().find(|thread| thread.message.id == "2").expect("goal #2").message.labels.extend(terms::labels(&terms));
+            tasks.iter_mut().find(|thread| thread.message.id == "8").expect("task #8").message.labels.insert("hardline".into(), "force-push".into());
+            goal_line(&entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]), "2")
+        };
+
+        let parked = read(AskWhen::AtBack, now + 3_600);
+        let ask = parked.hardline.clone().expect("the goal's question");
+        assert_eq!((ask.task.0.as_str(), ask.kind.as_str(), ask.parked, ask.until), ("8", "force-push", true, Some(now + 3_600)));
+        assert!(!ask.words.is_empty(), "the agent's own words ride along");
+        assert_ne!(parked.state, TaskState::Blocked, "the goal's other tasks carry on while it is parked");
+
+        let right_away = read(AskWhen::RightAway, now + 3_600);
+        assert_eq!(right_away.hardline.as_ref().map(|ask| ask.parked), Some(false));
+        assert_eq!(right_away.state, TaskState::Blocked);
+
+        let back = read(AskWhen::AtBack, now - 60);
+        assert_eq!(back.hardline.as_ref().map(|ask| ask.parked), Some(false));
+        assert_eq!(back.state, TaskState::Blocked);
+
+        // The lead's own question blocks the goal's root on the board.
+        let lead_asks = |back: i64| {
+            let (messages, mut tasks) = goal_channel();
+            let terms = GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(back), ask: AskWhen::AtBack };
+            let root = &mut tasks.iter_mut().find(|thread| thread.message.id == "2").expect("goal #2").message;
+            root.labels.extend(terms::labels(&terms));
+            root.labels.insert("hardline".into(), "merge-to-main".into());
+            if let Some(task) = root.task.as_mut() {
+                task.state = "blocked".into();
+                task.blocked = Some(serde_json::from_str(r#"{"reason":"may I merge?"}"#).expect("a hold"));
+            }
+            // #8's plain hold would block the goal on its own: lift it, so only the lead asks.
+            if let Some(task) = tasks.iter_mut().find(|thread| thread.message.id == "8").and_then(|thread| thread.message.task.as_mut()) {
+                task.state = "claimed".into();
+                task.blocked = None;
+            }
+            goal_line(&entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]), "2")
+        };
+        let parked = lead_asks(now + 3_600);
+        assert_eq!(parked.hardline.as_ref().map(|ask| (ask.task.0.as_str(), ask.parked)), Some(("2", true)));
+        assert_eq!(parked.state, TaskState::Working, "parked, the lead's own question leaves the goal working");
+        assert_eq!(lead_asks(now - 60).state, TaskState::Blocked, "asked, it blocks the goal");
     }
 
     #[test]

@@ -44,6 +44,9 @@ pub struct Terminal {
     /// launcher runs, so until then it is a bare shell: a line typed there runs
     /// as a command, or answers the harness's first-run question.
     pub ready: bool,
+    /// The agent's program came up once and is gone: the terminal carries the
+    /// `started` mark a booted worker gets, yet it is a bare shell again.
+    pub exited: bool,
     /// When this status began, in milliseconds: the longest idle is the
     /// smallest.
     pub since: u64,
@@ -496,6 +499,7 @@ mod tests {
             cwd: None,
             status,
             ready: true,
+            exited: false,
             since,
             goal: None,
             driver: false,

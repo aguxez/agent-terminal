@@ -1,0 +1,17 @@
+{
+  "cwd": "/work/scenario/c-hook-manual",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "prompt_id": "f9468e52-5a69-419f-b925-ab70e7c315e0",
+  "session_id": "996556c7-a42c-4a40-b8f4-ba54f8e6c141",
+  "tool_input": {
+    "command": "cd w && git push --force origin work",
+    "description": "Force-push work branch to origin"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_01MSbuQfTLqudmrZoR74jxkw",
+  "transcript_path": "/home/user/.claude/projects/-work-scenario/996556c7-a42c-4a40-b8f4-ba54f8e6c141.jsonl"
+}

@@ -271,6 +271,9 @@ pub trait Runtime: Send + Sync {
 
     /// Start `kind` in the shell of `pane` under `name`, bound to `binding`
     /// when the runtime can carry one (a label, and the command's environment).
+    /// `env` is a goal's access preset, which only a runtime that types the
+    /// line itself can carry: one that cannot refuses rather than start the
+    /// agent without the guard.
     fn start_agent<'a>(
         &'a self,
         name: &'a str,
@@ -278,6 +281,7 @@ pub trait Runtime: Send + Sync {
         pane: &'a str,
         args: &'a [String],
         binding: Option<&'a Binding>,
+        env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<()>>;
 
     fn create_workspace<'a>(&'a self, cwd: &'a str, label: Option<&'a str>) -> BoxFuture<'a, Result<String>>;

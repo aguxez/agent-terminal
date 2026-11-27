@@ -19,6 +19,7 @@ pub mod enroll_name;
 pub mod failures;
 pub mod fleet;
 pub mod follow;
+pub mod guard;
 pub mod launch;
 pub mod media_store;
 pub mod model_lists;

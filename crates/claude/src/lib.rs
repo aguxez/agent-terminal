@@ -4,8 +4,9 @@
 //! footer says `esc to interrupt`. The transcript is the session's JSONL log
 //! under `~/.claude/projects/`.
 
-use at_harness::{Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
-use at_proto::{Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
+use at_harness::launch::{Body, File, Guard, Launch};
+use at_harness::{guard, Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
+use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
 mod ask;
 mod background;
@@ -26,6 +27,14 @@ impl Adapter for Claude {
         Harness::Claude
     }
 
+    fn hook_call(&self, payload: &str) -> guard::Hook {
+        guard::read_hook(payload, "/tool_name", &["Bash"], "/tool_input/command", Some("/cwd"))
+    }
+
+    fn hook_deny(&self, reason: &str) -> guard::HookAnswer {
+        guard::HookAnswer::json(serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
+    }
+
     fn agent(&self) -> &'static str {
         "claude"
     }
@@ -37,6 +46,32 @@ impl Adapter for Claude {
 
     fn fresh_command(&self) -> &'static str {
         "/clear"
+    }
+
+    /// Every preset rests on the guard's hook, in one `--settings` file that
+    /// layers over the person's own: the mode alone lets a push or a delete
+    /// through under `acceptEdits` and the bypass modes. No deny rule names a
+    /// hard line's command: a deny beats the hook and every grant, so Allow
+    /// once and Widen could never let it run (#4226). The reads of secret
+    /// files stay denied, since the guard judges shell commands only.
+    fn launch(&self, access: Access, guard: &Guard) -> Launch {
+        let mode = match access {
+            Access::Ask => "manual",
+            Access::Branch => "acceptEdits",
+            Access::Full => "bypassPermissions",
+        };
+        let path = guard.dir.join("claude-settings.json");
+        let deny = ["Read(./.env)", "Read(~/.config/pass-cli/**)"];
+        let settings = serde_json::json!({
+            "permissions": { "deny": deny },
+            "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": guard.hook("claude") }] }] },
+        });
+        Launch {
+            args: vec!["--permission-mode".to_owned(), mode.to_owned(), "--settings".to_owned(), path.to_string_lossy().into_owned()],
+            env: Vec::new(),
+            files: vec![File { path, body: Body::Text(format!("{settings:#}\n")) }],
+            in_tree: Vec::new(),
+        }
     }
 
     fn models_read(&self) -> at_harness::models::ModelsRead {

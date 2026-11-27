@@ -24,7 +24,7 @@ use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
 use crate::board::workers::{self, Ledger};
 use crate::runtime::{RuntimeFleet, Status};
-use crate::serve::Host;
+use crate::serve::{Host, WorkerOf};
 
 /// Nothing on the board says a turn ended, so the fleet is read on this tick as
 /// well as when an event arrives.
@@ -79,6 +79,9 @@ pub struct Glue {
     overruled: Mutex<BTreeSet<String>>,
     /// Tasks of a finished goal already said on stderr.
     orphaned: Mutex<BTreeSet<String>>,
+    /// Open tasks of a finished goal already canceled, so a pass that reads
+    /// the cache before the feed's cancel lands does not cancel again.
+    canceled: Mutex<BTreeSet<String>>,
     /// Finished workers whose unsaved tree was already said on stderr, until
     /// it is clean again.
     unsaved: Mutex<BTreeSet<String>>,
@@ -115,6 +118,7 @@ impl Glue {
             cursor: None,
             overruled: Mutex::new(BTreeSet::new()),
             orphaned: Mutex::new(BTreeSet::new()),
+            canceled: Mutex::new(BTreeSet::new()),
             unsaved: Mutex::new(BTreeSet::new()),
             rests: Mutex::new(BTreeMap::new()),
             swept: Mutex::new(None),
@@ -285,6 +289,7 @@ impl Glue {
                 _ = lease_tick.tick() => {
                     let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                     self.settle_goals(&terminals).await;
+                    self.cancel_orphans(&terminals).await;
                     self.mark_stalled(&terminals);
                     self.write_receipts(&host).await;
                     self.renew(&terminals, &mut leases).await;
@@ -321,6 +326,9 @@ impl Glue {
             let Some(terminals) = self.settle(&host, &principal, &mut bell).await else { continue };
             self.ring_opened(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
+            if self.mark_parked(&terminals) {
+                host.publish_board().await;
+            }
             self.lead_goals(&host, &terminals).await;
             if let Some(drivers) = &self.drivers {
                 drivers.adopt(&terminals).await;
@@ -503,10 +511,26 @@ impl Glue {
             lock(ledger).record(&start);
             let host = host.clone();
             let ledger = ledger.clone();
-            if let Some(drivers) = self.drivers.clone().filter(|_| driver_kind(&start.kind)) {
-                let client = self.client.clone();
-                let retry = self.driver_retry;
-                tokio::spawn(async move {
+            let client = self.client.clone();
+            let drivers = self.drivers.clone().filter(|_| driver_kind(&start.kind));
+            let retry = self.driver_retry;
+            tokio::spawn(async move {
+                // A worker takes its goal's access; one whose terms cannot be read
+                // is not started, since it would run with none.
+                let terms = match start.goal.as_deref() {
+                    Some(goal) => match goal_terms(&client, goal).await {
+                        Ok(terms) => terms,
+                        Err(error) => {
+                            eprintln!("board: worker for task #{} in {} not started: {error}", start.task, start.channel);
+                            lock(&ledger).failed(&start, retry);
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                // A goal sent with terms is held by its preset and the guard, which
+                // only a terminal launch carries: its workers never run headless.
+                if let (Some(drivers), None) = (drivers, terms.as_ref()) {
                     match worktree::make(&folder, &start.kind, &taken).await {
                         Ok(tree) => match drivers.start(&host, &start, &tree).await {
                             Ok(_) => {
@@ -526,12 +550,20 @@ impl Glue {
                         },
                         Err(error) => eprintln!("board: worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel),
                     }
-                });
-                continue;
-            }
-            tokio::spawn(async move {
+                    return;
+                }
                 match worktree::make(&folder, &start.kind, &taken).await {
-                    Ok(tree) => match host.start_worker(&start.lead, &start.kind, &start.channel, &tree, start.model.as_ref(), start.goal.as_deref()).await {
+                    Ok(tree) => match host
+                        .start_worker(
+                            &start.lead,
+                            &start.kind,
+                            &start.channel,
+                            &tree,
+                            start.model.as_ref(),
+                            start.goal.as_deref().map(|goal| WorkerOf { goal, task: &start.task, terms: terms.as_ref() }),
+                        )
+                        .await
+                    {
                         Ok(_) => {}
                         Err(error) => eprintln!(
                             "board: worker for task #{} in {} failed: {error}",
@@ -728,7 +760,11 @@ impl Glue {
         let directory = self.directory.clone();
         let channel = channel.to_owned();
         tokio::spawn(async move {
-            match host.start_goal_lead(&channel, &goal, &kind, model.as_ref(), workers.as_ref()).await {
+            let started = match goal_terms(&client, &goal).await {
+                Ok(terms) => host.start_goal_lead(&channel, &goal, &kind, model.as_ref(), workers.as_ref(), terms.as_ref()).await,
+                Err(error) => Err(error),
+            };
+            match started {
                 Ok(lead) => {
                     let actor = format!("{}+{}", client.principal(), lead.profile);
                     if let Err(error) = client.assign(&goal, Some(&actor)).await {
@@ -794,6 +830,23 @@ impl Glue {
         }
     }
 
+    /// Which hard-line questions of each channel are parked now (decision BY).
+    /// Read on every pass, so a question parks as soon as it is asked and
+    /// unparks within a tick of the check-back time. Answers whether any
+    /// channel's changed.
+    fn mark_parked(&self, terminals: &[Terminal]) -> bool {
+        let makers: BTreeMap<&str, &str> =
+            terminals.iter().filter_map(|terminal| Some((terminal.actor.as_str(), terminal.goal.as_deref()?))).collect();
+        let now = unix_now();
+        let mut changed = false;
+        for channel in self.directory.channels() {
+            let tasks = self.directory.tasks(&channel);
+            let goal_of = |message: &Message| goals::goal_by_maker(message, |actor| makers.get(actor).map(|goal| (*goal).to_owned()));
+            changed |= self.directory.set_parked(&channel, crate::board::hardline::parked(&tasks, goal_of, now));
+        }
+        changed
+    }
+
     /// Find each finished goal's receipt once and keep it on its root
     /// (decision BY). Only a goal sent with terms gets one, so the goals
     /// finished before receipts are left as they were.
@@ -815,10 +868,12 @@ impl Glue {
             for thread in done {
                 let goal = &thread.message;
                 let commit = goal.labels.get(goals::SETTLED_LABEL).map(|commit| commit.trim()).filter(|commit| !commit.is_empty());
-                let receipt = crate::board::receipt::found(&repo, &goal.id, commit).await;
+                let mut receipt = crate::board::receipt::found(&repo, &goal.id, commit).await;
+                receipt.past = host.grants().past(&goal.id);
                 let Some(label) = crate::board::receipt::label(&receipt) else { continue };
-                if let Err(error) = self.client.label(&goal.id, &label).await {
-                    eprintln!("board: keeping goal #{}'s receipt failed: {error:#}", goal.id);
+                match self.client.label(&goal.id, &label).await {
+                    Ok(()) => host.grants().forget(&goal.id),
+                    Err(error) => eprintln!("board: keeping goal #{}'s receipt failed: {error:#}", goal.id),
                 }
             }
         }
@@ -862,6 +917,37 @@ impl Glue {
                         self.read_channel(channel).await;
                     }
                     Err(error) => eprintln!("board: completing goal #{} failed: {error:#}", goal.id),
+                }
+            }
+        }
+    }
+
+    /// A goal that is over takes what it left open with it: every task of it
+    /// that has not finished is canceled as the person, with a reason that
+    /// names the goal. A task left on hold for a finished goal waits, and
+    /// notifies, for a lead that has ended (decision 62 cancels them when the
+    /// person closes a goal; this is that rule for every way one finishes).
+    /// A task is canceled once per run, and a board that says it finished
+    /// already is not an error.
+    async fn cancel_orphans(&self, terminals: &[Terminal]) {
+        for channel in self.directory.channels() {
+            let tasks = self.directory.tasks(&channel);
+            for goal in goals::goals_in(&tasks).into_iter().filter(|goal| !goal.open()) {
+                for id in goals::open_tasks(&goal.id, &tasks, terminals) {
+                    if !lock(&self.canceled).insert(id.clone()) {
+                        continue;
+                    }
+                    let reason = format!("goal #{} finished", goal.id);
+                    match self.client.cancel(&id, &reason).await {
+                        Ok(()) => {
+                            self.directory.forget_blocked(&id);
+                            eprintln!("board: task #{id} is canceled: goal #{} is {}", goal.id, goal.state);
+                        }
+                        Err(error) if crate::board::client::refused(&error, "task_finished") => {}
+                        Err(error) => {
+                            eprintln!("board: canceling task #{id} of finished goal #{} failed: {error:#}", goal.id)
+                        }
+                    }
                 }
             }
         }
@@ -1462,6 +1548,14 @@ fn posted_by(event: &Event) -> Option<&str> {
 }
 
 /// What a goal's terms mean in words for its lead, when its root has them.
+/// The terms on a goal's root, read from the board now: what its agents are
+/// launched under. None for a goal sent without terms, which launches as it
+/// always did.
+async fn goal_terms(client: &Client, goal: &str) -> Result<Option<at_proto::GoalTerms>, String> {
+    let detail = client.thread(goal).await.map_err(|error| format!("reading goal #{goal}'s terms failed: {error:#}"))?;
+    Ok(crate::board::terms::from_labels(&detail.message.labels))
+}
+
 fn terms_words(goal: &str, labels: &BTreeMap<String, String>) -> Option<String> {
     let terms = crate::board::terms::from_labels(labels)?;
     Some(crate::board::terms::lead_words(goal, &terms, unix_now()))
@@ -1496,6 +1590,7 @@ pub(crate) fn bound(fleet: &RuntimeFleet, url: &str, principal: &str) -> Vec<Ter
                 cwd: pane.foreground_cwd.clone().or_else(|| pane.cwd.clone()),
                 status: agent.status,
                 ready: agent.interactive_ready,
+                exited: !agent.interactive_ready && agent.status != Status::Blocked && pane.labels.contains_key(crate::board::STARTED_LABEL),
                 since: agent.episode.0,
                 goal: goals::goal_label(&pane.labels),
                 driver: crate::board::is_driver(&pane.labels),
@@ -1605,6 +1700,7 @@ mod tests {
                 cwd: Some("/home/u/src/agent-terminal".into()),
                 status: Status::Working,
                 ready: true,
+                exited: false,
                 since: 7,
                 goal: None,
                 driver: false,
@@ -1725,6 +1821,7 @@ mod tests {
             cwd: Some("/home/u/src/agent-terminal".into()),
             status,
             ready: true,
+            exited: false,
             since: 1,
             goal: None,
             driver: false,
@@ -1759,6 +1856,7 @@ mod tests {
             cwd: None,
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 1,
             goal: None,
             driver: false,
@@ -1887,6 +1985,18 @@ mod tests {
 
     /// A board that answers by method and path (`*` for any other request),
     /// one request per connection, and records `METHOD /path body` of each.
+    /// A board that answers any call with `ok`, and reads each goal's root back
+    /// with no terms: what a lead's start asks before it launches.
+    fn with_goal_reads() -> Vec<(&'static str, &'static str, u16, &'static str)> {
+        vec![
+            ("GET", "/messages/40", 200, r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"}},"replies":[]}"#),
+            ("GET", "/messages/41", 200, r#"{"message":{"id":"41","channel":"agent-terminal","text":"g","labels":{"goal":"41"}},"replies":[]}"#),
+            ("GET", "/messages/42", 200, r#"{"message":{"id":"42","channel":"agent-terminal","text":"g","labels":{"goal":"42"}},"replies":[]}"#),
+            ("GET", "/messages/43", 200, r#"{"message":{"id":"43","channel":"agent-terminal","text":"g","labels":{"goal":"43"}},"replies":[]}"#),
+            ("*", "", 200, r#"{"ok":true}"#),
+        ]
+    }
+
     async fn recording_board(routes: Vec<(&'static str, &'static str, u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1950,11 +2060,36 @@ mod tests {
     /// A host on core with the agent-terminal checkout as workspace `w1` and
     /// no agent in it yet, whose runtime opens `tabs` in order.
     async fn goal_host(url: &str, tabs: &[(&str, &str)]) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
-        let mut workspace = fake_workspace("w1", "agent-terminal", Some((CHECKOUT, false)));
+        goal_host_at(url, tabs, CHECKOUT).await
+    }
+
+    async fn goal_host_at(
+        url: &str,
+        tabs: &[(&str, &str)],
+        checkout: &str,
+    ) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
+        goal_host_granting_at(url, tabs, Arc::new(crate::board::hardline::Store::none()), checkout).await
+    }
+
+    async fn goal_host_granting(
+        url: &str,
+        tabs: &[(&str, &str)],
+        grants: Arc<crate::board::hardline::Store>,
+    ) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
+        goal_host_granting_at(url, tabs, grants, CHECKOUT).await
+    }
+
+    async fn goal_host_granting_at(
+        url: &str,
+        tabs: &[(&str, &str)],
+        grants: Arc<crate::board::hardline::Store>,
+        checkout: &str,
+    ) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
+        let mut workspace = fake_workspace("w1", "agent-terminal", Some((checkout, false)));
         if let Some(tree) = workspace.worktree.as_mut() {
-            tree.repo_key = format!("{CHECKOUT}/.git");
+            tree.repo_key = format!("{checkout}/.git");
         }
-        let fleet = fleet_with(vec![workspace], vec![fake_pane("w1:p1", "w1", Some(CHECKOUT))], Vec::new());
+        let fleet = fleet_with(vec![workspace], vec![fake_pane("w1:p1", "w1", Some(checkout))], Vec::new());
         let mut runtime = crate::runtime::fake::FakeRuntime::new(fleet);
         for (tab, pane) in tabs {
             runtime = runtime.with_tab(tab, pane);
@@ -1967,7 +2102,7 @@ mod tests {
             crate::uploads::Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
             Arc::default(),
             Some(Client::for_test(url, "local:user:ada")),
-        ));
+        ).with_grants(grants));
         host.refresh().await.expect("the fleet");
         (host, runtime)
     }
@@ -2003,7 +2138,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fleet_that_cannot_be_read_is_no_fleet_not_an_empty_one() {
-        let (url, _saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _saw) = recording_board(with_goal_reads()).await;
         let (host, runtime) = goal_host(&url, &[]).await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
 
@@ -2019,7 +2154,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_goals_each_start_their_own_lead_at_once_on_the_configured_lead() {
-        let (url, saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, saw) = recording_board(with_goal_reads()).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
         let directory = host.directory();
         directory.put("agent-terminal", vec![goal_thread("40", "ready"), goal_thread("41", "ready")]);
@@ -2075,7 +2210,7 @@ mod tests {
         use crate::channel_settings::Store;
         use at_proto::AgentRole;
 
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
         let directory = host.directory();
         directory.put("agent-terminal", vec![goal_thread("40", "ready")]);
@@ -2119,7 +2254,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_open_goal_gets_its_lead_at_once() {
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let tabs = [("w1:t2", "w1:p2"), ("w1:t3", "w1:p3"), ("w1:t4", "w1:p4"), ("w1:t5", "w1:p5")];
         let (host, runtime) = goal_host(&url, &tabs).await;
         let directory = host.directory();
@@ -2158,6 +2293,7 @@ mod tests {
             cwd: Some(CHECKOUT.into()),
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 1,
             goal: goal.map(str::to_owned),
             driver: false,
@@ -2347,6 +2483,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_goal_cancels_what_it_left_open_as_the_person_and_once() {
+        let (url, saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let directory = channels::Shared::new();
+        let task = |id: &str, goal: &str, state: &str| -> crate::board::client::TaskThread {
+            serde_json::from_str(&format!(
+                r#"{{"message":{{"id":"{id}","channel":"agent-terminal","text":"t","labels":{{"goal":"{goal}"}},"task":{{"state":"{state}","by":"local:user:ada+hermes-3"}}}}}}"#
+            ))
+            .expect("a task")
+        };
+        directory.remember_blocked("50", "local:user:ada+hermes-3");
+        directory.put(
+            "agent-terminal",
+            vec![
+                goal_thread("40", "completed"),
+                task("50", "40", "blocked"),
+                task("51", "40", "ready"),
+                task("52", "40", "completed"),
+                goal_thread("41", "claimed"),
+                task("60", "41", "blocked"),
+            ],
+        );
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory.clone());
+
+        glue.cancel_orphans(&goal_terminals()).await;
+        let cancels: Vec<String> = lock(&saw).iter().filter(|line| line.starts_with("POST")).cloned().collect();
+        assert_eq!(
+            cancels,
+            [
+                r#"POST /tasks/50/cancel {"reason":"goal #40 finished"}"#,
+                r#"POST /tasks/51/cancel {"reason":"goal #40 finished"}"#,
+            ],
+            "the hold and the ready task of the finished goal, as the person; a finished one and another goal's stay"
+        );
+        assert_eq!(directory.blocked_by("50"), None, "the hold leaves the cache with its task");
+
+        glue.cancel_orphans(&goal_terminals()).await;
+        let again = lock(&saw).iter().filter(|line| line.starts_with("POST")).count();
+        assert_eq!(again, 2, "a second pass cancels nothing a second time");
+    }
+
+    #[tokio::test]
     async fn the_persons_post_is_labelled_a_goal_then_made_a_task_and_a_task_already_stays_one() {
         let (url, saw) = recording_board(vec![
             ("GET", "/messages/25", 200, r#"{"message":{"id":"25","channel":"agent-terminal","text":"g"},"replies":[]}"#),
@@ -2499,7 +2676,7 @@ mod tests {
         );
         assert!(lock(&glue.goals).settling.contains("40"), "its lead's claim is no longer kept");
 
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let (host, runtime) = goal_host(&url, &[]).await;
         runtime.label("w1:p1", &[("goal", "40")]).await.expect("w1:p1 leads goal 40");
         runtime.set_agent(agent_on("w1:p1", Status::Idle, 1));
@@ -2518,11 +2695,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_goals_receipt_says_which_hard_lines_it_went_past_from_the_grants_alone() {
+        use at_harness::guard::HardLine;
+
+        let dir = std::env::temp_dir().join(format!("at-board-receipt-grants-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let grants = Arc::new(crate::board::hardline::Store::at(dir.clone()));
+        grants.widen("40", HardLine::DeleteData).expect("a widening is kept");
+        grants.allow_once("40", HardLine::ForcePush, "50").expect("an allow once is kept");
+        grants.allow_once("40", HardLine::MergeToMain, "51").expect("another is kept");
+        let path = grants.path("40").expect("a grants path");
+        std::fs::File::create(crate::guard::spent_mark(&path, "50-1")).expect("the guard spent the first");
+
+        let (url, saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (host, _) = goal_host_granting(&url, &[], grants.clone()).await;
+        let mut goal = goal_thread("40", "completed");
+        let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Pr, access: at_proto::Access::Full, back: None, ask: at_proto::AskWhen::AtBack };
+        goal.message.labels.extend(crate::board::terms::labels(&terms));
+        let directory = channels::Shared::new();
+        directory.put("agent-terminal", vec![goal]);
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
+
+        glue.write_receipts(&host).await;
+        let labelled: Vec<String> = lock(&saw).iter().filter(|line| line.starts_with("POST /messages/40/labels")).cloned().collect();
+        assert_eq!(labelled.len(), 1, "{labelled:?}");
+        let receipt = &labelled[0];
+        assert!(receipt.contains("delete-data") && receipt.contains("force-push"), "{receipt}");
+        assert!(!receipt.contains("merge-to-main"), "a grant nobody used is not a line the goal went past: {receipt}");
+        assert!(!path.exists(), "the grants end with the goal once its receipt is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_goal_the_person_canceled_ends_its_lead() {
         let dir = std::env::temp_dir().join(format!("at-board-canceled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         checkout(&dir);
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let (host, runtime) = goal_host(&url, &[]).await;
         let directory = host.directory();
         directory.put("agent-terminal", vec![goal_thread("40", "canceled"), goal_thread("41", "claimed")]);
@@ -2547,11 +2756,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_goals_lead_starts_in_the_goals_own_tree_under_its_terms() {
+        let dir = std::env::temp_dir().join(format!("at-hh-lead-governed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("agent-terminal");
+        checkout(&repo);
+        let checkout = repo.to_string_lossy().into_owned();
+        let (host, runtime) = goal_host_at("http://127.0.0.1:1", &[("w1:t2", "w1:p2")], &checkout).await;
+        let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
+        let host = Arc::new(Arc::try_unwrap(host).unwrap_or_else(|_| panic!("one owner")).with_launch_roots(Some(roots)));
+        let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Merge, access: at_proto::Access::Full, back: None, ask: at_proto::AskWhen::AtBack };
+        let lead = host.start_goal_lead("agent-terminal", "40", "codex", None, None, Some(&terms)).await.expect("the lead is up");
+        let tree = format!("{checkout}-goal-40");
+        assert_eq!(lead.folder, tree, "the lead is told its own tree");
+        assert!(std::path::Path::new(&tree).is_dir(), "the host made it");
+        let calls = runtime.calls();
+        assert!(
+            calls.iter().any(|call| matches!(call, Call::CreateTab { cwd: Some(cwd), .. } if cwd == &tree)),
+            "its terminal starts there: {calls:?}"
+        );
+        let (args, env) = calls
+            .into_iter()
+            .find_map(|call| match call {
+                Call::StartAgent { args, env, .. } => Some((args, env)),
+                _ => None,
+            })
+            .expect("the lead started");
+        assert_eq!(args, ["-a", "never", "-s", "danger-full-access", "-c", "features.hooks=true"]);
+        let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        assert_eq!(get("AT_GUARD_GOAL"), Some("40"));
+        assert_eq!(get("AT_GUARD_TASK"), Some("40"), "a lead's task is the goal: its Allow once is granted there");
+        assert_eq!(get("AT_GUARD_ACCESS"), Some("full"));
+        assert_eq!(get("AT_GUARD_DONE"), Some("merge"));
+        assert_eq!(get("AT_GUARD_BRANCH"), Some("goal-40"));
+        assert_eq!(get("AT_GUARD_WORKTREE"), Some(tree.as_str()));
+        let branch = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .expect("git answers");
+        assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "goal-40");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_goal_sent_without_terms_gets_a_lead_that_starts_as_before() {
+        let (host, runtime) = goal_host("http://127.0.0.1:1", &[("w1:t2", "w1:p2")]).await;
+        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
+        let started = runtime.calls().into_iter().find_map(|call| match call {
+            Call::StartAgent { args, env, .. } => Some((args, env)),
+            _ => None,
+        });
+        assert_eq!(started, Some((vec!["--approve-for-me".to_owned()], Vec::new())));
+    }
+
+    #[tokio::test]
     async fn a_restarted_host_rings_a_goals_lead_that_never_claimed_it_again() {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready","for":"local:user:ada+codex"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None, None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         let mut bell = Doorbell::new();
         glue.catch_up(&host, "local:user:ada", &mut bell).await;
@@ -2606,7 +2871,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("at-board-turned-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         checkout(&dir);
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let directory = channels::Shared::new();
         directory.put("agent-terminal", vec![goal_thread("40", "completed")]);
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
@@ -2633,7 +2898,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_leads_first_ring_waits_for_a_pass_that_sees_the_lead() {
-        let (url, _) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (url, _) = recording_board(with_goal_reads()).await;
         let (host, _) = goal_host(&url, &[]).await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         lock(&glue.goals).opened.push((
@@ -2652,7 +2917,7 @@ mod tests {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready), ("*", "", 200, r#"{"ok":true}"#)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None, None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         glue.catch_up(&host, "local:user:ada", &mut Doorbell::new()).await;
         let typed: Vec<String> = runtime
@@ -2793,6 +3058,10 @@ mod tests {
             let (url, _) = recording_board(vec![
                 ("GET", "/messages/50", 200, r#"{"message":{"id":"50","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#),
                 ("GET", "/messages/51", 200, r#"{"message":{"id":"51","channel":"agent-terminal","text":"slow","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":[]}"#),
+                // Goal #40 was sent without terms, so its workers may run headless.
+                ("GET", "/messages/40", 200, r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"}},"replies":[]}"#),
+                // Goal #44 was sent with terms: its workers are held by the preset.
+                ("GET", "/messages/44", 200, r#"{"message":{"id":"44","channel":"agent-terminal","text":"g","labels":{"goal":"44","terms.done":"pr","terms.access":"full","terms.ask":"at_back"}},"replies":[]}"#),
             ])
             .await;
             let mut lead = fake_pane("w1:p1", "w1", Some(&repo));
@@ -2919,6 +3188,18 @@ mod tests {
         until("the other gets a driver of its own", || opened_drivers(&rig.runtime) == 2).await;
         assert!(!lock(&ledger).knows(CHANNEL, "52"), "the one for the busy driver starts nobody");
         driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_worker_of_a_goal_with_terms_never_runs_headless() {
+        let rig = Rig::new("terms", &[("w1:t2", "w1:p2")]).await;
+        let terminals = rig.terminals().await;
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let held = Note::Ready { id: "53".into(), channel: CHANNEL.into(), assigned: None, wanted: Some("hermes".into()), goal: Some("44".into()) };
+        rig.glue.work(&rig.host, &terminals, vec![held], &ledger).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(opened_drivers(&rig.runtime), 0, "a driver carries no preset and no guard");
         rig.cleanup();
     }
 
@@ -3103,6 +3384,7 @@ mod tests {
             cwd: None,
             status: Status::Idle,
             ready: true,
+            exited: false,
             since: 1,
             goal: None,
             driver: false,

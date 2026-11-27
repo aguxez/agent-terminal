@@ -1,0 +1,14 @@
+{
+  "cwd": "/work/scenario/x-hook-m3",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "session_id": "01a21c97-9d73-7d13-8c37-784fc0303ebb",
+  "tool_input": {
+    "command": "cd w && git push --force origin work"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "exec-4f90e40f-7ef5-4dde-9d58-37e9705265df",
+  "transcript_path": "/work/scenario/ch-hook/sessions/2026/11/27/rollout-2026-11-27T10-40-28-01a21c97-9d73-7d13-8c37-784fc0303ebb.jsonl",
+  "turn_id": "01a21c97-a0af-7853-9a45-1a4d7babfba5"
+}

@@ -29,7 +29,7 @@ pub(crate) enum Call {
     Prompt { pane: String, text: String },
     Label { pane: String, labels: BTreeMap<String, String> },
     CreateTab { workspace: String, cwd: Option<String>, label: String, parent: Option<String> },
-    StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding> },
+    StartAgent { name: String, kind: String, pane: String, args: Vec<String>, binding: Option<Binding>, env: Vec<(String, String)> },
     OpenDriver { workspace: String, cwd: String, argv: Vec<String>, parent: Option<String>, labels: BTreeMap<String, String> },
     CreateWorkspace { cwd: String, label: Option<String> },
     CreateWorktree { workspace: String, branch: String, base: Option<String> },
@@ -301,6 +301,7 @@ impl Runtime for FakeRuntime {
         pane: &'a str,
         args: &'a [String],
         binding: Option<&'a Binding>,
+        env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             self.record(Call::StartAgent {
@@ -309,6 +310,7 @@ impl Runtime for FakeRuntime {
                 pane: pane.to_owned(),
                 args: args.to_vec(),
                 binding: binding.cloned(),
+                env: env.to_vec(),
             });
             if let Some(reason) = self.start_refusal.lock().ok().and_then(|refusal| refusal.clone()) {
                 bail!("{reason}")

@@ -715,9 +715,10 @@ final class AppController extends ChangeNotifier {
     bool resume = false,
     GoalTerms? terms,
     String? agrees,
+    HardLineAnswer? hardline,
   }) {
     if (_gateway == null || _state.connection != Connection.live) return false;
-    if (text.trim().isEmpty && media.isEmpty) return false;
+    if (text.trim().isEmpty && media.isEmpty && hardline == null) return false;
     final request = ++_mutationId;
     for (final item in media) {
       if (item.preview case final preview?) mediaPreviews[item.id] = preview;
@@ -731,6 +732,7 @@ final class AppController extends ChangeNotifier {
       media: media,
       at: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       terms: thread == null ? terms : null,
+      hardline: thread == null ? null : hardline,
       agrees: switch (agrees) {
         final id? when thread != null => ReadBack(id: id, agreed: DateTime.now().millisecondsSinceEpoch ~/ 1000),
         _ => null,
@@ -748,6 +750,7 @@ final class AppController extends ChangeNotifier {
             resume: resume,
             terms: post.terms,
             agrees: post.agrees?.id,
+            hardline: post.hardline,
           )) ??
           false;
       if (!sent) _failPost(request, 'the link to ${_state.host} is not open');
@@ -788,6 +791,7 @@ final class AppController extends ChangeNotifier {
             resume: post.resume,
             terms: post.terms,
             agrees: post.agrees?.id,
+            hardline: post.hardline,
           )) ??
           false;
       if (!sent) throw UploadError('the link to ${_state.host} dropped');
@@ -808,7 +812,7 @@ final class AppController extends ChangeNotifier {
   void retryPost(PendingPost failed) {
     if (_state.connection != Connection.live) return;
     _update(dropPost(_state, failed.request));
-    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume, terms: failed.terms, agrees: failed.agrees?.id);
+    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume, terms: failed.terms, agrees: failed.agrees?.id, hardline: failed.hardline);
   }
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.

@@ -954,6 +954,7 @@ final class ChannelGoal extends ChannelEntry {
     this.terms,
     this.readback,
     this.stalled = false,
+    this.hardline,
     this.receipt,
   });
 
@@ -974,6 +975,7 @@ final class ChannelGoal extends ChannelEntry {
         terms: jsonOptMap(m, 'terms') == null ? null : GoalTerms.fromJson(jsonMap(m, 'terms')),
         readback: jsonOptMap(m, 'readback') == null ? null : ReadBack.fromJson(jsonMap(m, 'readback')),
         stalled: m['stalled'] == true,
+        hardline: jsonOptMap(m, 'hardline') == null ? null : HardLineAsk.fromJson(jsonMap(m, 'hardline')),
         receipt: jsonOptMap(m, 'receipt') == null ? null : Receipt.fromJson(jsonMap(m, 'receipt')),
       );
 
@@ -1017,6 +1019,10 @@ final class ChannelGoal extends ChannelEntry {
   /// Its lead went idle without finishing it (decision BY).
   final bool stalled;
 
+  /// The goal's one hard-line question (decisions BX, BY), while a task of it
+  /// is held on one.
+  final HardLineAsk? hardline;
+
   /// Once done: what the host itself can vouch for (decision BY).
   final Receipt? receipt;
 
@@ -1042,6 +1048,7 @@ final class ChannelGoal extends ChannelEntry {
         terms: terms,
         readback: readback ?? this.readback,
         stalled: stalled,
+        hardline: hardline,
         receipt: receipt,
       );
 
@@ -1064,8 +1071,59 @@ final class ChannelGoal extends ChannelEntry {
         if (terms case final terms?) 'terms': terms.toJson(),
         if (readback case final readback?) 'readback': readback.toJson(),
         if (stalled) 'stalled': true,
+        if (hardline case final hardline?) 'hardline': hardline.toJson(),
         if (receipt case final receipt?) 'receipt': receipt.toJson(),
       };
+}
+
+/// A task held on a hard line (decision BX): the agent stopped at [kind] and
+/// asks the person. While [parked] the host holds the question back until
+/// the check-back time, [until], and the goal's other tasks carry on.
+final class HardLineAsk {
+  const HardLineAsk({required this.task, required this.kind, required this.words, this.parked = false, this.until});
+
+  factory HardLineAsk.fromJson(Map<String, Object?> m) => HardLineAsk(
+        task: jsonStr(m, 'task'),
+        kind: jsonStr(m, 'kind'),
+        words: jsonStr(m, 'words'),
+        parked: m['parked'] == true,
+        until: jsonOptInt(m, 'until'),
+      );
+
+  final String task;
+
+  /// `force-push`, `merge-to-main`, `delete-data`, `production-or-secrets`, `off-branch`.
+  final String kind;
+
+  /// The agent's own words, from its block.
+  final String words;
+  final bool parked;
+
+  /// The check-back time, Unix seconds, while parked; null is no rush.
+  final int? until;
+
+  Map<String, Object?> toJson() => {
+        'task': task,
+        'kind': kind,
+        'words': words,
+        if (parked) 'parked': true,
+        'until': ?until,
+      };
+}
+
+/// What the person answers a hard-line question (decision BX).
+enum HardLineAnswer {
+  /// No: the task is unblocked with `denied: <the post's words>`.
+  deny,
+
+  /// Yes, once: a single-use grant for that line on that task.
+  allowOnce,
+
+  /// Yes, and for the rest of this goal.
+  widen;
+
+  static HardLineAnswer fromJson(String raw) => _named(values, raw, 'hard-line answer');
+  String get json => _snake(name);
 }
 
 T _named<T extends Enum>(List<T> values, String raw, String what) => values.firstWhere(
@@ -1164,13 +1222,14 @@ final class ReadBack {
 /// A finished goal's facts, as the host found them (decision BY). A check
 /// the host could not find out is null, and the app leaves it out.
 final class Receipt {
-  const Receipt({this.pr, this.tests, this.diff, this.commit});
+  const Receipt({this.pr, this.tests, this.diff, this.commit, this.past = const []});
 
   factory Receipt.fromJson(Map<String, Object?> m) => Receipt(
         pr: jsonOptMap(m, 'pr') == null ? null : PullRequest.fromJson(jsonMap(m, 'pr')),
         tests: jsonOptStr(m, 'tests') == null ? null : Checks.fromJson(jsonStr(m, 'tests')),
         diff: jsonOptMap(m, 'diff') == null ? null : DiffSize.fromJson(jsonMap(m, 'diff')),
         commit: jsonOptStr(m, 'commit'),
+        past: jsonOptStrList(m, 'past'),
       );
 
   final PullRequest? pr;
@@ -1184,11 +1243,16 @@ final class Receipt {
   /// The commit the work landed as in `main`, once it did.
   final String? commit;
 
+  /// The hard lines the goal went past, from the grants the host wrote and the
+  /// agents used (never the lead's words): `force-push`, `delete-data`...
+  final List<String> past;
+
   Map<String, Object?> toJson() => {
         if (pr case final pr?) 'pr': pr.toJson(),
         if (tests case final tests?) 'tests': tests.json,
         if (diff case final diff?) 'diff': diff.toJson(),
         'commit': ?commit,
+        if (past.isNotEmpty) 'past': past,
       };
 }
 
@@ -1669,6 +1733,7 @@ sealed class ClientMsg {
           resume: m['resume'] == true,
           terms: jsonOptMap(m, 'terms') == null ? null : GoalTerms.fromJson(jsonMap(m, 'terms')),
           agrees: jsonOptStr(m, 'agrees'),
+          hardline: jsonOptStr(m, 'hardline') == null ? null : HardLineAnswer.fromJson(jsonStr(m, 'hardline')),
         );
       case 'resume':
         return ResumeMsg(
@@ -1867,6 +1932,7 @@ final class PostMsg extends ClientMsg {
     this.resume = false,
     this.terms,
     this.agrees,
+    this.hardline,
   });
 
   /// Comes back in a `PostFailed` when the board does not take it.
@@ -1887,6 +1953,10 @@ final class PostMsg extends ClientMsg {
   /// In a goal's thread: the read-back this reply says Looks right to.
   final String? agrees;
 
+  /// With [thread] a task held on a hard line: the answer to its question.
+  /// [HardLineAnswer.deny] carries its words in [text].
+  final HardLineAnswer? hardline;
+
   @override
   Map<String, Object?> toJson() => {
         'type': 'post',
@@ -1900,6 +1970,7 @@ final class PostMsg extends ClientMsg {
         if (resume) 'resume': true,
         if (terms case final terms?) 'terms': terms.toJson(),
         'agrees': ?agrees,
+        if (hardline case final hardline?) 'hardline': hardline.json,
       };
 }
 

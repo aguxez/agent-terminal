@@ -62,7 +62,7 @@ fn web_of(remote: &str) -> Option<String> {
 /// as in main when there is one, else from its branch against main.
 pub async fn found(repo: &str, goal: &str, commit: Option<&str>) -> Receipt {
     use crate::board::worktree::git;
-    let mut receipt = Receipt { pr: None, tests: None, diff: None, commit: commit.map(str::to_owned) };
+    let mut receipt = Receipt { pr: None, tests: None, diff: None, commit: commit.map(str::to_owned), past: Vec::new() };
     match commit {
         Some(commit) => {
             if let Ok(stat) = git(repo, &["show", "--shortstat", "--format=", commit]).await {
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn a_receipt_round_trips_through_its_label() {
-        let receipt = Receipt { pr: None, tests: None, diff: Some(DiffSize { files: 1, added: 2, removed: 3 }), commit: Some("9f2c1aa".into()) };
+        let receipt = Receipt { pr: None, tests: None, diff: Some(DiffSize { files: 1, added: 2, removed: 3 }), commit: Some("9f2c1aa".into()), past: vec!["force-push".into()] };
         assert_eq!(label(&receipt).as_ref().and_then(from_labels), Some(receipt));
     }
 }

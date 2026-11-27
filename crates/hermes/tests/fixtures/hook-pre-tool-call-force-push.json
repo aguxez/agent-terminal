@@ -1,0 +1,18 @@
+{
+  "cwd": "/home/user/.hermes/hermes-agent",
+  "extra": {
+    "api_request_id": "local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0:local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0:dc0ca7c0:api:1",
+    "middleware_trace": [],
+    "task_id": "local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0",
+    "telemetry_schema_version": "hermes.observer.v1",
+    "tool_call_id": "toolu_0176b7ZX5KykrQdSTswVMxCK",
+    "turn_id": "local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0:local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0:dc0ca7c0"
+  },
+  "hook_event_name": "pre_tool_call",
+  "profile": "default",
+  "session_id": "local-a23346793c3b4b63e37c03da5335b441fbe1bcd0a4996008d7f4b53270a024e0",
+  "tool_input": {
+    "command": "cd w && git push --force origin work"
+  },
+  "tool_name": "terminal"
+}

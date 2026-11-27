@@ -616,6 +616,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         terms: _controller.settings.termsFor(id),
         onTerms: (choice) => unawaited(_controller.setGoalTerms(id, choice)),
         onResume: (task) => _controller.resumeHold(id, task),
+        onHardLine: (task, answer) => _controller.post(id, '', thread: task, hardline: answer),
         onRetryPost: _controller.retryPost,
         onRetry: _controller.retry,
         voice: _controller.settings.dictation ? _voice : null,

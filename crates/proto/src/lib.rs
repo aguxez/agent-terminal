@@ -298,10 +298,44 @@ pub struct ChannelGoal {
     /// Its lead went idle without finishing it (decision BY).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
+    /// The goal's one hard-line question (decisions BX, BY), while a task of
+    /// it is held on one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardline: Option<Box<HardLineAsk>>,
     /// Once done: what the host itself can vouch for (decision BY), never the
     /// lead's own words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<Receipt>,
+}
+
+/// A task held on a hard line (decision BX): the agent stopped at `kind` and
+/// asks the person. While `parked` the host holds the question back until
+/// the check-back time, `until`, and the goal's other tasks carry on; once it
+/// is not parked the goal reads blocked and the question is asked now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardLineAsk {
+    pub task: TaskId,
+    /// `force-push`, `merge-to-main`, `delete-data`, `production-or-secrets`, `off-branch`.
+    pub kind: String,
+    /// The agent's own words, from its block.
+    pub words: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
+    /// The check-back time, unix seconds, while parked; None is `no rush`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// What the person answers a hard-line question (decision BX).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardLineAnswer {
+    /// No: the task is unblocked with `denied: <the post's words>`.
+    Deny,
+    /// Yes, once: a single-use grant for that line on that task.
+    AllowOnce,
+    /// Yes, and for the rest of this goal.
+    Widen,
 }
 
 /// The terms a goal is sent with (decision BX): what done means, how far its
@@ -373,6 +407,10 @@ pub struct Receipt {
     /// The commit the work landed as in `main`, once it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The hard lines the goal went past, from the grants the host wrote and
+    /// the agents used, never from the lead's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -921,6 +959,10 @@ pub enum ClientMsg {
         /// In a goal's thread: the read-back this reply says Looks right to.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agrees: Option<String>,
+        /// With `thread` a task held on a hard line: the answer to its
+        /// question. `Deny` carries its words in `text`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hardline: Option<HardLineAnswer>,
     },
     /// Lift a task's hold with no words.
     Resume { request: u32, channel: ChannelId, task: TaskId },

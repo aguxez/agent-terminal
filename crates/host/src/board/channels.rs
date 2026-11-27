@@ -40,7 +40,8 @@ pub struct Counts {
 }
 
 impl Counts {
-    pub fn of(tasks: &[TaskThread]) -> Self {
+    /// `parked` tasks are in play but not on hold: nothing asks about them yet.
+    pub fn of(tasks: &[TaskThread], parked: &BTreeSet<String>) -> Self {
         let mut counts = Counts::default();
         for thread in tasks {
             let Some(task) = thread.message.task.as_ref() else { continue };
@@ -48,7 +49,7 @@ impl Counts {
                 continue;
             }
             counts.in_play += 1;
-            if task.state == "blocked" {
+            if task.state == "blocked" && !parked.contains(&thread.message.id) {
                 counts.on_hold += 1;
             }
         }
@@ -83,6 +84,9 @@ pub struct Directory {
     unstarted: BTreeMap<String, String>,
     /// Per channel, the goals whose lead reads stalled (decision BY).
     stalled: BTreeMap<String, BTreeSet<String>>,
+    /// Per channel, the tasks whose hard-line question is parked until the
+    /// check-back (decision BY): on hold, but nothing asks the person yet.
+    parked: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What a task's history says that no view of it does: the newest question
@@ -283,6 +287,31 @@ impl Shared {
         }
     }
 
+    pub fn parked(&self, channel: &str) -> BTreeSet<String> {
+        self.read().parked.get(channel).cloned().unwrap_or_default()
+    }
+
+    /// The tasks of `channel` whose question is parked now; the log is sent
+    /// again only when that changed, which is how a question that the
+    /// check-back time unparks reaches the phone with nothing new on the board.
+    /// Answers whether it changed, since the fleet's holds read it too.
+    pub fn set_parked(&self, channel: &str, tasks: BTreeSet<String>) -> bool {
+        let changed = {
+            let mut directory = self.write();
+            let known = directory.parked.get(channel);
+            if known.map_or(tasks.is_empty(), |known| *known == tasks) {
+                false
+            } else {
+                directory.parked.insert(channel.to_owned(), tasks);
+                true
+            }
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
     pub fn bump(&self) {
         self.feed.send_modify(|generation| *generation = generation.wrapping_add(1));
     }
@@ -357,7 +386,8 @@ pub struct View {
 pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
     let mut view = View::default();
     for (channel, cached) in &directory.channels {
-        view.counts.insert(channel.clone(), Counts::of(&cached.tasks));
+        let parked = directory.parked.get(channel).cloned().unwrap_or_default();
+        view.counts.insert(channel.clone(), Counts::of(&cached.tasks, &parked));
     }
     for terminal in bound {
         view.counts.entry(terminal.channel.clone()).or_default();
@@ -369,6 +399,7 @@ pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
             .flat_map(|cached| cached.tasks.iter())
             .find(|thread| {
                 thread.message.task.as_ref().is_some_and(|task| task.state == "blocked")
+                    && !directory.parked.get(&terminal.channel).is_some_and(|parked| parked.contains(&thread.message.id))
                     && directory.blocks.get(&thread.message.id).is_some_and(|actor| {
                         *actor == terminal.profile || *actor == format!("{principal}+{}", terminal.profile)
                     })
@@ -588,8 +619,10 @@ mod tests {
             task("12", "failed", "nails"),
             task("14", "canceled", "nails"),
         ];
-        assert_eq!(Counts::of(&tasks), Counts { on_hold: 1, in_play: 4 });
-        assert_eq!(Counts::of(&[]), Counts::default());
+        assert_eq!(Counts::of(&tasks, &BTreeSet::new()), Counts { on_hold: 1, in_play: 4 });
+        assert_eq!(Counts::of(&[], &BTreeSet::new()), Counts::default());
+        let blocked: Vec<String> = tasks.iter().filter(|thread| thread.message.task.as_ref().is_some_and(|task| task.state == "blocked")).map(|thread| thread.message.id.clone()).collect();
+        assert_eq!(Counts::of(&tasks, &blocked.into_iter().collect()), Counts { on_hold: 0, in_play: 4 }, "a parked question is in play, not on hold");
     }
 
     #[test]
@@ -676,6 +709,25 @@ mod tests {
         assert_eq!(view.members[&PaneId("t4".into())].hold, Some(TaskId("6".into())));
         assert_eq!(view.members[&PaneId("t6".into())].hold, None, "hermes holds nothing");
         assert_eq!(view.counts["nails"], Counts { on_hold: 2, in_play: 2 });
+
+        directory.parked.insert("nails".into(), BTreeSet::from(["6".to_owned()]));
+        let parked = super::view(&directory, "local:user:ada", &bound);
+        assert_eq!(parked.members[&PaneId("t4".into())].hold, None, "a parked hard-line question is not in Next before the check-back");
+        assert_eq!(parked.counts["nails"], Counts { on_hold: 1, in_play: 2 });
+    }
+
+    #[test]
+    fn parked_questions_send_the_log_again_only_when_they_change() {
+        let shared = Shared::new();
+        let mut feed = shared.subscribe();
+        assert!(!shared.set_parked("nails", BTreeSet::new()), "nothing parked, nothing known: no change");
+        assert!(shared.set_parked("nails", BTreeSet::from(["6".to_owned()])));
+        assert!(feed.has_changed().unwrap_or(false), "the log is sent again");
+        feed.mark_unchanged();
+        assert!(!shared.set_parked("nails", BTreeSet::from(["6".to_owned()])));
+        assert!(!feed.has_changed().unwrap_or(true));
+        assert!(shared.set_parked("nails", BTreeSet::new()), "the check-back unparked it");
+        assert_eq!(shared.parked("nails"), BTreeSet::new());
     }
 
     #[test]
