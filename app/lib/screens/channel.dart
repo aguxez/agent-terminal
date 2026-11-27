@@ -515,7 +515,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     return (
       level: id == null ? 'channel' : 'goal $id',
       label: id == null ? 'Goals in this channel' : 'Tasks in #$id',
-      count: states.length,
+      count: states.where((s) => s.open).length,
       needs: states.where((s) => s == TaskState.blocked).length,
       goals: goals,
       goal: id,

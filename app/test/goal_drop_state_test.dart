@@ -53,6 +53,15 @@ void main() {
     expect(dropCount(4, goals: false), '4 tasks');
   });
 
+  test('only waiting, ready, working and blocked states are open', () {
+    expect([for (final s in TaskState.values) if (s.open) s], [
+      TaskState.waiting,
+      TaskState.ready,
+      TaskState.working,
+      TaskState.blocked,
+    ]);
+  });
+
   test('a row says its state, who holds it, how many replies are new and how long', () {
     const row = DropRow(
       id: '6',

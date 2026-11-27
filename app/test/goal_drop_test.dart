@@ -152,11 +152,30 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
-    expect(_count('7 goals'), findsOneWidget);
+    expect(_count('4 goals'), findsOneWidget);
     expect(_count('↓'), findsOneWidget);
-    expect(find.bySemanticsLabel('7 goals, 1 needs you, open the list'), findsOneWidget);
+    expect(find.bySemanticsLabel('4 goals, 1 needs you, open the list'), findsOneWidget);
     expect(_shown(tester), 0);
     semantics.dispose();
+  });
+
+  testWidgets('the strip counts the goals still open, not the done, failed or canceled ones', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(_screen(_state([
+      _goal('1', 1795340000, 'Old one.', 'done'),
+      _goal('2', 1795340010, 'Dropped.', 'canceled'),
+      _goal('3', 1795340020, 'Broke.', 'failed'),
+      _goal('4', 1795340030, 'Doing it.', 'working'),
+    ])));
+    await tester.pumpAndSettle();
+    expect(_count('1 goal'), findsOneWidget);
+  });
+
+  testWidgets('with every goal closed the strip stays and reads 0 goals', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(_screen(_state([_goal('1', 1795340000, 'Old one.', 'done')])));
+    await tester.pumpAndSettle();
+    expect(_count('0 goals'), findsOneWidget);
   });
 
   testWidgets('without goals the strip has no count and does not pull', (tester) async {
@@ -247,7 +266,7 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(_shown(tester), 1);
-    expect(find.bySemanticsLabel('7 goals, 1 needs you, close the list'), findsOneWidget);
+    expect(find.bySemanticsLabel('4 goals, 1 needs you, close the list'), findsOneWidget);
   });
 
   testWidgets('let go early it returns on the spring, and a flick opens at any distance', (tester) async {
@@ -447,7 +466,7 @@ void main() {
       _phone(tester);
       await goal23(tester);
       expect(find.text('nails › #23'), findsOneWidget);
-      expect(find.text('4 tasks'), findsOneWidget);
+      expect(find.text('2 tasks'), findsOneWidget);
       expect(find.text('↓'), findsOneWidget);
       expect(find.bySemanticsLabel('hermes 02, lead, working'), findsOneWidget);
       expect(find.bySemanticsLabel('codex 01, working'), findsOneWidget);
@@ -541,7 +560,7 @@ void main() {
           reason: "left of the switcher's pane, which keeps its column");
       expect(find.byType(DropCount), findsNothing);
       expect(find.byType(DropScrim), findsNothing);
-      expect(find.text('7 goals'), findsNothing);
+      expect(find.text('4 goals'), findsNothing);
     });
 
     testWidgets("a row in the pane opens its goal, and Back from there returns to the channel with the pane", (tester) async {

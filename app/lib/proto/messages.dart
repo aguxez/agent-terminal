@@ -728,6 +728,12 @@ enum TaskState {
       };
 
   String get json => name;
+
+  /// Still to be done or being done; done, failed and canceled are closed.
+  bool get open => switch (this) {
+        TaskState.waiting || TaskState.ready || TaskState.working || TaskState.blocked => true,
+        TaskState.done || TaskState.failed || TaskState.canceled => false,
+      };
 }
 
 /// A task's hold: the question its holder asked the person.
