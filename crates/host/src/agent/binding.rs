@@ -120,7 +120,8 @@ pub async fn start(
         }
         Harness::Claude => {
             let (claude, id, events) =
-                Claude::start_with(stdout, stdin, options.resume.as_deref()).await?;
+                Claude::start_with(stdout, stdin, options.resume.as_deref(), options.access)
+                    .await?;
             Ok(Started {
                 session: Session::Claude(claude),
                 id,
@@ -233,6 +234,58 @@ mod tests {
             command_line(&opts),
             ["codex", "-c", "features.hooks=true", "app-server"]
         );
+    }
+
+    #[test]
+    fn the_command_line_per_harness_and_access() {
+        use at_proto::Access::{Branch, Full};
+        struct Row {
+            harness: Harness,
+            access: Option<at_proto::Access>,
+            harness_args: &'static [&'static str],
+            want: &'static [&'static str],
+        }
+        const CLAUDE_BRANCH: [&str; 13] = [
+            "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--permission-prompt-tool", "stdio",
+            "--permission-mode", "acceptEdits", "--settings", "/s.json",
+        ];
+        const CLAUDE_FULL: [&str; 13] = [
+            "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--permission-prompt-tool", "stdio",
+            "--permission-mode", "bypassPermissions", "--settings", "/s.json",
+        ];
+        let table = [
+            Row { harness: Harness::Hermes, access: Some(Branch), harness_args: &[], want: &["hermes", "acp"] },
+            Row { harness: Harness::Hermes, access: Some(Full), harness_args: &["--yolo"], want: &["hermes", "--yolo", "acp"] },
+            Row { harness: Harness::Hermes, access: None, harness_args: &[], want: &["hermes", "acp"] },
+            Row {
+                harness: Harness::Codex,
+                access: Some(Branch),
+                harness_args: &["-c", "features.hooks=true"],
+                want: &["codex", "-c", "features.hooks=true", "app-server"],
+            },
+            Row {
+                harness: Harness::Claude,
+                access: Some(Branch),
+                harness_args: &["--permission-mode", "acceptEdits", "--settings", "/s.json"],
+                want: &CLAUDE_BRANCH,
+            },
+            Row {
+                harness: Harness::Claude,
+                access: Some(Full),
+                harness_args: &["--permission-mode", "bypassPermissions", "--settings", "/s.json"],
+                want: &CLAUDE_FULL,
+            },
+        ];
+        for row in table {
+            let mut opts = options(row.harness);
+            opts.access = row.access;
+            opts.harness_args = row.harness_args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(command_line(&opts), row.want, "{:?} {:?}", row.harness, row.access);
+        }
+        let ungoverned = command_line(&options(Harness::Claude));
+        assert!(!ungoverned.iter().any(|arg| arg == "--permission-mode"));
     }
 
     #[test]

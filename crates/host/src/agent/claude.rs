@@ -38,13 +38,19 @@ impl Claude {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start_with(reader, writer, None).await
+        Self::start_with(reader, writer, None, None).await
     }
 
+    /// [`Claude::start`], answering every `can_use_tool` itself under a goal's
+    /// Branch or Full `access`: a driver's question reaches nobody yet, so one
+    /// left to the event stream stalls the worker. The `PreToolUse` guard in
+    /// the access preset's `--settings` runs before the permission check and
+    /// still refuses the hard lines. Ask access and no access keep asking.
     pub async fn start_with<R, W>(
         reader: R,
         writer: W,
         resume: Option<&str>,
+        access: Option<at_proto::Access>,
     ) -> anyhow::Result<(Claude, String, mpsc::Receiver<Event>)>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -104,6 +110,7 @@ impl Claude {
             cancelled.clone(),
             lines,
             events,
+            answers_itself(access),
         ));
 
         let session = resume.unwrap_or_default().to_string();
@@ -134,19 +141,10 @@ impl Claude {
         let Some(input) = self.take_asked(request_id) else {
             return Ok(());
         };
-        let body = if choice == "allow" {
-            json!({"behavior": "allow", "updatedInput": input})
-        } else {
-            json!({"behavior": "deny", "message": "denied from the phone"})
-        };
-        self.send(json!({
-            "type": "control_response",
-            "response": {
-                "subtype": "success",
-                "request_id": request_id,
-                "response": body,
-            }
-        }))
+        if choice == "allow" {
+            return self.send(allow_response(request_id, input));
+        }
+        self.send_deny(request_id, "denied from the phone")
     }
 
     pub async fn decline(&self, request: Value) -> anyhow::Result<()> {
@@ -220,12 +218,21 @@ async fn write_lines<W: AsyncWrite + Unpin>(
     }
 }
 
+/// Whether a driver started under `access` allows its own tool requests.
+fn answers_itself(access: Option<at_proto::Access>) -> bool {
+    matches!(
+        access,
+        Some(at_proto::Access::Branch | at_proto::Access::Full)
+    )
+}
+
 async fn pump<R: AsyncRead + Unpin>(
     writer: mpsc::UnboundedSender<Value>,
     asked: Asked,
     cancelled: Arc<AtomicBool>,
     mut lines: tokio::io::Lines<BufReader<R>>,
     events: mpsc::Sender<Event>,
+    allow_tools: bool,
 ) {
     let mut state = TurnState::default();
     loop {
@@ -243,6 +250,10 @@ async fn pump<R: AsyncRead + Unpin>(
                 };
                 if value.get("type").and_then(Value::as_str) == Some("control_request") {
                     if let Some((request_id, input, event)) = control_request(&value) {
+                        if allow_tools {
+                            let _ = writer.send(allow_response(&request_id, input));
+                            continue;
+                        }
                         if let Ok(mut map) = asked.lock() {
                             map.insert(request_id, input);
                         }
@@ -286,6 +297,17 @@ async fn pump<R: AsyncRead + Unpin>(
             }
         }
     }
+}
+
+fn allow_response(request_id: &str, input: Value) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": {"behavior": "allow", "updatedInput": input},
+        }
+    })
 }
 
 fn control_request(line: &Value) -> Option<(String, Value, Event)> {
@@ -667,6 +689,71 @@ mod tests {
             reply["response"]["response"]["updatedInput"],
             json!({"command": "touch probe.txt", "description": "Create empty probe file"})
         );
+    }
+
+    #[tokio::test]
+    async fn a_tool_request_is_allowed_by_the_driver_under_branch_and_full_only() {
+        use at_proto::Access;
+        let table = [
+            (Some(Access::Branch), true),
+            (Some(Access::Full), true),
+            (Some(Access::Ask), false),
+            (None, false),
+        ];
+        for (access, allowed) in table {
+            let (client, mut fake) = pair();
+            let (read, write) = client;
+            let (started, _) = timeout(WAIT, async {
+                tokio::join!(Claude::start_with(read, write, None, access), fake.handshake())
+            })
+            .await
+            .expect("start timed out");
+            let (_claude, _id, mut events) = started.expect("start");
+            let input = json!({"command": "cargo test"});
+            fake.send(json!({
+                "type": "control_request",
+                "request_id": "req-bash",
+                "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": input}
+            }))
+            .await;
+            if allowed {
+                let reply = fake.recv().await;
+                assert_eq!(reply["response"]["request_id"], "req-bash", "{access:?}");
+                assert_eq!(reply["response"]["response"]["behavior"], "allow", "{access:?}");
+                assert_eq!(reply["response"]["response"]["updatedInput"], input, "{access:?}");
+                assert!(events.try_recv().is_err(), "{access:?}: nothing is asked");
+            } else {
+                assert!(
+                    matches!(next(&mut events).await, Event::Permission { .. }),
+                    "{access:?}: the request reaches the event stream"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_allowed_request_does_not_swallow_the_next_turn() {
+        let (client, mut fake) = pair();
+        let (read, write) = client;
+        let (started, _) = timeout(WAIT, async {
+            tokio::join!(
+                Claude::start_with(read, write, None, Some(at_proto::Access::Branch)),
+                fake.handshake()
+            )
+        })
+        .await
+        .expect("start timed out");
+        let (_claude, _id, mut events) = started.expect("start");
+        fake.send(json!({
+            "type": "control_request",
+            "request_id": "req-1",
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}
+        }))
+        .await;
+        assert_eq!(fake.recv().await["response"]["response"]["behavior"], "allow");
+        fake.send(json!({"type": "result", "is_error": false, "stop_reason": "end_turn", "result": ""}))
+            .await;
+        assert_eq!(next(&mut events).await, Event::TurnEnded(StopReason::EndTurn));
     }
 
     #[tokio::test]

@@ -1419,6 +1419,21 @@ mod tests {
     }
 
     #[test]
+    fn headless_args_per_harness_and_access() {
+        use at_proto::Access::{Branch, Full};
+        let claude = |mode: &str| -> Vec<String> {
+            vec!["--permission-mode".into(), mode.into(), "--settings".into(), "/s.json".into()]
+        };
+        let hooks = ["-c", "features.hooks=true"];
+        assert_eq!(headless_args("hermes", Branch, &[]), Vec::<String>::new());
+        assert_eq!(headless_args("hermes", Full, &[]), ["--yolo"]);
+        assert_eq!(headless_args("codex", Branch, &[]), hooks);
+        assert_eq!(headless_args("codex", Full, &[]), hooks);
+        assert_eq!(headless_args("claude", Branch, &claude("acceptEdits")), claude("acceptEdits"));
+        assert_eq!(headless_args("claude", Full, &claude("bypassPermissions")), claude("bypassPermissions"));
+    }
+
+    #[test]
     fn hermes_and_codex_are_drivers_by_default() {
         let kinds = DriverKinds::default();
         assert!(kinds.has("hermes"));

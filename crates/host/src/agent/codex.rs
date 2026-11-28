@@ -865,6 +865,32 @@ mod tests {
         assert!(open["params"].get("approvalsReviewer").is_none());
     }
 
+    #[tokio::test]
+    async fn the_thread_params_per_access() {
+        use at_proto::Access::{Ask, Branch, Full};
+        for (access, policy, sandbox, reviewer) in [
+            (Some(Full), "never", "danger-full-access", None),
+            (Some(Branch), "on-request", "workspace-write", Some("auto_review")),
+            (Some(Ask), "on-request", "workspace-write", Some("auto_review")),
+            (None, "on-request", "workspace-write", Some("auto_review")),
+        ] {
+            let (client, mut fake) = pair();
+            let (read, write) = client;
+            let (started, (_, _, open)) = timeout(WAIT, async {
+                tokio::join!(
+                    Codex::start_with(read, write, Path::new("/work"), None, None, access),
+                    fake.handshake("thr-1")
+                )
+            })
+            .await
+            .expect("start timed out");
+            started.expect("start");
+            assert_eq!(open["params"]["approvalPolicy"], policy, "{access:?}");
+            assert_eq!(open["params"]["sandbox"], sandbox, "{access:?}");
+            assert_eq!(open["params"].get("approvalsReviewer").and_then(Value::as_str), reviewer, "{access:?}");
+        }
+    }
+
     #[test]
     fn the_hooks_flag_goes_before_app_server() {
         let opts = crate::agent::run::AgentOptions {
