@@ -123,7 +123,7 @@ void main() {
       ),
     ));
     expect(find.text('Appearance'), findsOneWidget);
-    expect(find.text('System follows the phone.'), findsOneWidget);
+    expect(find.text('System follows the phone.'), findsNothing);
     expect(
       tester.getTopLeft(find.text('Appearance')).dy,
       lessThan(tester.getTopLeft(find.text('Labels')).dy),

@@ -125,7 +125,8 @@ void main() {
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(held, ['23'], reason: 'a tap is the thread, not the menu');
-      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
+      expect(find.text('nails › #23'), findsOneWidget);
+      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsNothing);
     });
 
     testWidgets('a finished goal, done or canceled, opens its menu too (decision BS)', (tester) async {
@@ -161,7 +162,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('#23 · Reminder email before each booking'), findsOneWidget);
       expect(find.text('Close goal'), findsOneWidget);
-      expect(find.text('its lead stops; the goal reads canceled'), findsOneWidget);
+      expect(find.text('its lead stops; the goal reads canceled'), findsNothing);
       expect(find.text('›'), findsOneWidget);
     });
 
@@ -184,7 +185,7 @@ void main() {
       await tester.tap(find.text('Close goal'));
       await tester.pumpAndSettle();
       expect(find.text('Close #23?'), findsOneWidget);
-      expect(find.text("// its lead stops and the goal reads canceled. this can't be undone."), findsOneWidget);
+      expect(find.text("// its lead stops. can't be undone."), findsOneWidget);
       expect(find.text('slide to close'), findsOneWidget);
       expect(find.text('#23 · Reminder email before each booking'), findsOneWidget);
       await tester.tap(_knob());

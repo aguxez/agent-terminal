@@ -695,7 +695,7 @@ Widget? connectionLineFor(AppState state, ConnectionBeat beat, VoidCallback onRe
 const boxSwipe = 24.0;
 
 /// The box kept a message that never left the phone; this says why.
-const unsentNote = Lbl('// not sent: no connection, your text is kept');
+const unsentNote = Lbl('// not sent · text kept');
 
 /// `you`, then `answered` once it answered a question, then the time.
 String youLabel(BuildContext context, {int? at, bool answered = false}) {

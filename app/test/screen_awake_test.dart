@@ -67,7 +67,7 @@ void main() {
       ),
     ));
     expect(find.text('Keep screen on'), findsOneWidget);
-    expect(find.text('While a terminal is open, zen or raw.'), findsOneWidget);
+    expect(find.text('While a terminal is open.'), findsOneWidget);
     expect(settings.keepAwake, isFalse);
     await tester.tap(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Keep screen on' && w.properties.toggled != null));
     await tester.pumpAndSettle();

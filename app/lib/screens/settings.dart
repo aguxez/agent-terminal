@@ -215,7 +215,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           _row(
                             name: 'Appearance',
-                            help: 'System follows the phone.',
                             control: AtSegmented<ThemeChoice>(
                               options: [
                                 for (final theme in ThemeChoice.values)
@@ -227,7 +226,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           _row(
                             name: 'Labels',
-                            help: 'Names under agent icons on Home.',
+                            help: 'Names under agent icons.',
                             control: AtSwitch(
                               label: 'Labels',
                               value: widget.settings.labelsOn,
@@ -248,7 +247,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           _row(
                             name: 'Keep screen on',
-                            help: 'While a terminal is open, zen or raw.',
+                            help: 'While a terminal is open.',
                             control: AtSwitch(
                               label: 'Keep screen on',
                               value: widget.settings.keepAwake,
@@ -263,7 +262,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ? [
                                 _row(
                                   name: 'Off for this app',
-                                  help: "The phone's own settings block notifications from agent terminal.",
+                                  help: "Blocked in the phone's settings.",
                                   control: _MonoButton(
                                     label: 'Open settings',
                                     semantics: "Open the phone's notification settings for agent terminal",
@@ -275,8 +274,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 for (final kind in settingsKindOrder) _kindRow(kind),
                                 _row(
                                   name: 'Answer while locked',
-                                  help: 'Approvals, options, replies and holds work from the lock screen. '
-                                      'Passwords always open the app.',
+                                  help: 'Passwords always open the app.',
                                   control: AtSwitch(
                                     label: 'Answer while locked',
                                     value: widget.settings.answerWhileLocked,
@@ -291,7 +289,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           children: [
                             _row(
                               name: 'Voice input',
-                              help: 'A mic in the tray beside Enter. Swipe left on the message box to reach it.',
+                              help: 'Swipe left on the message box for the mic.',
                               control: AtSwitch(
                                 label: 'Voice input',
                                 value: widget.settings.dictation,
@@ -317,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           children: [
                             _row(
                               name: 'Record voice sessions',
-                              help: 'While on, voice talks to the recording host, not your fleet. Each session uploads when voice goes off.',
+                              help: 'Voice goes to the recording host, not your fleet.',
                               control: AtSwitch(
                                 label: 'Record voice sessions',
                                 value: widget.settings.captureArmed,
@@ -326,7 +324,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             _row(
                               name: 'Unprocessed twin',
-                              help: 'Also record the mic without call processing, if the phone opens both.',
+                              help: 'Also record the raw mic.',
                               control: AtSwitch(
                                 label: 'Unprocessed twin',
                                 value: widget.settings.captureRaw,
@@ -391,7 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _row({
     required String name,
-    required String help,
+    String? help,
     required Widget control,
     bool rule = true,
   }) =>
@@ -408,8 +406,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(name, style: AtText.ui),
-                  const SizedBox(height: 4),
-                  Text(help, style: AtText.small.copyWith(color: AtColors.mu)),
+                  if (help != null && help.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(help, style: AtText.small.copyWith(color: AtColors.mu)),
+                  ],
                 ],
               ),
             ),
@@ -748,7 +748,7 @@ class _ForgetSheet extends StatelessWidget {
             Text('Forget $host?', style: AtText.display),
             const SizedBox(height: 12),
             Text(
-              'This phone drops the pairing and returns to setup. Nothing changes on $host.',
+              'Nothing changes on $host.',
               style: AtText.bodySoft,
             ),
             const SizedBox(height: AtSpace.space5),

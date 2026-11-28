@@ -132,8 +132,13 @@ void main() {
     expect(find.text('Nothing needs you. Back at ${_clock(1795344720)}.'), findsOneWidget);
     expect(find.textContaining('Plan: three tasks'), findsNothing);
     expect(find.text('Looks right'), findsNothing);
+    // Decision CC: the head rests folded; tap unfolds the terms and state line.
     expect(find.text('PR for my review · on the branch · back ${_clock(1795344720)} · asks at ${_clock(1795344720)}'),
-        findsOneWidget, reason: 'the head carries the terms');
+        findsNothing);
+    await tester.tap(find.text(_text));
+    await tester.pumpAndSettle();
+    expect(find.text('PR for my review · on the branch · back ${_clock(1795344720)} · asks at ${_clock(1795344720)}'),
+        findsOneWidget, reason: 'the unfolded head carries the terms');
 
     await tester.tap(find.bySemanticsLabel('details'));
     await tester.pumpAndSettle();
@@ -168,6 +173,10 @@ void main() {
     expect(find.textContaining('stopped without finishing'), findsOneWidget);
     await _openGoal(tester);
     expect(find.text('hermes 01 stopped without finishing.'), findsOneWidget);
+    // Decision CC: the folded head announces stalled; tapping unfolds the state line.
+    expect(find.bySemanticsLabel(RegExp(r'stalled · ')), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel(RegExp(r'stalled · ')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('stalled · '), findsOneWidget);
     await tester.tap(find.text('Open the terminal'));
     expect(opened?.id, 'w17:p3G');
@@ -201,7 +210,7 @@ void main() {
       result: 'customers can cancel',
     )));
     expect(receiptOutcome(goal), 'customers can cancel');
-    expect(receiptChecks(goal), [(line: 'Not merged: it waits for you', fact: '1 file · +2 −0')]);
+    expect(receiptChecks(goal), [(line: 'Not merged', fact: '1 file · +2 −0')]);
   });
 
   testWidgets('a done goal without a receipt keeps today\'s thread', (tester) async {

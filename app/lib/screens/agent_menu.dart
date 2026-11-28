@@ -107,7 +107,6 @@ class _AgentMenuState extends State<AgentMenu> {
           children: [
             MenuRow(
               name: 'Terminate',
-              detail: 'stops $kind and closes its pane',
               action: '›',
               semanticsLabel: 'Terminate ${widget.name}',
               onTap: _stale ? null : () => setState(() => _confirm = true),
@@ -159,7 +158,7 @@ class _AgentMenuState extends State<AgentMenu> {
         Text('Terminate ${widget.name}?', style: AtText.display),
         const SizedBox(height: 6),
         Text(
-          "// ${working ? 'it stops mid-task and ' : ''}its pane closes on ${widget.state.host}. this can't be undone.",
+          "// ${working ? 'stops mid-task, ' : ''}closes its pane. can't be undone.",
           style: AtText.label,
         ),
         const SizedBox(height: AtSpace.space5),

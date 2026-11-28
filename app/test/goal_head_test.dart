@@ -143,13 +143,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
+      // Decision CC: the head rests folded to one line in body type; tap unfolds full detail.
       final title = tester.widget<Text>(find.text(_first));
       expect(title.style?.fontSize, AtText.body.fontSize);
       expect(title.style?.fontSize, isNot(AtText.title.fontSize));
-      expect(
-        find.textContaining(RegExp(r'^\+ \d+ more lines$')),
-        findsOneWidget,
-      );
+      expect(title.maxLines, 1);
+      expect(find.text(_rest), findsNothing);
+
+      await tester.tap(find.text(_first));
+      await tester.pumpAndSettle();
+      final openTitle = tester.widget<Text>(find.text(_first));
+      expect(openTitle.style?.fontSize, AtText.body.fontSize);
+      expect(openTitle.maxLines, isNull);
+      expect(find.text(_rest), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\+ \d+ more lines$')), findsNothing);
     },
   );
 }

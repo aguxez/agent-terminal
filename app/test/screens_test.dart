@@ -763,7 +763,7 @@ void main() {
     await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
     expect(find.text('// syncing …'), findsOneWidget);
     expect(find.text('// devbox [ pi ]'), findsNothing);
-    expect(find.text('// fetching the conversation …'), findsOneWidget);
+    expect(find.text('// fetching the conversation …'), findsNothing);
     expect(find.text('// no turns in this snapshot'), findsNothing);
 
     final synced = reduce(_state(), ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));

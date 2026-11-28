@@ -148,7 +148,7 @@ void main() {
     await _openGoal(tester);
     expect(find.text('May I force-push goal-40?'), findsOneWidget);
     expect(find.textContaining('outside access · held for ${_clock(_back)}'), findsOneWidget);
-    expect(find.textContaining('It waited for the time you said'), findsOneWidget);
+    expect(find.text('The other tasks are done.'), findsOneWidget);
     expect(find.text('Resume'), findsNothing, reason: 'a hard line has its own answers');
     expect(find.text('Widen access for #40'), findsOneWidget);
     expect(find.text('Force-push, for #40'), findsNothing, reason: 'the grant unfolds on a tap');

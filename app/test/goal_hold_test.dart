@@ -177,7 +177,8 @@ void main() {
       await tester.tap(_line23);
       await tester.pumpAndSettle();
       expect(find.byType(GoalMenu), findsNothing);
-      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
+      expect(find.text('nails › #23'), findsOneWidget);
+      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsNothing);
       expect(_ring, findsNothing);
     });
 

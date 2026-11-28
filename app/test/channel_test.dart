@@ -136,17 +136,6 @@ const _shortDetail8 = 'Queues the mail from the existing job runner.';
 /// A lead's whole spec as a task's description (channel #104).
 final _longDetail = List.filled(60, 'The spec goes on with file paths, test commands and the rules to follow.').join(' ');
 
-/// The lines a thread's head draws [text] in at a 412 px phone.
-int _drawnLines(String text) {
-  final painter = TextPainter(
-    text: TextSpan(text: text, style: AtText.bodySoft),
-    textDirection: TextDirection.ltr,
-  )..layout(maxWidth: 412 - 2 * AtSpace.space5);
-  final lines = painter.computeLineMetrics().length;
-  painter.dispose();
-  return lines;
-}
-
 AppState _state({
   bool answered = false,
   int onHold = 1,
@@ -460,7 +449,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last);
     await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('Media, photos and videos · camera'), findsNothing);
+    expect(find.bySemanticsLabel('Media'), findsNothing);
     expect(picks, 1);
     semantics.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
@@ -472,7 +461,7 @@ void main() {
     await tester.pumpWidget(_menu(_state(), onChannel: () => opened++));
 
     expect(find.text('Channel'), findsOneWidget);
-    expect(find.text('its agents coordinate here'), findsOneWidget);
+    expect(find.text('its agents coordinate here'), findsNothing);
     expect(find.text('1 needs you'), findsOneWidget);
     expect(find.byType(StatusDot), findsOneWidget, reason: 'the yellow square rides the words');
     expect(tester.widget<StatusDot>(find.byType(StatusDot)).blocked, isTrue);
@@ -736,7 +725,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
-    expect(find.text('// pasted.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(find.text('// pasted.mp4 is 61\u00a0MB · limit 25\u00a0MB'), findsOneWidget);
     expect(find.bySemanticsLabel('Remove photo'), findsNothing);
     semantics.dispose();
   });
@@ -801,6 +790,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('nails › #9'), findsOneWidget);
+    expect(find.bySemanticsLabel('Write the reminder email template, working · claude 01'), findsOneWidget);
+    await tester.tap(find.text('Write the reminder email template'));
+    await tester.pumpAndSettle();
     expect(find.text('working · claude 01'), findsOneWidget);
     expect(find.textContaining(RegExp('no replies|nothing yet|be the first', caseSensitive: false)), findsNothing);
     expect(find.text('Job scheduled with the existing queue; writing the template now.'), findsNothing,
@@ -826,46 +818,42 @@ void main() {
     expect(tester.getRect(box).bottom, lessThanOrEqualTo(915));
     expect(tester.getRect(box).top, greaterThan(400), reason: 'the box keeps its place at the foot');
 
-    // Four lines show, counted from the drawn text, with the link and the state line under them.
-    final more = _drawnLines(_longDetail) - 4;
-    expect(more, greaterThan(20));
-    final link = find.text('+ $more more lines');
-    expect(link, findsOneWidget);
-    final shown = tester.getRect(find.ancestor(of: find.text(_longDetail), matching: find.byType(ClipRect)).first);
-    expect(shown.height, closeTo(4 * AtType.textBody * 1.5, 1));
-    final state = tester.getRect(find.text('working · claude 01'));
-    expect(state.top, greaterThan(tester.getRect(link).bottom));
-    expect(state.bottom, lessThan(tester.getRect(box).top));
-    expect(find.byType(ShaderMask), findsOneWidget, reason: 'the fourth line fades');
-
-    // A screen reader hears the whole description, and the link as a button that is not expanded.
-    expect(find.bySemanticsLabel(_longDetail), findsOneWidget);
-    expect(tester.getSemantics(link), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
+    // Decision CC: the head rests folded to one line; description and state line are hidden until tapped.
+    final title = find.text('Write the reminder email template');
+    expect(tester.widget<Text>(title).maxLines, 1);
+    expect(find.text(_longDetail), findsNothing);
+    expect(find.text('working · claude 01'), findsNothing);
+    expect(find.textContaining('more lines'), findsNothing);
+    expect(
+      tester.getSemantics(find.bySemanticsLabel('Write the reminder email template, working · claude 01')),
+      isSemantics(isButton: true, hasExpandedState: true, isExpanded: false),
+    );
     semantics.dispose();
   });
 
-  testWidgets('a folded description unfolds in place to show less, capped at 55%, and folds again', (tester) async {
+  testWidgets('a thread head unfolds in place on tap, capped at 55%, and folds again (decision CC)', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(detail8: _longDetail)));
     await tester.tap(find.text('Send the reminder 24 h before'));
     await tester.pumpAndSettle();
-    final more = _drawnLines(_longDetail) - 4;
     final rail = tester.getRect(find.text('nails › #8'));
     final box = find.bySemanticsLabel('Reply in #8');
     final foot = tester.getRect(box).top;
 
-    await tester.tap(find.text('+ $more more lines'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 130));
-    final midway = tester.getRect(find.ancestor(of: find.text(_longDetail), matching: find.byType(ClipRect)).first);
-    expect(midway.height, greaterThan(4 * AtType.textBody * 1.5 + 1), reason: 'it unfolds over time, not at once');
+    // Starts folded: one line, detail hidden.
+    expect(find.text(_longDetail), findsNothing);
+    final foldBtn = find.bySemanticsLabel('Send the reminder 24 h before, working · claude 01');
+    expect(tester.getSemantics(foldBtn), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
+
+    // Tap unfolds the full description and state line in place.
+    await tester.tap(foldBtn);
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    final less = find.text('show less');
-    expect(less, findsOneWidget);
-    expect(tester.getSemantics(less), isSemantics(isButton: true, hasExpandedState: true, isExpanded: true));
+    expect(find.text(_longDetail), findsOneWidget);
+    expect(find.text('working · claude 01'), findsOneWidget);
+    expect(tester.getSemantics(foldBtn), isSemantics(isButton: true, hasExpandedState: true, isExpanded: true));
     expect(find.byType(ShaderMask), findsNothing);
 
     // The head stops at 55% of the room between the rail and the box; the reply and the box keep the rest.
@@ -876,12 +864,11 @@ void main() {
     expect(reply.bottom, lessThan(tester.getRect(box).top));
     expect(tester.getRect(box).top, foot, reason: 'the box did not move');
 
-    // The link sits under the whole description, inside the head's own scroll.
-    await tester.ensureVisible(less);
+    // A second tap on the title line folds it back to one line.
+    await tester.tap(find.text('Send the reminder 24 h before'));
     await tester.pumpAndSettle();
-    await tester.tap(less);
-    await tester.pumpAndSettle();
-    expect(find.text('+ $more more lines'), findsOneWidget);
+    expect(find.text(_longDetail), findsNothing);
+    expect(tester.getSemantics(foldBtn), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
     semantics.dispose();
   });
 
@@ -890,6 +877,10 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(title8: _longDetail, detail8: '')));
     await tester.tap(find.textContaining('The spec goes on with').first);
+    await tester.pumpAndSettle();
+
+    // Unfold to verify the long title scrolls inside the 55% cap.
+    await tester.tap(find.text(_longDetail));
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull, reason: 'the head fits its 55% instead of overflowing');
@@ -907,9 +898,12 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('a description of four lines or fewer is drawn whole, with no fold', (tester) async {
+  testWidgets('a short description also rests folded and unfolds whole on tap (decision CC)', (tester) async {
     _phone(tester);
     await tester.pumpWidget(_screen(_state()));
+    await tester.tap(find.text('Send the reminder 24 h before'));
+    await tester.pumpAndSettle();
+    expect(find.text('Queues the mail from the existing job runner.'), findsNothing);
     await tester.tap(find.text('Send the reminder 24 h before'));
     await tester.pumpAndSettle();
     expect(find.text('Queues the mail from the existing job runner.'), findsOneWidget);
@@ -945,10 +939,14 @@ void main() {
     expect(marks, hasLength(1));
     expect(marks.single.size, 32);
 
-    // The task is the root: zen's title type (22/300, as the frame's .head h1), the one sentence of detail, state and holder.
+    // Decision CC: the head rests folded in zen's title type (22/300); tap unfolds detail and state.
     final root = tester.widget<Text>(find.text('Send the reminder 24 h before'));
     expect(root.style?.fontSize, 22);
     expect(root.style?.fontWeight, FontWeight.w300);
+    expect(root.maxLines, 1);
+    expect(find.textContaining('Queues the mail from the existing job runner'), findsNothing);
+    await tester.tap(find.text('Send the reminder 24 h before'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Queues the mail from the existing job runner'), findsOneWidget);
     expect(find.text('working · claude 01'), findsOneWidget);
 
@@ -1115,7 +1113,10 @@ void main() {
     expect(find.bySemanticsLabel('#15 Drop the old cron job, canceled'), findsOneWidget);
     expect(find.text('never ran'), findsNothing);
 
-    // A failed thread's own head wears the same crimson.
+    // A failed thread's own head wears the same crimson (dot visible folded; state line on unfold).
+    await tester.tap(find.text('Backfill reminder_at on old rows'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<StatusDot>(find.byType(StatusDot).last).color, AtColors.stFailed);
     await tester.tap(find.text('Backfill reminder_at on old rows'));
     await tester.pumpAndSettle();
     expect(find.text('failed · codex 01'), findsOneWidget);
@@ -1226,7 +1227,7 @@ void main() {
     expect(tester.widget<AtButton>(find.widgetWithText(AtButton, '↵')).onPressed, isNull);
 
     // Retry now asks the host to watch the channel again.
-    await tester.tap(find.widgetWithText(AtButton, 'Retry now'));
+    await tester.tap(find.widgetWithText(AtButton, 'Retry'));
     await tester.pumpAndSettle();
     expect(watches, 2);
     semantics.dispose();

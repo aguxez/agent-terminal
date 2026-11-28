@@ -125,7 +125,7 @@ double _bodyOpacity(WidgetTester tester) => tester
     .fold(1.0, (a, o) => a * o.opacity);
 
 void main() {
-  testWidgets('a thread opens with its replies 20px under the head, coming in from 16px right', (tester) async {
+  testWidgets('a thread opens with its replies 16px under the head, coming in from 16px right', (tester) async {
     _phone(tester);
     await tester.pumpWidget(_screen(_state(_goals)));
     await tester.pumpAndSettle();
@@ -137,7 +137,7 @@ void main() {
     expect(_bodyLeft(tester), 0);
 
     final log = tester.widgetList<LazyLog>(find.byType(LazyLog));
-    expect(log.single.padding, const EdgeInsets.fromLTRB(20, 20, 20, 20));
+    expect(log.single.padding, const EdgeInsets.fromLTRB(20, 16, 20, 20));
   });
 
   testWidgets('the channel keeps its 2px under the strip and comes back in from the left', (tester) async {

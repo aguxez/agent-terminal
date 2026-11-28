@@ -90,8 +90,8 @@ Finder get _camera => find.bySemanticsLabel('Attach media or files');
 
 /// The tray's + by its glyph: the composer row carries the same label over the whole row, so a tap by label lands in the box.
 Finder get _trayPlus => find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last;
-Finder get _mediaRow => find.bySemanticsLabel('Media, photos and videos · camera');
-Finder get _filesRow => find.bySemanticsLabel('Files, documents, logs, any file');
+Finder get _mediaRow => find.bySemanticsLabel('Media');
+Finder get _filesRow => find.bySemanticsLabel('Files');
 Finder get _stripAdd => find.bySemanticsLabel('Add more media or files');
 
 Future<void> _swipe(WidgetTester tester, Offset by) async {
@@ -497,7 +497,7 @@ void main() {
     await _attachVia(tester);
     await tester.tap(_enter);
     await tester.pumpAndSettle();
-    expect(find.text('// not sent: no connection, your text is kept'), findsOneWidget);
+    expect(find.text('// not sent · text kept'), findsOneWidget);
     expect(find.text('look'), findsOneWidget);
     expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
     semantics.dispose();
@@ -666,7 +666,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'the recording is too big');
     await _filesVia(tester);
 
-    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · limit 25\u00a0MB'), findsOneWidget);
     expect(find.bySemanticsLabel('File, screen-recording-full.mp4, 61 MB'), findsNothing);
     expect(find.bySemanticsLabel('File, crash-2026-11-17.log, 48 KB'), findsOneWidget);
     expect(find.text('the recording is too big'), findsOneWidget);
@@ -675,7 +675,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(sent.single.$1, 'the recording is too big');
     expect(sent.single.$2.single.file?.name, 'crash-2026-11-17.log');
-    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsNothing,
+    expect(find.text('// screen-recording-full.mp4 is 61\u00a0MB · limit 25\u00a0MB'), findsNothing,
         reason: 'the line goes once the message is sent');
     semantics.dispose();
   });
@@ -711,7 +711,7 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state()));
     await _paste(tester, 'video/mp4', Uint8List(61 * 1000000));
-    expect(find.text('// pasted.mp4 is 61\u00a0MB · files go up to 25\u00a0MB'), findsOneWidget);
+    expect(find.text('// pasted.mp4 is 61\u00a0MB · limit 25\u00a0MB'), findsOneWidget);
     expect(_stripAdd, findsNothing);
     semantics.dispose();
   });

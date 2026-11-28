@@ -136,11 +136,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
         : 'Pair with your machine';
     final lead = lost
         ? widget.fromSettings
-              ? 'Scan a fresh code from ${widget.lastHost ?? 'your machine'}, or from another machine.'
-              : 'The app cannot reach ${widget.lastHost ?? 'your machine'}. Scan a fresh code from it.'
+              ? 'Scan a new code.'
+              : "Can't reach ${widget.lastHost ?? 'your machine'}. Scan a new code."
         : pairing
         ? ''
-        : 'Scan the code your machine shows with your phone\'s camera app.';
+        : "Scan your machine's code with the camera app.";
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AtSpace.edgeSheet,
@@ -183,15 +183,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
   Widget? _note() => switch (_view) {
     ConnectState.expired => const _Note(
       head: '// code expired',
-      body: 'Codes last 2 min. Run the command again.',
+      body: 'Run the command again.',
     ),
     ConnectState.unreachable => const _Note(
       head: "// can't reach the host",
-      body: "The code is fine, but the host didn't answer. Check this phone's network, then pair again.",
+      body: "The host didn't answer. Check your network.",
     ),
     ConnectState.notcode => const _Note(
       head: '// not a pairing code',
-      body: "That link isn't from Redil. Use the one the command prints.",
+      body: 'Use the link the command prints.',
     ),
     _ => null,
   };
@@ -272,7 +272,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         const Lbl('// on your machine'),
         const SizedBox(height: 8),
         Text(
-          'Run this in the herdr session you want on the phone. The code works once.',
+          'Run it in the herdr session you want.',
           style: AtText.small.copyWith(color: AtColors.ink2),
         ),
         const SizedBox(height: 8),

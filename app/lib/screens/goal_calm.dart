@@ -132,7 +132,7 @@ class HardLineQuestion extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    "It waited for the time you said you'd look; the other tasks kept going and are done.",
+                    'The other tasks are done.',
                     style: AtText.small.copyWith(color: AtColors.mu),
                   ),
                 ),
@@ -422,7 +422,7 @@ List<ReceiptCheck> receiptChecks(ChannelGoal goal) {
     if (merged)
       (line: 'Merged into main', fact: change.isEmpty ? null : change)
     else if (receipt.pr != null || diff != null)
-      (line: 'Not merged: it waits for you', fact: diff),
+      (line: 'Not merged', fact: diff),
     if (receipt.tests case final tests?)
       switch (tests) {
         Checks.passed => (line: 'Tests pass', fact: null),

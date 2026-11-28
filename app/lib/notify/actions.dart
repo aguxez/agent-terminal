@@ -50,23 +50,23 @@ const notifyChannels = <NotifyKind, NotifyChannel>{
 ({String name, String help}) settingsCopyFor(NotifyKind kind) => switch (kind) {
       NotifyKind.approvals => (
           name: notifyChannels[NotifyKind.approvals]!.name,
-          help: 'Allow or deny from the notification.',
+          help: '',
         ),
       NotifyKind.questions => (
           name: notifyChannels[NotifyKind.questions]!.name,
-          help: 'Pick an option or reply from the notification.',
+          help: '',
         ),
       NotifyKind.secrets => (
           name: notifyChannels[NotifyKind.secrets]!.name,
-          help: 'Says what is needed; you type it in the app.',
+          help: 'You type it in the app.',
         ),
       NotifyKind.failed => (
           name: notifyChannels[NotifyKind.failed]!.name,
-          help: 'An agent stopped with an error, or a goal failed.',
+          help: 'An agent or a goal failed.',
         ),
       NotifyKind.holds => (
           name: notifyChannels[NotifyKind.holds]!.name,
-          help: 'Reply or resume a task an agent holds for you.',
+          help: 'Tasks an agent holds for you.',
         ),
     };
 

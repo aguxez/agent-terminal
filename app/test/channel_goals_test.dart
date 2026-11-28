@@ -288,11 +288,19 @@ void main() {
     await tester.tap(_line('goal 23, 4 tasks, working, hermes 02'));
     await tester.pumpAndSettle();
     expect(find.text('nails › #23'), findsOneWidget);
-    // The head: your first line in zen's title type, the rest as detail, state and lead.
+    // Decision CC: the head rests folded to one line in zen's title type; tap unfolds detail, state and lead.
     final title = tester.widget<Text>(find.text('Reminder email before each booking'));
     expect(title.style?.fontSize, 22);
+    expect(title.maxLines, 1);
+    expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsNothing);
+    expect(find.text('working · hermes 02'), findsNothing);
+    await tester.tap(find.text('Reminder email before each booking'));
+    await tester.pumpAndSettle();
     expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsOneWidget);
     expect(find.text('working · hermes 02'), findsOneWidget);
+    await tester.tap(find.text('Reminder email before each booking'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsNothing);
 
     // Its lead's run with no `#`, no task lines, a task's reply with its number.
     expect(find.textContaining('Four tasks'), findsOneWidget);

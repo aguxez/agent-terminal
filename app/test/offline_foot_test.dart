@@ -97,7 +97,7 @@ void main() {
     expect(find.text('next try 8s'), findsOneWidget);
     expect(_field(tester).controller!.text, 'check the onboarding screens too');
     expect(_field(tester).focusNode!.hasFocus, isTrue);
-    await tester.tap(find.text('Retry now'));
+    await tester.tap(find.text('Retry'));
     expect(retried, 1);
     expect(_field(tester).focusNode!.hasFocus, isTrue, reason: 'Retry now is a tap beside the box, not a reason to leave it');
 
@@ -125,7 +125,7 @@ void main() {
     final live = _live();
     await tester.pumpWidget(_screen(_drop(live, Connection.offline, next: 5)));
     final boxAt = tester.getRect(find.byType(TextField));
-    expect(find.bySemanticsLabel('Retry now'), findsOneWidget);
+    expect(find.bySemanticsLabel('Retry'), findsOneWidget);
     await tester.pumpWidget(_screen(_drop(live, Connection.reconnecting)));
     expect(tester.getRect(find.byType(TextField)), boxAt);
   });
@@ -153,7 +153,7 @@ void main() {
     expect(_field(tester).enabled, isNot(false));
     expect(_field(tester).controller!.text, 'git status');
     expect(_button(tester, '↵').onPressed, isNull);
-    expect(find.text('Retry now'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'git status --short');
     expect(_field(tester).controller!.text, 'git status --short');
   });

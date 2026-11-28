@@ -37,13 +37,11 @@ class AttachMenu extends StatelessWidget {
             _AttachRow(
               shape: GlyphShape.media,
               name: 'Media',
-              detail: 'photos and videos · camera',
               onTap: () => Navigator.of(context).pop(AttachChoice.media),
             ),
             _AttachRow(
               shape: GlyphShape.file,
               name: 'Files',
-              detail: 'documents, logs, any file',
               onTap: () => Navigator.of(context).pop(AttachChoice.files),
               divided: true,
             ),
@@ -52,27 +50,24 @@ class AttachMenu extends StatelessWidget {
       );
 }
 
-/// One 64px row: glyph, name and a mono detail. A hairline sits above the
-/// second row only.
+/// One 64px row: glyph and name. A hairline sits above the second row only.
 class _AttachRow extends StatelessWidget {
   const _AttachRow({
     required this.shape,
     required this.name,
-    required this.detail,
     required this.onTap,
     this.divided = false,
   });
 
   final GlyphShape shape;
   final String name;
-  final String detail;
   final VoidCallback onTap;
   final bool divided;
 
   @override
   Widget build(BuildContext context) => Semantics(
         button: true,
-        label: '$name, $detail',
+        label: name,
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,
@@ -85,15 +80,7 @@ class _AttachRow extends StatelessWidget {
                 SizedBox(width: 24, child: Center(child: Glyph(shape, size: 22))),
                 const SizedBox(width: 14),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(name, style: AtText.ui),
-                      const SizedBox(height: 2),
-                      Lbl(detail),
-                    ],
-                  ),
+                  child: Text(name, style: AtText.ui),
                 ),
               ],
             ),

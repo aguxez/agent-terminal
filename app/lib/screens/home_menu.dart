@@ -148,7 +148,6 @@ class _HomeMenuState extends State<HomeMenu> {
             children: [
               MenuRow(
                 name: 'New workspace',
-                detail: 'a folder on ${widget.state.host}, a shell in it',
                 action: '›',
                 semanticsLabel: 'New workspace',
                 onTap: _toForm,

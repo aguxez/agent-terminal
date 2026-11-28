@@ -150,7 +150,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('datfit › tab 1 › hermes 01'), findsOneWidget);
       expect(find.text('Terminate'), findsOneWidget);
-      expect(find.text('stops hermes and closes its pane'), findsOneWidget);
+      expect(find.text('stops hermes and closes its pane'), findsNothing);
     });
 
     testWidgets('the confirm warns, and back returns to the options', (tester) async {
@@ -158,7 +158,7 @@ void main() {
           pane: _pane('w1:p1', status: AgentStatus.working)));
       await _toConfirm(tester);
       expect(find.text('Terminate hermes 01?'), findsOneWidget);
-      expect(find.text("// it stops mid-task and its pane closes on devbox. this can't be undone."), findsOneWidget);
+      expect(find.text("// stops mid-task, closes its pane. can't be undone."), findsOneWidget);
       expect(find.text('slide to terminate'), findsOneWidget);
 
       await tester.tap(find.bySemanticsLabel('Back to options'));

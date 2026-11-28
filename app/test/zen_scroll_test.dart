@@ -262,7 +262,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('↵'));
     await tester.pumpAndSettle();
-    expect(find.text('// not sent: no connection, your text is kept'), findsOneWidget);
+    expect(find.text('// not sent · text kept'), findsOneWidget);
     expect(find.text('ship it'), findsOneWidget);
   });
 }

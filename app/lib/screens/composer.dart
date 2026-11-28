@@ -839,7 +839,7 @@ class VoiceNoteLine extends StatelessWidget {
             TextSpan(
               style: style,
               children: [
-                const TextSpan(text: '// no voice model on this phone yet · '),
+                const TextSpan(text: '// no voice model · '),
                 if (onSettings case final open?)
                   WidgetSpan(
                     alignment: PlaceholderAlignment.baseline,
@@ -849,19 +849,19 @@ class VoiceNoteLine extends StatelessWidget {
                       child: GestureDetector(
                         onTap: open,
                         child: Text(
-                          'download $parakeetName in Settings',
+                          'download in Settings',
                           style: style.copyWith(decoration: TextDecoration.underline),
                         ),
                       ),
                     ),
                   )
                 else
-                  TextSpan(text: 'download $parakeetName in Settings'),
+                  const TextSpan(text: 'download in Settings'),
               ],
             ),
           ),
         VoiceNote.micBlocked => Text(
-            '// mic blocked · allow the microphone for Redil in Android settings, then try again',
+            '// mic blocked · allow it in Android settings',
             style: style,
           ),
         VoiceNote.failed => Text("// couldn't transcribe that · try again", style: style),

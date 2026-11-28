@@ -188,7 +188,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
   }
 
   String? _tooBigNote(PickedFile? big) => switch (big) {
-        final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · files go up to '
+        final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · limit '
             '${fileMax ~/ 1000000}\u00a0MB',
         null => null,
       };

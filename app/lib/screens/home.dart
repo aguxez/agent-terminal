@@ -270,7 +270,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Expanded(child: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: widget.onPairAgain)),
                     const SizedBox(width: AtSpace.space2),
-                    Expanded(child: AtButton(label: 'Retry now', look: ButtonLook.ghost, onPressed: widget.onRetry)),
+                    Expanded(child: AtButton(label: 'Retry', look: ButtonLook.ghost, onPressed: widget.onRetry)),
                   ],
                 ),
               ),
@@ -1301,8 +1301,6 @@ class _Empty extends StatelessWidget {
             const Lbl('// herdr · running'),
             const SizedBox(height: 12),
             Text('No workspaces in [ $session ]', style: AtText.display),
-            const SizedBox(height: 12),
-            Text('Start one in a folder you used before.', style: AtText.bodySoft),
             const SizedBox(height: 24),
             CodeTile('herdr --session $session workspace create --cwd <folder>'),
           ],
@@ -1327,7 +1325,7 @@ class _Unreachable extends StatelessWidget {
             Text('[ $session ] not running', style: AtText.display),
             const SizedBox(height: 12),
             Text(
-              '$host answers, but herdr has no session called $session. Start it, then retry.',
+              'Start it on $host:',
               style: AtText.bodySoft,
             ),
             const SizedBox(height: 24),

@@ -218,8 +218,8 @@ void main() {
     await tester.pumpWidget(_screen(_state(), voice: voice, onVoiceSettings: () => opened++));
     await _dictate(tester);
     expect(_done, findsNothing);
-    expect(find.textContaining('no voice model on this phone yet'), findsOneWidget);
-    await tester.tap(find.text('download Parakeet in Settings'));
+    expect(find.textContaining('no voice model'), findsOneWidget);
+    await tester.tap(find.text('download in Settings'));
     expect(opened, 1);
   });
 

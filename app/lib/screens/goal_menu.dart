@@ -115,7 +115,7 @@ class _GoalMenuState extends State<GoalMenu> {
                 ),
               MenuRow(
                 name: 'Close goal',
-                detail: over ? '#${widget.goal.id} is already ${taskWord(widget.goal.state)}' : 'its lead stops; the goal reads canceled',
+                detail: over ? '#${widget.goal.id} is already ${taskWord(widget.goal.state)}' : null,
                 action: '›',
                 semanticsLabel: 'Close goal #${widget.goal.id}',
                 onTap: over ? null : () => setState(() => _confirm = true),
@@ -143,7 +143,7 @@ class _GoalMenuState extends State<GoalMenu> {
         const SizedBox(height: 16),
         Text('Close #$id?', style: AtText.display),
         const SizedBox(height: 6),
-        Text("// its lead stops and the goal reads canceled. this can't be undone.", style: AtText.label),
+        Text("// its lead stops. can't be undone.", style: AtText.label),
         const SizedBox(height: AtSpace.space5),
         SlideToConfirm(
           label: 'slide to close',

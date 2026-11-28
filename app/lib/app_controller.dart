@@ -967,7 +967,7 @@ final class AppController extends ChangeNotifier {
   /// link holds the next chunk on the phone instead of in the socket's buffer.
   Future<void> _upload(String name, Uint8List bytes, void Function(int acked) onAcked, {bool file = false}) async {
     if (file && bytes.isEmpty) throw const UploadError('a file is empty');
-    if (file && bytes.length > fileMax) throw UploadError('files go up to ${fileMax ~/ 1000000} MB');
+    if (file && bytes.length > fileMax) throw UploadError('limit ${fileMax ~/ 1000000} MB');
     if (!file && (bytes.isEmpty || bytes.length > uploadMax)) {
       throw UploadError('videos up to ${uploadMax ~/ 1024 ~/ 1024} MB');
     }

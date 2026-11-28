@@ -141,7 +141,7 @@ Future<void> _cancelledFiles(WidgetTester tester) async {
   await _swipeTray(tester);
   await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last);
   await tester.pumpAndSettle();
-  await tester.tap(find.bySemanticsLabel('Files, documents, logs, any file'));
+  await tester.tap(find.bySemanticsLabel('Files'));
   await tester.pumpAndSettle();
 }
 

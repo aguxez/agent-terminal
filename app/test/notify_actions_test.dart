@@ -417,8 +417,8 @@ void main() {
     test('Settings lists Channel holds after Questions, with the redraw\'s words', () {
       expect(settingsKindOrder, [NotifyKind.approvals, NotifyKind.questions, NotifyKind.holds, NotifyKind.secrets, NotifyKind.failed]);
       expect(settingsKindOrder.toSet(), NotifyKind.values.toSet(), reason: 'every kind has its row');
-      expect(settingsCopyFor(NotifyKind.holds), (name: 'Channel holds', help: 'Reply or resume a task an agent holds for you.'));
-      expect(settingsCopyFor(NotifyKind.failed).help, 'An agent stopped with an error, or a goal failed.');
+      expect(settingsCopyFor(NotifyKind.holds), (name: 'Channel holds', help: 'Tasks an agent holds for you.'));
+      expect(settingsCopyFor(NotifyKind.failed).help, 'An agent or a goal failed.');
     });
   });
 }

@@ -245,7 +245,7 @@ void main() {
 
       expect(find.text('~/src/datfit'), findsOneWidget);
       expect(find.text('New agent'), findsOneWidget);
-      expect(find.text('1 registered'), findsOneWidget);
+      expect(find.text('1 registered'), findsNothing);
 
       await tester.tap(find.text('New agent'));
       await tester.pumpAndSettle();
@@ -273,14 +273,14 @@ void main() {
       await tester.tap(find.bySemanticsLabel('Back to datfit'));
       await tester.pumpAndSettle();
       expect(find.text('hermes'), findsNothing);
-      expect(find.text('1 registered'), findsOneWidget);
+      expect(find.text('New agent'), findsOneWidget);
 
       await tester.tap(find.text('New agent'));
       await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('hermes'), findsNothing);
-      expect(find.text('1 registered'), findsOneWidget);
+      expect(find.text('New agent'), findsOneWidget);
     });
 
     testWidgets('while starting, every row and back are muted and inert', (tester) async {
@@ -363,7 +363,7 @@ void main() {
         onStart: (_) {},
       )));
       await tester.pumpAndSettle();
-      expect(find.text('0 registered'), findsOneWidget);
+      expect(find.text('New agent'), findsOneWidget);
 
       await tester.tap(find.text('New agent'));
       await tester.pumpAndSettle();
@@ -380,7 +380,7 @@ void main() {
       )));
       await tester.pumpAndSettle();
       expect(find.text('~/src/datfit'), findsNothing);
-      expect(find.text('1 registered'), findsOneWidget);
+      expect(find.text('New agent'), findsOneWidget);
     });
 
     testWidgets('the sheet closes on the pane the host started', (tester) async {
@@ -419,11 +419,11 @@ void main() {
       ));
       await tester.tap(find.byKey(const ValueKey('open')));
       await tester.pumpAndSettle();
-      expect(find.text('1 registered'), findsOneWidget);
+      expect(find.text('New agent'), findsOneWidget);
 
       started.value = 'w1:p4';
       await tester.pumpAndSettle();
-      expect(find.text('1 registered'), findsNothing);
+      expect(find.text('New agent'), findsNothing);
       expect(popped, 'w1:p4');
     });
   });
@@ -469,7 +469,7 @@ void main() {
       final rows = ['New agent', 'New worktree', 'Close workspace'];
       final ys = [for (final r in rows) tester.getTopLeft(find.text(r)).dy];
       expect(ys, orderedEquals([...ys]..sort()), reason: 'New agent, New worktree, Close workspace');
-      expect(find.text('a branch of nails, a shell in it'), findsOneWidget);
+      expect(find.text('a branch of nails, a shell in it'), findsNothing);
 
       for (final other in [
         Workspace(id: 'w2', label: 'app', repo: main().repo, linkedWorktree: true, path: '/x/app', panes: const []),

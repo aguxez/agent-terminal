@@ -181,7 +181,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                     TextQuestion() => _replyField(),
                     SecretQuestion(:final need) => widget.typeSecret
                         ? _secretField(need)
-                        : const Lbl('// you type it in the terminal, hidden as you type'),
+                        : const Lbl('// type it in the terminal'),
                     UnreadableQuestion() => const SizedBox.shrink(),
                   },
                 ],
@@ -218,15 +218,12 @@ class _QuestionControlsState extends State<QuestionControls> {
                 cursorColor: AtColors.ink,
                 cursorWidth: 1.5,
                 cursorRadius: Radius.zero,
-                decoration: InputDecoration.collapsed(
-                  hintText: 'hidden as you type',
-                  hintStyle: AtText.mono.copyWith(fontSize: 16, color: AtColors.mu),
-                ),
+                decoration: const InputDecoration.collapsed(hintText: null),
               ),
             ),
           ),
           const SizedBox(height: 6),
-          const Lbl('// sent once to the pane. Never shown, never kept on the phone.', maxLines: 2),
+          const Lbl('// sent once, never stored', maxLines: 2),
           const SizedBox(height: AtSpace.space2),
           AtButton(label: 'Send', onPressed: _canSend && widget.live ? _sendReply : null),
         ],

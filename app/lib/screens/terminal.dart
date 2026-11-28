@@ -1019,10 +1019,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     }
     if (turns.isEmpty && pending.isEmpty && isSyncing(widget.state, pane.id)) {
       // Not "no conversation": its turns just haven't arrived yet.
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet, 24, AtSpace.edgeSheet, 20),
-        child: Lbl('// fetching the conversation …'),
-      );
+      return const SizedBox.expand(child: ColoredBox(color: Color(0x00000000)));
     }
     if (turns.isEmpty && pending.isEmpty) {
       return SingleChildScrollView(
@@ -1036,12 +1033,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Lbl('// no turns in this snapshot'),
-            const SizedBox(height: 12),
-            Text(
-              '${pane.agent?.harness.name ?? 'This pane'} was not captured as a conversation. '
-              'The raw view shows what is on its screen.',
-              style: AtText.bodySoft,
-            ),
             const SizedBox(height: 16),
             AtButton(
               label: 'Show raw',

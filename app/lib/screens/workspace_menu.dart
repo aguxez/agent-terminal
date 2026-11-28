@@ -231,7 +231,6 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   }
 
   Widget _menu() {
-    final count = widget.state.launchers.length;
     final path = widget.workspace.path;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -243,7 +242,6 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             if (widget.workspace.channel case final channel? when widget.onChannel != null)
               MenuRow(
                 name: 'Channel',
-                detail: 'its agents coordinate here',
                 action: '',
                 trailing: ChannelStatus(onHold: channel.onHold, inPlay: channel.inPlay),
                 semanticsLabel: 'Channel, ${ChannelStatus.word(channel.onHold, channel.inPlay)}',
@@ -251,15 +249,13 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
               ),
             MenuRow(
               name: 'New agent',
-              detail: '$count registered',
               action: '›',
-              semanticsLabel: 'New agent, $count registered',
+              semanticsLabel: 'New agent',
               onTap: () => setState(() => _level = 2),
             ),
             if (widget.onCreateWorktree != null && canBranch(widget.workspace))
               MenuRow(
                 name: 'New worktree',
-                detail: 'a branch of ${widget.workspace.label}, a shell in it',
                 action: '›',
                 semanticsLabel: 'New worktree of ${widget.workspace.label}',
                 onTap: () {
@@ -269,7 +265,6 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
               ),
             MenuRow(
               name: 'Close workspace',
-              detail: 'stops every agent and shell in it',
               action: '›',
               semanticsLabel: 'Close ${widget.workspace.label}',
               onTap: widget.state.connection == Connection.live ? () => setState(() => _level = 3) : null,
@@ -302,7 +297,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         const SizedBox(height: 16),
         Text('Close ${widget.workspace.label}?', style: AtText.display),
         const SizedBox(height: 6),
-        Text("// every agent and shell in this workspace stops on ${widget.state.host}. this can't be undone.", style: AtText.label),
+        Text("// stops every agent and shell. can't be undone.", style: AtText.label),
         const SizedBox(height: AtSpace.space5),
         if (done)
           SizedBox(height: 56, child: Semantics(liveRegion: true, child: Row(children: [
@@ -415,7 +410,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         ] else if (roles != null) ...[
           for (final role in AgentRole.values) ..._roleRows(role, roles.of(role)),
           const SizedBox(height: 14),
-          const Lbl('// a change applies from the next goal; a lead already running keeps its harness and model'),
+          const Lbl('// applies from the next goal'),
         ],
       ],
     );
@@ -515,7 +510,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         const SizedBox(height: 14),
         Lbl('// ${_role.json} · $name'),
         if (failed != null) ...[
-          MenuNote("// $name's models couldn't be read, so these come from the host file", alert: true),
+          MenuNote("// couldn't read $name's models · from the host file", alert: true),
           const SizedBox(height: AtSpace.space2),
           CodeTile(failed),
         ],

@@ -17,7 +17,7 @@ pub const MIN_WORK: Duration = Duration::from_secs(10);
 /// How long after a turn ends its last records may take to land.
 pub const GRACE: Duration = Duration::from_secs(15);
 
-pub const NOTE: &str = "This chat is behind the agent: its last turn never reached what the host reads. The terminal view has it.";
+pub const NOTE: &str = "This chat is behind. The raw view is current.";
 
 /// One stretch of the agent working.
 struct Spell {

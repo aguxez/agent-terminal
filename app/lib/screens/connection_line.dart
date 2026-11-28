@@ -66,7 +66,7 @@ class ConnectionLine extends StatelessWidget {
             maintainAnimation: true,
             maintainState: true,
             child: AtButton(
-              label: 'Retry now',
+              label: 'Retry',
               small: true,
               expand: false,
               look: ButtonLook.ghost,
@@ -108,7 +108,7 @@ class BoardLine extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             AtButton(
-              label: 'Retry now',
+              label: 'Retry',
               small: true,
               expand: false,
               look: ButtonLook.ghost,

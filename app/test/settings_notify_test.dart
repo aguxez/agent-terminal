@@ -80,13 +80,13 @@ void main() {
       expect(find.text(name), findsOneWidget);
       expect(_on(tester, name), isTrue, reason: '$name is on until it is turned off');
     }
-    expect(find.text('Allow or deny from the notification.'), findsOneWidget);
-    expect(find.text('Pick an option or reply from the notification.'), findsOneWidget);
-    expect(find.text('Says what is needed; you type it in the app.'), findsOneWidget);
-    expect(find.text('Reply or resume a task an agent holds for you.'), findsOneWidget);
-    expect(find.text('An agent stopped with an error, or a goal failed.'), findsOneWidget);
+    expect(find.text('Allow or deny from the notification.'), findsNothing);
+    expect(find.text('Pick an option or reply from the notification.'), findsNothing);
+    expect(find.text('You type it in the app.'), findsOneWidget);
+    expect(find.text('Tasks an agent holds for you.'), findsOneWidget);
+    expect(find.text('An agent or a goal failed.'), findsOneWidget);
     expect(
-      find.text('Approvals, options, replies and holds work from the lock screen. Passwords always open the app.'),
+      find.text('Passwords always open the app.'),
       findsOneWidget,
     );
     final rows = [for (final name in _names) tester.getTopLeft(find.text(name)).dy];
@@ -148,7 +148,7 @@ void main() {
     expect(find.text('// notifications'), findsOneWidget);
     expect(find.text('Off for this app'), findsOneWidget);
     expect(
-      find.text("The phone's own settings block notifications from agent terminal."),
+      find.text("Blocked in the phone's settings."),
       findsOneWidget,
     );
     for (final name in _names) {

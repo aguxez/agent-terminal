@@ -194,7 +194,7 @@ void main() {
     expect(find.text('codex'), findsNWidgets(2), reason: 'the harness name and its command');
     expect(find.text('gpt-6.2-sol'), findsOneWidget);
     expect(find.text('host default'), findsOneWidget);
-    expect(find.text('// a change applies from the next goal; a lead already running keeps its harness and model'),
+    expect(find.text('// applies from the next goal'),
         findsOneWidget);
     final lead = tester.getTopLeft(find.text('// lead')).dy;
     final workers = tester.getTopLeft(find.text('// workers')).dy;
@@ -266,7 +266,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(_row('lead model, anthropic · claude-opus-5-5'));
     await tester.pumpAndSettle();
-    expect(find.text("// hermes's models couldn't be read, so these come from the host file"), findsOneWidget);
+    expect(find.text("// couldn't read hermes's models · from the host file"), findsOneWidget);
     expect(tester.widget<MenuNote>(find.byType(MenuNote)).alert, isTrue);
     expect(find.widgetWithText(CodeTile, 'hermes models failed: provider_models_cache.json: no such file'), findsOneWidget);
     expect(find.text('anthropic · claude-haiku-4-5'), findsOneWidget);
