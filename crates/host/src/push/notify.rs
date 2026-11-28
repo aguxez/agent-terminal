@@ -97,13 +97,16 @@ impl Notifier {
 
     fn held(&mut self, note: PushNote, phones: &[PushRegistration]) -> Vec<Outgoing> {
         let PushNote::Held { channel, task, .. } = &note else { return Vec::new() };
-        let slot = (channel.clone(), task.clone());
-        if self.held.contains_key(&slot) {
-            return Vec::new();
-        }
-        let told = phones.iter().filter(|phone| phone.kinds.contains(&NotifyKind::Holds)).cloned().collect::<Vec<_>>();
-        self.held.insert(slot, told.iter().map(|phone| phone.key.clone()).collect());
-        told.into_iter().map(|registration| Outgoing { registration, note: note.clone(), kind: NotifyKind::Holds }).collect()
+        // A hold stays open until it is lifted, so a phone that registers or
+        // switches Holds on meanwhile still hears of it, once.
+        let told = self.held.entry((channel.clone(), task.clone())).or_default();
+        let new = phones
+            .iter()
+            .filter(|phone| phone.kinds.contains(&NotifyKind::Holds) && !told.contains(&phone.key))
+            .cloned()
+            .collect::<Vec<_>>();
+        told.extend(new.iter().map(|phone| phone.key.clone()));
+        new.into_iter().map(|registration| Outgoing { registration, note: note.clone(), kind: NotifyKind::Holds }).collect()
     }
 
     fn lifted(&mut self, note: PushNote, phones: &[PushRegistration]) -> Vec<Outgoing> {
@@ -277,6 +280,23 @@ mod tests {
 
     fn goal_failed(goal: &str) -> PushNote {
         PushNote::GoalFailed { host: "devbox".into(), session: "pi".into(), at: 3, channel: ChannelId("nails".into()), goal: TaskId(goal.into()), agent: Some("hermes-3".into()), place: "nails › #30".into(), reason: Some("tests failed".into()) }
+    }
+
+    #[test]
+    fn every_kind_is_named_as_the_apps_android_channel_is() {
+        // app/lib/notify/actions.dart `notifyChannels` ids; the match has no
+        // wildcard, so a new kind does not compile until it is named here.
+        let channel = |kind: NotifyKind| match kind {
+            NotifyKind::Approvals => "approvals",
+            NotifyKind::Questions => "questions",
+            NotifyKind::Secrets => "secrets",
+            NotifyKind::Failed => "failed",
+            NotifyKind::Holds => "holds",
+        };
+        for kind in [NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] {
+            assert_eq!(kind.as_str(), channel(kind));
+            assert_eq!(serde_json::to_value(kind).expect("json"), serde_json::json!(channel(kind)), "the wire name a registration carries");
+        }
     }
 
     #[test]

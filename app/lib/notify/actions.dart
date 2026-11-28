@@ -113,6 +113,11 @@ NotifyKind kindOf(PushNote note) => switch (note) {
 /// every pane (`<channel>#<task>`, as the host's send log names it).
 String holdSubject(String channel, String task) => '$channel#$task';
 
+/// What a failed goal's note stands for: its own, apart from the goal's hold.
+/// A goal that fails while on hold sends the lift and the failure, and push
+/// services deliver them in any order, so the lift must never clear the failure.
+String goalFailedSubject(String channel, String goal) => 'failed:$channel#$goal';
+
 /// A stable, positive notification id from a pane, so the same agent replaces
 /// its own notification and nothing else. The host and session are in it
 /// because a phone paired with several hosts sees the same pane ids on each.
@@ -523,7 +528,7 @@ NotificationPlan planForGoalFailed(GoalFailedNote note) {
   final reason = note.reason;
   final body = reason == null || reason.isEmpty ? subtitle : '$subtitle\n$reason';
   return NotificationPlan(
-    id: notificationIdFor(holdSubject(note.channel, note.goal), host: note.host, session: note.session),
+    id: notificationIdFor(goalFailedSubject(note.channel, note.goal), host: note.host, session: note.session),
     kind: NotifyKind.failed,
     channel: notifyChannels[NotifyKind.failed]!,
     title: title,
@@ -531,7 +536,7 @@ NotificationPlan planForGoalFailed(GoalFailedNote note) {
     body: body,
     bigText: body,
     payload: NotifyPayload(
-      pane: holdSubject(note.channel, note.goal),
+      pane: goalFailedSubject(note.channel, note.goal),
       kind: NotifyKind.failed,
       title: title,
       agent: agent,

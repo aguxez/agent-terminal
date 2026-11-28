@@ -60,6 +60,7 @@ fn harness_name(harness: &Harness) -> &str {
 ///
 /// One per fleet: naming a pane is a pass over every pane, and the notifier
 /// names every pane it reads.
+#[derive(Default)]
 pub struct Names(HashMap<PaneId, Named>);
 
 impl Names {

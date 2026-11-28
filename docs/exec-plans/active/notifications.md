@@ -232,6 +232,24 @@ with `--dart-define` or `--dart-define-from-file`. Use
   sender-id mismatch, an expired access token) keeps the phone. The log names
   the key's fingerprint, never the token. Tested against a stand-in for
   Google and in the queue; not seen against Google itself.
+- 2026-11-28 (goal #5061, task #5078): every board event that needs the person,
+  checked end to end and pinned by tests (`serve.rs` `board_events`, `notify.rs`,
+  `app/test/notify_board_test.dart`). Fixed:
+  - A goal whose lead did not start is a fact only the host holds (the board
+    still has the goal ready), so the channel's marks never moved and no phone
+    heard of it. It now marks the channel, and `GoalFailed` follows.
+  - A phone that registered, or switched Holds or Failed on, after a hold opened
+    never heard of it, and a failure that happened while nobody listened read as
+    new when someone did. The board is now read again, as for a first look, when
+    a phone gains a switch: it hears the holds still open and primes the failures
+    already there. Nobody listening forgets what was seen.
+  - A goal that fails while on hold shared one notification id with its hold, so
+    a late lift cleared the failure. A failed goal has its own id now.
+  Already right: hold and goal-hold notes, the lift's clear, a parked hard-line
+  question staying silent until the check-back unparks it, per-phone kind
+  filters inside the notifier, channel ids equal to `NotifyKind::as_str`,
+  collapse ids per host, session, channel and task, and a tap opening the
+  channel at the task.
 - Next: Miguel's Firebase project (then a run through Google), then iOS.
 
 ## Found in the spike (to settle before shipping)

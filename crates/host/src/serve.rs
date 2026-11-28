@@ -2584,7 +2584,7 @@ async fn pump_push(host: Arc<Host>) {
     failures.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first scan is what the host can see, not what it watched happen.
     let mut primed = false;
-    let mut marks = BoardMarks::new();
+    let mut marks = BoardMarks::default();
     let mut board = host.board_feed();
     loop {
         tokio::select! {
@@ -2649,19 +2649,56 @@ async fn pump_push(host: Arc<Host>) {
     }
 }
 
-/// What the notifier last saw of each channel's tasks: the ones on hold or
-/// failed, with their state and claim count. Only a channel whose marks moved
-/// is read in full, since that read goes to the board.
-type BoardMarks = BTreeMap<String, BTreeSet<(String, String, u64)>>;
+/// What the notifier last saw of the board: per channel, the tasks on hold,
+/// failed or unstarted with their state and claim count, and which of the
+/// phones' switches it saw them for. Only a channel whose marks moved is read
+/// in full, since that read goes to the board.
+#[derive(Debug, Default)]
+struct BoardMarks {
+    channels: BTreeMap<String, BTreeSet<(String, String, u64)>>,
+    audience: BTreeSet<(String, bool, bool)>,
+}
+
+impl BoardMarks {
+    /// Take the phones as they are now. When one registered, or switched Holds
+    /// or Failed on, since the last look, everything is read again as if for
+    /// the first time: it hears of the holds still open, and the failed goals
+    /// it finds are old news, never announced. Nobody to tell (no phone, or
+    /// none wanting either kind) forgets what was seen for the same reason.
+    fn audience(&mut self, phones: &[at_proto::PushRegistration]) -> bool {
+        let now: BTreeSet<_> = phones
+            .iter()
+            .map(|phone| (phone.key.clone(), phone.kinds.contains(&NotifyKind::Holds), phone.kinds.contains(&NotifyKind::Failed)))
+            .filter(|(_, holds, failed)| *holds || *failed)
+            .collect();
+        let gained = now.iter().any(|(key, holds, failed)| {
+            !self.audience.iter().any(|(had, had_holds, had_failed)| had == key && (*had_holds || !holds) && (*had_failed || !failed))
+        });
+        if now.is_empty() || gained {
+            self.channels.clear();
+        }
+        self.audience = now;
+        !self.audience.is_empty()
+    }
+}
 
 /// A parked hard-line question marks as `parked`, so the check-back time that
-/// unparks it moves the marks with nothing new on the board.
-fn board_marks(tasks: &[crate::board::client::TaskThread], parked: &BTreeSet<String>) -> BTreeSet<(String, String, u64)> {
+/// unparks it moves the marks with nothing new on the board. A goal whose lead
+/// did not start is a fact only this host holds (the board still has it
+/// ready), so it marks too.
+fn board_marks(
+    tasks: &[crate::board::client::TaskThread],
+    parked: &BTreeSet<String>,
+    unstarted: &BTreeMap<String, String>,
+) -> BTreeSet<(String, String, u64)> {
     tasks
         .iter()
         .filter_map(|thread| {
             let task = thread.message.task.as_ref()?;
             let id = &thread.message.id;
+            if unstarted.contains_key(id) {
+                return Some((id.clone(), "unstarted".to_owned(), task.epoch));
+            }
             let state = if parked.contains(id) { "parked" } else { task.state.as_str() };
             matches!(task.state.as_str(), "blocked" | "failed").then(|| (id.clone(), state.to_owned(), task.epoch))
         })
@@ -2705,22 +2742,93 @@ fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
     needs
 }
 
+/// What one channel's needs tell the notifier, in the order they are decided:
+/// each hold, the lift of every hold told about that is gone, then each failed
+/// goal not told before. `first` is a channel the notifier has not looked at
+/// since a phone started to listen: its failed goals are old and only primed.
+fn board_events(place: (&str, &str), channel: &ChannelId, label: &str, first: bool, needs: BoardNeeds, names: &push::Names, notifier: &Notifier) -> Vec<Event> {
+    let (host_name, session) = place;
+    let mut events = Vec::new();
+    let held: Vec<TaskId> = needs.holds.iter().map(|(task, ..)| task.clone()).collect();
+    for (task, goal, by, text) in needs.holds {
+        let (harness, agent) = match &by {
+            Author::Agent { pane: Some(pane), profile } => {
+                (names.get(pane).map_or_else(|| push::harness_of_profile(profile), |named| named.harness.clone()), profile.clone())
+            }
+            Author::Agent { pane: None, profile } => (push::harness_of_profile(profile), profile.clone()),
+            Author::Someone { handle } => (push::harness_of_profile(handle), handle.clone()),
+            Author::You => continue,
+        };
+        events.push(Event::Held(PushNote::Held {
+            host: host_name.to_owned(),
+            session: session.to_owned(),
+            at: push::now(),
+            channel: channel.clone(),
+            place: format!("{label} › #{}", task.0),
+            task,
+            goal,
+            harness,
+            agent,
+            text,
+        }));
+    }
+    for (told_channel, task) in notifier.holds() {
+        if &told_channel != channel || held.contains(&task) {
+            continue;
+        }
+        events.push(Event::HoldLifted(PushNote::HoldLifted {
+            host: host_name.to_owned(),
+            session: session.to_owned(),
+            at: push::now(),
+            channel: channel.clone(),
+            task,
+        }));
+    }
+    for (goal, lead, reason) in needs.failed_goals {
+        if notifier.knows_goal_failed(channel, &goal) {
+            continue;
+        }
+        if first {
+            events.push(Event::GoalFailedBefore { channel: channel.clone(), goal });
+            continue;
+        }
+        let agent = match lead {
+            Some(Author::Agent { profile, .. }) => Some(profile),
+            Some(Author::Someone { handle }) => Some(handle),
+            Some(Author::You) | None => None,
+        };
+        events.push(Event::GoalFailed(PushNote::GoalFailed {
+            host: host_name.to_owned(),
+            session: session.to_owned(),
+            at: push::now(),
+            channel: channel.clone(),
+            place: format!("{label} › #{}", goal.0),
+            goal,
+            agent,
+            reason,
+        }));
+    }
+    events
+}
+
 /// Tell the phones about channel holds and failed goals (goal #1488's
 /// redraw): every hold notifies until it is lifted, a lifted one clears, and
 /// a goal that fails notifies once. A channel seen for the first time primes
 /// its failed goals, so an old failure is never announced.
 async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks) {
-    if host.board.is_none() || host.push.with_phones(|phones| phones.is_empty()) {
+    if host.board.is_none() {
         return;
     }
-    if !host.push.wants(NotifyKind::Holds) && !host.push.wants(NotifyKind::Failed) {
+    let phones = host.push.with_phones(<[at_proto::PushRegistration]>::to_vec);
+    if !marks.audience(&phones) {
         return;
     }
     let directory = host.directory();
+    let unstarted = directory.unstarted();
     for channel in directory.channel_names() {
-        let now = board_marks(&directory.tasks(&channel), &directory.parked(&channel));
-        let first = !marks.contains_key(&channel);
-        if marks.get(&channel) == Some(&now) {
+        let now = board_marks(&directory.tasks(&channel), &directory.parked(&channel), &unstarted);
+        let first = !marks.channels.contains_key(&channel);
+        if marks.channels.get(&channel) == Some(&now) {
             continue;
         }
         let entries = match host.channel_log(&channel).await {
@@ -2730,8 +2838,7 @@ async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks
                 continue;
             }
         };
-        marks.insert(channel.clone(), now);
-        let needs = board_needs(&entries);
+        marks.channels.insert(channel.clone(), now);
         let id = ChannelId(channel.clone());
         let (fleet, names) = (host.fleet().await, host.push_names().await);
         let label = fleet
@@ -2739,61 +2846,8 @@ async fn tell_board(host: &Host, notifier: &mut Notifier, marks: &mut BoardMarks
             .iter()
             .find(|workspace| workspace.channel.as_ref().is_some_and(|summary| summary.id == id))
             .map_or(channel.clone(), |workspace| workspace.label.clone());
-        let held: Vec<TaskId> = needs.holds.iter().map(|(task, ..)| task.clone()).collect();
-        for (task, goal, by, text) in needs.holds {
-            let (harness, agent) = match &by {
-                Author::Agent { pane: Some(pane), profile } => {
-                    (names.get(pane).map_or_else(|| push::harness_of_profile(profile), |named| named.harness.clone()), profile.clone())
-                }
-                Author::Agent { pane: None, profile } => (push::harness_of_profile(profile), profile.clone()),
-                Author::Someone { handle } => (push::harness_of_profile(handle), handle.clone()),
-                Author::You => continue,
-            };
-            let note = PushNote::Held {
-                host: host.host_name.clone(),
-                session: host.session.clone(),
-                at: push::now(),
-                channel: id.clone(),
-                place: format!("{label} › #{}", task.0),
-                task,
-                goal,
-                harness,
-                agent,
-                text,
-            };
-            deliver(host, notifier, Event::Held(note)).await;
-        }
-        for (gone_channel, task) in notifier.holds() {
-            if gone_channel != id || held.contains(&task) {
-                continue;
-            }
-            let note = PushNote::HoldLifted { host: host.host_name.clone(), session: host.session.clone(), at: push::now(), channel: id.clone(), task };
-            deliver(host, notifier, Event::HoldLifted(note)).await;
-        }
-        for (goal, lead, reason) in needs.failed_goals {
-            if notifier.knows_goal_failed(&id, &goal) {
-                continue;
-            }
-            if first {
-                deliver(host, notifier, Event::GoalFailedBefore { channel: id.clone(), goal }).await;
-                continue;
-            }
-            let agent = match lead {
-                Some(Author::Agent { profile, .. }) => Some(profile),
-                Some(Author::Someone { handle }) => Some(handle),
-                Some(Author::You) | None => None,
-            };
-            let note = PushNote::GoalFailed {
-                host: host.host_name.clone(),
-                session: host.session.clone(),
-                at: push::now(),
-                channel: id.clone(),
-                place: format!("{label} › #{}", goal.0),
-                goal,
-                agent,
-                reason,
-            };
-            deliver(host, notifier, Event::GoalFailed(note)).await;
+        for event in board_events((&host.host_name, &host.session), &id, &label, first, board_needs(&entries), &names, notifier) {
+            deliver(host, notifier, event).await;
         }
     }
 }
@@ -4151,12 +4205,272 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "message": { "id": id, "task": { "state": state, "epoch": epoch } } })).expect("a task thread")
         };
         let none = BTreeSet::new();
-        let before = board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &none);
+        let before = board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &none, &BTreeMap::new());
         assert_eq!(before.len(), 2);
-        assert_eq!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "completed", 1), thread("9", "failed", 2)], &none), "work moving elsewhere reads nothing");
-        assert_ne!(before, board_marks(&[thread("6", "blocked", 2), thread("9", "failed", 2)], &none), "a lift and a new hold on the same task is a change");
+        assert_eq!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "completed", 1), thread("9", "failed", 2)], &none, &BTreeMap::new()), "work moving elsewhere reads nothing");
+        assert_ne!(before, board_marks(&[thread("6", "blocked", 2), thread("9", "failed", 2)], &none, &BTreeMap::new()), "a lift and a new hold on the same task is a change");
         let parked = BTreeSet::from(["6".to_owned()]);
-        assert_ne!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &parked), "a question the check-back unparks is a change");
+        assert_ne!(before, board_marks(&[thread("6", "blocked", 1), thread("8", "claimed", 1), thread("9", "failed", 2)], &parked, &BTreeMap::new()), "a question the check-back unparks is a change");
+    }
+
+    /// A board agent's hold or failure, built the way the log reads them.
+    mod board_scenes {
+        use super::*;
+        use crate::push::notify::Outgoing;
+        use at_proto::{ChannelGoal, HardLineAsk, Hold};
+
+        pub fn agent() -> Author {
+            Author::Agent { pane: None, profile: "hermes-8".into() }
+        }
+
+        pub fn task(id: &str, state: TaskState, text: Option<&str>) -> ChannelEntry {
+            ChannelEntry::Task {
+                id: TaskId(id.into()),
+                by: Author::You,
+                at: 1,
+                title: "t".into(),
+                detail: String::new(),
+                state,
+                holder: None,
+                needs: Vec::new(),
+                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false }),
+                result: None,
+                finished_at: None,
+                goal: None,
+            }
+        }
+
+        pub fn goal(id: &str, state: TaskState, text: Option<&str>, result: Option<&str>) -> ChannelGoal {
+            ChannelGoal {
+                id: TaskId(id.into()),
+                by: Author::You,
+                at: 1,
+                text: "g".into(),
+                media: Vec::new(),
+                state,
+                lead: Some(agent()),
+                tasks: 0,
+                waiting: None,
+                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false }),
+                result: result.map(str::to_owned),
+                closed: None,
+                finished_at: None,
+                terms: None,
+                readback: None,
+                stalled: false,
+                hardline: None,
+                receipt: None,
+            }
+        }
+
+        pub fn asking(task: &str, parked: bool) -> Option<Box<HardLineAsk>> {
+            Some(Box::new(HardLineAsk { task: TaskId(task.into()), kind: "force-push".into(), words: "may I push?".into(), parked, until: parked.then_some(2_000) }))
+        }
+
+        /// One look at a channel: what the notifier decides for these phones.
+        pub fn look(notifier: &mut Notifier, phones: &[PushRegistration], first: bool, entries: &[ChannelEntry]) -> Vec<Outgoing> {
+            let events = board_events(("devbox", "pi"), &ChannelId("nails".into()), "nails", first, board_needs(entries), &push::Names::default(), notifier);
+            events.into_iter().flat_map(|event| notifier.decide(event, phones)).collect()
+        }
+
+        pub fn who(out: &[Outgoing]) -> Vec<(u8, NotifyKind)> {
+            use base64::Engine as _;
+            out.iter()
+                .map(|outgoing| {
+                    let key = base64::engine::general_purpose::STANDARD.decode(&outgoing.registration.key).expect("a key");
+                    (key[0], outgoing.kind)
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_task_on_hold_notifies_as_held_and_answering_it_anywhere_clears_it() {
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Holds])];
+        let mut notifier = Notifier::default();
+        let held = [task("6", TaskState::Blocked, Some("commit it?"))];
+        let out = look(&mut notifier, &phones, true, &held);
+        assert_eq!(who(&out), [(1, NotifyKind::Holds)]);
+        assert!(matches!(&out[0].note, PushNote::Held { task, goal: false, text, place, .. } if task.0 == "6" && text == "commit it?" && place == "nails › #6"));
+        assert!(look(&mut notifier, &phones, false, &held).is_empty(), "the same hold read again is not a new alert");
+        // answered from the phone, the Mac, or by the agent: the task is working again
+        let lifted = look(&mut notifier, &phones, false, &[task("6", TaskState::Working, None)]);
+        assert_eq!(who(&lifted), [(1, NotifyKind::Holds)], "the clear reaches the phone that was told");
+        assert!(matches!(&lifted[0].note, PushNote::HoldLifted { task, .. } if task.0 == "6"));
+        assert_eq!(push::collapse(&out[0].note), push::collapse(&lifted[0].note), "the clear replaces the hold's own notification");
+        assert!(look(&mut notifier, &phones, false, &[task("6", TaskState::Working, None)]).is_empty(), "it clears once");
+    }
+
+    #[test]
+    fn a_goal_on_hold_notifies_the_same_way_with_goal_set() {
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Holds])];
+        let mut notifier = Notifier::default();
+        let held = [ChannelEntry::Goal(goal("23", TaskState::Blocked, Some("ship it?"), None))];
+        let out = look(&mut notifier, &phones, true, &held);
+        assert!(matches!(&out[0].note, PushNote::Held { task, goal: true, text, .. } if task.0 == "23" && text == "ship it?"));
+        let lifted = look(&mut notifier, &phones, false, &[ChannelEntry::Goal(goal("23", TaskState::Working, None, None))]);
+        assert!(matches!(&lifted[0].note, PushNote::HoldLifted { task, .. } if task.0 == "23"));
+    }
+
+    #[test]
+    fn a_hard_line_question_stays_silent_while_parked_and_notifies_once_the_check_back_unparks_it() {
+        use crate::push::Outgoing;
+        use at_proto::Hold;
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Holds])];
+        let mut notifier = Notifier::default();
+        // a worker's question: the goal carries on, the task is on hold and parked
+        let mut parked_goal = goal("24", TaskState::Working, None, None);
+        parked_goal.hardline = asking("6", true);
+        let worker = |ask: bool| {
+            let mut goal = parked_goal.clone();
+            goal.hardline = asking("6", !ask);
+            [ChannelEntry::Goal(goal), task("6", TaskState::Blocked, Some("may I push?"))]
+        };
+        assert!(look(&mut notifier, &phones, true, &worker(false)).is_empty(), "parked: nothing asks before the check-back");
+        assert!(look(&mut notifier, &phones, false, &worker(false)).is_empty());
+        let out = look(&mut notifier, &phones, false, &worker(true));
+        assert!(matches!(&out[..], [Outgoing { note: PushNote::Held { task, .. }, kind: NotifyKind::Holds, .. }] if task.0 == "6"), "unparked, it is a hold like any other");
+        // a lead's own question reads working while parked, and blocked once asked
+        let mut notifier = Notifier::default();
+        let mut lead = goal("25", TaskState::Working, None, None);
+        lead.hardline = asking("25", true);
+        assert!(look(&mut notifier, &phones, false, &[ChannelEntry::Goal(lead.clone())]).is_empty());
+        lead.state = TaskState::Blocked;
+        lead.hold = Some(Hold { by: agent(), text: "may I push?".into(), answered: false });
+        lead.hardline = asking("25", false);
+        let out = look(&mut notifier, &phones, false, &[ChannelEntry::Goal(lead)]);
+        assert!(matches!(&out[..], [Outgoing { note: PushNote::Held { task, goal: true, .. }, .. }] if task.0 == "25"));
+    }
+
+    #[test]
+    fn a_failed_goal_or_one_whose_lead_did_not_start_notifies_once_and_a_done_goal_never() {
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Failed])];
+        let mut notifier = Notifier::default();
+        let entries = [
+            ChannelEntry::Goal(goal("30", TaskState::Failed, None, Some("tests failed"))),
+            ChannelEntry::Goal(goal("31", TaskState::Failed, None, Some("its lead didn't start · no workspace serves nails"))),
+            ChannelEntry::Goal(goal("32", TaskState::Done, None, Some("shipped"))),
+            task("9", TaskState::Failed, None),
+        ];
+        // the first look after a phone starts to listen is old news
+        assert!(look(&mut notifier, &phones, true, &entries).is_empty(), "failures from before are primed, not announced");
+        assert!(look(&mut notifier, &phones, false, &entries).is_empty());
+        let fresh = [entries[0].clone(), ChannelEntry::Goal(goal("33", TaskState::Failed, None, Some("its lead didn't start · no workspace serves nails"))), entries[2].clone()];
+        let out = look(&mut notifier, &phones, false, &fresh);
+        assert_eq!(who(&out), [(1, NotifyKind::Failed)]);
+        assert!(matches!(&out[0].note, PushNote::GoalFailed { goal, reason: Some(reason), .. } if goal.0 == "33" && reason.contains("didn't start")));
+        assert!(look(&mut notifier, &phones, false, &fresh).is_empty(), "once");
+        let finishing = [ChannelEntry::Goal(goal("34", TaskState::Working, None, None))];
+        look(&mut notifier, &phones, false, &finishing);
+        let done = [ChannelEntry::Goal(goal("34", TaskState::Done, None, Some("shipped")))];
+        assert!(look(&mut notifier, &phones, false, &done).is_empty(), "a goal that completes never notifies");
+    }
+
+    #[test]
+    fn each_phone_hears_only_the_kinds_it_switched_on() {
+        use board_scenes::*;
+        let phones = [registration(1, &[NotifyKind::Holds]), registration(2, &[NotifyKind::Failed]), registration(3, &[NotifyKind::Approvals])];
+        let mut notifier = Notifier::default();
+        look(&mut notifier, &phones, true, &[]);
+        let entries = [task("6", TaskState::Blocked, Some("commit it?")), ChannelEntry::Goal(goal("30", TaskState::Failed, None, Some("tests failed")))];
+        let out = look(&mut notifier, &phones, false, &entries);
+        assert_eq!(who(&out), [(1, NotifyKind::Holds), (2, NotifyKind::Failed)], "Holds off and Failed on gets only the failure, and the reverse");
+        let cleared = look(&mut notifier, &phones, false, &[entries[1].clone()]);
+        assert_eq!(who(&cleared), [(1, NotifyKind::Holds)], "a lift reaches only the phone the hold was told to");
+    }
+
+    #[test]
+    fn a_phone_that_registers_or_switches_holds_on_later_still_hears_of_the_holds_open() {
+        use board_scenes::*;
+        let early = registration(1, &[NotifyKind::Holds]);
+        let mut notifier = Notifier::default();
+        let held = [task("6", TaskState::Blocked, Some("commit it?"))];
+        assert_eq!(look(&mut notifier, std::slice::from_ref(&early), true, &held).len(), 1);
+        let later = registration(2, &[NotifyKind::Failed]);
+        assert!(look(&mut notifier, &[early.clone(), later], false, &held).is_empty(), "a phone with Holds off is not told");
+        let switched = registration(2, &[NotifyKind::Failed, NotifyKind::Holds]);
+        assert_eq!(who(&look(&mut notifier, &[early.clone(), switched.clone()], false, &held)), [(2, NotifyKind::Holds)], "only the phone that has not heard");
+        assert!(look(&mut notifier, &[early, switched], false, &held).is_empty());
+    }
+
+    #[test]
+    fn the_board_is_read_again_when_a_phone_gains_a_switch_and_forgotten_when_nobody_listens() {
+        let on = |key: u8, kinds: &[NotifyKind]| registration(key, kinds);
+        let mut marks = BoardMarks::default();
+        assert!(!marks.audience(&[]), "no phone, nobody to tell");
+        assert!(!marks.audience(&[on(1, &[NotifyKind::Approvals])]), "a phone that wants neither kind is nobody");
+        assert!(marks.audience(&[on(1, &[NotifyKind::Holds])]));
+        marks.channels.insert("nails".into(), BTreeSet::new());
+        assert!(marks.audience(&[on(1, &[NotifyKind::Holds])]));
+        assert!(marks.channels.contains_key("nails"), "nothing changed, nothing is read again");
+        assert!(marks.audience(&[on(1, &[NotifyKind::Holds]), on(2, &[NotifyKind::Failed])]));
+        assert!(marks.channels.is_empty(), "a phone that registered hears of what is open");
+        marks.channels.insert("nails".into(), BTreeSet::new());
+        assert!(marks.audience(&[on(2, &[NotifyKind::Failed])]));
+        assert!(marks.channels.contains_key("nails"), "a phone that left gains nobody anything");
+        assert!(marks.audience(&[on(2, &[NotifyKind::Failed, NotifyKind::Holds])]));
+        assert!(marks.channels.is_empty(), "a switch turned on is a gain");
+        marks.channels.insert("nails".into(), BTreeSet::new());
+        assert!(!marks.audience(&[]));
+        assert!(marks.channels.is_empty(), "failures while nobody listened are old when someone does");
+    }
+
+    #[test]
+    fn a_goal_whose_lead_did_not_start_moves_the_marks_though_the_board_still_has_it_ready() {
+        let thread = |id: &str, state: &str| -> crate::board::client::TaskThread {
+            serde_json::from_value(serde_json::json!({ "message": { "id": id, "task": { "state": state, "epoch": 1 } } })).expect("a task thread")
+        };
+        let tasks = [thread("40", "ready")];
+        let none = BTreeSet::new();
+        let before = board_marks(&tasks, &none, &BTreeMap::new());
+        assert!(before.is_empty());
+        let unstarted = BTreeMap::from([("40".to_owned(), "no workspace serves nails".to_owned())]);
+        assert_ne!(before, board_marks(&tasks, &none, &unstarted), "the channel is read, so the phone is told");
+    }
+
+    #[test]
+    fn notes_of_two_channels_or_two_hosts_never_share_a_collapse_id() {
+        let held = |host: &str, session: &str, channel: &str, task: &str| PushNote::Held {
+            host: host.into(),
+            session: session.into(),
+            at: 1,
+            channel: ChannelId(channel.into()),
+            task: TaskId(task.into()),
+            goal: false,
+            harness: Harness::Hermes,
+            agent: "hermes-8".into(),
+            place: "p".into(),
+            text: "t".into(),
+        };
+        let failed = |host: &str, channel: &str, goal: &str| PushNote::GoalFailed {
+            host: host.into(),
+            session: "pi".into(),
+            at: 1,
+            channel: ChannelId(channel.into()),
+            goal: TaskId(goal.into()),
+            agent: None,
+            place: "p".into(),
+            reason: None,
+        };
+        let ids = [
+            push::collapse(&held("devbox", "pi", "nails", "6")),
+            push::collapse(&held("devbox", "pi", "screens", "6")),
+            push::collapse(&held("laptop", "pi", "nails", "6")),
+            push::collapse(&held("devbox", "other", "nails", "6")),
+            push::collapse(&held("devbox", "pi", "nails", "7")),
+            push::collapse(&failed("devbox", "nails", "6")),
+            push::collapse(&failed("devbox", "screens", "6")),
+            push::collapse(&failed("laptop", "nails", "6")),
+        ];
+        let distinct: HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+        let lift = PushNote::HoldLifted { host: "devbox".into(), session: "pi".into(), at: 2, channel: ChannelId("nails".into()), task: TaskId("6".into()) };
+        assert_eq!(push::collapse(&lift), ids[0], "a lift replaces its hold");
+        assert!(ids.iter().all(|id| id.len() <= 64), "APNs caps a collapse id at 64 bytes");
     }
 
     #[test]
