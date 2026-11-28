@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use at_harness::media::{image_ext_for_mime, MediaSource};
 use at_harness::reply_media::{path_kind, Reading, Target};
 use at_proto::{media_kind, Media, MediaKind, Turn, UPLOAD_MAX};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,9 @@ struct Inner {
     http: reqwest::Client,
     known: Mutex<Known>,
     making: tokio::sync::Semaphore,
+    /// Bumped whenever a background URL download finishes so watched channels
+    /// re-read and show the image without waiting for an unrelated board event.
+    updates: tokio::sync::watch::Sender<u64>,
 }
 
 /// A linked image's download. Turns are read on the client's own loop, so a
@@ -89,6 +93,7 @@ impl MediaStore {
     pub fn new(uploads: Uploads) -> Self {
         let dir = uploads.dir().parent().unwrap_or_else(|| Path::new(".")).join("media");
         let http = reqwest::Client::builder().timeout(DOWNLOAD_TIMEOUT).build().unwrap_or_default();
+        let (updates, _) = tokio::sync::watch::channel(0_u64);
         Self {
             inner: Arc::new(Inner {
                 dir,
@@ -96,8 +101,71 @@ impl MediaStore {
                 http,
                 known: Mutex::new(Known::default()),
                 making: tokio::sync::Semaphore::new(PREVIEWS_AT_ONCE),
+                updates,
             }),
         }
+    }
+
+    /// Fires when a background URL download finishes.
+    pub fn updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.updates.subscribe()
+    }
+
+    /// Registers media sources extracted from a harness transcript (on-disk
+    /// files or embedded base64 bytes) so `FetchPreview` works after host
+    /// restarts, upload sweeps and desktop sends.
+    pub async fn register_sources(&self, sources: Vec<MediaSource>) {
+        for source in sources {
+            match source {
+                MediaSource::File { id, path } => {
+                    if !at_proto::is_media_id(&id) || !path.is_file() {
+                        continue;
+                    }
+                    let mut known = self.known();
+                    known.files.entry(id).or_insert(path);
+                }
+                MediaSource::Bytes { id, ext, bytes } => {
+                    if !at_proto::is_media_id(&id) || bytes.is_empty() || media_kind(&ext).is_none() {
+                        continue;
+                    }
+                    if self.known().files.contains_key(&id) {
+                        continue;
+                    }
+                    let folder = self.inner.dir.join("downloads");
+                    let path = folder.join(format!("{id}.{ext}"));
+                    if !path.is_file() {
+                        if tokio::fs::create_dir_all(&folder).await.is_err() {
+                            continue;
+                        }
+                        let part = folder.join(format!("{id}.part"));
+                        if tokio::fs::write(&part, &bytes).await.is_err() {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            continue;
+                        }
+                        if tokio::fs::rename(&part, &path).await.is_err() {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            continue;
+                        }
+                    }
+                    self.known().files.insert(id, path);
+                }
+            }
+        }
+    }
+
+    /// Pre-generates and caches the preview for `id` in the background so it
+    /// survives the 7-day `uploads/` sweep even if the sending phone never
+    /// fetched it back during that window.
+    pub fn warm(&self, id: String) {
+        if !at_proto::is_media_id(&id) {
+            return;
+        }
+        let store = self.clone();
+        tokio::spawn(async move {
+            let _ = store
+                .preview(&id, |_| async { Err("not a board attachment".to_owned()) })
+                .await;
+        });
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -224,6 +292,7 @@ impl MediaStore {
             tokio::fs::rename(&part, &path).await.ok()?;
         }
         self.known().files.insert(id.clone(), path);
+        self.inner.updates.send_modify(|seq| *seq = seq.wrapping_add(1));
         Some(id)
     }
 
@@ -290,6 +359,10 @@ impl MediaStore {
             if let Ok((path, _)) = self.inner.uploads.resolve(&format!("{id}.{ext}")) {
                 return Ok(PathBuf::from(path));
             }
+            let downloaded = self.inner.dir.join("downloads").join(format!("{id}.{ext}"));
+            if downloaded.is_file() {
+                return Ok(downloaded);
+            }
         }
         let attachment = self.known().attachments.get(id).cloned();
         let Some((attachment, ext)) = attachment else {
@@ -339,14 +412,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The extension of an image content type the phone can be shown.
 fn image_extension(content_type: &str) -> Option<&'static str> {
-    match content_type.split(';').next()?.trim().to_ascii_lowercase().as_str() {
-        "image/jpeg" | "image/jpg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/heic" => Some("heic"),
-        _ => None,
-    }
+    image_ext_for_mime(content_type)
 }
 
 /// What ffprobe says of a file's first video stream.
@@ -655,5 +721,39 @@ mod tests {
         assert_eq!(image_extension("image/PNG; charset=binary"), Some("png"));
         assert_eq!(image_extension("text/html"), None);
         assert_eq!(image_extension("image/svg+xml"), None);
+    }
+
+    #[tokio::test]
+    async fn transcript_sources_and_downloads_survive_a_host_restart() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = scratch("durable");
+        let media = store(&dir);
+        let embedded = dir.join("embedded.png");
+        make(&["-f", "lavfi", "-i", "color=c=yellow:s=32x24", "-frames:v", "1", embedded.to_str().expect("utf8")]);
+        let bytes = std::fs::read(&embedded).expect("bytes");
+        let embedded_id = hash_file(&embedded).expect("hash");
+
+        let external = dir.join("external.png");
+        make(&["-f", "lavfi", "-i", "color=c=cyan:s=24x16", "-frames:v", "1", external.to_str().expect("utf8")]);
+        let external_id = hash_file(&external).expect("hash");
+
+        media
+            .register_sources(vec![
+                MediaSource::Bytes { id: embedded_id.clone(), ext: "png".to_owned(), bytes },
+                MediaSource::File { id: external_id.clone(), path: external.clone() },
+            ])
+            .await;
+
+        let external_preview = media.preview(&external_id, no_download).await.expect("file source");
+        assert_eq!((external_preview.width, external_preview.height), (24, 16));
+
+        // Fresh MediaStore (simulating host restart with empty in-memory maps):
+        // embedded_id was materialized under media/downloads/ and still resolves.
+        let restarted = store(&dir);
+        let embedded_preview = restarted.preview(&embedded_id, no_download).await.expect("restarted download");
+        assert_eq!((embedded_preview.width, embedded_preview.height), (32, 24));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

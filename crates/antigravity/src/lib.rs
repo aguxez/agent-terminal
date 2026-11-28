@@ -99,6 +99,9 @@ impl Adapter for Antigravity {
 
     fn working(&self, view: &PaneView) -> Option<Busy> { working::read(view.screen) }
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>> { transcript::turns(view) }
+    fn turns_with_media(&self, view: &PaneView) -> Option<(Vec<Turn>, Vec<at_harness::media::MediaSource>)> {
+        transcript::turns_with_media(view)
+    }
     fn queued(&self, view: &PaneView) -> usize { composer::queued(view.screen).len() }
     fn subagents(&self, view: &PaneView) -> Subagents { subagents::read(view.screen) }
     fn processes(&self, view: &PaneView) -> Processes { background::read(view.screen) }

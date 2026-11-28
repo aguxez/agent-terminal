@@ -161,7 +161,12 @@ fn thread_for(db: &Path, view: &PaneView) -> Option<Thread> {
 }
 
 pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
+    turns_and_media(records).0
+}
+
+pub fn turns_and_media(records: &[Value]) -> (Vec<Turn>, Vec<media::MediaSource>) {
     let mut turns = Vec::new();
+    let mut sources = Vec::new();
     for record in records {
         let Some(payload) = record.get("payload") else { continue };
         if record.get("type").and_then(Value::as_str) != Some("event_msg")
@@ -171,25 +176,29 @@ pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
         }
         let Some(item) = payload.get("item") else { continue };
         let at = record.get("timestamp").and_then(Value::as_str).and_then(transcript::unix_seconds);
-        turns.extend(item_turn(item, at));
+        if let Some((turn, found)) = item_turn(item, at) {
+            turns.push(turn);
+            sources.extend(found);
+        }
     }
     at_harness::transcript::mark_answered(&mut turns);
-    transcript::window(turns)
+    (transcript::window(turns), sources)
 }
 
-fn item_turn(item: &Value, at: Option<i64>) -> Option<Turn> {
+fn item_turn(item: &Value, at: Option<i64>) -> Option<(Turn, Vec<media::MediaSource>)> {
     let field = |name: &str| item.get(name).and_then(Value::as_str);
-    let tool_line = |verb: &str, title: String| Some(Turn::Tool { verb: verb.to_owned(), title });
+    let tool_line = |verb: &str, title: String| Some((Turn::Tool { verb: verb.to_owned(), title }, Vec::new()));
     match field("type")? {
         "UserMessage" => {
-            let (text, hinted) = media::caption(&texts(item).unwrap_or_default());
-            let photos = local_images(item);
+            let (text, hinted, mut sources) = media::caption_with_sources(&texts(item).unwrap_or_default());
+            let (photos, photo_sources) = local_images(item);
+            sources.extend(photo_sources);
             if text.is_empty() && photos.is_empty() && hinted.is_empty() {
                 return None;
             }
-            Some(Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(hinted).collect() })
+            Some((Turn::You { text, at, answered: false, queued: false, media: photos.into_iter().chain(hinted).collect() }, sources))
         }
-        "AgentMessage" => Some(Turn::Agent { text: texts(item)?, complete: true, media: Vec::new() }),
+        "AgentMessage" => Some((Turn::Agent { text: texts(item)?, complete: true, media: Vec::new() }, Vec::new())),
         "CommandExecution" => tool_line("ran", command(item.get("command")?)),
         "FileChange" => {
             let paths: Vec<&str> = item.get("changes")?.as_object()?.keys().map(String::as_str).collect();
@@ -197,11 +206,11 @@ fn item_turn(item: &Value, at: Option<i64>) -> Option<Turn> {
         }
         "McpToolCall" => {
             let name = field("tool")?;
-            Some(Turn::Tool { verb: tool::verb(name), title: tool::title(item.get("arguments").unwrap_or(&Value::Null)) })
+            Some((Turn::Tool { verb: tool::verb(name), title: tool::title(item.get("arguments").unwrap_or(&Value::Null)) }, Vec::new()))
         }
-        "Extension" => Some(extension(item)),
+        "Extension" => Some((extension(item), Vec::new())),
         "ImageView" => tool_line("read", tool::elide(field("path")?.trim_start_matches("file://"))),
-        "ContextCompaction" => Some(Turn::Compacted { at }),
+        "ContextCompaction" => Some((Turn::Compacted { at }, Vec::new())),
         _ => None,
     }
 }
@@ -226,16 +235,19 @@ fn extension(item: &Value) -> Turn {
     Turn::Tool { verb, title: tool::elide(&title) }
 }
 
-/// Images Codex attached from a pasted path, named by the upload's id; one
-/// pasted from elsewhere has none the phone knows and is left out.
-fn local_images(item: &Value) -> Vec<Media> {
-    let Some(parts) = item.get("content").and_then(Value::as_array) else { return Vec::new() };
-    parts
-        .iter()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("local_image"))
-        .filter_map(|part| media::media_id(part.get("path")?.as_str()?))
-        .map(|id| Media { id, kind: MediaKind::Photo, file: None })
-        .collect()
+/// Images Codex attached from a pasted path, named by the upload's id or the
+/// file's SHA-256 when it still sits on disk.
+fn local_images(item: &Value) -> (Vec<Media>, Vec<media::MediaSource>) {
+    let Some(parts) = item.get("content").and_then(Value::as_array) else { return (Vec::new(), Vec::new()) };
+    let mut photos = Vec::new();
+    let mut sources = Vec::new();
+    for part in parts.iter().filter(|part| part.get("type").and_then(Value::as_str) == Some("local_image")) {
+        let Some(path) = part.get("path").and_then(Value::as_str) else { continue };
+        let Some(id) = media::media_id(path).or_else(|| media::file_id(Path::new(path))) else { continue };
+        sources.push(media::MediaSource::File { id: id.clone(), path: PathBuf::from(path) });
+        photos.push(Media { id, kind: MediaKind::Photo, file: None });
+    }
+    (photos, sources)
 }
 
 /// The `text` of every content part, joined; None when there is none.
@@ -411,15 +423,23 @@ mod tests {
             {"type": "local_image", "path": "/home/u/Pictures/shot.png"},
             {"type": "text", "text": "[Image #1] [Image #2]  what two colours are these images? one line"}
         ]});
+        let (turn, sources) = item_turn(&item, Some(1)).expect("user turn");
         assert_eq!(
-            item_turn(&item, Some(1)),
-            Some(Turn::You {
+            turn,
+            Turn::You {
                 text: "what two colours are these images? one line".into(),
                 at: Some(1),
                 answered: false,
                 queued: false,
                 media: vec![Media { id: id.into(), kind: MediaKind::Photo, file: None }],
-            })
+            }
+        );
+        assert_eq!(
+            sources,
+            vec![media::MediaSource::File {
+                id: id.into(),
+                path: PathBuf::from(format!("/home/u/.local/state/redil/uploads/{id}.jpg")),
+            }]
         );
     }
 
@@ -431,7 +451,7 @@ mod tests {
         ]});
         let file = Media { id: id.into(), kind: MediaKind::File, file: Some(at_proto::FileInfo { name: "crash.log".into(), bytes: 48_213 }) };
         assert_eq!(
-            item_turn(&item, Some(1)),
+            item_turn(&item, Some(1)).map(|(turn, _)| turn),
             Some(Turn::You { text: String::new(), at: Some(1), answered: false, queued: false, media: vec![file] })
         );
     }

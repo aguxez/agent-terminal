@@ -37,7 +37,15 @@ class MediaTile extends StatelessWidget {
         fit: StackFit.passthrough,
         children: [
           if (image != null && image.isNotEmpty)
-            Image.memory(image, fit: fit, gaplessPlayback: true, width: double.infinity, height: double.infinity)
+            Image.memory(
+              image,
+              fit: fit,
+              gaplessPlayback: true,
+              width: double.infinity,
+              height: double.infinity,
+              errorBuilder: (_, _, _) =>
+                  Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
+            )
           else
             Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
           if (kind == MediaKind.video && seconds != null)

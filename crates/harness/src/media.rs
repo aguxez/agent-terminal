@@ -4,12 +4,81 @@
 //! a video or a file, so their paths ride in the text as hint lines (see
 //! [`hint`]), which is also how a stored message names them.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
-use at_proto::{is_media_id, FileInfo, Media, MediaKind};
+use at_proto::{is_media_id, FileInfo, Media, MediaKind, UPLOAD_MAX};
+use sha2::{Digest, Sha256};
 
 use crate::list::REDRAW;
 use crate::{Attached, KeyAction};
+
+/// Where the host can read the bytes of a media item named by a transcript
+/// turn, so previews survive host restarts, upload sweeps and desktop sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaSource {
+    /// A photo or video file on disk, keyed by the media id the turn carries.
+    File { id: String, path: PathBuf },
+    /// Embedded image bytes from the transcript (e.g. Claude Code's base64 blocks).
+    Bytes { id: String, ext: String, bytes: Vec<u8> },
+}
+
+const HASH_CACHE_MAX: usize = 512;
+
+type HashCache = HashMap<PathBuf, (SystemTime, u64, String)>;
+
+/// The SHA-256 of a regular file on disk up to `UPLOAD_MAX`, cached by its
+/// path, mtime and length so repeated transcript polls do not re-hash it.
+pub fn file_id(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file() && meta.len() <= UPLOAD_MAX)?;
+    let stamp = meta.modified().ok()?;
+    let len = meta.len();
+    static CACHE: OnceLock<Mutex<HashCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((_, _, id)) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+        .filter(|(at, cached_len, _)| *at == stamp && *cached_len == len)
+    {
+        return Some(id.clone());
+    }
+    let id = hash_file(path)?;
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() >= HASH_CACHE_MAX {
+        guard.clear();
+    }
+    guard.insert(path.to_path_buf(), (stamp, len, id.clone()));
+    Some(id)
+}
+
+fn hash_file(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            return Some(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+/// The extension of an image MIME type the phone can be shown.
+pub fn image_ext_for_mime(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/heic" => Some("heic"),
+        _ => None,
+    }
+}
 
 /// A pasted path is read and turned into its placeholder before the next
 /// input lands; text typed meanwhile can split the token.
@@ -92,26 +161,48 @@ pub fn media_id(path: &str) -> Option<String> {
 /// A stored message's text without its `[Image #N]` placeholders and with its
 /// video and file hint lines read out as media, in the order they appear.
 pub fn caption(text: &str) -> (String, Vec<Media>) {
+    let (caption, media, _) = caption_with_sources(text);
+    (caption, media)
+}
+
+/// Like [`caption`], also returning the on-disk [`MediaSource::File`] for each
+/// hinted video so the host can serve its preview even outside `uploads/`.
+pub fn caption_with_sources(text: &str) -> (String, Vec<Media>, Vec<MediaSource>) {
     let mut hinted = Vec::new();
+    let mut sources = Vec::new();
     let mut kept = Vec::new();
     for line in text.lines() {
-        match read_hint(line.trim()) {
-            Some(media) => hinted.push(media),
+        match read_hint_with_source(line.trim()) {
+            Some((media, source)) => {
+                hinted.push(media);
+                if let Some(source) = source {
+                    sources.push(source);
+                }
+            }
             None => kept.push(without_placeholders(line)),
         }
     }
-    (kept.join("\n").trim().to_owned(), hinted)
+    (kept.join("\n").trim().to_owned(), hinted, sources)
 }
 
 /// The video or file a hint line names; None for any other line, or a hint
 /// whose path names no upload.
 pub fn read_hint(line: &str) -> Option<Media> {
-    read_video_hint(line).or_else(|| read_file_hint(line))
+    read_hint_with_source(line).map(|(media, _)| media)
 }
 
-fn read_video_hint(line: &str) -> Option<Media> {
+fn read_hint_with_source(line: &str) -> Option<(Media, Option<MediaSource>)> {
+    if let Some((media, path)) = read_video_hint(line) {
+        let source = MediaSource::File { id: media.id.clone(), path: PathBuf::from(path) };
+        return Some((media, Some(source)));
+    }
+    read_file_hint(line).map(|media| (media, None))
+}
+
+fn read_video_hint(line: &str) -> Option<(Media, &str)> {
     let path = line.strip_prefix(VIDEO_HINT)?.strip_suffix(']')?;
-    Some(Media { id: media_id(path)?, kind: MediaKind::Video, file: None })
+    let id = media_id(path)?;
+    Some((Media { id, kind: MediaKind::Video, file: None }, path))
 }
 
 /// `[File "<name>" (<bytes> bytes) attached at: <path>]`, as [`hint`] writes it.

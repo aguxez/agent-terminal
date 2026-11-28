@@ -139,7 +139,11 @@ impl Adapter for Codex {
     }
 
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>> {
-        Some(rollout::turns_from_records(&rollout::records_for(view)?))
+        self.turns_with_media(view).map(|(turns, _)| turns)
+    }
+
+    fn turns_with_media(&self, view: &PaneView) -> Option<(Vec<Turn>, Vec<at_harness::media::MediaSource>)> {
+        Some(rollout::turns_and_media(&rollout::records_for(view)?))
     }
 
     /// Enter during a turn steers it (the text joins the running turn), so

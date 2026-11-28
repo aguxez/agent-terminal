@@ -126,10 +126,14 @@ impl Adapter for Claude {
     }
 
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>> {
+        self.turns_with_media(view).map(|(turns, _)| turns)
+    }
+
+    fn turns_with_media(&self, view: &PaneView) -> Option<(Vec<Turn>, Vec<at_harness::media::MediaSource>)> {
         let records = transcript::records_for(view)?;
-        let mut turns = transcript::turns_from_records(&records);
+        let (mut turns, sources) = transcript::turns_and_media(&records);
         turns.extend(transcript::queued(&records));
-        Some(turns)
+        Some((turns, sources))
     }
 
     fn queued(&self, view: &PaneView) -> usize {

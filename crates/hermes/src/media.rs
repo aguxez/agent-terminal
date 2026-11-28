@@ -8,10 +8,12 @@
 //! instead). Hermes has no command for a video, so its path rides in the
 //! prompt in the same hint style.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use at_proto::{Media, MediaKind};
 
+use at_harness::media::MediaSource;
 use at_harness::{Attached, KeyAction};
 
 use crate::answer::REDRAW;
@@ -56,18 +58,32 @@ pub(crate) fn prompt(text: &str, media: &[Attached]) -> Vec<KeyAction> {
 }
 
 /// The caption and the media a stored user row names. Hint lines whose path
-/// carries no media id are not the phone's or Hermes's copies; they stay text.
+/// carries no media id and does not exist on disk stay text.
+#[cfg(test)]
 pub(crate) fn split(text: &str) -> (String, Vec<Media>) {
+    let (caption, media, _) = split_with_sources(text);
+    (caption, media)
+}
+
+/// Like [`split`], also returning the on-disk [`MediaSource::File`] for each
+/// photo or video so previews survive upload sweeps and desktop sends.
+pub(crate) fn split_with_sources(text: &str) -> (String, Vec<Media>, Vec<MediaSource>) {
     let mut media = Vec::new();
+    let mut sources = Vec::new();
     let mut kept = Vec::new();
     for line in text.lines() {
         match hinted(line.trim()) {
-            Some(found) => media.push(found),
+            Some((found, source)) => {
+                media.push(found);
+                if let Some(source) = source {
+                    sources.push(source);
+                }
+            }
             None => kept.push(line),
         }
     }
     if media.is_empty() {
-        return (text.to_owned(), media);
+        return (text.to_owned(), media, sources);
     }
     let caption = kept
         .into_iter()
@@ -77,12 +93,12 @@ pub(crate) fn split(text: &str) -> (String, Vec<Media>) {
         .trim()
         .to_owned();
     let caption = if caption == DEFAULT_CAPTION { String::new() } else { caption };
-    (caption, media)
+    (caption, media, sources)
 }
 
-fn hinted(line: &str) -> Option<Media> {
+fn hinted(line: &str) -> Option<(Media, Option<MediaSource>)> {
     if let Some(file) = at_harness::media::read_file_hint(line) {
-        return Some(file);
+        return Some((file, None));
     }
     let (path, kind) = if let Some(rest) = line.strip_prefix(IMAGE_HINT) {
         (rest.strip_suffix(']')?, MediaKind::Photo)
@@ -92,7 +108,11 @@ fn hinted(line: &str) -> Option<Media> {
         let rest = line.strip_prefix(IMAGE_REF)?;
         (rest.trim_matches(|c| c == '"' || c == '`' || c == '\''), MediaKind::Photo)
     };
-    Some(Media { id: at_harness::media::media_id(path)?, kind, file: None })
+    let id = at_harness::media::media_id(path).or_else(|| {
+        path.starts_with('/').then(|| at_harness::media::file_id(Path::new(path))).flatten()
+    })?;
+    let source = MediaSource::File { id: id.clone(), path: PathBuf::from(path) };
+    Some((Media { id, kind, file: None }, Some(source)))
 }
 
 /// The phone's uploads are named `<id>.<ext>`; Hermes's copies sit in a folder named after the id.
@@ -117,6 +137,14 @@ mod tests {
             "what colour is this square? one word\n\n[Image attached at: /home/u/.hermes/cache/documents/native-inputs/{ID}/edc8160f-35a1-4628-ac35-523cc56982e6.png]\n[screenshot]"
         );
         assert_eq!(split(&row), ("what colour is this square? one word".to_owned(), vec![photo(ID)]));
+        let (_, _, sources) = split_with_sources(&row);
+        assert_eq!(
+            sources,
+            vec![MediaSource::File {
+                id: ID.to_owned(),
+                path: PathBuf::from(format!("/home/u/.hermes/cache/documents/native-inputs/{ID}/edc8160f-35a1-4628-ac35-523cc56982e6.png")),
+            }]
+        );
     }
 
     #[test]

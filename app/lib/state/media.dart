@@ -117,10 +117,15 @@ final class MediaPreviews {
     }
   }
 
+  /// Drops an in-flight mark when the fetch could not reach the gateway yet,
+  /// leaving [id] wanted so a later [want] or reconnect can ask again.
+  void unask(String id) {
+    _asked.remove(id);
+  }
+
   /// The host said it has none: the tile stays plain and is not asked for
-  /// again on this connection.
+  /// again on this connection, but a new connection tries once more.
   void failed(String id) {
-    _wanted.remove(id);
     _asked.add(id);
   }
 

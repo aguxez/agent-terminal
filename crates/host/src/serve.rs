@@ -972,6 +972,7 @@ impl Host {
             .post_message(&channel.0, &text, thread, &attachments)
             .await
             .map_err(|error| format!("posting to {} failed: {error}", channel.0))?;
+        self.warm_media(&attachments::sent(media, &attached));
         if resume {
             let task = thread.ok_or_else(|| format!("{id} is posted, but a resume needs the task's thread"))?;
             if let Err(error) = board.unblock(task).await {
@@ -1453,10 +1454,15 @@ impl Host {
                 self.run_actions(pane, adapter.prompt_with_media(text, &attached)).await?;
                 self.confirm_sent(pane, adapter, &attachments::unsent_text(text, &attached)).await?;
                 let sent = attachments::sent(media, &attached);
+                self.warm_media(&sent);
                 self.lock_sent_media().sent(pane, text, &sent);
                 Ok(())
             }
-            None => self.runtime.prompt(&pane.0, &with_hints(text, &attached)).await,
+            None => {
+                self.runtime.prompt(&pane.0, &with_hints(text, &attached)).await?;
+                self.warm_media(&attachments::sent(media, &attached));
+                Ok(())
+            }
         }
     }
 
@@ -1576,7 +1582,7 @@ impl Host {
         let (screen_text, herdr_session, pane_id, cwd, title) =
             (view.screen.to_owned(), view.herdr_session.to_owned(), view.pane_id.to_owned(), view.cwd.to_owned(), view.title.to_owned());
         let (agent_name, session) = (view.agent_name.map(str::to_owned), view.session.map(str::to_owned));
-        let (session, turns, processes) = tokio::task::spawn_blocking(move || {
+        let (session, turns_and_sources, processes) = tokio::task::spawn_blocking(move || {
             let view = PaneView {
                 herdr_session: &herdr_session,
                 pane_id: &pane_id,
@@ -1586,13 +1592,15 @@ impl Host {
                 title: &title,
                 screen: &screen_text,
             };
-            (adapter.session_id(&view), adapter.turns(&view), adapter.processes(&view))
+            (adapter.session_id(&view), adapter.turns_with_media(&view), adapter.processes(&view))
         })
         .await
         .ok()?;
+        let (turns, sources) = turns_and_sources?;
+        self.media.register_sources(sources).await;
         let read_session = session.clone();
         let read = Read { session, failure: adapter.failure(&view), at: crate::pairing::now_secs() };
-        let turns = self.lock_failures().apply(pane, turns?, queued, read);
+        let turns = self.lock_failures().apply(pane, turns, queued, read);
         let turns = self.lock_sent_media().apply(pane, turns);
         let busy = adapter.working(&view);
         let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
@@ -1607,6 +1615,16 @@ impl Host {
             );
         }
         Some((turns, busy, (adapter.subagents(&view), processes)))
+    }
+
+    /// Pre-generates previews for visual media the phone just uploaded so they
+    /// survive the 7-day `uploads/` sweep even if never fetched back in time.
+    fn warm_media(&self, media: &[at_proto::Media]) {
+        for item in media {
+            if item.kind != at_proto::MediaKind::File {
+                self.media.warm(item.id.clone());
+            }
+        }
     }
 
     /// The preview of media `id`, when the host holds it (a file an agent
@@ -3537,6 +3555,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
             (Some(sender), receiver)
         }
     };
+    let mut media_updates = host.media.updates();
     let mut ticker = tokio::time::interval(TURNS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -3809,7 +3828,12 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                     Err(reason) => write_message(&mut write, &ServerMsg::CreateWorktreeFailed { request, reason }).await?,
                 }
             }
-            _ = board_feed.changed(), if !watched_channels.is_empty() => {
+            _ = async {
+                tokio::select! {
+                    _ = board_feed.changed() => {}
+                    _ = media_updates.changed() => {}
+                }
+            }, if !watched_channels.is_empty() => {
                 for channel in watched_channels.clone() {
                     let result = host.channel_log(&channel.0).await;
                     match result {

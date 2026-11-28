@@ -196,9 +196,13 @@ impl Adapter for Hermes {
     /// Your messages, agent replies, tool titles, then whatever Hermes has
     /// queued for its next turns.
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>> {
-        let mut turns = Store::for_pane(view)?.turns_for(view)?;
+        self.turns_with_media(view).map(|(turns, _)| turns)
+    }
+
+    fn turns_with_media(&self, view: &PaneView) -> Option<(Vec<Turn>, Vec<at_harness::media::MediaSource>)> {
+        let (mut turns, sources) = Store::for_pane(view)?.turns_with_media_for(view)?;
         turns.extend(queue::turns(view.screen));
-        Some(turns)
+        Some((turns, sources))
     }
 
     fn queued(&self, view: &PaneView) -> usize {

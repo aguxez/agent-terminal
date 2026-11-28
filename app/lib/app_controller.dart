@@ -159,6 +159,7 @@ final class AppController extends ChangeNotifier {
       }
     }
     _started = true;
+    mediaPreviews.fetcher = _fetchPreview;
     if (!_booted.isCompleted) _booted.complete();
     _tokenRefreshes = pushTokens.refreshes.listen((_) => unawaited(_registerPushIfDue()));
     if (_pairing != null) start();
@@ -308,8 +309,21 @@ final class AppController extends ChangeNotifier {
     final kept = await cache.read(id);
     if (kept != null) {
       mediaPreviews[id] = kept;
-    } else {
-      _sendFetch(id);
+    } else if (!_sendFetch(id)) {
+      mediaPreviews.unask(id);
+    }
+  }
+
+  /// Keeps sent media previews in memory and on disk so restarting the app
+  /// renders them immediately without waiting on the host.
+  void _rememberMedia(List<Attachment> media) {
+    for (final item in media) {
+      final preview = item.preview;
+      if (preview == null) continue;
+      mediaPreviews[item.id] = preview;
+      if (preview.bytes.isNotEmpty) {
+        unawaited(previewCache?.write(item.id, preview));
+      }
     }
   }
 
@@ -720,9 +734,7 @@ final class AppController extends ChangeNotifier {
     if (_gateway == null || _state.connection != Connection.live) return false;
     if (text.trim().isEmpty && media.isEmpty && hardline == null) return false;
     final request = ++_mutationId;
-    for (final item in media) {
-      if (item.preview case final preview?) mediaPreviews[item.id] = preview;
-    }
+    _rememberMedia(media);
     final post = PendingPost(
       request: request,
       channel: channel,
@@ -812,7 +824,16 @@ final class AppController extends ChangeNotifier {
   void retryPost(PendingPost failed) {
     if (_state.connection != Connection.live) return;
     _update(dropPost(_state, failed.request));
-    post(failed.channel, failed.text, thread: failed.thread, resume: failed.resume, terms: failed.terms, agrees: failed.agrees?.id, hardline: failed.hardline);
+    post(
+      failed.channel,
+      failed.text,
+      thread: failed.thread,
+      media: failed.media,
+      resume: failed.resume,
+      terms: failed.terms,
+      agrees: failed.agrees?.id,
+      hardline: failed.hardline,
+    );
   }
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
@@ -922,9 +943,7 @@ final class AppController extends ChangeNotifier {
   /// False when there is no link to send it down.
   bool sendMedia(String paneId, String text, List<Attachment> media) {
     if (_gateway == null || _state.connection != Connection.live) return false;
-    for (final item in media) {
-      if (item.preview case final preview?) mediaPreviews[item.id] = preview;
-    }
+    _rememberMedia(media);
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final id = ++_mutationId;
     _update(promptSent(_state, paneId, text, at, media: media, id: id));

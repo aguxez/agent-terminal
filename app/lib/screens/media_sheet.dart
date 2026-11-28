@@ -462,12 +462,15 @@ const _videoExts = {'mp4', 'mov', 'webm', '3gp', 'mkv'};
 
 /// Photos go up as a JPEG about 2048px on the short side; videos as they are.
 Future<Attachment> _attachment(AssetEntity item) async {
-  final preview = MediaPreview(
-    bytes: await item.thumbnailDataWithSize(const ThumbnailSize(720, 720), quality: 80) ?? Uint8List(0),
-    width: item.orientatedWidth,
-    height: item.orientatedHeight,
-    seconds: item.type == AssetType.video ? item.duration : null,
-  );
+  final thumb = await item.thumbnailDataWithSize(const ThumbnailSize(720, 720), quality: 80);
+  final preview = thumb == null || thumb.isEmpty
+      ? null
+      : MediaPreview(
+          bytes: thumb,
+          width: item.orientatedWidth,
+          height: item.orientatedHeight,
+          seconds: item.type == AssetType.video ? item.duration : null,
+        );
   if (item.type == AssetType.video) {
     final file = await item.originFile;
     if (file == null) throw const _Unsendable('a video is not on this phone');

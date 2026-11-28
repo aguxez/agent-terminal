@@ -144,6 +144,12 @@ pub trait Adapter: Sync {
     /// names no session of its own, which reads as an empty chat and never as
     /// another pane's conversation from the same folder (DECISIONS 18).
     fn turns(&self, view: &PaneView) -> Option<Vec<Turn>>;
+    /// The zen transcript together with where the host can read the bytes of
+    /// any media its user turns name (files on disk or embedded bytes), so
+    /// previews survive host restarts, upload sweeps and desktop sends.
+    fn turns_with_media(&self, view: &PaneView) -> Option<(Vec<Turn>, Vec<media::MediaSource>)> {
+        self.turns(view).map(|turns| (turns, Vec::new()))
+    }
     /// How many entries at the end of [`Adapter::turns`] are queued prompts.
     fn queued(&self, view: &PaneView) -> usize;
     fn subagents(&self, view: &PaneView) -> Subagents;

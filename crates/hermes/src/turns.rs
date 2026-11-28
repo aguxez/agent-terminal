@@ -1,5 +1,6 @@
 //! A stored Hermes transcript as zen turns. Pure: the store hands over the rows.
 
+use at_harness::media::MediaSource;
 use at_proto::Turn;
 
 /// One `messages` row from `~/.hermes/state.db`, as much of it as the zen view needs.
@@ -21,14 +22,24 @@ pub struct StoredMessage {
 }
 
 pub(crate) fn from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
+    from_messages_with_media(messages).0
+}
+
+pub(crate) fn from_messages_with_media(messages: &[StoredMessage]) -> (Vec<Turn>, Vec<MediaSource>) {
     let mut turns = Vec::new();
+    let mut sources = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         if message.compressed {
             turns.push(Turn::Compacted { at: Some(message.timestamp as i64) });
             continue;
         }
         match message.role.as_str() {
-            "user" => turns.extend(user_turn(message)),
+            "user" => {
+                if let Some((turn, found)) = user_turn(message) {
+                    turns.push(turn);
+                    sources.extend(found);
+                }
+            }
             "assistant" => {
                 if message.display_kind.as_deref() == Some("hidden") {
                     continue;
@@ -46,22 +57,22 @@ pub(crate) fn from_messages(messages: &[StoredMessage]) -> Vec<Turn> {
         }
     }
     at_harness::transcript::mark_answered(&mut turns);
-    turns
+    (turns, sources)
 }
 
 
 /// A user row is your message, a steer you sent mid-turn, or a notice Hermes
 /// injected (`display_kind` names which).
-fn user_turn(message: &StoredMessage) -> Option<Turn> {
+fn user_turn(message: &StoredMessage) -> Option<(Turn, Vec<MediaSource>)> {
     let you = |text: String| {
-        let (text, media) = crate::media::split(&text);
-        Turn::You { text, at: Some(message.timestamp as i64), answered: false, queued: false, media }
+        let (text, media, sources) = crate::media::split_with_sources(&text);
+        (Turn::You { text, at: Some(message.timestamp as i64), answered: false, queued: false, media }, sources)
     };
     match message.display_kind.as_deref() {
         None | Some("") => body(message).map(you),
         Some("hidden") => None,
         Some("steer") => body(message).map(|text| you(unwrap_steer(&text))),
-        Some(_) => notice(message).map(|text| Turn::Note { text }),
+        Some(_) => notice(message).map(|text| (Turn::Note { text }, Vec::new())),
     }
 }
 

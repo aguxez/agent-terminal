@@ -61,6 +61,8 @@ pub struct Store {
     agent: Option<Agent>,
 }
 
+pub type TurnsWithMedia = (Vec<Turn>, Vec<at_harness::media::MediaSource>);
+
 impl Store {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Store { path: path.into(), pane: None, agent: None }
@@ -105,6 +107,10 @@ impl Store {
     /// for this pane. An empty list is a session with nothing in it yet, e.g.
     /// right after `/clear`.
     pub fn turns_for(&self, view: &PaneView) -> Option<Vec<Turn>> {
+        self.turns_with_media_for(view).map(|(turns, _)| turns)
+    }
+
+    pub fn turns_with_media_for(&self, view: &PaneView) -> Option<TurnsWithMedia> {
         match self.read_turns(view) {
             Ok(turns) => {
                 self.settle();
@@ -117,12 +123,12 @@ impl Store {
         }
     }
 
-    fn read_turns(&self, view: &PaneView) -> Result<Option<Vec<Turn>>, Fault> {
+    fn read_turns(&self, view: &PaneView) -> Result<Option<TurnsWithMedia>, Fault> {
         self.with_store(|conn| {
             let Some(session) = session_for(conn, view, self.agent.as_ref())? else {
-                return Ok(Some(Vec::new()));
+                return Ok(Some((Vec::new(), Vec::new())));
             };
-            Ok(Some(turns::from_messages(&messages(conn, &session)?)))
+            Ok(Some(turns::from_messages_with_media(&messages(conn, &session)?)))
         })
     }
 

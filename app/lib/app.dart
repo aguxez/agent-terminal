@@ -102,7 +102,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         : null,
     captureRoot: Platform.isAndroid ? () async => Directory('${(await getApplicationCacheDirectory()).path}/voice-capture') : null,
     previewCache: DiskPreviewCache(
-      () async => Directory('${(await getApplicationCacheDirectory()).path}/media-previews'),
+      () async => Directory('${(await getApplicationSupportDirectory()).path}/media-previews'),
     ),
     notificationKeys: widget.notificationKeys,
     pushTokens: widget.pushTokens,

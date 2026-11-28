@@ -589,6 +589,50 @@ void main() {
       await _until(() => gw.received.whereType<FetchPreview>().length == 2, ms: 8000);
       await _close(controller, gw, native);
     });
+
+    test('sent media previews are written to disk so a restart renders them without asking the host', () async {
+      final cache = _MemoryPreviews({});
+      final (controller, gw, native) = await _live(previewCache: cache);
+      gw.uploadFor = (chunk) => [_received(chunk)];
+      final photoBytes = Uint8List.fromList(List.generate(64, (i) => i + 1));
+      final photo = Attachment(
+        id: 'ef' * 32,
+        ext: 'jpg',
+        kind: MediaKind.photo,
+        size: photoBytes.length,
+        read: () async => photoBytes,
+        preview: MediaPreview(bytes: jpeg, width: 800, height: 600),
+      );
+      expect(controller.sendMedia('w1:p1', 'look', [photo]), isTrue);
+      await _until(() => cache.kept.containsKey(photo.id));
+      expect(cache.kept[photo.id]!.bytes, jpeg);
+
+      // Simulate an app restart: clear in-memory previews and ask for the sent id.
+      mediaPreviews.clear();
+      mediaPreviews.want([photo.id]);
+      await _until(() => mediaPreviews[photo.id] != null);
+      expect(mediaPreviews[photo.id]!.bytes, jpeg);
+      expect(gw.received.whereType<FetchPreview>(), isEmpty, reason: 'disk cache answers sent media after restart');
+      await _close(controller, gw, native);
+    });
+
+    test('a preview that failed on one connection retries once a new connection comes up', () async {
+      final (controller, gw, native) = await _live();
+      var fail = true;
+      gw.previewFor = (fetch) => fail
+          ? ['{"type":"preview_failed","id":"${fetch.id}","reason":"the host does not know this file"}']
+          : [chunk(fetch.id, 0, jpeg, last: true)];
+      mediaPreviews.want([id]);
+      await _until(() => gw.received.whereType<FetchPreview>().length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(mediaPreviews[id], isNull);
+
+      fail = false;
+      await gw.dropConnections();
+      await _until(() => mediaPreviews[id] != null, ms: 8000);
+      expect(mediaPreviews[id]!.bytes, jpeg);
+      await _close(controller, gw, native);
+    });
   });
 }
 

@@ -15,19 +15,24 @@ fn log_path(home: &Path, session: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn turns(view: &PaneView) -> Option<Vec<Turn>> {
-    if pane_session(view).is_none() { return Some(Vec::new()); }
+    turns_with_media(view).map(|(turns, _)| turns)
+}
+
+pub(crate) fn turns_with_media(view: &PaneView) -> Option<(Vec<Turn>, Vec<media::MediaSource>)> {
+    if pane_session(view).is_none() { return Some((Vec::new(), Vec::new())); }
     let path = log_path(&PathBuf::from(std::env::var_os("HOME")?), &session_id(view)?)?;
     let records = match std::fs::metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some((Vec::new(), Vec::new())),
         Err(_) => return None,
         Ok(_) => transcript::records(&path)?,
     };
-    let mut turns = read(&records);
+    let (mut turns, mut sources) = read_with_media(&records);
     for text in super::composer::queued(view.screen) {
-        let (text, media) = media::caption(&text);
+        let (text, media, found) = media::caption_with_sources(&text);
+        sources.extend(found);
         turns.push(Turn::You { text, at: None, answered: false, queued: true, media });
     }
-    Some(transcript::window(turns))
+    Some((transcript::window(turns), sources))
 }
 
 pub(crate) fn session_id(view: &PaneView) -> Option<String> {
@@ -85,8 +90,14 @@ fn root_session(home: &Path, session: &str) -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn read(records: &[Value]) -> Vec<Turn> {
+    read_with_media(records).0
+}
+
+fn read_with_media(records: &[Value]) -> (Vec<Turn>, Vec<media::MediaSource>) {
     let mut turns = Vec::new();
+    let mut sources = Vec::new();
     let mut answering = false;
     for record in records {
         let field = |name: &str| record.get(name).and_then(Value::as_str);
@@ -95,14 +106,22 @@ fn read(records: &[Value]) -> Vec<Turn> {
             Some("USER_INPUT") if field("source") == Some("USER_EXPLICIT") => {
                 let text = content.strip_prefix("<USER_REQUEST>\n")
                     .and_then(|text| text.rsplit_once("\n</USER_REQUEST>").map(|(text, _)| text)).unwrap_or(content);
-                let (text, mut media) = media::caption(text);
+                let (text, mut media, hinted_sources) = media::caption_with_sources(text);
+                sources.extend(hinted_sources);
                 if let Some(images) = record.get("media").and_then(Value::as_array) {
-                    let photos = images.iter().filter(|image| image.get("mime_type").and_then(Value::as_str).is_some_and(|mime| mime.starts_with("image/")))
-                        .map(|image| Media {
-                            id: image.get("uri").and_then(Value::as_str).and_then(media::media_id).unwrap_or_default(),
-                            kind: MediaKind::Photo,
-                            file: None,
-                        });
+                    let mut photos = Vec::new();
+                    for image in images.iter().filter(|image| image.get("mime_type").and_then(Value::as_str).is_some_and(|mime| mime.starts_with("image/"))) {
+                        let raw = image.get("uri").and_then(Value::as_str).map(|uri| uri.strip_prefix("file://").unwrap_or(uri));
+                        let id = raw
+                            .and_then(|path| media::media_id(path).or_else(|| media::file_id(Path::new(path))))
+                            .unwrap_or_default();
+                        if !id.is_empty() {
+                            if let Some(path) = raw {
+                                sources.push(media::MediaSource::File { id: id.clone(), path: PathBuf::from(path) });
+                            }
+                        }
+                        photos.push(Media { id, kind: MediaKind::Photo, file: None });
+                    }
                     media.splice(0..0, photos);
                 }
                 if !text.is_empty() || !media.is_empty() {
@@ -142,7 +161,7 @@ fn read(records: &[Value]) -> Vec<Turn> {
         }
     }
     transcript::mark_answered(&mut turns);
-    turns
+    (turns, sources)
 }
 
 #[cfg(test)]
@@ -154,6 +173,22 @@ mod tests {
         let records: Vec<Value> = include_str!("../tests/fixtures/transcript.jsonl").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
         let turns = read(&records);
         assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, answered: true, .. } if text == "Reply with exactly ANTIGRAVITY_ADAPTER_OK. No tools.")));
+        let dir = std::env::temp_dir().join(format!("at-agy-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shot = dir.join("uploaded_media_1795127070439.png");
+        std::fs::write(&shot, b"fake-png-bytes").expect("write");
+        let record = serde_json::json!({
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "created_at": "2026-11-19T22:24:30Z",
+            "content": "<USER_REQUEST>\nlook\n</USER_REQUEST>",
+            "media": [{"mime_type": "image/png", "uri": shot.to_str().expect("utf8")}]
+        });
+        let (media_turns, sources) = read_with_media(&[record]);
+        let Turn::You { media, .. } = &media_turns[0] else { panic!("user turn") };
+        assert!(at_proto::is_media_id(&media[0].id), "hashed on-disk file: {:?}", media[0].id);
+        assert_eq!(sources, vec![media::MediaSource::File { id: media[0].id.clone(), path: shot }]);
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(turns.iter().any(|turn| matches!(turn, Turn::Agent { text, complete: true, .. } if text == "ANTIGRAVITY_ADAPTER_OK")));
         assert!(turns.iter().any(|turn| matches!(turn, Turn::Tool { verb, title } if verb == "ran" && title == "printf ANTIGRAVITY_TOOL_OK")));
         assert!(turns.iter().any(|turn| matches!(turn, Turn::You { text, .. } if text == "Purple")));

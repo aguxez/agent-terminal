@@ -113,16 +113,33 @@ fn log_for(dir: &Path, session: Option<&str>) -> Option<Log> {
 
 /// Your messages, Claude's replies, one line per tool call, notices and compactions.
 pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
+    turns_and_media(records).0
+}
+
+/// Like [`turns_from_records`], also returning the embedded image bytes and
+/// hinted video paths from user turns so previews survive host restarts.
+pub fn turns_and_media(records: &[Value]) -> (Vec<Turn>, Vec<media::MediaSource>) {
     let mut turns = Vec::new();
+    let mut sources = Vec::new();
     for record in records {
         if record.get("isSidechain").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let at = record.get("timestamp").and_then(Value::as_str).and_then(transcript::unix_seconds);
         match record.get("type").and_then(Value::as_str) {
-            Some("user") => turns.extend(user_turn(record, at)),
+            Some("user") => {
+                if let Some((turn, found)) = user_turn_with_media(record, at) {
+                    turns.push(turn);
+                    sources.extend(found);
+                }
+            }
             Some("assistant") => turns.extend(assistant_turns(record)),
-            Some("attachment") => turns.extend(absorbed_prompt(record, at)),
+            Some("attachment") => {
+                if let Some((turn, found)) = absorbed_prompt(record, at) {
+                    turns.push(turn);
+                    sources.extend(found);
+                }
+            }
             Some("system") if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
                 turns.push(Turn::Compacted { at });
             }
@@ -130,7 +147,7 @@ pub fn turns_from_records(records: &[Value]) -> Vec<Turn> {
         }
     }
     at_harness::transcript::mark_answered(&mut turns);
-    transcript::window(turns)
+    (transcript::window(turns), sources)
 }
 
 /// Prompts sent while a turn ran and not yet taken: Claude Code logs each
@@ -161,7 +178,12 @@ pub(crate) fn queued(records: &[Value]) -> Vec<Turn> {
         .collect()
 }
 
+#[cfg(test)]
 fn user_turn(record: &Value, at: Option<i64>) -> Option<Turn> {
+    user_turn_with_media(record, at).map(|(turn, _)| turn)
+}
+
+fn user_turn_with_media(record: &Value, at: Option<i64>) -> Option<(Turn, Vec<media::MediaSource>)> {
     if record.get("isMeta").and_then(Value::as_bool) == Some(true)
         || record.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
     {
@@ -173,7 +195,7 @@ fn user_turn(record: &Value, at: Option<i64>) -> Option<Turn> {
 /// A prompt you sent mid-turn that Claude took into the running turn: its log
 /// has no `user` record, only this attachment (the queue logs it as removed).
 /// Task notices and subagent hand-backs arrive the same way, not from a human.
-fn absorbed_prompt(record: &Value, at: Option<i64>) -> Option<Turn> {
+fn absorbed_prompt(record: &Value, at: Option<i64>) -> Option<(Turn, Vec<media::MediaSource>)> {
     let attachment = record.get("attachment")?;
     let field = |name: &str| attachment.get(name).and_then(Value::as_str);
     if field("type") != Some("queued_command")
@@ -207,9 +229,9 @@ fn bookkeeping(text: &str) -> bool {
         .any(|tag| text.strip_prefix('<').and_then(|rest| rest.strip_prefix(tag)).is_some_and(|rest| rest.starts_with(['>', ' '])))
 }
 
-fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
-    let (text, photos) = match content {
-        Value::String(text) => (text.trim().to_owned(), Vec::new()),
+fn prompt_turn(content: &Value, at: Option<i64>) -> Option<(Turn, Vec<media::MediaSource>)> {
+    let (text, photos, mut sources) = match content {
+        Value::String(text) => (text.trim().to_owned(), Vec::new(), Vec::new()),
         Value::Array(blocks) => {
             let text = blocks
                 .iter()
@@ -219,7 +241,13 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
                 .join("\n")
                 .trim()
                 .to_owned();
-            (text, blocks.iter().filter_map(photo).collect())
+            let mut photos = Vec::new();
+            let mut sources = Vec::new();
+            for (media, source) in blocks.iter().filter_map(photo) {
+                photos.push(media);
+                sources.push(source);
+            }
+            (text, photos, sources)
         }
         _ => return None,
     };
@@ -228,10 +256,10 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
         return None;
     }
     if text.starts_with("<task-notification>") {
-        return Some(Turn::Note { text: tag(&text, "summary").unwrap_or("Background task finished").to_owned() });
+        return Some((Turn::Note { text: tag(&text, "summary").unwrap_or("Background task finished").to_owned() }, Vec::new()));
     }
     if let Some(command) = slash_command(&text) {
-        return Some(Turn::You { text: command, at, answered: false, queued: false, media: photos });
+        return Some((Turn::You { text: command, at, answered: false, queued: false, media: photos }, sources));
     }
     // Built-in slash commands, their output, `!` shell lines, reminders and
     // subagent hand-backs are Claude Code's own bookkeeping. Anything else
@@ -240,25 +268,35 @@ fn prompt_turn(content: &Value, at: Option<i64>) -> Option<Turn> {
     if bookkeeping(&text) {
         return None;
     }
-    let (text, hinted) = media::caption(&text);
+    let (text, hinted, hinted_sources) = media::caption_with_sources(&text);
+    sources.extend(hinted_sources);
     if text.is_empty() && photos.is_empty() && hinted.is_empty() {
         return None;
     }
     let media = photos.into_iter().chain(hinted).collect();
-    Some(Turn::You { text, at, answered: false, queued: false, media })
+    Some((Turn::You { text, at, answered: false, queued: false, media }, sources))
 }
 
-/// An image block as a photo. Claude stores the image itself, re-encoded when
-/// large, so its hash is the phone's id only for images Claude kept as they
-/// were; the host puts back the ids of photos it sent.
-fn photo(block: &Value) -> Option<Media> {
+/// An image block as a photo plus its embedded bytes so the host can still
+/// render it after a restart or when it was sent from desktop.
+fn photo(block: &Value) -> Option<(Media, media::MediaSource)> {
     if block.get("type").and_then(Value::as_str) != Some("image") {
         return None;
     }
-    let data = block.get("source")?.get("data")?.as_str()?;
+    let source = block.get("source")?;
+    let data = source.get("data")?.as_str()?;
     let bytes = BASE64.decode(data).ok()?;
-    let id = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(Media { id, kind: MediaKind::Photo, file: None })
+    let id: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let ext = source
+        .get("media_type")
+        .and_then(Value::as_str)
+        .and_then(media::image_ext_for_mime)
+        .unwrap_or("png")
+        .to_owned();
+    Some((
+        Media { id: id.clone(), kind: MediaKind::Photo, file: None },
+        media::MediaSource::Bytes { id, ext, bytes },
+    ))
 }
 
 fn assistant_turns(record: &Value) -> Vec<Turn> {
@@ -440,6 +478,15 @@ mod tests {
             user_turn(&record, Some(1)),
             Some(Turn::You { text: "what two colours are these images? one line".into(), at: Some(1), answered: false, queued: false, media: vec![photo.clone(), photo] })
         );
+        let (_, sources) = turns_and_media(&[record]);
+        assert_eq!(sources.len(), 2);
+        assert!(matches!(
+            &sources[0],
+            media::MediaSource::Bytes { id, ext, bytes }
+                if id == "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"
+                    && ext == "png"
+                    && bytes.starts_with(b"\x89PNG")
+        ));
     }
 
     #[test]
