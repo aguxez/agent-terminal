@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -70,4 +72,47 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+// A release APK without all four Firebase defines has no push token and
+// registers for nothing (app/lib/notify/fcm.dart), and nothing in the APK says
+// so. Release packaging refuses to start without them; an offline test build
+// opts out with --dart-define=REDIL_ALLOW_NO_FIREBASE=true. Debug and profile
+// builds are not checked.
+val firebaseDefines = listOf(
+    "FIREBASE_API_KEY",
+    "FIREBASE_APP_ID",
+    "FIREBASE_SENDER_ID",
+    "FIREBASE_PROJECT_ID",
+)
+val optOutDefine = "REDIL_ALLOW_NO_FIREBASE"
+
+// Flutter hands --dart-define values to Gradle as comma-separated base64 KEY=VALUE
+// pairs in the `dart-defines` property; a repeated key keeps its last value.
+val dartDefines: Map<String, String> =
+    (project.findProperty("dart-defines") as String?)
+        ?.split(",")
+        ?.filter { it.isNotEmpty() }
+        ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+        ?.associate { it.substringBefore("=") to it.substringAfter("=", "") }
+        ?: emptyMap()
+
+val checkReleaseFirebase = tasks.register("checkReleaseFirebase") {
+    val defines = dartDefines
+    doLast {
+        if (defines[optOutDefine] == "true") return@doLast
+        val missing = firebaseDefines.filter { defines[it].isNullOrEmpty() }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Release build without Firebase: missing ${missing.joinToString(", ")}. " +
+                    "Pass all of ${firebaseDefines.joinToString(" ")} as --dart-define, " +
+                    "or --dart-define=$optOutDefine=true for an offline test build " +
+                    "that will never receive push notes.",
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(checkReleaseFirebase)
 }

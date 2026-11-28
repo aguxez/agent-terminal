@@ -29,14 +29,15 @@ Object? _sort(Object? value) => switch (value) {
 void main() {
   test('a sealed approval opens as the note the host sealed', () async {
     final phone = await newNotificationKeyPair();
-    final opened = await openPushNote(await sealNote(askedNoteJson(), phone), phone);
+    final original = askedNoteJson();
+    final opened = await openPushNote(await sealNote(original, phone), phone);
     final asked = opened as AskedNote;
     expect(asked.host, 'devbox');
     expect(asked.agent, 'claude 01');
     expect(asked.place, 'screens › tab 1');
     expect(asked.question.episode, 40);
     expect(asked.question.text, 'Run this command?');
-    expect(_canonical(opened.toJson()), _canonical(askedNoteJson()));
+    expect(_canonical(opened.toJson()), _canonical(original));
   });
 
   test('a sealed resolution opens as well', () async {

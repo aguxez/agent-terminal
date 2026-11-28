@@ -21,6 +21,11 @@ Final outcome:
   (drawn and dropped), custom-drawn notifications, sound or vibration choices
   (the OS's per-channel settings own them).
 
+Android release packaging requires `FIREBASE_API_KEY`, `FIREBASE_APP_ID`,
+`FIREBASE_SENDER_ID`, and `FIREBASE_PROJECT_ID` as Dart defines. Supply them
+with `--dart-define` or `--dart-define-from-file`. Use
+`--dart-define=REDIL_ALLOW_NO_FIREBASE=true` only for an offline test release.
+
 ## Design (Open Design, read-only here)
 
 - Decision AL and step 6 in `specs/flow.md`; screens
