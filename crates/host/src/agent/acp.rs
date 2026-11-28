@@ -1,5 +1,4 @@
-//! The ACP (Agent Client Protocol) binding: the client side of `hermes acp`
-//! and `agy acp`, over any byte stream.
+//! The client side of `hermes acp` over any byte stream.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

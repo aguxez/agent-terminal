@@ -1,4 +1,4 @@
-//! `redil agent`: runs one headless harness over ACP and serves its driver socket.
+//! `redil agent`: runs one headless harness and serves its driver socket.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,6 @@ const HOST_WRITE: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
     Hermes,
-    Agy,
     Codex,
     Claude,
 }
@@ -36,7 +35,6 @@ impl Harness {
     pub fn name(self) -> &'static str {
         match self {
             Harness::Hermes => "hermes",
-            Harness::Agy => "agy",
             Harness::Codex => "codex",
             Harness::Claude => "claude",
         }
@@ -50,7 +48,7 @@ pub struct AgentOptions {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub resume: Option<String>,
-    /// Empty runs `<harness> acp`.
+    /// Empty uses the binding’s default command.
     pub command: Vec<String>,
     /// Put before `acp`, where the harness reads its own flags: what a goal's
     /// access asks of it (`hermes --yolo acp`; after `acp` Hermes refuses it).
@@ -95,6 +93,9 @@ pub async fn run(options: AgentOptions) -> anyhow::Result<()> {
 }
 
 async fn drive(options: AgentOptions) -> anyhow::Result<()> {
+    if options.command.first().and_then(|program| Path::new(program).file_name()) == Some("agy".as_ref()) {
+        bail!("Antigravity is unavailable as a headless Redil agent");
+    }
     let app = format!("redil-agent-{}", options.harness.name());
     let mut terminal = tokio::io::stdout();
     // Starting can take seconds; the terminal reads working, not unknown, meanwhile.
@@ -357,6 +358,14 @@ mod tests {
     #[test]
     fn a_given_command_is_run_as_it_is() {
         assert_eq!(command_line(&options(&["python3", "fake.py"], &["--yolo"])), ["python3", "fake.py"]);
+    }
+
+    #[tokio::test]
+    async fn a_headless_command_cannot_directly_launch_antigravity() {
+        for command in [&["agy", "acp"][..], &["/bin/agy", "-p", "hello"][..]] {
+            let error = run(options(command, &[])).await.expect_err("agy is refused before opening a socket");
+            assert_eq!(error.to_string(), "Antigravity is unavailable as a headless Redil agent");
+        }
     }
 
     #[test]

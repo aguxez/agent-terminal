@@ -127,7 +127,6 @@ impl A2aOp {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum HarnessArg {
     Hermes,
-    Agy,
     Codex,
     Claude,
 }
@@ -237,7 +236,7 @@ struct ServeArgs {
     /// never printed.
     #[arg(long = "fcm-service-account", env = "AT_FCM_SERVICE_ACCOUNT", value_name = "JSON")]
     fcm_service_account: Option<PathBuf>,
-    /// Run a channel's Hermes workers as headless `redil agent`
+    /// Run a channel's configured workers as headless `redil agent`
     /// drivers the host hands tasks to; `false` (or `0`) starts them as TUIs
     /// the board rings. Env: AT_DRIVER_WORKERS.
     #[arg(
@@ -250,7 +249,8 @@ struct ServeArgs {
     )]
     driver_workers: bool,
     /// Comma-separated worker harnesses to run as headless drivers when
-    /// `--driver-workers` is on (default: `hermes,codex`). Env: AT_DRIVER_KINDS.
+    /// `--driver-workers` is on. Accepts hermes, codex and claude (default:
+    /// `hermes,codex`). Env: AT_DRIVER_KINDS.
     #[arg(
         long = "driver-kinds",
         env = "AT_DRIVER_KINDS",
@@ -404,7 +404,6 @@ fn main() -> Result<()> {
             runtime.block_on(agent::run(AgentOptions {
                 harness: match args.harness {
                     HarnessArg::Hermes => Harness::Hermes,
-                    HarnessArg::Agy => Harness::Agy,
                     HarnessArg::Codex => Harness::Codex,
                     HarnessArg::Claude => Harness::Claude,
                 },
@@ -483,6 +482,7 @@ mod tests {
         let widened = serve(&["--driver-kinds", "hermes,codex,claude"]).expect("widened").driver_kinds;
         assert!(widened.has("claude"));
         assert!(serve(&["--driver-kinds", "bogus"]).is_err());
+        assert!(serve(&["--driver-kinds", "hermes,agy"]).is_err());
     }
 
     #[test]
@@ -531,12 +531,12 @@ mod tests {
 
     #[test]
     fn agent_takes_a_harness_its_flags_and_a_command_after_the_dashes() {
-        let args = agent(&["agy", "--socket", "/tmp/a.sock", "--cwd", "/w", "--model", "m1", "--", "agy", "acp", "--x"]);
-        assert!(matches!(args.harness, HarnessArg::Agy));
+        let args = agent(&["hermes", "--socket", "/tmp/a.sock", "--cwd", "/w", "--model", "m1", "--", "hermes", "acp", "--x"]);
+        assert!(matches!(args.harness, HarnessArg::Hermes));
         assert_eq!(args.socket, PathBuf::from("/tmp/a.sock"));
         assert_eq!(args.model.as_deref(), Some("m1"));
         assert_eq!(args.resume, None);
-        assert_eq!(args.command, ["agy", "acp", "--x"]);
+        assert_eq!(args.command, ["hermes", "acp", "--x"]);
         assert!(agent(&["hermes", "--socket", "/s", "--cwd", "/w"]).command.is_empty());
     }
 
@@ -545,6 +545,12 @@ mod tests {
         let args = agent(&["hermes", "--socket", "/s", "--cwd", "/w", "--harness-arg=--yolo"]);
         assert_eq!(args.harness_args, ["--yolo"]);
         assert!(args.command.is_empty());
+    }
+
+    #[test]
+    fn agent_rejects_antigravity_as_a_headless_harness() {
+        let result = Cli::try_parse_from(["redil", "agent", "agy", "--socket", "/s", "--cwd", "/w"]);
+        assert_eq!(result.expect_err("agy is unavailable").kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

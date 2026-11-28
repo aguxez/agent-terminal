@@ -83,11 +83,10 @@ pub fn task_file_for(socket: &std::path::Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-const KNOWN_DRIVER_KINDS: [&str; 4] = ["hermes", "agy", "codex", "claude"];
+const KNOWN_DRIVER_KINDS: [&str; 3] = ["hermes", "codex", "claude"];
 
 /// Which worker harnesses run as headless `redil agent` drivers rather than
-/// TUIs. Defaults to `hermes,codex`; `claude` and `agy` stay TUIs until
-/// approvals reach the phone (phase 4) unless opted in with `--driver-kinds`.
+/// TUIs. Defaults to `hermes,codex`; `claude` can opt in with `--driver-kinds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverKinds(BTreeSet<String>);
 
@@ -326,6 +325,9 @@ impl Drivers {
     /// preset's environment, and its guard reads the task from the driver's
     /// task file, which the driver rewrites as each task arrives.
     pub async fn start_governed(&self, host: &Host, start: &workers::Start, tree: &worktree::Made, launch: Option<hc::DriverLaunch>) -> Result<String> {
+        if !KNOWN_DRIVER_KINDS.contains(&start.kind.as_str()) {
+            bail!("{} is unavailable as a headless Redil agent", start.kind);
+        }
         let profile = tree.profile.as_str();
         lock(&self.starting).insert(profile.to_owned());
         let started = self.start_unguarded(host, start, tree, launch).await;
@@ -387,7 +389,7 @@ impl Drivers {
     /// that restarted finds the drivers that outlived it. Cheap when every
     /// driver is known.
     pub async fn adopt(&self, terminals: &[Terminal]) {
-        for terminal in terminals.iter().filter(|terminal| terminal.driver) {
+        for terminal in terminals.iter().filter(|terminal| terminal.driver && terminal.kind.as_deref() != Some("agy")) {
             if self.registry().knows(&terminal.profile) || lock(&self.starting).contains(&terminal.profile) {
                 continue;
             }
@@ -404,6 +406,9 @@ impl Drivers {
                     continue;
                 }
             };
+            if !KNOWN_DRIVER_KINDS.contains(&ready.harness.as_str()) {
+                continue;
+            }
             let lead_cwd = terminals.iter().find(|candidate| candidate.pane == lead).and_then(|found| found.cwd.clone()).unwrap_or_default();
             let worker = Worker {
                 profile: terminal.profile.clone(),
@@ -1283,6 +1288,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adopt_ignores_a_legacy_antigravity_driver() {
+        let bench = Bench::new("legacy-agy").await;
+        let listener = tokio::net::UnixListener::bind(bench.socket(PROFILE)).expect("a socket");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("the host connects");
+            let ready = FromDriver::Ready { harness: "agy".into(), session: "s1".into(), open: None };
+            stream.write_all(&line(&ready)).await.expect("ready");
+        });
+        let terminals = [terminal("w1:p2", PROFILE, Some("w1:p1"), &bench.repo, true)];
+        let drivers = bench.drivers(NO_BOARD);
+
+        drivers.adopt(&terminals).await;
+
+        server.await.expect("the old driver replied");
+        assert!(!drivers.registry().knows(PROFILE));
+        bench.cleanup();
+    }
+
+    #[tokio::test]
     async fn adopt_reconnects_and_settles_the_held_turn_once() {
         let bench = Bench::new("adopt").await;
         let driver = bench.driver();
@@ -1399,7 +1423,7 @@ mod tests {
         let kinds = DriverKinds::default();
         assert!(kinds.has("hermes"));
         assert!(kinds.has("codex"));
-        assert!(!kinds.has("agy"), "agy stays a TUI worker until its approvals can be answered");
+        assert!(!kinds.has("agy"));
         assert!(!kinds.has("claude") && !kinds.has(""));
     }
 
