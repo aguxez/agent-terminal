@@ -1403,14 +1403,12 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   /// of its tasks.
   List<Pane> _goalMembers(List<Pane> members) {
     final goal = _thread?.id;
-    // A calm goal's strip holds its lead, and a worker only while it needs you (BY).
-    final calm = _openGoal()?.terms != null;
     final named = <String>{
       for (final entry in _log(widget.state))
         if (entry is ChannelGoal && entry.id == goal)
           if (entry.lead case AgentAuthor(:final pane?)) pane,
       for (final entry in _log(widget.state))
-        if (entry is ChannelTask && entry.goal == goal && (!calm || (entry.hold != null && !entry.hold!.answered)))
+        if (entry is ChannelTask && entry.goal == goal && !entry.isFinished)
           if (entry.holder case AgentAuthor(:final pane?)) pane,
     };
     return [for (final pane in members) if (named.contains(pane.id)) pane];

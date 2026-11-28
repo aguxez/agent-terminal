@@ -470,7 +470,7 @@ void main() {
       expect(find.text('2 tasks'), findsOneWidget);
       expect(find.text('↓'), findsOneWidget);
       expect(find.bySemanticsLabel('hermes 02, lead, working'), findsOneWidget);
-      expect(find.bySemanticsLabel('codex 01, working'), findsOneWidget);
+      expect(find.bySemanticsLabel('codex 01, working'), findsNothing, reason: 'its tasks here are done or failed');
       expect(find.bySemanticsLabel('claude 01, working'), findsOneWidget);
       expect(find.bySemanticsLabel('hermes 01, lead, working'), findsNothing, reason: "another goal's lead");
       expect(find.bySemanticsLabel('hermes 03, lead, needs you'), findsNothing);

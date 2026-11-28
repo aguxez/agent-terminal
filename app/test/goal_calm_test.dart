@@ -151,13 +151,44 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets("the strip holds only the lead while no worker needs you", (tester) async {
+  String task(String state, {String goal = '40'}) =>
+      '{"kind":"task","id":"44","by":$_lead,"at":1795340110,"title":"The cancel link","state":"$state",'
+      '"holder":{"kind":"agent","pane":"w17:pZ1","profile":"codex"},"goal":"$goal"}';
+  const agreed = '{"id":"41","agreed":1795340080}';
+  final leadAlone = RegExp(r'^Members\nhermes 01, lead, working$');
+  final lead = RegExp(r'^hermes 01, lead, working$');
+  final withWorker = RegExp(r'^codex 01, working$');
+
+  testWidgets('a calm goal whose task a worker holds shows the worker in the strip', (tester) async {
     _phone(tester);
     final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: '{"id":"41","agreed":1795340080}'), ..._thread])));
+    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working')])));
     await tester.pumpAndSettle();
     await _openGoal(tester);
-    expect(find.bySemanticsLabel(RegExp(r'^Members\nhermes 01, lead, working$')), findsOneWidget);
+    expect(find.bySemanticsLabel(lead), findsOneWidget);
+    expect(find.bySemanticsLabel(withWorker), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a worker whose task in the goal is done leaves the strip', (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('done')])));
+    await tester.pumpAndSettle();
+    await _openGoal(tester);
+    expect(find.bySemanticsLabel(withWorker), findsNothing);
+    expect(find.bySemanticsLabel(leadAlone), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets("another goal's worker is not in the strip", (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working', goal: '99')])));
+    await tester.pumpAndSettle();
+    await _openGoal(tester);
+    expect(find.bySemanticsLabel(withWorker), findsNothing);
+    expect(find.bySemanticsLabel(leadAlone), findsOneWidget);
     semantics.dispose();
   });
 
