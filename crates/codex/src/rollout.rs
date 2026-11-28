@@ -63,7 +63,10 @@ fn process_rollout(db: &Path, view: &PaneView) -> Option<PathBuf> {
 
 /// The newest interactive thread among the files a process holds. Subagent
 /// threads of the same process hold rollouts too; only `source = 'cli'` is the
-/// pane's own conversation.
+/// pane's own conversation. A process started under a linked `CODEX_HOME` holds
+/// the rollout by a path that differs from the one the index stores, so a path
+/// the index does not know is looked up by the thread id in its name and
+/// accepted only when both paths are the same file.
 fn held_thread(db: &Path, held: &[PathBuf]) -> Option<PathBuf> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     conn.busy_timeout(Duration::from_millis(BUSY_MS)).ok()?;
@@ -71,13 +74,43 @@ fn held_thread(db: &Path, held: &[PathBuf]) -> Option<PathBuf> {
         .prepare("SELECT updated_at_ms FROM threads WHERE rollout_path = ?1 AND source = 'cli' AND archived = 0")
         .ok()?;
     held.iter()
-        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl")))
         .filter_map(|path| {
-            let updated: i64 = statement.query_row([path.to_string_lossy()], |row| row.get(0)).ok()?;
+            let name = path.file_name()?.to_str()?;
+            if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
+                return None;
+            }
+            let updated = match statement.query_row([path.to_string_lossy()], |row| row.get::<_, i64>(0)) {
+                Ok(updated) => updated,
+                Err(rusqlite::Error::QueryReturnedNoRows) => linked_thread(&conn, thread_id(name)?, path)?,
+                Err(_) => return None,
+            };
             Some((updated, path))
         })
         .max_by_key(|(updated, _)| *updated)
         .map(|(_, path)| path.clone())
+}
+
+/// The thread id in `rollout-<date>-<id>.jsonl`: the last 36 characters of the
+/// stem, which must read as a UUID.
+fn thread_id(name: &str) -> Option<&str> {
+    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    let shape = [8, 13, 18, 23];
+    let uuid = id.char_indices().all(|(at, c)| if shape.contains(&at) { c == '-' } else { c.is_ascii_hexdigit() });
+    uuid.then_some(id)
+}
+
+/// When the index holds thread `id` as an interactive, unarchived thread whose
+/// rollout is the very file at `held` (a different path to it), its update time.
+fn linked_thread(conn: &Connection, id: &str, held: &Path) -> Option<i64> {
+    let (stored, updated): (String, i64) = conn
+        .query_row(
+            "SELECT rollout_path, updated_at_ms FROM threads WHERE id = ?1 AND source = 'cli' AND archived = 0",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    (std::fs::canonicalize(stored).ok()? == std::fs::canonicalize(held).ok()?).then_some(updated)
 }
 
 /// The pane's thread. Codex titles its terminal `<thread name> | <folder>` and
@@ -268,6 +301,45 @@ mod tests {
         );
         assert_eq!(held_thread(&db, &held(&["/h/state_5.sqlite", "/r/rollout-unknown.jsonl"])), None, "a fresh codex holds no thread yet");
         assert_eq!(held_thread(&db, &[]), None);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).expect("clean");
+    }
+
+    #[test]
+    fn a_rollout_held_through_a_linked_codex_home_is_the_threads_own() {
+        const MINE: &str = "019a0000-0000-7000-8000-00000000000a";
+        const OTHER: &str = "019a0000-0000-7000-8000-00000000000b";
+        let dir = std::env::temp_dir().join(format!("at-codex-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real/sessions");
+        std::fs::create_dir_all(&real).expect("real sessions");
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("home")).expect("link");
+        let file = |name: String| {
+            let path = real.join(name);
+            std::fs::write(&path, "").expect("rollout");
+            path
+        };
+        let mine = file(format!("rollout-2026-11-28T10-00-00-{MINE}.jsonl"));
+        let other = file(format!("rollout-2026-11-28T10-00-00-{OTHER}.jsonl"));
+        // Same thread id, a different file: the index names it by another path.
+        let decoy = dir.join(format!("rollout-2026-11-28T10-00-00-{OTHER}.jsonl"));
+        std::fs::write(&decoy, "").expect("decoy");
+        let db = dir.join("state.sqlite");
+        let conn = Connection::open(&db).expect("db");
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, source TEXT, archived INTEGER, updated_at_ms INTEGER);",
+        )
+        .expect("schema");
+        let linked = dir.join("home/sessions").join(mine.file_name().expect("name"));
+        conn.execute("INSERT INTO threads VALUES (?1, ?2, 'cli', 0, 5)", [MINE, &linked.to_string_lossy()]).expect("mine");
+        conn.execute("INSERT INTO threads VALUES (?1, ?2, 'cli', 0, 9)", [OTHER, &decoy.to_string_lossy()]).expect("other");
+        assert_eq!(held_thread(&db, std::slice::from_ref(&mine)), Some(mine.clone()), "the indexed link names the held file");
+        assert_eq!(held_thread(&db, std::slice::from_ref(&other)), None, "the index names a different file for that id");
+        assert_eq!(held_thread(&db, &[other, mine.clone()]), Some(mine.clone()), "a competitor cannot displace it");
+        conn.execute("UPDATE threads SET source = 'subagent' WHERE id = ?1", [MINE]).expect("update");
+        assert_eq!(held_thread(&db, std::slice::from_ref(&mine)), None, "the cli filter holds on the linked path");
+        conn.execute("UPDATE threads SET source = 'cli', archived = 1 WHERE id = ?1", [MINE]).expect("update");
+        assert_eq!(held_thread(&db, &[mine]), None, "the archived filter holds on the linked path");
         drop(conn);
         std::fs::remove_dir_all(&dir).expect("clean");
     }
