@@ -131,6 +131,7 @@ void main() {
               }) => true,
               onResume: (_) => true,
               onRetryPost: (_) {},
+              onDeletePost: (_) {},
               onRetry: () {},
               pickFiles: () async => null,
               pickMedia: (_, _) async => null,

@@ -691,6 +691,7 @@ void main() {
       openRaw: (_) async => throw StateError('the zen view never opens a session'),
       onSend: (_) => true,
       onResend: (_) {},
+      onDelete: (_) {},
       onAnswer: (_) {},
       onStop: () {},
       onBack: () {},

@@ -106,6 +106,7 @@ Widget _screen(AppState state, {ChannelPost? onPost, Map<String?, DateTime> read
           onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (_) => true,
           onRetryPost: (_) {},
+          onDeletePost: (_) {},
           onRetry: () {},
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,

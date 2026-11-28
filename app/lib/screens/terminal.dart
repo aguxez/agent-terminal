@@ -34,6 +34,7 @@ import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
 import 'composer.dart';
 import 'conversation.dart';
+import 'send_options.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
 import 'media_sheet.dart';
@@ -53,6 +54,7 @@ class TerminalScreen extends StatefulWidget {
     required this.openRaw,
     required this.onSend,
     required this.onResend,
+    required this.onDelete,
     required this.onAnswer,
     required this.onStop,
     required this.onBack,
@@ -109,6 +111,9 @@ class TerminalScreen extends StatefulWidget {
   /// The phone's document picker (decision AY); null when the user cancels.
   final Future<List<PickedFile>?> Function() pickFiles;
   final void Function(PendingPrompt) onResend;
+
+  /// Takes a prompt that will not finish sending off this phone (decision CF).
+  final void Function(PendingPrompt) onDelete;
   final void Function(Answer) onAnswer;
 
   /// Interrupts the agent's running turn.
@@ -1069,6 +1074,15 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
           final arriving = sentAt != null && _fresh(sentAt);
           final sending = prompt.delivery == Delivery.sending;
           Widget draw() {
+            final uploading = prompt.media.isNotEmpty && prompt.uploaded < 1;
+            final stuck = sending && _slow.stuck(prompt.id, prompt.at) && !uploading;
+            final actions = retry || stuck
+                ? SendActions(again: () => widget.onResend(prompt), delete: () => widget.onDelete(prompt))
+                : null;
+            void options() {
+              if (actions != null) unawaited(openSendOptions(context, actions));
+            }
+
             final label = switch (prompt.delivery) {
               Delivery.unconfirmed => 'you · not confirmed · tap to resend',
               Delivery.failed => switch (prompt.reason) {
@@ -1080,7 +1094,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   context,
                   at: prompt.at,
                   slow: _slow.slow(prompt.id, prompt.at),
-                  uploading: prompt.media.isNotEmpty && prompt.uploaded < 1,
+                  stuck: stuck,
+                  uploading: uploading,
                   uploaded: prompt.uploaded,
                 ),
             };
@@ -1089,7 +1104,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               text: prompt.text,
               media: [for (final item in prompt.media) item.media],
               outlined: !sending,
-              onTap: retry ? () => widget.onResend(prompt) : null,
+              onTap: retry ? () => widget.onResend(prompt) : (stuck ? options : null),
+              onLongPress: retry ? options : null,
+              actions: actions,
               inkFrom: sending && arriving ? label : null,
               onArrived: arriving ? () => _arriving.remove(prompt.at) : null,
             );

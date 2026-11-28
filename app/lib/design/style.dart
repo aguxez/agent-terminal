@@ -149,10 +149,11 @@ class Rule extends StatelessWidget {
 
 /// Press feedback: 0.97 over 120ms, the design's only motion on a control.
 class Pressable extends StatefulWidget {
-  const Pressable({required this.child, this.onTap, this.onTapDown, super.key});
+  const Pressable({required this.child, this.onTap, this.onLongPress, this.onTapDown, super.key});
 
   final Widget child;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final VoidCallback? onTapDown;
 
   @override
@@ -176,6 +177,7 @@ class _PressableState extends State<Pressable> {
       onTapCancel: enabled ? () => setState(() => _down = false) : null,
       onTapUp: enabled ? (_) => setState(() => _down = false) : null,
       onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: AnimatedScale(
         scale: _down ? 0.97 : 1,
         duration: AtMotion.tPress,

@@ -79,6 +79,7 @@ Widget _terminal({
       openRaw: openRaw ?? (_) async => throw StateError('zen only'),
       onSend: (_) => true,
       onResend: (_) {},
+      onDelete: (_) {},
       onAnswer: (_) {},
       onStop: () {},
       onBack: () {},

@@ -64,6 +64,7 @@ Widget _screen({
           onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
           onResume: (_) => true,
           onRetryPost: (_) {},
+          onDeletePost: (_) {},
           onRetry: () {},
           onWorkspaceMenu: onWorkspaceMenu,
           onAgentMenu: onAgentMenu,

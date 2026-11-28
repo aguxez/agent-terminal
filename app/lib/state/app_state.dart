@@ -1335,7 +1335,9 @@ AppState postUnanswered(AppState state, int request) => _updatePost(
       (post) => post.delivery == Delivery.sending && !post.acked ? post.withDelivery(Delivery.unconfirmed) : post,
     );
 
-/// [request]'s post gone: retried as a new one, or done.
+/// [request]'s post gone: retried as a new one, deleted from this phone
+/// (decision CF), or done. An answer the board gives it later finds nothing to
+/// change, and the log shows whatever it did take.
 AppState dropPost(AppState state, int request) {
   final mutations = state.mutations.drop(request);
   return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
@@ -1486,7 +1488,9 @@ AppState syncing(AppState state, String paneId) {
 AppState sendFailed(AppState state, int request, String reason) =>
     updatePending(state, request, (p) => p.failed(reason));
 
-/// Forgets one pending prompt, e.g. before sending it again.
+/// Forgets one pending prompt: before sending it again, or deleted from this
+/// phone (decision CF). An answer the host gives it later finds nothing to
+/// change, and the turns show whatever it did take.
 AppState dropPending(AppState state, PendingPrompt prompt) {
   final mutations = state.mutations.drop(prompt.id);
   return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);

@@ -125,6 +125,7 @@ Widget _screen(
             return true;
           },
           onRetryPost: (_) {},
+          onDeletePost: (_) {},
           onRetry: () {},
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,

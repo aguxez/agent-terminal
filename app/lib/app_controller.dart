@@ -797,7 +797,7 @@ final class AppController extends ChangeNotifier {
         }, file: item.kind == MediaKind.file);
         done += item.size;
       }
-      if (!identical(gateway, _gateway)) return;
+      if (!identical(gateway, _gateway) || _state.mutations[post.request] == null) return;
       final files = [
         for (final item in media)
           if (item.file case final file?) SentFile(upload: item.name, name: file.name),
@@ -856,6 +856,10 @@ final class AppController extends ChangeNotifier {
       hardline: failed.hardline,
     );
   }
+
+  /// Deletes a stuck post from this phone only (decision CF): the board keeps
+  /// it if it already has it.
+  void deletePost(PendingPost stuck) => _update(dropPost(_state, stuck.request));
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
   bool resumeHold(String channel, String task) {
@@ -986,7 +990,7 @@ final class AppController extends ChangeNotifier {
         }, file: item.kind == MediaKind.file);
         done += item.size;
       }
-      if (!identical(gateway, _gateway)) return;
+      if (!identical(gateway, _gateway) || _state.mutations[id] == null) return;
       final files = [
         for (final m in media)
           if (m.file case final file?) SentFile(upload: m.name, name: file.name),
@@ -1053,6 +1057,10 @@ final class AppController extends ChangeNotifier {
     if (!_sendAs(id, paneId, prompt.text)) return;
     _update(promptSent(dropPending(_state, prompt), paneId, prompt.text, at, id: id));
   }
+
+  /// Deletes a stuck prompt from this phone only (decision CF): the agent keeps
+  /// it if it already has it.
+  void deletePrompt(PendingPrompt prompt) => _update(dropPending(_state, prompt));
 
   /// The raw view's osewa session: the mirror command with this pane filled in.
   Future<RawSession> openRaw(Pane pane) async {

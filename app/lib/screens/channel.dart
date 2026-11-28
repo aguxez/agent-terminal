@@ -35,6 +35,7 @@ import 'box_attach.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
+import 'send_options.dart';
 import 'goal_drop.dart';
 import 'home.dart' show AgentTile, HoldName;
 import 'insets.dart';
@@ -75,6 +76,7 @@ class ChannelScreen extends StatefulWidget {
     required this.onPost,
     required this.onResume,
     required this.onRetryPost,
+    required this.onDeletePost,
     required this.onRetry,
     this.focusTask,
     this.pickMedia = _mediaSheet,
@@ -131,6 +133,9 @@ class ChannelScreen extends StatefulWidget {
 
   /// Sends a post that never reached the board again.
   final void Function(PendingPost) onRetryPost;
+
+  /// Takes a post that will not finish sending off this phone (decision CF).
+  final void Function(PendingPost) onDeletePost;
 
   /// The connection line's Retry now (decision AN).
   final VoidCallback onRetry;
@@ -1904,6 +1909,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final sentAt = _arriving[post.request];
     final arriving = sentAt != null && _fresh(sentAt);
     Widget draw() {
+      final uploading = post.media.isNotEmpty && post.uploaded < 1;
+      final stuck = sending && _slow.stuck(post.request, post.at) && !uploading;
+      final actions = retry || stuck
+          ? SendActions(again: () => widget.onRetryPost(post), delete: () => widget.onDeletePost(post))
+          : null;
+      void options() {
+        if (actions != null) unawaited(openSendOptions(context, actions));
+      }
+
       final label = switch (post.delivery) {
         Delivery.failed => switch (post.reason) {
             final reason? => 'you · not sent · $reason · tap to resend',
@@ -1913,7 +1927,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             context,
             at: post.at,
             slow: _slow.slow(post.request, post.at),
-            uploading: post.media.isNotEmpty && post.uploaded < 1,
+            stuck: stuck,
+            uploading: uploading,
             uploaded: post.uploaded,
           ),
         Delivery.unconfirmed => 'you · not confirmed · tap to resend',
@@ -1924,7 +1939,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         text: channelMarkup(widget.state, post.text),
         media: [for (final item in post.media) item.media],
         outlined: !sending,
-        onTap: retry ? () => widget.onRetryPost(post) : null,
+        onTap: retry ? () => widget.onRetryPost(post) : (stuck ? options : null),
+        onLongPress: retry ? options : null,
+        actions: actions,
         inkFrom: sending && arriving ? label : null,
         onArrived: arriving ? () => _arriving.remove(post.request) : null,
       );

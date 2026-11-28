@@ -35,6 +35,7 @@ Widget _screen(AppState state, List<Uri> opened) => MaterialApp(
         openRaw: (_) async => throw StateError('zen only'),
         onSend: (_) => true,
         onResend: (_) {},
+        onDelete: (_) {},
         onAnswer: (_) {},
         onStop: () {},
         onBack: () {},

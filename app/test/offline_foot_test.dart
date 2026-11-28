@@ -56,6 +56,7 @@ Widget _screen(
           openRaw: (_) => Completer<RawSession>().future,
           onSend: (_) => true,
           onResend: (_) {},
+          onDelete: (_) {},
           onAnswer: (answer) => answers?.add(answer),
           onStop: () {},
           onBack: () {},

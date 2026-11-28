@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderProxyBox, RenderProxySliver, ScrollDirection, SliverGeometry;
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +19,7 @@ import '../state/app_state.dart';
 import 'connection_line.dart';
 import 'markdown_view.dart';
 import 'media_tiles.dart';
+import 'send_options.dart';
 
 /// Where each log was left, by [ConversationScroll.scrollKey]: null means at
 /// the end. It outlives the screen, so coming back lands where you were.
@@ -631,20 +633,51 @@ class ConnectionBeat {
 }
 
 /// A message you sent draws as sent at once (decision 75); only one the host
-/// has not shown [after] it left says "sending". Each one's wait is a timer
-/// set when a screen first draws it, so the clock is read once per message,
-/// never per frame; it notifies when one turns slow, so only the blocks on
-/// their way redraw, not the log (docs/PERFORMANCE.md).
+/// has not shown [after] after it left says "sending", and one still not
+/// shown [stuckAfter] after it left offers Send again and Delete (decision
+/// CF). Each one's wait is a timer set when a screen first draws it, so the
+/// clock is read once per message, never per frame; it notifies when one
+/// turns slow or stuck, so only the blocks on their way redraw, not the log
+/// (docs/PERFORMANCE.md).
 class SlowSends extends ChangeNotifier {
   static const after = Duration(seconds: 2);
+  static const stuckAfter = Duration(seconds: 5);
 
-  final _waiting = <int, Timer>{};
-  final _slow = <int>{};
+  late final _slow = _Waits(after, notifyListeners);
+  late final _stuck = _Waits(stuckAfter, notifyListeners);
 
   /// Whether mutation [id], sent at [at] (Unix seconds, the phone's clock),
   /// has waited long enough to say so. One with no time known says so at once.
-  bool slow(int id, int? at) {
-    if (_slow.contains(id)) return true;
+  bool slow(int id, int? at) => _slow.passed(id, at);
+
+  /// Whether it has waited long enough to offer its options.
+  bool stuck(int id, int? at) => _stuck.passed(id, at);
+
+  /// Forgets every message but [pending], the ones still on their way.
+  void keep(Set<int> pending) {
+    _slow.keep(pending);
+    _stuck.keep(pending);
+  }
+
+  @override
+  void dispose() {
+    _slow.dispose();
+    _stuck.dispose();
+    super.dispose();
+  }
+}
+
+/// One wait of [SlowSends]: which messages have been out for [after].
+class _Waits {
+  _Waits(this.after, this.onPassed);
+
+  final Duration after;
+  final VoidCallback onPassed;
+  final _waiting = <int, Timer>{};
+  final _passed = <int>{};
+
+  bool passed(int id, int? at) {
+    if (_passed.contains(id)) return true;
     if (_waiting.containsKey(id)) return false;
     // [at] is whole seconds: one sent this second can read up to 1 s old.
     const grain = Duration(seconds: 1);
@@ -652,20 +685,19 @@ class SlowSends extends ChangeNotifier {
         ? after + grain
         : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(at * 1000));
     if (waited >= after + grain) {
-      _slow.add(id);
+      _passed.add(id);
       return true;
     }
     _waiting[id] = Timer(waited < grain ? after : after + grain - waited, () {
       _waiting.remove(id);
-      _slow.add(id);
-      notifyListeners();
+      _passed.add(id);
+      onPassed();
     });
     return false;
   }
 
-  /// Forgets every message but [pending], the ones still on their way.
   void keep(Set<int> pending) {
-    _slow.removeWhere((id) => !pending.contains(id));
+    _passed.removeWhere((id) => !pending.contains(id));
     _waiting.removeWhere((id, timer) {
       if (pending.contains(id)) return false;
       timer.cancel();
@@ -673,12 +705,10 @@ class SlowSends extends ChangeNotifier {
     });
   }
 
-  @override
   void dispose() {
     for (final timer in _waiting.values) {
       timer.cancel();
     }
-    super.dispose();
   }
 }
 
@@ -707,15 +737,17 @@ String youLabel(BuildContext context, {int? at, bool answered = false}) {
 
 /// The label of a message still [Delivery.sending], drawn filled as sent
 /// (decision 75): what the host's row will read, until [slow], or while its
-/// media uploads.
+/// media uploads (which wins over [stuck], decision CF).
 String sendingLabel(
   BuildContext context, {
   required int? at,
   required bool slow,
+  required bool stuck,
   required bool uploading,
   required double uploaded,
 }) {
   if (uploading) return 'you · sending ${(uploaded * 100).floor()}%';
+  if (stuck) return 'you · still sending · tap for options';
   if (slow) return 'you · sending …';
   return youLabel(context, at: at);
 }
@@ -730,6 +762,8 @@ class YouBlock extends StatelessWidget {
     required this.outlined,
     this.media = const [],
     this.onTap,
+    this.onLongPress,
+    this.actions,
     this.inkFrom,
     this.onInked,
     this.onArrived,
@@ -743,6 +777,13 @@ class YouBlock extends StatelessWidget {
   /// Above the text, the full frame when alone.
   final List<Media> media;
   final VoidCallback? onTap;
+
+  /// Holding it: a failed or unconfirmed message's sheet (decision CF).
+  final VoidCallback? onLongPress;
+
+  /// What a screen reader can do with a message that will not finish
+  /// sending: the same two rows the sheet has.
+  final SendActions? actions;
 
   /// It just left or was just taken: ink sweeps over its outline from the
   /// right edge (decision AK), which still reads this label, then [onInked].
@@ -802,7 +843,17 @@ class YouBlock extends StatelessWidget {
             build: (progress) => FadeTransition(opacity: progress, child: block),
           );
     final tap = onTap;
-    return tap == null ? shown : Pressable(onTap: tap, child: shown);
+    if (tap == null) return shown;
+    final pressable = Pressable(onTap: tap, onLongPress: onLongPress, child: shown);
+    final actions = this.actions;
+    if (actions == null) return pressable;
+    return Semantics(
+      customSemanticsActions: {
+        const CustomSemanticsAction(label: SendActions.againLabel): actions.again,
+        const CustomSemanticsAction(label: SendActions.deleteLabel): actions.delete,
+      },
+      child: pressable,
+    );
   }
 
   /// The outline is drawn over the box, not around it, so the message keeps

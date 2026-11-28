@@ -85,6 +85,7 @@ Widget _screen(
           onSendMedia: (_, _) => true,
           pickMedia: (_, _) async => null,
           onResend: (_) {},
+          onDelete: (_) {},
           onAnswer: (_) {},
           onStop: () {},
           onBack: () {},

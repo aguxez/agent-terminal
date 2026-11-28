@@ -52,6 +52,7 @@ Widget _screen(AppState state, {bool sinceLeft = true, bool still = false}) => M
       sinceLeft: sinceLeft,
       onSend: (_) => true,
       onResend: (_) {},
+      onDelete: (_) {},
       onAnswer: (_) {},
       onStop: () {},
       onBack: () {},

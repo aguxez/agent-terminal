@@ -51,6 +51,7 @@ Widget _terminal({String paneId = 'w1:p1', ValueChanged<Pane>? onSwitch}) => Ter
       openRaw: (_) async => throw StateError('the zen view never opens a session'),
       onSend: (_) => true,
       onResend: (_) {},
+      onDelete: (_) {},
       onAnswer: (_) {},
       onStop: () {},
       onBack: () {},

@@ -73,6 +73,7 @@ Widget _terminal({
         return true;
       },
       onResend: (_) {},
+      onDelete: (_) {},
       onAnswer: (_) {},
       onBack: () {},
       onRetry: () {},

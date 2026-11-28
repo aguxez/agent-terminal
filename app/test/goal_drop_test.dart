@@ -110,6 +110,7 @@ Widget _screen(AppState state, {Map<String?, DateTime> reads = const {}, bool re
         onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
         onResume: (_) => true,
         onRetryPost: (_) {},
+        onDeletePost: (_) {},
         onRetry: () {},
         pickFiles: () async => null,
         pickMedia: (_, _) async => null,

@@ -1,12 +1,20 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/conversation.dart' show SlowSends;
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/settings.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAABBklEQVR42u3cwQmAMAxA0Q7iAKWjOISXOrygO+gG4klC8uAPEPpugbRd56HENU8AWIAFWIAFWIAFGLAAC7AAC7B+At7nViHAgAEDBgwYMGDAgAEDBgwYsE2WAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACLMCABViABViABViAAQtwme51iRlgwIABCzBgwIABAwYMGDBgwIAFGDBgwIABAwYMGDBgwEoMPEbXS2GBP84PGDBgwIABAwYMGDBgwIABAxZgwIAVIMCABViABViABViAAQuwAAuwAAuwANcFdn3kt1kBFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAU4fw85W6O83JW1qwAAAABJRU5ErkJggg==');
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["m","{pane}"]}';
@@ -43,6 +51,7 @@ Widget _screen(
   String pane = 'w1:p1',
   bool Function(String)? onSend,
   void Function(PendingPrompt)? onResend,
+  void Function(PendingPrompt)? onDelete,
 }) => MaterialApp(
   home: Material(
     child: TerminalScreen(
@@ -54,6 +63,7 @@ Widget _screen(
       openRaw: (_) async => throw StateError('zen only'),
       onSend: onSend ?? (_) => true,
       onResend: onResend ?? (_) {},
+      onDelete: onDelete ?? (_) {},
       onAnswer: (_) {},
       onStop: () {},
       onBack: () {},
@@ -231,7 +241,7 @@ void main() {
     var state = _state({'w1:p1': _conversation(3)});
     state = promptSent(state, 'w1:p1', 'deploy it', 1762880000);
     await _open(tester, _screen(state));
-    expect(find.text('you · sending …'), findsOneWidget);
+    expect(find.text('you · still sending · tap for options'), findsOneWidget, reason: 'sent long ago, it offers its options');
     expect(_visible(tester, 'deploy it'), isTrue);
 
     state = reduce(
@@ -264,5 +274,108 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('// not sent · text kept'), findsOneWidget);
     expect(find.text('ship it'), findsOneWidget);
+  });
+
+  group('a message that will not finish sending (decision CF)', () {
+    Future<void> sendingFor(WidgetTester tester, {void Function(PendingPrompt)? onResend, void Function(PendingPrompt)? onDelete}) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final state = promptSent(_state({'w1:p1': _conversation(3)}), 'w1:p1', 'deploy it', now);
+      await _open(tester, _screen(state, onResend: onResend, onDelete: onDelete));
+    }
+
+    testWidgets('says sending at 2 s, still sending with its options at 5 s, and both rows act', (tester) async {
+      final resent = <String>[];
+      final deleted = <String>[];
+      await sendingFor(tester, onResend: (p) => resent.add(p.text), onDelete: (p) => deleted.add(p.text));
+      expect(find.text('you · still sending · tap for options'), findsNothing);
+
+      await tester.pump(SlowSends.after + const Duration(milliseconds: 10));
+      expect(find.text('you · sending …'), findsOneWidget);
+      await tester.tap(find.text('deploy it'));
+      await tester.pump();
+      expect(find.text('Send again'), findsNothing, reason: 'a tap before 5 s opens nothing');
+
+      await tester.pump(SlowSends.stuckAfter - SlowSends.after);
+      expect(find.text('you · still sending · tap for options'), findsOneWidget);
+      expect(find.text('you · sending …'), findsNothing);
+
+      await tester.tap(find.text('deploy it'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send again'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+
+      await tester.tap(find.text('Send again'));
+      await tester.pumpAndSettle();
+      expect(resent, ['deploy it']);
+      expect(find.text('Send again'), findsNothing, reason: 'the sheet closes on the row');
+
+      await tester.tap(find.text('deploy it'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(deleted, ['deploy it']);
+      expect(find.text('Delete'), findsNothing);
+    });
+
+    testWidgets('the upload percent wins while media goes up', (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final photo = Attachment(
+        id: 'a1',
+        ext: 'jpg',
+        kind: MediaKind.photo,
+        size: 10,
+        read: () async => Uint8List(10),
+        preview: MediaPreview(bytes: _png, width: 160, height: 120),
+      );
+      var state = promptSent(_state({'w1:p1': _conversation(3)}), 'w1:p1', 'deploy it', now, media: [photo]);
+      state = updatePending(state, state.pending['w1:p1']!.single.id, (p) => p.withUploaded(0.4));
+      await _open(tester, _screen(state));
+      await tester.pump(SlowSends.stuckAfter + const Duration(milliseconds: 10));
+
+      expect(find.text('you · sending 40%'), findsOneWidget);
+      expect(find.text('you · still sending · tap for options'), findsNothing);
+      await tester.tap(find.text('deploy it'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send again'), findsNothing);
+    });
+
+    testWidgets('a failed one keeps its tap to resend, and holding it opens the sheet', (tester) async {
+      final resent = <String>[];
+      final deleted = <String>[];
+      var state = promptSent(_state({'w1:p1': _conversation(3)}), 'w1:p1', 'deploy it', 1762880000);
+      state = sendFailed(state, state.pending['w1:p1']!.single.id, 'no link');
+      await _open(tester, _screen(state, onResend: (p) => resent.add(p.text), onDelete: (p) => deleted.add(p.text)));
+
+      await tester.tap(find.text('you · not sent · no link · tap to resend'));
+      await tester.pumpAndSettle();
+      expect(resent, ['deploy it']);
+      expect(find.text('Send again'), findsNothing);
+
+      await tester.longPress(find.text('you · not sent · no link · tap to resend'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(deleted, ['deploy it']);
+      expect(resent, ['deploy it'], reason: 'the long press did not also resend');
+    });
+
+    testWidgets('a screen reader gets the same two actions', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final resent = <String>[];
+      final deleted = <String>[];
+      var state = promptSent(_state({'w1:p1': _conversation(3)}), 'w1:p1', 'deploy it', 1762880000);
+      state = state.copyWith(
+        mutations: state.mutations.map((m) => m is PendingPrompt ? m.withDelivery(Delivery.unconfirmed) : m),
+      );
+      await _open(tester, _screen(state, onResend: (p) => resent.add(p.text), onDelete: (p) => deleted.add(p.text)));
+
+      final node = tester.getSemantics(find.text('you · not confirmed · tap to resend'));
+      final actions = node.getSemanticsData().customSemanticsActionIds ?? const [];
+      expect(
+        [for (final id in actions) CustomSemanticsAction.getAction(id)?.label],
+        containsAll(['Send again', 'Delete']),
+      );
+      semantics.dispose();
+    });
   });
 }

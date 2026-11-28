@@ -618,6 +618,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         onResume: (task) => _controller.resumeHold(id, task),
         onHardLine: (task, answer) => _controller.post(id, '', thread: task, hardline: answer),
         onRetryPost: _controller.retryPost,
+        onDeletePost: _controller.deletePost,
         onRetry: _controller.retry,
         voice: _controller.settings.dictation ? _voice : null,
         onVoiceSettings: _openSettingsOver,
@@ -909,6 +910,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onSend: (text) => _controller.sendPrompt(pane.id, text),
           onSendMedia: (text, media) => _controller.sendMedia(pane.id, text, media),
           onResend: (prompt) => _controller.resendPrompt(pane.id, prompt),
+          onDelete: _controller.deletePrompt,
           onAnswer: (answer) => _controller.answer(pane.id, answer),
           onStop: () => _controller.stop(pane.id),
           onBack: () {

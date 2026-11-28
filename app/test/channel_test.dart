@@ -254,6 +254,7 @@ Widget _screen(
   void Function(String)? onResume,
   void Function(Pane)? onOpenAgent,
   void Function(PendingPost)? onRetryPost,
+  void Function(PendingPost)? onDeletePost,
   VoidCallback? onWatch,
   VoidCallback? onUnwatch,
   VoiceInputFake? voice,
@@ -279,6 +280,7 @@ Widget _screen(
             return true;
           },
           onRetryPost: onRetryPost ?? (_) {},
+          onDeletePost: onDeletePost ?? (_) {},
           onRetry: () {},
           voice: voice,
           pickFiles: pickFiles ?? () async => null,
@@ -1138,7 +1140,7 @@ void main() {
       )));
     await tester.pumpWidget(_screen(state, onRetryPost: (post) => retried = post));
 
-    expect(find.text('you · sending …'), findsOneWidget);
+    expect(find.text('you · still sending · tap for options'), findsOneWidget, reason: 'sent with no time known, it offers its options at once');
     expect(find.text('you · not sent · board unavailable · tap to resend'), findsOneWidget);
     expect(find.text('board unavailable'), findsNothing, reason: 'the reason rides the block\'s label');
 
@@ -1168,6 +1170,117 @@ void main() {
     await tester.tap(find.text('Cut the release.'));
     await tester.pumpAndSettle();
     expect(retried?.request, 43);
+  });
+
+  group('a post that will not finish sending (decision CF)', () {
+    PendingPost sending(int at) => PendingPost(request: 41, channel: 'nails', text: 'Ship it.', at: at);
+
+    testWidgets('says still sending at 5 s and its two rows act, as zen\'s do', (tester) async {
+      _phone(tester, height: 3000);
+      PendingPost? retried;
+      PendingPost? deleted;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final state = _state().copyWith(mutations: Mutations.empty.add(sending(now)));
+      await tester.pumpWidget(_screen(state, onRetryPost: (p) => retried = p, onDeletePost: (p) => deleted = p));
+
+      await tester.pump(SlowSends.after + const Duration(milliseconds: 10));
+      expect(find.text('you · sending …'), findsOneWidget);
+      await tester.tap(find.text('Ship it.'));
+      await tester.pump();
+      expect(find.text('Send again'), findsNothing, reason: 'a tap before 5 s opens nothing');
+
+      await tester.pump(SlowSends.stuckAfter - SlowSends.after);
+      expect(find.text('you · still sending · tap for options'), findsOneWidget);
+      expect(find.text('you · sending …'), findsNothing);
+
+      await tester.tap(find.text('Ship it.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send again'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+
+      await tester.tap(find.text('Send again'));
+      await tester.pumpAndSettle();
+      expect(retried?.request, 41);
+      expect(find.text('Send again'), findsNothing);
+
+      await tester.tap(find.text('Ship it.'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(deleted?.request, 41);
+      expect(find.text('Delete'), findsNothing);
+    });
+
+    testWidgets('the upload percent wins while media goes up', (tester) async {
+      _phone(tester, height: 3000);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final photo = Attachment(
+        id: 'a1',
+        ext: 'jpg',
+        kind: MediaKind.photo,
+        size: 10,
+        read: () async => Uint8List(10),
+        preview: MediaPreview(bytes: Uint8List(8), width: 160, height: 120),
+      );
+      final post = PendingPost(request: 41, channel: 'nails', text: 'Ship it.', at: now, media: [photo]).withUploaded(0.4);
+      await tester.pumpWidget(_screen(_state().copyWith(mutations: Mutations.empty.add(post))));
+      await tester.pump(SlowSends.stuckAfter + const Duration(milliseconds: 10));
+
+      expect(find.text('you · sending 40%'), findsOneWidget);
+      expect(find.text('you · still sending · tap for options'), findsNothing);
+    });
+
+    testWidgets('an unconfirmed one keeps its tap to resend, and holding it opens the sheet', (tester) async {
+      _phone(tester, height: 3000);
+      PendingPost? retried;
+      PendingPost? deleted;
+      final state = _state().copyWith(
+        mutations: Mutations.empty.add(const PendingPost(
+          request: 43,
+          channel: 'nails',
+          text: 'Cut the release.',
+          delivery: Delivery.unconfirmed,
+        )),
+      );
+      await tester.pumpWidget(_screen(state, onRetryPost: (p) => retried = p, onDeletePost: (p) => deleted = p));
+
+      await tester.tap(find.text('Cut the release.'));
+      await tester.pumpAndSettle();
+      expect(retried?.request, 43);
+      expect(find.text('Send again'), findsNothing);
+
+      retried = null;
+      await tester.longPress(find.text('Cut the release.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send again'), findsOneWidget);
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(deleted?.request, 43);
+      expect(retried, isNull, reason: 'the long press did not also resend');
+    });
+
+    testWidgets('a screen reader gets the same two actions', (tester) async {
+      _phone(tester, height: 3000);
+      final semantics = tester.ensureSemantics();
+      final state = _state().copyWith(
+        mutations: Mutations.empty.add(const PendingPost(
+          request: 44,
+          channel: 'nails',
+          text: 'Pushed and released.',
+          delivery: Delivery.failed,
+          reason: 'board unavailable',
+        )),
+      );
+      await tester.pumpWidget(_screen(state));
+
+      final node = tester.getSemantics(find.text('you · not sent · board unavailable · tap to resend'));
+      final actions = node.getSemanticsData().customSemanticsActionIds ?? const [];
+      expect(
+        [for (final id in actions) CustomSemanticsAction.getAction(id)?.label],
+        containsAll(['Send again', 'Delete']),
+      );
+      semantics.dispose();
+    });
   });
 
   testWidgets('an author the fleet does not hold keeps the resting gutter tile and the board\'s name',

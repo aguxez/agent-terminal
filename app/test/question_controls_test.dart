@@ -140,6 +140,7 @@ Future<List<Answer>> _pumpTerminal(
             openRaw: (_) async => throw StateError('the zen view never opens a session'),
             onSend: (_) => true,
             onResend: (_) {},
+            onDelete: (_) {},
             onAnswer: answers.add,
             onStop: () {},
             onBack: () {},
