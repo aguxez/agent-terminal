@@ -45,8 +45,9 @@ pub struct Start {
     pub lead: String,
     pub task: String,
     pub goal: Option<String>,
-    /// The model chosen with `kind`, in the same read of the settings.
+    /// The model and effort chosen with `kind`, in the same read of the settings.
     pub model: Option<at_harness::models::Model>,
+    pub effort: Option<String>,
 }
 
 /// The starts this run already made: what must never be started twice while
@@ -110,11 +111,11 @@ pub fn plan_with(
         let Some(lead) = lead_for(channel, goal.as_deref(), terminals) else { continue };
         let configured = configured(channel, goal.as_deref());
         let Some(lead_kind) = configured.as_ref().map(|role| role.harness.clone()).or_else(|| lead.kind.clone()) else { continue };
-        let (kind, model) = match configured {
-            Some(role) => (role.harness, role.model),
-            None => (wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind), None),
+        let (kind, model, effort) = match configured {
+            Some(role) => (role.harness, role.model, role.effort),
+            None => (wanted.clone().filter(|kind| crate::launch::find(kind).is_some()).unwrap_or(lead_kind), None, None),
         };
-        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone(), goal: goal.clone(), model });
+        starts.push(Start { channel: channel.clone(), kind, lead: lead.pane.clone(), task: id.clone(), goal: goal.clone(), model, effort });
     }
     starts
 }
@@ -314,7 +315,7 @@ mod tests {
         let starts = plan(&[ready("12", None)], &terminals, &Ledger::default());
         assert_eq!(
             starts,
-            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None }]
+            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None }]
         );
     }
 
@@ -419,7 +420,7 @@ mod tests {
     #[test]
     fn a_failed_driver_start_is_tried_again_once_its_wait_is_over() {
         let terminals = vec![lead()];
-        let start = Start { channel: "agent-terminal".into(), kind: "hermes".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None };
+        let start = Start { channel: "agent-terminal".into(), kind: "hermes".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None };
         let mut ledger = Ledger::default();
         ledger.record(&start);
         ledger.failed(&start, std::time::Duration::from_secs(600));
@@ -486,7 +487,7 @@ mod tests {
     }
 
     fn start(task: &str) -> Start {
-        Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: task.into(), goal: None, model: None }
+        Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: task.into(), goal: None, model: None, effort: None }
     }
 
     fn finished_worker(pane: &str) -> Terminal {
@@ -566,7 +567,7 @@ mod tests {
     fn a_configured_worker_harness_wins_over_the_label_and_the_leads_kind() {
         let mut unknown = lead();
         unknown.kind = None;
-        let starts = plan_with(&[ready("12", Some("codex")), ready("14", None)], &[unknown], &Ledger::default(), &|_, _| Some(crate::agents::Role { harness: "hermes".into(), model: None }));
+        let starts = plan_with(&[ready("12", Some("codex")), ready("14", None)], &[unknown], &Ledger::default(), &|_, _| Some(crate::agents::Role { harness: "hermes".into(), model: None, effort: None }));
         assert_eq!(starts.iter().map(|start| (&start.task[..], &start.kind[..])).collect::<Vec<_>>(), [("12", "hermes"), ("14", "hermes")]);
         assert_eq!(
             plan(&[ready("12", Some("claude"))], &[lead()], &Ledger::default())[0].kind,
@@ -575,7 +576,7 @@ mod tests {
         );
     }
     #[test]
-    fn a_start_carries_the_harness_and_model_of_one_read() {
+    fn a_start_carries_the_harness_model_and_effort_of_one_read() {
         use at_harness::models::Model;
         use crate::agents::Role;
 
@@ -584,15 +585,21 @@ mod tests {
             reads.set(reads.get() + 1);
             let model = |id: &str| Some(Model { provider: None, id: id.into() });
             Some(if reads.get() % 2 == 1 {
-                Role { harness: "codex".into(), model: model("gpt-6.2-sol") }
+                Role { harness: "codex".into(), model: model("gpt-6.2-sol"), effort: Some("xhigh".into()) }
             } else {
-                Role { harness: "claude".into(), model: model("opus") }
+                Role { harness: "claude".into(), model: model("opus"), effort: Some("high".into()) }
             })
         };
         let starts = plan_with(&[ready("12", None), ready("14", None)], &[lead()], &Ledger::default(), &configured);
-        let pairs: Vec<(&str, Option<&str>)> =
-            starts.iter().map(|start| (start.kind.as_str(), start.model.as_ref().map(|model| model.id.as_str()))).collect();
-        assert_eq!(pairs, [("codex", Some("gpt-6.2-sol")), ("claude", Some("opus"))], "never one setting's harness with another's model");
+        let triples: Vec<(&str, Option<&str>, Option<&str>)> = starts
+            .iter()
+            .map(|start| (start.kind.as_str(), start.model.as_ref().map(|model| model.id.as_str()), start.effort.as_deref()))
+            .collect();
+        assert_eq!(
+            triples,
+            [("codex", Some("gpt-6.2-sol"), Some("xhigh")), ("claude", Some("opus"), Some("high"))],
+            "never one setting's harness with another's model or effort"
+        );
         assert_eq!(reads.get(), 2, "one read per start");
     }
 }

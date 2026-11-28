@@ -107,6 +107,14 @@ pub trait Adapter: Sync {
     fn model_needs_provider(&self) -> bool {
         false
     }
+    /// The reasoning efforts this harness takes beside its model; `None` when
+    /// it takes none (its model ids carry the effort). A harness whose
+    /// [`Adapter::models_read`] returns `Catalog { efforts: Some(..), .. }`
+    /// refines this per model when that read succeeds.
+    fn efforts(&self) -> Option<models::Efforts>;
+    /// The arguments that start this harness at reasoning effort `level`,
+    /// after [`Adapter::model_args`]. Empty for a harness that takes none.
+    fn effort_args(&self, level: &str) -> Vec<String>;
 
     /// The question a waiting pane asks. A masked prompt (a password, a
     /// secret, a code) is `QuestionKind::Secret`, naming what it needs.

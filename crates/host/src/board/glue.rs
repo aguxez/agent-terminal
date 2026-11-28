@@ -543,16 +543,16 @@ impl Glue {
                 if let (Some(drivers), false) = (drivers, asks) {
                     match worktree::make(&folder, &start.kind, &taken).await {
                         Ok(tree) => {
-                            let launch = match (start.goal.as_deref(), terms.as_ref()) {
-                                (Some(goal), Some(terms)) => match host.driver_launch(&start.kind, goal, &start.task, terms, &tree).await {
-                                    Ok(launch) => Some(launch),
-                                    Err(error) => {
-                                        eprintln!("board: worker for task #{} in {} not started: {error}", start.task, start.channel);
-                                        lock(&ledger).failed(&start, retry);
-                                        return;
-                                    }
-                                },
-                                _ => None,
+                            let launch = match host
+                                .driver_launch(&start.kind, start.goal.as_deref(), &start.task, terms.as_ref(), start.effort.as_deref(), &tree)
+                                .await
+                            {
+                                Ok(launch) => launch,
+                                Err(error) => {
+                                    eprintln!("board: worker for task #{} in {} not started: {error}", start.task, start.channel);
+                                    lock(&ledger).failed(&start, retry);
+                                    return;
+                                }
                             };
                             match drivers.start_governed(&host, &start, &tree, launch).await {
                                 Ok(_) => {
@@ -576,23 +576,29 @@ impl Glue {
                     return;
                 }
                 match worktree::make(&folder, &start.kind, &taken).await {
-                    Ok(tree) => match host
-                        .start_worker(
-                            &start.lead,
-                            &start.kind,
-                            &start.channel,
-                            &tree,
-                            start.model.as_ref(),
-                            start.goal.as_deref().map(|goal| WorkerOf { goal, task: &start.task, terms: terms.as_ref() }),
-                        )
-                        .await
-                    {
-                        Ok(_) => {}
-                        Err(error) => eprintln!(
-                            "board: worker for task #{} in {} failed: {error}",
-                            start.task, start.channel
-                        ),
-                    },
+                    Ok(tree) => {
+                        let role = crate::agents::Role {
+                            harness: start.kind.clone(),
+                            model: start.model.clone(),
+                            effort: start.effort.clone(),
+                        };
+                        match host
+                            .start_worker(
+                                &start.lead,
+                                &role,
+                                &start.channel,
+                                &tree,
+                                start.goal.as_deref().map(|goal| WorkerOf { goal, task: &start.task, terms: terms.as_ref() }),
+                            )
+                            .await
+                        {
+                            Ok(_) => {}
+                            Err(error) => eprintln!(
+                                "board: worker for task #{} in {} failed: {error}",
+                                start.task, start.channel
+                            ),
+                        }
+                    }
                     Err(error) => eprintln!(
                         "board: worker for task #{} in {} has no worktree: {error:#}",
                         start.task, start.channel
@@ -773,7 +779,6 @@ impl Glue {
         let own = self.own(channel);
         let channel_lead = workers::lead_of(channel, terminals).and_then(|lead| lead.kind.as_deref());
         let (role, _) = crate::channel_settings::lead(&own, self.agents.as_deref(), channel_lead);
-        let crate::agents::Role { harness: kind, model } = role;
         let workers = crate::channel_settings::workers(&own, self.agents.as_deref());
         lock(&self.goals).booting.insert(goal.clone());
         let cli = self.drivers.as_ref().map(|drivers| drivers.lead_cli());
@@ -784,7 +789,7 @@ impl Glue {
         let channel = channel.to_owned();
         tokio::spawn(async move {
             let started = match goal_terms(&client, &goal).await {
-                Ok(terms) => host.start_goal_lead(&channel, &goal, &kind, model.as_ref(), workers.as_ref(), terms.as_ref()).await,
+                Ok(terms) => host.start_goal_lead(&channel, &goal, &role, workers.as_ref(), terms.as_ref()).await,
                 Err(error) => Err(error),
             };
             match started {
@@ -2199,6 +2204,7 @@ mod tests {
         let lead = crate::agents::Role {
             harness: "hermes".into(),
             model: Some(at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }),
+            effort: Some("high".into()),
         };
         let agents = crate::agents::AgentsConfig { lead: Some(lead), ..Default::default() };
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory).with_agents(Some(Arc::new(agents)));
@@ -2209,7 +2215,7 @@ mod tests {
 
         let starts = starts_of_agents(&runtime);
         for (_, args) in &starts {
-            assert_eq!(args, &["--tui", "--provider", "anthropic", "-m", "claude-opus-5-5"], "the config's lead role");
+            assert_eq!(args, &["--tui", "--provider", "anthropic", "-m", "claude-opus-5-5", "--reasoning", "high"], "the config's lead role");
         }
         let fleet = runtime.snapshot().await.expect("the fleet");
         let goal_of = |pane: &str| fleet.panes.iter().find(|candidate| candidate.id == pane).and_then(|found| found.labels.get("goal").cloned());
@@ -2252,10 +2258,14 @@ mod tests {
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
         let directory = host.directory();
         directory.put("agent-terminal", vec![goal_thread("40", "ready")]);
-        let config = AgentsConfig { lead: Some(Role { harness: "hermes".into(), model: None }), worker: Some(Role { harness: "hermes".into(), model: None }), ..Default::default() };
+        let config = AgentsConfig {
+            lead: Some(Role { harness: "hermes".into(), model: None, effort: None }),
+            worker: Some(Role { harness: "hermes".into(), model: None, effort: None }),
+            ..Default::default()
+        };
         let settings = Arc::new(Store::in_memory());
-        let sol = Role { harness: "codex".into(), model: Some(at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() }) };
-        settings.set("agent-terminal", AgentRole::Lead, Some(Role { harness: "claude".into(), model: None })).expect("set");
+        let sol = Role { harness: "codex".into(), model: Some(at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() }), effort: Some("xhigh".into()) };
+        settings.set("agent-terminal", AgentRole::Lead, Some(Role { harness: "claude".into(), model: None, effort: Some("high".into()) })).expect("set");
         settings.set("agent-terminal", AgentRole::Workers, Some(sol.clone())).expect("set");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory)
             .with_agents(Some(Arc::new(config)))
@@ -2275,19 +2285,22 @@ mod tests {
         assert_eq!(kinds, ["claude"], "the channel's lead over the config's");
         let fleet = runtime.snapshot().await.expect("the fleet");
         let labels = &fleet.panes.iter().find(|pane| pane.id == "w1:p2").expect("the lead").labels;
-        assert_eq!((labels.get("worker.harness").map(String::as_str), labels.get("worker.model").map(String::as_str)), (Some("codex"), Some("gpt-6.2-sol")));
+        assert_eq!(
+            (labels.get("worker.harness").map(String::as_str), labels.get("worker.model").map(String::as_str), labels.get("worker.effort").map(String::as_str)),
+            (Some("codex"), Some("gpt-6.2-sol"), Some("xhigh"))
+        );
 
-        let claude = Role { harness: "claude".into(), model: None };
+        let claude = Role { harness: "claude".into(), model: None, effort: None };
         settings.set("agent-terminal", AgentRole::Workers, Some(claude.clone())).expect("a change mid-goal");
         let terminals = glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await.expect("fleet");
         assert_eq!(glue.worker_for("agent-terminal", Some("40"), &terminals), Some(sol), "goal 40 keeps what it started under");
         assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(claude), "a goal-less task takes the channel's setting now");
         let ready = Note::Ready { id: "41".into(), channel: "agent-terminal".into(), assigned: None, wanted: Some("hermes".into()), goal: Some("40".into()) };
         let starts = workers::plan_with(&[ready], &terminals, &Ledger::default(), &|channel, goal| glue.worker_for(channel, goal, &terminals));
-        assert_eq!(starts.iter().map(|start| start.kind.as_str()).collect::<Vec<_>>(), ["codex"], "the goal's choice over the task's label");
+        assert_eq!(starts.iter().map(|start| (start.kind.as_str(), start.effort.as_deref())).collect::<Vec<_>>(), [("codex", Some("xhigh"))], "the goal's choice over the task's label");
 
         settings.set("agent-terminal", AgentRole::Workers, None).expect("cleared");
-        assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(Role { harness: "hermes".into(), model: None }), "the config once the channel has none");
+        assert_eq!(glue.worker_for("agent-terminal", None, &terminals), Some(Role { harness: "hermes".into(), model: None, effort: None }), "the config once the channel has none");
     }
 
     #[tokio::test]
@@ -2804,7 +2817,8 @@ mod tests {
         let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
         let host = Arc::new(Arc::try_unwrap(host).unwrap_or_else(|_| panic!("one owner")).with_launch_roots(Some(roots)));
         let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Merge, access: at_proto::Access::Full, back: None, ask: at_proto::AskWhen::AtBack };
-        let lead = host.start_goal_lead("agent-terminal", "40", "codex", None, None, Some(&terms)).await.expect("the lead is up");
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        let lead = host.start_goal_lead("agent-terminal", "40", &codex, None, Some(&terms)).await.expect("the lead is up");
         let tree = format!("{checkout}-goal-40");
         assert_eq!(lead.folder, tree, "the lead is told its own tree");
         assert!(std::path::Path::new(&tree).is_dir(), "the host made it");
@@ -2841,7 +2855,7 @@ mod tests {
     #[tokio::test]
     async fn a_goal_sent_without_terms_gets_a_lead_that_starts_as_before() {
         let (host, runtime) = goal_host("http://127.0.0.1:1", &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, None, None).await.expect("the lead is up");
         let started = runtime.calls().into_iter().find_map(|call| match call {
             Call::StartAgent { args, env, .. } => Some((args, env)),
             _ => None,
@@ -2854,7 +2868,7 @@ mod tests {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready","for":"local:user:ada+codex"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         let mut bell = Doorbell::new();
         glue.catch_up(&host, "local:user:ada", &mut bell).await;
@@ -2955,7 +2969,7 @@ mod tests {
         let ready = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"goal","labels":{"goal":"40"},"task":{"state":"ready"}},"replies":0}]}"#;
         let (url, _) = recording_board(vec![("GET", "/tasks", 200, ready), ("*", "", 200, r#"{"ok":true}"#)]).await;
         let (host, runtime) = goal_host(&url, &[("w1:t2", "w1:p2")]).await;
-        host.start_goal_lead("agent-terminal", "40", "codex", None, None, None).await.expect("the lead is up");
+        host.start_goal_lead("agent-terminal", "40", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, None, None).await.expect("the lead is up");
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
         glue.catch_up(&host, "local:user:ada", &mut Doorbell::new()).await;
         let typed: Vec<String> = runtime
@@ -3169,7 +3183,7 @@ mod tests {
         async fn started(&self) -> (tokio::task::JoinHandle<Result<()>>, worktree::Made) {
             let tree = worktree::make(&self.repo, "hermes", &[]).await.expect("a tree");
             let driver = self.driver(&tree.profile);
-            let start = workers::Start { channel: CHANNEL.into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "1".into(), goal: Some("40".into()), model: None };
+            let start = workers::Start { channel: CHANNEL.into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "1".into(), goal: Some("40".into()), model: None, effort: None };
             self.drivers.start(&self.host, &start, &tree).await.expect("the driver starts");
             (driver, tree)
         }

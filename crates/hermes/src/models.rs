@@ -4,11 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use at_harness::models::{Model, ModelsRead};
+use at_harness::launch::YamlEdit;
+use at_harness::models::{Catalog, Efforts, Model, ModelsRead};
 use serde_json::Value;
 
 /// Where Hermes keeps its picker's lists, under the user's home.
 pub const CACHE: &str = ".hermes/provider_models_cache.json";
+
+/// What `hermes --help` names under `--reasoning LEVEL`.
+pub const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 pub const READ: ModelsRead = ModelsRead::File { path: CACHE, parse };
 
@@ -16,7 +20,7 @@ pub const READ: ModelsRead = ModelsRead::File { path: CACHE, parse };
 /// model pairs, providers in name order and each provider's models in the
 /// picker's order. Everything else in an entry (when it was read, a
 /// fingerprint of the credentials) is not the host's.
-pub fn parse(text: &str) -> Result<Vec<Model>, String> {
+pub fn parse(text: &str) -> Result<Catalog, String> {
     let providers: BTreeMap<String, Value> =
         serde_json::from_str(text).map_err(|error| format!("not a provider cache: {error}"))?;
     let mut models = Vec::new();
@@ -33,7 +37,7 @@ pub fn parse(text: &str) -> Result<Vec<Model>, String> {
     if models.is_empty() {
         return Err("no provider lists a model".to_owned());
     }
-    Ok(models)
+    Ok(Catalog::models_only(models))
 }
 
 /// `--provider <p> -m <id>`: the provider first, since a model id alone can
@@ -45,6 +49,36 @@ pub fn args(model: &Model) -> Vec<String> {
     }
     args.extend(["-m".to_owned(), model.id.clone()]);
     args
+}
+
+pub fn efforts() -> Efforts {
+    Efforts::fixed(&EFFORTS)
+}
+
+pub fn effort_args(level: &str) -> Vec<String> {
+    vec!["--reasoning".to_owned(), level.to_owned()]
+}
+
+/// `hermes acp` drops `--reasoning` before handing off to `acp_adapter`, and
+/// its ACP session reads `agent.reasoning_effort` (after `agent.reasoning_overrides`)
+/// from `$HERMES_HOME/config.yaml`. These edits put `level` into a driver's
+/// own `config.yaml` and clear per-model overrides so the chosen effort wins,
+/// as `--reasoning` does on the TUI.
+pub fn effort_edits(level: &str) -> Vec<YamlEdit> {
+    vec![
+        YamlEdit {
+            top: "agent".into(),
+            key: "reasoning_effort".into(),
+            lines: vec![format!("  reasoning_effort: {level}")],
+            replace: true,
+        },
+        YamlEdit {
+            top: "agent".into(),
+            key: "reasoning_overrides".into(),
+            lines: vec!["  reasoning_overrides: {}".into()],
+            replace: true,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -59,7 +93,9 @@ mod tests {
 
     #[test]
     fn the_picker_cache_is_provider_and_model_pairs() {
-        let models = parse(FIXTURE).expect("the captured cache parses");
+        let catalog = parse(FIXTURE).expect("the captured cache parses");
+        assert_eq!(catalog.efforts, None);
+        let models = catalog.models;
         assert_eq!(models.len(), 9);
         assert_eq!(models[0], model("anthropic", "claude-opus-4-5-20251101"));
         assert_eq!(models[3], model("copilot", "claude-fable-5.1"), "providers in name order");
@@ -79,5 +115,15 @@ mod tests {
     fn a_model_starts_hermes_with_its_provider() {
         assert_eq!(args(&model("anthropic", "claude-opus-5-5")), ["--provider", "anthropic", "-m", "claude-opus-5-5"]);
         assert_eq!(args(&Model { provider: None, id: "claude-opus-5-5".into() }), ["-m", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn hermes_efforts_and_config_edits_match_its_cli_and_acp_reader() {
+        assert_eq!(efforts().levels, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+        assert!(efforts().by_model.is_empty());
+        assert_eq!(effort_args("xhigh"), ["--reasoning", "xhigh"]);
+        let base = "agent:\n  max_turns: 40\n  reasoning_effort: low\n  reasoning_overrides:\n    claude-opus-5-5:\n      effort: max\napprovals:\n  mode: smart\n";
+        let merged = at_harness::launch::Merge::Yaml(effort_edits("high")).apply(base);
+        assert_eq!(merged, "agent:\n  max_turns: 40\n  reasoning_effort: high\n  reasoning_overrides: {}\napprovals:\n  mode: smart\n");
     }
 }

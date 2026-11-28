@@ -64,6 +64,16 @@ impl Adapter for Antigravity {
         vec!["--model".to_owned(), model.id.clone()]
     }
 
+    /// None: `agy models` encodes the effort in each model id
+    /// (`claude-opus-5-5-high`, `gemini-4-carbon-medium`).
+    fn efforts(&self) -> Option<at_harness::models::Efforts> {
+        None
+    }
+
+    fn effort_args(&self, _level: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind: asked.ask.kind() })

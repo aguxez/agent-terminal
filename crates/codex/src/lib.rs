@@ -96,6 +96,14 @@ impl Adapter for Codex {
         vec!["--model".to_owned(), model.id.clone()]
     }
 
+    fn efforts(&self) -> Option<at_harness::models::Efforts> {
+        Some(models::efforts())
+    }
+
+    fn effort_args(&self, level: &str) -> Vec<String> {
+        models::effort_args(level)
+    }
+
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
         let kind = asked.kind();

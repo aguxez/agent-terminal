@@ -19,12 +19,17 @@ pub fn find(kind: &str) -> Option<Launcher> {
     adapters::launchers().into_iter().find(|launcher| launcher.kind == kind)
 }
 
-/// `kind`'s launcher, started on `model` when one is given: the harness's own
-/// arguments for it after the fixed ones.
-pub fn on_model(kind: &str, model: Option<&at_harness::models::Model>) -> Option<Launcher> {
+/// `kind`'s launcher, started on `model` and `effort` when given: the
+/// harness's own arguments for the model, then the effort, after the fixed ones.
+pub fn on_model(kind: &str, model: Option<&at_harness::models::Model>, effort: Option<&str>) -> Option<Launcher> {
     let mut launcher = find(kind)?;
-    if let (Some(model), Some(adapter)) = (model, adapters::by_agent(kind)) {
-        launcher.args.extend(adapter.model_args(model));
+    if let Some(adapter) = adapters::by_agent(kind) {
+        if let Some(model) = model {
+            launcher.args.extend(adapter.model_args(model));
+        }
+        if let Some(effort) = effort {
+            launcher.args.extend(adapter.effort_args(effort));
+        }
     }
     Some(launcher)
 }
@@ -102,17 +107,32 @@ pub struct Governed {
     folders: Vec<PathBuf>,
 }
 
-/// `kind` started on `model` under `held`'s access. None when `kind` is not an
-/// agent this host starts.
-pub fn governed(kind: &str, model: Option<&at_harness::models::Model>, held: &Held, roots: &Roots, tree: &Path) -> Option<Governed> {
-    governed_as(kind, model, held, roots, tree, None)
+/// `kind` started on `model` and `effort` under `held`'s access. None when
+/// `kind` is not an agent this host starts.
+pub fn governed(
+    kind: &str,
+    model: Option<&at_harness::models::Model>,
+    effort: Option<&str>,
+    held: &Held,
+    roots: &Roots,
+    tree: &Path,
+) -> Option<Governed> {
+    governed_as(kind, model, effort, held, roots, tree, None)
 }
 
 /// [`governed`], with the preset's files in a folder of `own`'s rather than
 /// the one every agent of the preset shares. A Hermes home runs one gateway
 /// owner, and every agent on the home runs its turns there with the
 /// environment of the agent that started it, guard context and all.
-pub fn governed_as(kind: &str, model: Option<&at_harness::models::Model>, held: &Held, roots: &Roots, tree: &Path, own: Option<&str>) -> Option<Governed> {
+pub fn governed_as(
+    kind: &str,
+    model: Option<&at_harness::models::Model>,
+    effort: Option<&str>,
+    held: &Held,
+    roots: &Roots,
+    tree: &Path,
+    own: Option<&str>,
+) -> Option<Governed> {
     let adapter = adapters::by_agent(kind)?;
     let folder = match own {
         Some(own) => format!("{kind}-{own}"),
@@ -128,6 +148,9 @@ pub fn governed_as(kind: &str, model: Option<&at_harness::models::Model>, held: 
     let Launch { mut args, env: harness_env, files, in_tree } = adapter.launch(held.terms.access, &guard);
     if let Some(model) = model {
         args.extend(adapter.model_args(model));
+    }
+    if let Some(effort) = effort {
+        args.extend(adapter.effort_args(effort));
     }
     let guards = roots.state.join("guard");
     let mut env = harness_env;
@@ -150,6 +173,20 @@ pub fn governed_as(kind: &str, model: Option<&at_harness::models::Model>, held: 
 }
 
 impl Governed {
+    /// Writes `effort` into a Hermes driver's own `config.yaml`: `hermes acp`
+    /// drops `--reasoning` and reads `agent.reasoning_effort` from its home.
+    pub fn with_hermes_effort(mut self, effort: Option<&str>) -> Self {
+        let Some(effort) = effort else { return self };
+        for file in &mut self.files {
+            if let Body::Derived { merge: at_harness::launch::Merge::Yaml(edits), .. } = &mut file.body {
+                if file.path.file_name().and_then(|name| name.to_str()) == Some("config.yaml") {
+                    edits.extend(at_hermes::effort_edits(effort));
+                }
+            }
+        }
+        self
+    }
+
     /// Writes what the line points at. Writing it again changes nothing.
     pub fn write(&self) -> io::Result<()> {
         for folder in &self.folders {
@@ -162,6 +199,39 @@ impl Governed {
             write_in_tree(&self.tree, file)?;
         }
         Ok(())
+    }
+}
+
+/// A headless Hermes worker's own home when its goal carries no terms (or it
+/// has no goal) yet its role sets `effort`: `hermes acp` reads its reasoning
+/// effort from `$HERMES_HOME/config.yaml`, not `--reasoning`.
+pub fn hermes_driver_effort(profile: &str, effort: &str, roots: &Roots, tree: &Path) -> Governed {
+    let dir = roots.state.join("launch").join("driver").join(format!("hermes-{profile}"));
+    let home = dir.join("hermes");
+    let locks = dir.join("hermes-locks");
+    let linked = ["auth.json", ".env", "SOUL.md", "skills", "memories", "plugins", "hooks", "agent-hooks"]
+        .map(str::to_owned)
+        .to_vec();
+    Governed {
+        launcher: Launcher { kind: "hermes".to_owned(), args: Vec::new() },
+        env: vec![
+            ("HERMES_HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ("HERMES_GATEWAY_LOCK_DIR".to_owned(), locks.to_string_lossy().into_owned()),
+        ],
+        files: vec![
+            File { path: locks, body: Body::Folder },
+            File { path: home.clone(), body: Body::Links { base: roots.hermes_base.clone(), names: at_harness::launch::Names::Only(linked) } },
+            File {
+                path: home.join("config.yaml"),
+                body: Body::Derived {
+                    base: roots.hermes_base.join("config.yaml"),
+                    merge: at_harness::launch::Merge::Yaml(at_hermes::effort_edits(effort)),
+                },
+            },
+        ],
+        in_tree: Vec::new(),
+        tree: tree.to_path_buf(),
+        folders: Vec::new(),
     }
 }
 
@@ -300,7 +370,7 @@ mod tests {
     }
 
     fn line(kind: &str, access: at_proto::Access, dir: &Path) -> String {
-        let governed = governed(kind, None, &held(access), &roots(dir), Path::new("/src/agent-terminal-codex-2")).expect("a known agent");
+        let governed = governed(kind, None, None, &held(access), &roots(dir), Path::new("/src/agent-terminal-codex-2")).expect("a known agent");
         crate::runtime::core::hc::agent_line(kind, &governed.launcher.args, None, None, &governed.env)
     }
 
@@ -348,23 +418,32 @@ mod tests {
     }
 
     #[test]
-    fn a_model_follows_the_presets_arguments() {
+    fn a_model_and_effort_follow_the_presets_arguments() {
         let dir = scratch("model");
         let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
-        let governed = governed("hermes", Some(&model), &held(at_proto::Access::Full), &roots(&dir), Path::new("/t")).expect("hermes");
-        assert_eq!(governed.launcher.args, ["--tui", "--yolo", "--provider", "anthropic", "-m", "claude-sonnet-5-5"]);
+        let governed_hermes = governed("hermes", Some(&model), Some("high"), &held(at_proto::Access::Full), &roots(&dir), Path::new("/t")).expect("hermes");
+        assert_eq!(
+            governed_hermes.launcher.args,
+            ["--tui", "--yolo", "--provider", "anthropic", "-m", "claude-sonnet-5-5", "--reasoning", "high"]
+        );
+        let codex_model = at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() };
+        let governed_codex = governed("codex", Some(&codex_model), Some("xhigh"), &held(at_proto::Access::Branch), &roots(&dir), Path::new("/t")).expect("codex");
+        assert_eq!(
+            governed_codex.launcher.args,
+            ["--approve-for-me", "-c", "features.hooks=true", "--model", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"xhigh\""]
+        );
         assert!(governed_none("bash", &dir));
         let _ = fs::remove_dir_all(&dir);
     }
 
     fn governed_none(kind: &str, dir: &Path) -> bool {
-        governed(kind, None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).is_none()
+        governed(kind, None, None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).is_none()
     }
 
     #[test]
     fn a_policy_file_the_host_keeps_is_named_and_one_it_lacks_is_not() {
         let dir = scratch("policy");
-        let env_of = |dir: &Path| governed("claude", None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).expect("claude").env;
+        let env_of = |dir: &Path| governed("claude", None, None, &held(at_proto::Access::Ask), &roots(dir), Path::new("/t")).expect("claude").env;
         assert!(!env_of(&dir).iter().any(|(name, _)| name == ENV_POLICY));
         fs::create_dir_all(dir.join("state/guard")).expect("guard folder");
         fs::write(dir.join("state/guard/policy.toml"), "units = []\n").expect("policy");
@@ -396,7 +475,7 @@ mod tests {
         fs::write(board.join("state.db"), "x").expect("store");
         fs::write(board.join("config.yaml"), "approvals:\n  mode: off\nhooks:\n  subagent_stop:\n    - command: log\n").expect("config");
         let write = |kind: &str| {
-            let governed = governed(kind, None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect(kind);
+            let governed = governed(kind, None, None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect(kind);
             governed.write().expect("written");
             governed
         };
@@ -419,7 +498,7 @@ mod tests {
         assert!(dir.join("state/launch/branch/hermes/hermes-locks").is_dir());
         assert!(dir.join("state/guard").is_dir(), "where the grants and their spent marks go");
         let store = crate::board::hardline::Store::at(dir.join("state/guard"));
-        let told = governed("codex", None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect("codex launches").env;
+        let told = governed("codex", None, None, &held(at_proto::Access::Branch), &roots(&dir), &dir.join("tree")).expect("codex launches").env;
         assert_eq!(
             told.iter().find(|(name, _)| name == ENV_GRANTS).map(|(_, path)| PathBuf::from(path)),
             store.path("3726"),
@@ -444,7 +523,7 @@ mod tests {
         let tree = dir.join("tree");
         fs::create_dir_all(&tree).expect("tree");
         git(&tree, &["init", "-q"]);
-        let governed = governed("agy", None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
+        let governed = governed("agy", None, None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
         governed.write().expect("written");
         governed.write().expect("written again");
         let hooks = fs::read_to_string(tree.join(".agents/hooks.json")).expect("hook file");
@@ -463,7 +542,7 @@ mod tests {
         fs::create_dir_all(tree.join(".agents")).expect("folder");
         git(&tree, &["init", "-q"]);
         fs::write(tree.join(".agents/hooks.json"), "{\"PreToolUse\": []}\n").expect("theirs");
-        let governed = governed("agy", None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
+        let governed = governed("agy", None, None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
         let error = governed.write().expect_err("it is not ours to replace");
         assert!(error.to_string().contains("somebody else's file"), "{error}");
         assert_eq!(fs::read_to_string(tree.join(".agents/hooks.json")).expect("still theirs"), "{\"PreToolUse\": []}\n");
@@ -488,13 +567,41 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_model_follows_the_fixed_arguments() {
+    fn a_configured_model_and_effort_follow_the_fixed_arguments() {
         let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
         assert_eq!(
-            on_model("hermes", Some(&model)).map(|launcher| launcher.args),
-            Some(vec!["--tui".into(), "--provider".into(), "anthropic".into(), "-m".into(), "claude-sonnet-5-5".into()])
+            on_model("hermes", Some(&model), Some("high")).map(|launcher| launcher.args),
+            Some(vec!["--tui".into(), "--provider".into(), "anthropic".into(), "-m".into(), "claude-sonnet-5-5".into(), "--reasoning".into(), "high".into()])
         );
-        assert_eq!(on_model("hermes", None), find("hermes"), "no model, the launcher as it was");
-        assert!(on_model("bash", Some(&model)).is_none());
+        assert_eq!(
+            on_model("claude", None, Some("max")).map(|launcher| launcher.args),
+            Some(vec!["--effort".into(), "max".into()])
+        );
+        assert_eq!(
+            on_model("codex", None, Some("medium")).map(|launcher| launcher.args),
+            Some(vec!["--approve-for-me".into(), "-c".into(), "model_reasoning_effort=\"medium\"".into()])
+        );
+        assert_eq!(on_model("hermes", None, None), find("hermes"), "no model or effort, the launcher as it was");
+        assert!(on_model("bash", Some(&model), None).is_none());
+    }
+
+    #[test]
+    fn a_hermes_driver_writes_its_effort_into_its_own_config_yaml() {
+        let dir = scratch("driver-effort");
+        let board = dir.join("hermes-board");
+        fs::create_dir_all(board.join("skills")).expect("skills");
+        fs::write(board.join("config.yaml"), "agent:\n  reasoning_effort: low\n  reasoning_overrides:\n    m:\n      effort: max\n").expect("config");
+        let ungoverned = hermes_driver_effort("hermes-2", "high", &roots(&dir), &dir.join("tree"));
+        ungoverned.write().expect("written");
+        let yaml = fs::read_to_string(dir.join("state/launch/driver/hermes-hermes-2/hermes/config.yaml")).expect("config");
+        assert_eq!(yaml, "agent:\n  reasoning_effort: high\n  reasoning_overrides: {}\n");
+
+        let governed_driver = governed_as("hermes", None, None, &held(at_proto::Access::Full), &roots(&dir), &dir.join("tree"), Some("hermes-3"))
+            .expect("hermes")
+            .with_hermes_effort(Some("xhigh"));
+        governed_driver.write().expect("written");
+        let yaml = fs::read_to_string(dir.join("state/launch/full/hermes-hermes-3/hermes/config.yaml")).expect("config");
+        assert!(yaml.contains("  reasoning_effort: xhigh\n") && yaml.contains("  reasoning_overrides: {}\n") && yaml.contains("  mode: smart\n"), "{yaml}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

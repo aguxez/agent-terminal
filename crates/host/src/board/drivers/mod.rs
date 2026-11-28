@@ -64,6 +64,18 @@ pub fn headless_args(kind: &str, access: at_proto::Access, launcher_args: &[Stri
     }
 }
 
+/// The arguments that start a headless `kind` at `effort`, beyond
+/// [`headless_args`]. A governed Claude driver already keeps its launcher's
+/// arguments, effort among them, and Hermes reads its effort from its own
+/// `config.yaml` (`hermes acp` drops `--reasoning`), so neither takes more here.
+pub fn driver_effort_args(kind: &str, effort: Option<&str>, governed: bool) -> Vec<String> {
+    let Some(effort) = effort else { return Vec::new() };
+    if kind == "hermes" || (kind == "claude" && governed) {
+        return Vec::new();
+    }
+    crate::adapters::by_agent(kind).map(|adapter| adapter.effort_args(effort)).unwrap_or_default()
+}
+
 /// Where a driver's guard reads the task it is on: beside its socket.
 pub fn task_file_for(socket: &std::path::Path) -> PathBuf {
     let mut path = socket.as_os_str().to_owned();
@@ -942,7 +954,7 @@ mod tests {
     }
 
     fn start(goal: Option<&str>) -> workers::Start {
-        workers::Start { channel: "ch".into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "7".into(), goal: goal.map(str::to_owned), model: None }
+        workers::Start { channel: "ch".into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "7".into(), goal: goal.map(str::to_owned), model: None, effort: None }
     }
 
     fn tid(id: &str) -> TaskId {
@@ -1304,6 +1316,17 @@ mod tests {
         assert!(second.registry().idle_in("ch", None, None).is_some());
         driver.abort();
         bench.cleanup();
+    }
+
+    #[test]
+    fn a_driver_takes_its_effort_where_its_harness_reads_it() {
+        assert_eq!(driver_effort_args("codex", Some("xhigh"), true), ["-c", "model_reasoning_effort=\"xhigh\""]);
+        assert_eq!(driver_effort_args("codex", Some("low"), false), ["-c", "model_reasoning_effort=\"low\""]);
+        assert!(driver_effort_args("claude", Some("max"), true).is_empty(), "the governed launcher already carries --effort");
+        assert_eq!(driver_effort_args("claude", Some("max"), false), ["--effort", "max"]);
+        assert!(driver_effort_args("hermes", Some("high"), true).is_empty(), "hermes reads it from its config.yaml");
+        assert!(driver_effort_args("agy", Some("high"), false).is_empty(), "antigravity takes none beside its model");
+        assert!(driver_effort_args("codex", None, true).is_empty());
     }
 
     #[test]

@@ -568,12 +568,13 @@ final class ChannelRoles {
       };
 }
 
-/// The models the host read for a harness; with [failed], the host file's
-/// list and why the harness's own could not be read.
+/// The models and reasoning efforts the host read for a harness; with
+/// [failed], the host file's list and why the harness's own could not be read.
 final class HarnessModels {
-  const HarnessModels({required this.models, this.failed});
+  const HarnessModels({required this.models, this.efforts, this.failed});
 
   final List<HarnessModel> models;
+  final Efforts? efforts;
   final String? failed;
 }
 
@@ -1014,7 +1015,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     case ModelsMsg():
       return state.copyWith(harnessModels: {
         ...state.harnessModels,
-        msg.harness: HarnessModels(models: msg.models, failed: msg.failed),
+        msg.harness: HarnessModels(models: msg.models, efforts: msg.efforts, failed: msg.failed),
       });
     case ChannelSettingsSetMsg():
       return _updateMutation<RoleSet>(state, msg.request, (set) => set.taken);

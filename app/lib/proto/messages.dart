@@ -1385,11 +1385,12 @@ final class HarnessModel {
 
 /// What one role of a channel starts on.
 final class RoleChoice {
-  const RoleChoice({required this.harness, this.model});
+  const RoleChoice({required this.harness, this.model, this.effort});
 
   factory RoleChoice.fromJson(Map<String, Object?> m) => RoleChoice(
         harness: jsonStr(m, 'harness'),
         model: jsonOptMap(m, 'model') == null ? null : HarnessModel.fromJson(jsonMap(m, 'model')),
+        effort: jsonOptStr(m, 'effort'),
       );
 
   /// A launcher's kind.
@@ -1398,7 +1399,69 @@ final class RoleChoice {
   /// Null: the harness's own default model.
   final HarnessModel? model;
 
-  Map<String, Object?> toJson() => {'harness': harness, if (model case final model?) 'model': model.toJson()};
+  /// Null: the harness's own default effort.
+  final String? effort;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RoleChoice && other.harness == harness && other.model == model && other.effort == effort;
+
+  @override
+  int get hashCode => Object.hash(harness, model, effort);
+
+  Map<String, Object?> toJson() => {
+        'harness': harness,
+        if (model case final model?) 'model': model.toJson(),
+        'effort': ?effort,
+      };
+}
+
+/// The reasoning efforts a harness offers beside its model (decision CE).
+/// [levels] are the harness's levels for its default model and for any model
+/// not named in [byModel].
+final class Efforts {
+  const Efforts({required this.levels, this.byModel = const []});
+
+  factory Efforts.fromJson(Map<String, Object?> m) => Efforts(
+        levels: jsonStrList(m, 'levels'),
+        byModel: jsonOptObjectList(m, 'by_model').map(ModelEfforts.fromJson).toList(growable: false),
+      );
+
+  final List<String> levels;
+  final List<ModelEfforts> byModel;
+
+  /// The levels [model] (or the harness's default model when null) takes.
+  List<String> levelsFor(HarnessModel? model) {
+    if (model != null) {
+      for (final entry in byModel) {
+        if (entry.model == model) return entry.levels;
+      }
+    }
+    return levels;
+  }
+
+  /// Whether [level] is an effort [model] (or the harness's default) takes.
+  bool allows(HarnessModel? model, String level) => levelsFor(model).contains(level);
+
+  Map<String, Object?> toJson() => {
+        'levels': levels,
+        if (byModel.isNotEmpty) 'by_model': [for (final entry in byModel) entry.toJson()],
+      };
+}
+
+/// The efforts one model takes.
+final class ModelEfforts {
+  const ModelEfforts({required this.model, required this.levels});
+
+  factory ModelEfforts.fromJson(Map<String, Object?> m) => ModelEfforts(
+        model: HarnessModel.fromJson(jsonMap(m, 'model')),
+        levels: jsonStrList(m, 'levels'),
+      );
+
+  final HarnessModel model;
+  final List<String> levels;
+
+  Map<String, Object?> toJson() => {'model': model.toJson(), 'levels': levels};
 }
 
 /// A role as the channel's settings show it: what the next goal starts on,
@@ -2289,9 +2352,11 @@ sealed class ServerMsg {
       case 'set_channel_settings_failed':
         return SetChannelSettingsFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'models':
+        final efforts = jsonOptMap(m, 'efforts');
         return ModelsMsg(
           harness: jsonStr(m, 'harness'),
           models: jsonObjectList(m, 'models').map(HarnessModel.fromJson).toList(growable: false),
+          efforts: efforts == null ? null : Efforts.fromJson(efforts),
           failed: jsonOptStr(m, 'failed'),
         );
       case 'push_registered':
@@ -2885,13 +2950,15 @@ final class SetChannelSettingsFailedMsg extends ServerMsg {
       {'type': 'set_channel_settings_failed', 'request': request, 'reason': reason};
 }
 
-/// The models [harness] offers. With [failed], the harness's own list could
-/// not be read (the reason), and [models] is the host file's.
+/// The models [harness] offers, and the reasoning efforts it takes beside
+/// them (null when it takes none). With [failed], the harness's own list
+/// could not be read (the reason), and [models] is the host file's.
 final class ModelsMsg extends ServerMsg {
-  const ModelsMsg({required this.harness, required this.models, this.failed});
+  const ModelsMsg({required this.harness, required this.models, this.efforts, this.failed});
 
   final String harness;
   final List<HarnessModel> models;
+  final Efforts? efforts;
   final String? failed;
 
   @override
@@ -2899,6 +2966,7 @@ final class ModelsMsg extends ServerMsg {
         'type': 'models',
         'harness': harness,
         'models': [for (final m in models) m.toJson()],
+        if (efforts case final efforts?) 'efforts': efforts.toJson(),
         'failed': ?failed,
       };
 }

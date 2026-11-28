@@ -72,7 +72,8 @@ class WorkspaceMenu extends StatefulWidget {
   final ValueChanged<String>? onWorktreeStart;
 
   /// 4 opens straight on the New worktree form, 5 on Channel settings, whose
-  /// back leaves the sheet. 6 is a role's model list and 7 its harness list.
+  /// back leaves the sheet. 6 is a role's model list, 7 its harness list and
+  /// 8 its effort list.
   final int startAt;
 
   @override
@@ -102,10 +103,11 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   final _baseFocus = FocusNode();
   late String _start = _offered(widget.worktreeStart);
 
-  /// The role whose harness list (level 7) or model list (level 6) is open,
-  /// and the harness whose models it lists.
+  /// The role whose harness (7), model (6) or effort (8) list is open, and
+  /// the harness whose models level 6 lists.
   AgentRole _role = AgentRole.lead;
   String _listHarness = '';
+  final Set<String> _askedModels = {};
 
   /// The remembered pick, while the host still offers it; else a shell.
   String _offered(String kind) =>
@@ -118,6 +120,20 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     _base.addListener(_changed);
     if (_level == 4) _focusBranch();
     if (_level == 5) widget.onReadSettings?.call();
+    if (_level == 5 || _level == 8) _readMissingModels();
+  }
+
+  /// Reads models (and with them, efforts) for each role's harness once when
+  /// Channel settings opens, if the app does not hold them yet (decision CE).
+  void _readMissingModels() {
+    final roles = _roles;
+    if (roles == null || widget.state.connection != Connection.live) return;
+    for (final role in AgentRole.values) {
+      final harness = roles.of(role).choice.harness;
+      if (!widget.state.harnessModels.containsKey(harness) && _askedModels.add(harness)) {
+        widget.onReadModels?.call(harness);
+      }
+    }
   }
 
   void _changed() => setState(() {});
@@ -151,6 +167,8 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   @override
   void didUpdateWidget(WorkspaceMenu old) {
     super.didUpdateWidget(old);
+    if (widget.state.connection != Connection.live) _askedModels.clear();
+    if (_level == 5 || _level == 8) _readMissingModels();
     if (_closure is CloseWorkspaceDone && _closing == null) {
       _closing = Timer(const Duration(milliseconds: 900), () {
         if (mounted) Navigator.of(context).maybePop();
@@ -201,6 +219,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                         5 => _settings(),
                         6 => _models(),
                         7 => _harnesses(),
+                        8 => _efforts(),
                         _ => _confirmClose(),
                       },
                     ),
@@ -309,14 +328,14 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   /// the sheet's own end: Channel settings goes back to the channel.
   Widget _backRow(int to, {bool enabled = true}) {
     final path = widget.workspace.path;
-    final settings = _level >= 5 && _level <= 7;
+    final settings = _level >= 5 && _level <= 8;
     return Row(
       children: [
         Semantics(
           button: true,
           label: switch (_level) {
             5 => 'Back to the channel',
-            6 || 7 => 'Back to Channel settings',
+            6 || 7 || 8 => 'Back to Channel settings',
             _ => 'Back to ${widget.workspace.label}',
           },
           child: GestureDetector(
@@ -365,7 +384,19 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         HarnessModel(:final id) => id,
       };
 
-  /// Channel settings (decision BO): each role a harness row over its model row.
+  static String _effortName(String? effort) => effort ?? 'harness default';
+
+  /// Keeps the role's effort when [harness]'s [model] takes it; drops it when
+  /// the new model's levels leave it out or the harness takes none (decision CE).
+  String? _keptEffort(String harness, HarnessModel? model) {
+    final effort = _roles?.of(_role).choice.effort;
+    final efforts = widget.state.harnessModels[harness]?.efforts;
+    if (effort == null || efforts == null || !efforts.allows(model, effort)) return null;
+    return effort;
+  }
+
+  /// Channel settings (decisions BO, CE): each role a harness row, its model
+  /// row, and its effort row when the harness takes one.
   Widget _settings() {
     final roles = _roles;
     final read = widget.state.settingsRead;
@@ -395,6 +426,8 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     final launcher = _launcherOf(choice.harness);
     final name = launcher?.name ?? _harnessName(choice.harness);
     final model = _modelName(choice.model);
+    final efforts = widget.state.harnessModels[choice.harness]?.efforts;
+    final effort = _effortName(choice.effort);
     return [
       const SizedBox(height: 18),
       Lbl('// ${role.json}'),
@@ -418,12 +451,24 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             semanticsLabel: '${role.json} model, $model',
             onTap: widget.onReadModels == null ? null : () => _openModels(role, choice.harness),
           ),
+          if (efforts != null)
+            MenuRow(
+              name: effort,
+              detail: 'effort',
+              action: '›',
+              semanticsLabel: '${role.json} effort, $effort',
+              onTap: widget.onSetRole == null ? null : () => setState(() {
+                _role = role;
+                _level = 8;
+              }),
+            ),
         ],
       ),
     ];
   }
 
   void _openModels(AgentRole role, String harness) {
+    _askedModels.add(harness);
     setState(() {
       _role = role;
       _listHarness = harness;
@@ -453,7 +498,10 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         semanticsLabel: now ? '$shown, current' : shown,
         onTap: !live || widget.onSetRole == null
             ? null
-            : () => widget.onSetRole?.call(_role, RoleChoice(harness: harness, model: model)),
+            : () => widget.onSetRole?.call(
+                  _role,
+                  RoleChoice(harness: harness, model: model, effort: _keptEffort(harness, model)),
+                ),
       );
     }
 
@@ -479,6 +527,50 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
           ],
         ],
         ..._refused(),
+      ],
+    );
+  }
+
+  /// Choose an effort (decision CE): `harness default` first, then the levels
+  /// the harness takes for this role's model, the one in force marked
+  /// `current`. A pick sets it and returns to Channel settings.
+  Widget _efforts() {
+    final choice = _roles?.of(_role).choice;
+    final harness = choice?.harness ?? '';
+    final name = _launcherOf(harness)?.name ?? _harnessName(harness);
+    final model = _modelName(choice?.model);
+    final efforts = widget.state.harnessModels[harness]?.efforts;
+    final live = widget.state.connection == Connection.live;
+    Widget row(String? effort) {
+      final shown = _effortName(effort);
+      final now = choice != null && choice.effort == effort;
+      return MenuRow(
+        name: shown,
+        action: now ? 'current' : '›',
+        semanticsLabel: now ? '$shown, current' : shown,
+        onTap: !live || choice == null || widget.onSetRole == null
+            ? null
+            : () {
+                widget.onSetRole?.call(
+                  _role,
+                  RoleChoice(harness: choice.harness, model: choice.model, effort: effort),
+                );
+                setState(() => _level = 5);
+              },
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _backRow(5),
+        const SizedBox(height: 8),
+        Text('Choose an effort', style: AtText.display),
+        const SizedBox(height: 14),
+        Lbl('// ${_role.json} · $name · $model'),
+        if (choice != null && efforts != null)
+          MenuRows(children: [row(null), for (final level in efforts.levelsFor(choice.model)) row(level)]),
       ],
     );
   }
@@ -535,7 +627,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   }
 
   void _pickHarness(String kind, bool current) {
-    if (!current) widget.onSetRole?.call(_role, RoleChoice(harness: kind));
+    if (!current) widget.onSetRole?.call(_role, RoleChoice(harness: kind, effort: _keptEffort(kind, null)));
     _openModels(_role, kind);
   }
 

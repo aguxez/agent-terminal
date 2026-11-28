@@ -17,17 +17,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use at_harness::models::{Model, ModelsError};
+use at_harness::models::{Catalog, Efforts, Model, ModelsError};
 use serde::Deserialize;
 
 use crate::model_lists::ModelLists;
 
-/// What one role starts on: a harness the host knows, and a model, or the
-/// harness's own default without one.
+/// What one role starts on: a harness the host knows, and a model and
+/// reasoning effort, or the harness's own defaults without them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Role {
     pub harness: String,
     pub model: Option<Model>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -53,6 +54,7 @@ struct FileShape {
 struct RoleShape {
     harness: String,
     model: Option<ModelShape>,
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,9 +107,26 @@ fn at_line(text: &str, error: &toml::de::Error) -> String {
 
 fn role_of(role: RoleShape, field: &str) -> Result<Role, String> {
     let harness = role.harness.trim().to_owned();
-    known(&harness, &format!("{field}.harness"))?;
+    let adapter = known(&harness, &format!("{field}.harness"))?;
     let model = role.model.map(|model| model_of(model, &format!("{field}.model"))).transpose()?;
-    Ok(Role { harness, model })
+    let effort = match role.effort.as_deref().map(str::trim) {
+        Some("") => return Err(format!("{field}.effort is empty")),
+        Some(effort) => {
+            crate::channel_settings::effort_part(effort).map_err(|why| format!("{field}.effort: {why}"))?;
+            match adapter.efforts() {
+                None => return Err(format!("{field}.effort: `{harness}` takes no effort beside its model")),
+                Some(efforts) if !efforts.allows(model.as_ref(), effort) => {
+                    return Err(format!(
+                        "{field}.effort: `{effort}` is not an effort `{harness}` takes ({})",
+                        efforts.levels_for(model.as_ref()).join(", ")
+                    ));
+                }
+                Some(_) => Some(effort.to_owned()),
+            }
+        }
+        None => None,
+    };
+    Ok(Role { harness, model, effort })
 }
 
 fn model_of(model: ModelShape, field: &str) -> Result<Model, String> {
@@ -122,9 +141,9 @@ fn model_of(model: ModelShape, field: &str) -> Result<Model, String> {
     Ok(Model { provider, id: id.to_owned() })
 }
 
-fn known(harness: &str, field: &str) -> Result<(), String> {
-    if crate::adapters::by_agent(harness).is_some() {
-        return Ok(());
+fn known(harness: &str, field: &str) -> Result<&'static dyn at_harness::Adapter, String> {
+    if let Some(adapter) = crate::adapters::by_agent(harness) {
+        return Ok(adapter);
     }
     let kinds: Vec<&str> = crate::adapters::ALL.iter().map(|adapter| adapter.agent()).collect();
     Err(format!("{field}: `{harness}` is not a harness this host starts ({})", kinds.join(", ")))
@@ -139,22 +158,29 @@ pub enum Source {
     Nothing,
 }
 
-/// The models the host would offer for one harness, and why the harness's
-/// own list was not used when it was not.
+/// The models and efforts the host would offer for one harness, and why the
+/// harness's own list was not used when it was not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub models: Vec<Model>,
+    pub efforts: Option<Efforts>,
     pub source: Source,
     pub failed: Option<ModelsError>,
 }
 
 /// What a harness listed, else the config's list for it.
-pub fn offer(agent: &str, listed: Result<Vec<Model>, ModelsError>, config: Option<&AgentsConfig>) -> Offer {
+pub fn offer(agent: &str, listed: Result<Catalog, ModelsError>, config: Option<&AgentsConfig>) -> Offer {
+    let default_efforts = crate::adapters::by_agent(agent).and_then(|adapter| adapter.efforts());
     match listed {
-        Ok(models) => Offer { models, source: Source::Harness, failed: None },
+        Ok(catalog) => Offer {
+            models: catalog.models,
+            efforts: catalog.efforts.or(default_efforts),
+            source: Source::Harness,
+            failed: None,
+        },
         Err(failed) => match config.and_then(|config| config.fallback.get(agent)).filter(|models| !models.is_empty()) {
-            Some(models) => Offer { models: models.clone(), source: Source::Config, failed: Some(failed) },
-            None => Offer { models: Vec::new(), source: Source::Nothing, failed: Some(failed) },
+            Some(models) => Offer { models: models.clone(), efforts: default_efforts, source: Source::Config, failed: Some(failed) },
+            None => Offer { models: Vec::new(), efforts: default_efforts, source: Source::Nothing, failed: Some(failed) },
         },
     }
 }
@@ -238,13 +264,15 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
     #[test]
     fn a_config_names_each_role_and_the_fallback_lists() {
         let config = parse(FULL).expect("the config parses");
-        assert_eq!(config.lead, Some(Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-opus-5-5")) }));
-        assert_eq!(config.worker, Some(Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-sonnet-5-5")) }));
+        assert_eq!(config.lead, Some(Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-opus-5-5")), effort: None }));
+        assert_eq!(config.worker, Some(Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-sonnet-5-5")), effort: None }));
         assert_eq!(config.fallback["codex"], vec![Model { provider: None, id: "gpt-6.2-sol".into() }]);
         assert_eq!(config.fallback["hermes"].len(), 2);
         assert_eq!(parse("").expect("an empty file is no config"), AgentsConfig::default());
         let bare = parse("[worker]\nharness = \"codex\"\n").expect("a model is optional");
-        assert_eq!(bare.worker, Some(Role { harness: "codex".into(), model: None }));
+        assert_eq!(bare.worker, Some(Role { harness: "codex".into(), model: None, effort: None }));
+        let with_effort = parse("[lead]\nharness = \"claude\"\neffort = \"high\"\n").expect("effort parses");
+        assert_eq!(with_effort.lead, Some(Role { harness: "claude".into(), model: None, effort: Some("high".into()) }));
     }
 
     #[test]
@@ -253,6 +281,9 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
         assert!(error("[worker]\nharness = \"bash\"\n").starts_with("worker.harness: `bash` is not a harness this host starts (hermes, claude, codex, agy)"));
         assert_eq!(error("[lead]\nharness = \"hermes\"\nmodel = { id = \" \" }\n"), "lead.model.id is empty");
         assert_eq!(error("[worker]\nharness = \"hermes\"\nmodel = { provider = \"\", id = \"x\" }\n"), "worker.model.provider is empty");
+        assert_eq!(error("[lead]\nharness = \"claude\"\neffort = \" \"\n"), "lead.effort is empty");
+        assert_eq!(error("[lead]\nharness = \"agy\"\neffort = \"high\"\n"), "lead.effort: `agy` takes no effort beside its model");
+        assert!(error("[worker]\nharness = \"claude\"\neffort = \"ultra\"\n").starts_with("worker.effort: `ultra` is not an effort `claude` takes"));
         assert!(error("[harness.vim]\nmodels = []\n").starts_with("harness.vim: `vim` is not a harness"));
         assert!(error("[harness.hermes]\nmodels = [{ provider = \"a\" }]\n").contains("missing field `id`"));
         let unknown = error("[worker]\nharness = \"hermes\"\nmodle = \"x\"\n");
@@ -271,12 +302,21 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
     fn the_offer_is_the_harness_list_else_the_configs_with_the_reason() {
         let config = parse(FULL).expect("the config parses");
 
-        let listed = offer("hermes", Ok(vec![model("anthropic", "claude-haiku-5-5")]), Some(&config));
-        assert_eq!(listed, Offer { models: vec![model("anthropic", "claude-haiku-5-5")], source: Source::Harness, failed: None });
+        let listed = offer("hermes", Ok(Catalog::models_only(vec![model("anthropic", "claude-haiku-5-5")])), Some(&config));
+        assert_eq!(
+            listed,
+            Offer {
+                models: vec![model("anthropic", "claude-haiku-5-5")],
+                efforts: crate::adapters::by_agent("hermes").and_then(|adapter| adapter.efforts()),
+                source: Source::Harness,
+                failed: None,
+            }
+        );
 
         let fallen = offer("hermes", Err(ModelsError::Unreadable("not a provider cache".into())), Some(&config));
         assert_eq!(fallen.source, Source::Config);
         assert_eq!(fallen.models, config.fallback["hermes"]);
+        assert!(fallen.efforts.is_some());
         assert!(matches!(&fallen.failed, Some(ModelsError::Unreadable(why)) if why.contains("not a provider cache")), "{fallen:?}");
 
         let missing = offer("hermes", Err(ModelsError::Unreadable("no cache".into())), None);
@@ -285,6 +325,7 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
 
         let unlisted = offer("codex", Err(ModelsError::Unreadable("`codex debug models`: timed out after 30s".into())), Some(&config));
         assert_eq!((unlisted.source, unlisted.models.len()), (Source::Config, 1));
+        assert_eq!(offer("agy", Err(ModelsError::NotListed("no list")), Some(&config)).efforts, None);
         assert_eq!(offer("claude", Err(ModelsError::NotListed("no list")), Some(&config)).source, Source::Nothing, "no list from Claude Code or the config");
         assert!(summary(&unlisted).starts_with("1 from the agents config (`codex debug models`: timed out"), "{}", summary(&unlisted));
         assert_eq!(summary(&listed), "1 from the harness");
@@ -293,7 +334,7 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
     #[tokio::test]
     async fn every_adapters_offer_is_in_the_launchers_order() {
         let lists = ModelLists::seeded(
-            crate::adapters::ALL.iter().map(|adapter| (adapter.agent(), Ok(vec![Model { provider: None, id: "m".into() }]))).collect(),
+            crate::adapters::ALL.iter().map(|adapter| (adapter.agent(), Ok(Catalog::models_only(vec![Model { provider: None, id: "m".into() }])))).collect(),
         );
         let offered = offers(&lists, Path::new("/nonexistent"), None).await;
         assert_eq!(offered.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["hermes", "claude", "codex", "agy"]);
@@ -302,7 +343,7 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
 
     #[test]
     fn a_task_label_that_disagrees_with_the_worker_is_overruled() {
-        let worker = Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-sonnet-5-5")) };
+        let worker = Role { harness: "hermes".into(), model: Some(model("anthropic", "claude-sonnet-5-5")), effort: None };
         let labels = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
         assert_eq!(overruled(&labels(&[("agent", "codex"), ("model", "gpt-6.2-sol")]), &worker), ["agent=codex", "model=gpt-6.2-sol"]);
         assert!(overruled(&labels(&[("agent", "hermes"), ("model", "claude-sonnet-5-5")]), &worker).is_empty(), "agreeing labels stay quiet");
@@ -314,7 +355,7 @@ models = [{ provider = "anthropic", id = "claude-opus-5-5" }, { provider = "copi
         );
         assert_eq!(wanted(&labels(&[("agent", "hermes")]), Some(&worker)), (Some("hermes".to_owned()), Vec::new()));
         assert_eq!(wanted(&labels(&[("agent", "codex")]), None), (Some("codex".to_owned()), Vec::new()), "no config, as before");
-        let no_model = Role { harness: "hermes".into(), model: None };
+        let no_model = Role { harness: "hermes".into(), model: None, effort: None };
         assert_eq!(overruled(&labels(&[("model", "x")]), &no_model), ["model=x"], "the harness's default is the configured model");
     }
 }

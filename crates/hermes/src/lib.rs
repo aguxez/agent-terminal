@@ -28,6 +28,7 @@ mod turns;
 mod working;
 
 pub use commands::{catalog_argv, slash_commands, RUNTIME_MODULE};
+pub use models::effort_edits;
 pub use store::Store;
 pub use turns::StoredMessage;
 
@@ -145,6 +146,14 @@ impl Adapter for Hermes {
 
     fn model_needs_provider(&self) -> bool {
         true
+    }
+
+    fn efforts(&self) -> Option<at_harness::models::Efforts> {
+        Some(models::efforts())
+    }
+
+    fn effort_args(&self, level: &str) -> Vec<String> {
+        models::effort_args(level)
     }
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {

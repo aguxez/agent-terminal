@@ -483,6 +483,26 @@ pub struct RoleChoice {
     /// None: the harness's own default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Model>,
+    /// None: the harness's own default effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// The reasoning efforts a harness offers beside its model (decision CE).
+/// `levels` are the harness's levels for its default model and for any model
+/// not named in `by_model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Efforts {
+    pub levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_model: Vec<ModelEfforts>,
+}
+
+/// The efforts one model takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEfforts {
+    pub model: Model,
+    pub levels: Vec<String>,
 }
 
 /// A role as the channel's settings show it: what the next goal starts on,
@@ -1116,9 +1136,12 @@ pub enum ServerMsg {
     SetChannelSettingsFailed { request: u32, reason: String },
     /// The models `harness` offers. With `failed`, the harness's own list
     /// could not be read (the reason), and `models` is the host file's.
+    /// `efforts` is None when this harness takes no effort beside its model.
     Models {
         harness: String,
         models: Vec<Model>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        efforts: Option<Efforts>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
     },
@@ -1429,5 +1452,50 @@ mod tests {
         assert!(resume);
         assert_eq!(thread.as_deref(), Some("6"));
         assert!(mentions.is_empty());
+    }
+
+    #[test]
+    fn effort_shapes_are_additive_and_every_fixture_line_round_trips() {
+        let old_choice: RoleChoice = serde_json::from_str(r#"{"harness":"codex","model":{"id":"gpt-6.2-sol"}}"#).expect("decode");
+        assert_eq!(old_choice, RoleChoice { harness: "codex".into(), model: Some(Model { provider: None, id: "gpt-6.2-sol".into() }), effort: None });
+        assert_eq!(serde_json::to_string(&old_choice).expect("encode"), r#"{"harness":"codex","model":{"id":"gpt-6.2-sol"}}"#);
+
+        let with_effort = RoleChoice { harness: "claude".into(), model: None, effort: Some("high".into()) };
+        let encoded = serde_json::to_string(&with_effort).expect("encode");
+        assert_eq!(encoded, r#"{"harness":"claude","effort":"high"}"#);
+        assert_eq!(serde_json::from_str::<RoleChoice>(&encoded).expect("decode"), with_effort);
+
+        let old_models: ServerMsg = decode_line(r#"{"type":"models","harness":"agy","models":[{"id":"claude-opus-5-5-high"}]}"#).expect("decode");
+        assert_eq!(
+            old_models,
+            ServerMsg::Models { harness: "agy".into(), models: vec![Model { provider: None, id: "claude-opus-5-5-high".into() }], efforts: None, failed: None }
+        );
+        assert_eq!(encode_line(&old_models).expect("encode"), "{\"type\":\"models\",\"harness\":\"agy\",\"models\":[{\"id\":\"claude-opus-5-5-high\"}]}\n");
+
+        let fixed = Efforts { levels: vec!["low".into(), "high".into()], by_model: Vec::new() };
+        assert_eq!(serde_json::to_string(&fixed).expect("encode"), r#"{"levels":["low","high"]}"#);
+        assert_eq!(serde_json::from_str::<Efforts>(r#"{"levels":["low","high"]}"#).expect("decode"), fixed);
+
+        let fixtures = include_str!("../../../fixtures/proto/messages.jsonl");
+        for line in fixtures.lines().filter(|line| !line.trim().is_empty()) {
+            let value: serde_json::Value = serde_json::from_str(line).expect("fixture json");
+            let reencoded = if value.get("type").is_some() {
+                decode_line::<ServerMsg>(line)
+                    .map(|msg| encode_line(&msg).expect("encode"))
+                    .or_else(|_| decode_line::<ClientMsg>(line).map(|msg| encode_line(&msg).expect("encode")))
+                    .expect("server or client msg")
+            } else if value.get("note").is_some() {
+                encode_line(&decode_line::<PushNote>(line).expect("push note")).expect("encode")
+            } else if value.get("epk").is_some() {
+                encode_line(&decode_line::<PushEnvelope>(line).expect("envelope")).expect("encode")
+            } else if value.get("gateway_port").is_some() {
+                encode_line(&decode_line::<PairCode>(line).expect("pair code")).expect("encode")
+            } else if value.get("device_name").is_some() {
+                encode_line(&decode_line::<PairRequest>(line).expect("pair request")).expect("encode")
+            } else {
+                encode_line(&decode_line::<PairResponse>(line).expect("pair response")).expect("encode")
+            };
+            assert_eq!(reencoded.trim_end(), line, "fixture round-trip");
+        }
     }
 }

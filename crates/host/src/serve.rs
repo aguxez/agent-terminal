@@ -435,16 +435,18 @@ impl Host {
         &self,
         kind: &str,
         model: Option<&at_harness::models::Model>,
+        effort: Option<&str>,
         held: &launch::Held,
         tree: &str,
     ) -> Result<launch::Governed, String> {
-        self.govern_as(kind, model, held, tree, None).await
+        self.govern_as(kind, model, effort, held, tree, None).await
     }
 
     async fn govern_as(
         &self,
         kind: &str,
         model: Option<&at_harness::models::Model>,
+        effort: Option<&str>,
         held: &launch::Held,
         tree: &str,
         own: Option<&str>,
@@ -453,7 +455,7 @@ impl Host {
             .launch_roots
             .as_ref()
             .ok_or_else(|| "this host has no folder to keep an access preset's files in".to_owned())?;
-        let governed = launch::governed_as(kind, model, held, roots, std::path::Path::new(tree), own)
+        let governed = launch::governed_as(kind, model, effort, held, roots, std::path::Path::new(tree), own)
             .ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
         let written = governed.clone();
         tokio::task::spawn_blocking(move || written.write())
@@ -463,33 +465,62 @@ impl Host {
         Ok(governed)
     }
 
-    /// A headless worker's launch under its goal's terms: the preset's files
-    /// written and its environment, as [`Host::start_worker`] gives a TUI.
+    /// A headless worker's launch under its goal's terms and effort: the
+    /// preset's files written and its environment, as [`Host::start_worker`]
+    /// gives a TUI. `hermes acp` drops `--reasoning`, so a Hermes driver gets
+    /// its effort in its own `config.yaml`, with or without terms.
     pub(crate) async fn driver_launch(
         &self,
         kind: &str,
-        goal: &str,
+        goal: Option<&str>,
         task: &str,
-        terms: &at_proto::GoalTerms,
+        terms: Option<&at_proto::GoalTerms>,
+        effort: Option<&str>,
         tree: &worktree::Made,
-    ) -> Result<crate::runtime::core::hc::DriverLaunch, String> {
-        let held = launch::Held {
-            goal: goal.to_owned(),
-            task: Some(task.to_owned()),
-            terms: *terms,
-            branch: tree.branch.clone(),
-            worktree: tree.path.clone().into(),
+    ) -> Result<Option<crate::runtime::core::hc::DriverLaunch>, String> {
+        let roots = self
+            .launch_roots
+            .as_ref()
+            .ok_or_else(|| "this host has no folder to keep a driver's files in".to_owned())?;
+        let path = std::path::Path::new(&tree.path);
+        let (governed, access) = match (goal, terms) {
+            (Some(goal), Some(terms)) => {
+                let held = launch::Held {
+                    goal: goal.to_owned(),
+                    task: Some(task.to_owned()),
+                    terms: *terms,
+                    branch: tree.branch.clone(),
+                    worktree: tree.path.clone().into(),
+                };
+                // The model goes to the driver by id, not as the TUI's arguments. A
+                // Hermes driver has a home of its own, so its turns run with its own
+                // guard context and effort rather than in the gateway its lead started.
+                let own = (kind == "hermes").then_some(tree.profile.as_str());
+                let governed = launch::governed_as(kind, None, effort, &held, roots, path, own)
+                    .ok_or_else(|| format!("{kind} is not an agent this host starts"))?
+                    .with_hermes_effort(effort);
+                (governed, Some(terms.access))
+            }
+            _ => match (kind, effort) {
+                ("hermes", Some(effort)) => (launch::hermes_driver_effort(&tree.profile, effort, roots, path), None),
+                _ => {
+                    let harness_args = crate::board::drivers::driver_effort_args(kind, effort, false);
+                    return Ok((!harness_args.is_empty())
+                        .then_some(crate::runtime::core::hc::DriverLaunch { env: Vec::new(), harness_args, access: None }));
+                }
+            },
         };
-        // The model goes to the driver by id, not as the TUI's arguments. A
-        // Hermes driver has a home of its own, so its turns run with its own
-        // guard context rather than in the gateway its lead started.
-        let own = (kind == "hermes").then_some(tree.profile.as_str());
-        let governed = self.govern_as(kind, None, &held, &tree.path, own).await?;
-        Ok(crate::runtime::core::hc::DriverLaunch {
-            env: governed.env,
-            harness_args: crate::board::drivers::headless_args(kind, terms.access, &governed.launcher.args),
-            access: Some(terms.access),
-        })
+        let written = governed.clone();
+        tokio::task::spawn_blocking(move || written.write())
+            .await
+            .map_err(|error| format!("writing the driver's files failed: {error}"))?
+            .map_err(|error| format!("the driver's files for {kind} were not written: {error}"))?;
+        let mut harness_args = match access {
+            Some(access) => crate::board::drivers::headless_args(kind, access, &governed.launcher.args),
+            None => Vec::new(),
+        };
+        harness_args.extend(crate::board::drivers::driver_effort_args(kind, effort, access.is_some()));
+        Ok(Some(crate::runtime::core::hc::DriverLaunch { env: governed.env, harness_args, access }))
     }
 
     pub(crate) fn with_agents(mut self, agents: Option<Arc<crate::agents::AgentsConfig>>) -> Self {
@@ -1878,12 +1909,14 @@ impl Host {
     pub(crate) async fn start_worker(
         &self,
         lead: &str,
-        kind: &str,
+        role: &crate::agents::Role,
         channel: &str,
         tree: &worktree::Made,
-        model: Option<&at_harness::models::Model>,
         of: Option<WorkerOf<'_>>,
     ) -> Result<PaneId, String> {
+        let kind = role.harness.as_str();
+        let model = role.model.as_ref();
+        let effort = role.effort.as_deref();
         let workspace = self
             .workspace_of(lead)
             .await
@@ -1898,10 +1931,10 @@ impl Host {
                     branch: tree.branch.clone(),
                     worktree: tree.path.clone().into(),
                 };
-                let governed = self.govern(kind, model, &held, &tree.path).await?;
+                let governed = self.govern(kind, model, effort, &held, &tree.path).await?;
                 (governed.launcher, governed.env)
             }
-            None => (launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?, Vec::new()),
+            None => (launch::on_model(kind, model, effort).ok_or_else(|| format!("{kind} is not an agent this host starts"))?, Vec::new()),
         };
         let labels: Vec<(&str, &str)> = goal.map(|goal| (goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
@@ -1986,11 +2019,13 @@ impl Host {
         &self,
         channel: &str,
         goal: &str,
-        kind: &str,
-        model: Option<&at_harness::models::Model>,
+        role: &crate::agents::Role,
         workers: Option<&crate::agents::Role>,
         terms: Option<&at_proto::GoalTerms>,
     ) -> Result<GoalLead, String> {
+        let kind = role.harness.as_str();
+        let model = role.model.as_ref();
+        let effort = role.effort.as_deref();
         let (workspace, folder) = self
             .checkout_of(channel)
             .await
@@ -2004,11 +2039,11 @@ impl Host {
                 // A lead's task is the goal: its question blocks the goal, and an
                 // Allow once for it is granted on the goal's id.
                 let held = launch::Held { goal: goal.to_owned(), task: Some(goal.to_owned()), terms: *terms, branch, worktree };
-                let governed = self.govern(kind, model, &held, &cwd).await?;
+                let governed = self.govern(kind, model, effort, &held, &cwd).await?;
                 (governed.launcher, governed.env, cwd)
             }
             None => (
-                launch::on_model(kind, model).ok_or_else(|| format!("{kind} is not an agent this host starts"))?,
+                launch::on_model(kind, model, effort).ok_or_else(|| format!("{kind} is not an agent this host starts"))?,
                 Vec::new(),
                 folder.clone(),
             ),
@@ -5569,7 +5604,7 @@ mod tests {
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
         let pane = host
-            .start_worker("w1:p1", "codex", "agent-terminal", &tree, None, None)
+            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "agent-terminal", &tree, None)
             .await
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
@@ -5640,7 +5675,8 @@ mod tests {
         let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
         let host = host.with_launch_roots(Some(roots));
         let terms = branch_terms();
-        host.start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
         let (args, env) = started_with(&runtime).expect("an agent started");
         assert_eq!(args, ["--approve-for-me", "-c", "features.hooks=true"]);
         let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
@@ -5658,7 +5694,8 @@ mod tests {
     #[tokio::test]
     async fn a_worker_without_terms_starts_exactly_as_before() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        host.start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let (args, env) = started_with(&runtime).expect("an agent started");
         assert_eq!(args, ["--approve-for-me"]);
         assert!(env.is_empty(), "{env:?}");
@@ -5669,7 +5706,7 @@ mod tests {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let terms = branch_terms();
         let error = host
-            .start_worker("w1:p1", "codex", "agent-terminal", &codex_tree(), None, Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
+            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
             .await
             .expect_err("no unguarded agent");
         assert!(error.contains("no folder to keep an access preset's files in"), "{error}");
@@ -5684,7 +5721,8 @@ mod tests {
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
-        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, None).await.expect("the worker starts");
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &tree, None).await.expect("the worker starts");
         let mut turned = runtime_agent("w1:p2", "codex", Some("codex-2"));
         turned.status = Status::Working;
         turned.episode = Episode(2);
@@ -5705,7 +5743,8 @@ mod tests {
             branch: "board/codex-2".into(),
             path: "/home/u/src/agent-terminal-codex-2".into(),
         };
-        host.start_worker("w1:p1", "codex", "agent-terminal", &tree, None, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &tree, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let started = channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
 
         assert!(host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the worker ends"));
@@ -5749,11 +5788,13 @@ mod tests {
         let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), Some(&model), None).await.expect("the worker starts");
-        assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5"]);
+        let hermes = crate::agents::Role { harness: "hermes".into(), model: Some(model), effort: Some("high".into()) };
+        host.start_worker("w1:p1", &hermes, "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
+        assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5", "--reasoning", "high"]);
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
-        host.start_worker("w1:p1", "hermes", "agent-terminal", &tree("hermes-2"), None, None).await.expect("the worker starts");
+        let bare = crate::agents::Role { harness: "hermes".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &bare, "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui"], "no config, the argv it always had");
     }
 

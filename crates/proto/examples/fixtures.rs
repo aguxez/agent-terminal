@@ -227,14 +227,63 @@ fn main() -> serde_json::Result<()> {
         ServerMsg::CloseGoalFailed { request: 25, reason: "goal #19 is already done".into() },
         ServerMsg::ChannelSettings {
             channel: ChannelId("nails".into()),
-            lead: RoleSetting { choice: RoleChoice { harness: "hermes".into(), model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }) }, own: true },
-            workers: RoleSetting { choice: RoleChoice { harness: "codex".into(), model: None }, own: false },
+            lead: RoleSetting {
+                choice: RoleChoice {
+                    harness: "hermes".into(),
+                    model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }),
+                    effort: Some("high".into()),
+                },
+                own: true,
+            },
+            workers: RoleSetting { choice: RoleChoice { harness: "codex".into(), model: None, effort: None }, own: false },
         },
         ServerMsg::ChannelSettingsSet { request: 26 },
         ServerMsg::SetChannelSettingsFailed { request: 27, reason: "`vim` is not a harness this host starts".into() },
-        ServerMsg::Models { harness: "hermes".into(), models: vec![Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }, Model { provider: Some("copilot".into()), id: "gpt-6.2-sol".into() }], failed: None },
-        ServerMsg::Models { harness: "hermes".into(), models: vec![Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }], failed: Some("provider_models_cache.json: no such file".into()) },
-        ServerMsg::Models { harness: "codex".into(), models: vec![Model { provider: None, id: "gpt-6.2-sol".into() }], failed: None },
+        ServerMsg::Models {
+            harness: "hermes".into(),
+            models: vec![
+                Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() },
+                Model { provider: Some("copilot".into()), id: "gpt-6.2-sol".into() },
+            ],
+            efforts: Some(Efforts {
+                levels: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].into_iter().map(str::to_owned).collect(),
+                by_model: Vec::new(),
+            }),
+            failed: None,
+        },
+        ServerMsg::Models {
+            harness: "hermes".into(),
+            models: vec![Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }],
+            efforts: Some(Efforts {
+                levels: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].into_iter().map(str::to_owned).collect(),
+                by_model: Vec::new(),
+            }),
+            failed: Some("provider_models_cache.json: no such file".into()),
+        },
+        ServerMsg::Models {
+            harness: "codex".into(),
+            models: vec![Model { provider: None, id: "gpt-6.2-sol".into() }, Model { provider: None, id: "gpt-6-luna".into() }],
+            efforts: Some(Efforts {
+                levels: ["low", "medium", "high", "xhigh", "max", "ultra"].into_iter().map(str::to_owned).collect(),
+                by_model: vec![
+                    ModelEfforts {
+                        model: Model { provider: None, id: "gpt-6.2-sol".into() },
+                        levels: ["low", "medium", "high", "xhigh", "max", "ultra"].into_iter().map(str::to_owned).collect(),
+                    },
+                    ModelEfforts {
+                        model: Model { provider: None, id: "gpt-6-luna".into() },
+                        levels: ["low", "medium", "high", "xhigh", "max"].into_iter().map(str::to_owned).collect(),
+                    },
+                ],
+            }),
+            failed: None,
+        },
+        ServerMsg::Models {
+            harness: "agy".into(),
+            models: vec![Model { provider: None, id: "claude-opus-5-5-high".into() }],
+            efforts: None,
+            failed: None,
+        },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     for m in [ServerMsg::PushRegistered { request: 14 }, ServerMsg::PushFailed { request: 15, reason: "not a 32-byte X25519 key".into() }] {
@@ -332,7 +381,17 @@ fn main() -> serde_json::Result<()> {
             request: 26,
             channel: ChannelId("nails".into()),
             role: AgentRole::Lead,
-            choice: Some(RoleChoice { harness: "hermes".into(), model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }) }),
+            choice: Some(RoleChoice {
+                harness: "hermes".into(),
+                model: Some(Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() }),
+                effort: Some("high".into()),
+            }),
+        },
+        ClientMsg::SetChannelSettings {
+            request: 30,
+            channel: ChannelId("nails".into()),
+            role: AgentRole::Workers,
+            choice: Some(RoleChoice { harness: "codex".into(), model: None, effort: None }),
         },
         ClientMsg::SetChannelSettings { request: 28, channel: ChannelId("nails".into()), role: AgentRole::Workers, choice: None },
         ClientMsg::ReadModels { harness: "hermes".into() },

@@ -40,6 +40,24 @@ const _hermesFailed = '{"type":"models","harness":"hermes","models":['
 
 const _codexModels = '{"type":"models","harness":"codex","models":[{"id":"gpt-6.2-sol"}]}';
 
+const _settingsWithEffort = '{"type":"channel_settings","channel":"nails",'
+    '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"high"},"own":true},'
+    '"workers":{"choice":{"harness":"codex","model":{"id":"gpt-6-luna"}}}}';
+
+const _hermesWithEfforts = '{"type":"models","harness":"hermes","models":['
+    '{"provider":"anthropic","id":"claude-opus-5-5"},{"provider":"anthropic","id":"claude-sonnet-4-5"}],'
+    '"efforts":{"levels":["none","minimal","low","medium","high","xhigh","max","ultra"]}}';
+
+const _codexWithEfforts = '{"type":"models","harness":"codex","models":[{"id":"gpt-6.2-sol"},{"id":"gpt-6-luna"}],'
+    '"efforts":{"levels":["low","medium","high","xhigh","max","ultra"],'
+    '"by_model":[{"model":{"id":"gpt-6.2-sol"},"levels":["low","medium","high","xhigh","max","ultra"]},'
+    '{"model":{"id":"gpt-6-luna"},"levels":["low","medium","high","xhigh","max"]}]}}';
+
+const _claudeWithEfforts = '{"type":"models","harness":"claude","models":[{"id":"claude-sonnet-4-5"}],'
+    '"efforts":{"levels":["low","medium","high","xhigh","max"]}}';
+
+const _agyModels = '{"type":"models","harness":"agy","models":[{"id":"claude-opus-5-5-high"}]}';
+
 AppState _say(AppState state, String json) => reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(json))));
 
 AppState _state({List<String> more = const [_settings]}) {
@@ -195,7 +213,7 @@ void main() {
 
     await tester.tap(_row('workers model, harness default'));
     await tester.pumpAndSettle();
-    expect(holder.models, ['codex']);
+    expect(holder.models, ['hermes', 'codex'], reason: 'codex was already held on open; hermes was not');
     expect(find.text('// workers · codex'), findsOneWidget);
     expect(_row('harness default, current'), findsOneWidget);
     expect(tester.getTopLeft(find.text('harness default')).dy, lessThan(tester.getTopLeft(find.text('gpt-6.2-sol')).dy));
@@ -215,7 +233,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(_row('lead model, anthropic · claude-opus-5-5'));
     await tester.pumpAndSettle();
-    expect(holder.models, ['hermes']);
+    expect(holder.models, ['hermes', 'codex', 'hermes']);
     expect(find.text('Choose a model'), findsOneWidget);
     expect(find.text('// lead · hermes'), findsOneWidget);
     expect(find.text('current'), findsNothing, reason: 'nothing listed until the host answers');
@@ -275,7 +293,7 @@ void main() {
     await tester.tap(_row('hermes, hermes --tui, current'));
     await tester.pumpAndSettle();
     expect(find.text('Choose a model'), findsOneWidget);
-    expect(holder.models, ['hermes']);
+    expect(holder.models, ['hermes', 'codex', 'hermes']);
     expect(holder.sets, isEmpty);
 
     await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
@@ -287,7 +305,7 @@ void main() {
     expect(holder.sets.single.$1, AgentRole.lead);
     expect(holder.sets.single.$2.harness, 'claude');
     expect(holder.sets.single.$2.model, isNull, reason: 'its own default until a model is picked');
-    expect(holder.models, ['hermes', 'claude']);
+    expect(holder.models, ['hermes', 'codex', 'hermes', 'claude']);
     expect(find.text('// lead · claude'), findsOneWidget);
     semantics.dispose();
   });
@@ -377,5 +395,202 @@ void main() {
     test("another request's answer changes nothing", () {
       expect(_say(sent(), '{"type":"channel_settings_set","request":9}').roleSet?.request, 3);
     });
+
+    test('optimistic RoleSet carries effort and reverts on refusal', () {
+      var state = _state(more: const [_settingsWithEffort, _hermesWithEfforts, _codexWithEfforts]);
+      const chosen = RoleChoice(
+        harness: 'codex',
+        model: HarnessModel(id: 'gpt-6-luna'),
+        effort: 'max',
+      );
+      state = roleSetSent(state, const RoleSet(request: 7, channel: 'nails', role: AgentRole.workers, choice: chosen));
+      expect(state.channelRoles['nails']?.workers.choice.effort, isNull);
+      expect(viewOf(state).channelRoles['nails']?.workers.choice, chosen);
+
+      final refused = _say(state, '{"type":"set_channel_settings_failed","request":7,"reason":"bad effort"}');
+      expect(viewOf(refused).channelRoles['nails']?.workers.choice.effort, isNull);
+    });
+
+    test('proto round-trips RoleChoice.effort and ModelsMsg.efforts', () {
+      for (final raw in [
+        _settingsWithEffort,
+        _hermesWithEfforts,
+        _codexWithEfforts,
+        _agyModels,
+      ]) {
+        final json = jsonObject(raw);
+        expect(ServerMsg.fromJson(json).toJson(), equals(json));
+      }
+      final setWithEffort = jsonObject(
+        '{"type":"set_channel_settings","request":26,"channel":"nails","role":"lead",'
+        '"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"high"}}',
+      );
+      expect(ClientMsg.fromJson(setWithEffort).toJson(), equals(setWithEffort));
+      final setDefaultEffort = jsonObject(
+        '{"type":"set_channel_settings","request":27,"channel":"nails","role":"workers",'
+        '"choice":{"harness":"codex","model":{"id":"gpt-6-luna"}}}',
+      );
+      final parsed = ClientMsg.fromJson(setDefaultEffort) as SetChannelSettingsMsg;
+      expect(parsed.choice?.effort, isNull);
+      expect(parsed.toJson(), equals(setDefaultEffort));
+    });
+  });
+
+  testWidgets('effort row shows under the model row when the harness takes efforts, and hides for Antigravity (CE)',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const []));
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(holder.reads, ['nails']);
+    expect(holder.models, isEmpty);
+
+    // Settings arrive first: missing harness models are read once so the rows know whether to show.
+    holder.state = _say(holder.state, _settingsWithEffort);
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(holder.models, ['hermes', 'codex']);
+    expect(find.text('effort'), findsNothing, reason: 'hidden until the harness models answer');
+
+    holder.state = _say(_say(holder.state, _hermesWithEfforts), _codexWithEfforts);
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(_row('lead effort, high'), findsOneWidget);
+    expect(_row('workers effort, harness default'), findsOneWidget);
+    expect(find.text('effort'), findsNWidgets(2));
+    expect(
+      tester.getTopLeft(find.text('high')).dy,
+      greaterThan(tester.getTopLeft(find.text('anthropic · claude-opus-5-5')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('high')).dy,
+      lessThan(tester.getTopLeft(find.text('// workers')).dy),
+    );
+
+    // Reopening when models are already held does not ask again; Antigravity shows no effort row.
+    const agySettings = '{"type":"channel_settings","channel":"nails",'
+        '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"high"},"own":true},'
+        '"workers":{"choice":{"harness":"agy","model":{"id":"claude-opus-5-5-high"}},"own":true}}';
+    final agyHolder = _Holder(_state(more: const [agySettings, _hermesWithEfforts, _agyModels]));
+    await tester.pumpWidget(_menu(agyHolder, startAt: 5));
+    await tester.pumpAndSettle();
+    expect(agyHolder.models, isEmpty, reason: 'both harnesses are already held');
+    expect(_row('lead effort, high'), findsOneWidget);
+    expect(find.text('claude-opus-5-5-high'), findsOneWidget);
+    expect(find.text('effort'), findsOneWidget, reason: 'Antigravity carries effort in its model id');
+    expect(find.bySemanticsLabel(RegExp(r'^workers effort,')), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('choose an effort: harness default first, per-model levels, current marked, pick sets and goes back (CE)',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    final holder = _Holder(_state(more: const [_settingsWithEffort, _hermesWithEfforts, _codexWithEfforts]));
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(_row('lead effort, high'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose an effort'), findsOneWidget);
+    expect(find.text('nails › channel'), findsOneWidget);
+    expect(find.text('// lead · hermes · anthropic · claude-opus-5-5'), findsOneWidget);
+    expect(_row('high, current'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('harness default')).dy, lessThan(tester.getTopLeft(find.text('none')).dy));
+    expect(find.text('ultra'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Channel settings'), findsOneWidget);
+    expect(holder.sets, isEmpty);
+
+    // Workers are on gpt-6-luna, whose by_model entry stops at max (no ultra).
+    await tester.tap(_row('workers effort, harness default'));
+    await tester.pumpAndSettle();
+    expect(find.text('// workers · codex · gpt-6-luna'), findsOneWidget);
+    expect(_row('harness default, current'), findsOneWidget);
+    expect(find.text('max'), findsOneWidget);
+    expect(find.text('ultra'), findsNothing, reason: 'by_model narrows gpt-6-luna to low..max');
+
+    await tester.tap(find.text('max'));
+    await tester.pumpAndSettle();
+    expect(find.text('Channel settings'), findsOneWidget, reason: 'a pick goes back to Channel settings');
+    expect(
+      holder.sets.single,
+      (AgentRole.workers, const RoleChoice(harness: 'codex', model: HarnessModel(id: 'gpt-6-luna'), effort: 'max')),
+    );
+
+    // Picking harness default sends effort null with the same harness and model.
+    await tester.tap(_row('lead effort, high'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('harness default'));
+    await tester.pumpAndSettle();
+    expect(find.text('Channel settings'), findsOneWidget);
+    expect(
+      holder.sets.last,
+      (
+        AgentRole.lead,
+        const RoleChoice(harness: 'hermes', model: HarnessModel(provider: 'anthropic', id: 'claude-opus-5-5')),
+      ),
+    );
+    semantics.dispose();
+  });
+
+  testWidgets('changing model or harness drops an effort the new target does not take and keeps one it does (CE)',
+      (tester) async {
+    _phone(tester);
+    final semantics = tester.ensureSemantics();
+    const ultraWorkers = '{"type":"channel_settings","channel":"nails",'
+        '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"ultra"},"own":true},'
+        '"workers":{"choice":{"harness":"codex","model":{"id":"gpt-6.2-sol"},"effort":"ultra"},"own":true}}';
+    final holder = _Holder(
+      _state(more: const [ultraWorkers, _hermesWithEfforts, _codexWithEfforts, _claudeWithEfforts, _agyModels]),
+    );
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+
+    // gpt-6-luna does not take ultra: changing to it drops effort to null.
+    await tester.tap(_row('workers model, gpt-6.2-sol'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('gpt-6-luna'));
+    expect(
+      holder.sets.single,
+      (AgentRole.workers, const RoleChoice(harness: 'codex', model: HarnessModel(id: 'gpt-6-luna'))),
+    );
+
+    // With effort high (which gpt-6-luna takes), changing model keeps high.
+    const highWorkers = '{"type":"channel_settings","channel":"nails",'
+        '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"high"},"own":true},'
+        '"workers":{"choice":{"harness":"codex","model":{"id":"gpt-6.2-sol"},"effort":"high"},"own":true}}';
+    holder.state = _say(holder.state, highWorkers);
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('gpt-6-luna'));
+    expect(
+      holder.sets.last,
+      (AgentRole.workers, const RoleChoice(harness: 'codex', model: HarnessModel(id: 'gpt-6-luna'), effort: 'high')),
+    );
+
+    // Changing lead's harness from hermes (ultra) to claude (low..max) or agy (none) drops effort.
+    holder.state = _say(holder.state, ultraWorkers);
+    await tester.pumpWidget(_menu(holder, startAt: 5));
+    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead harness, hermes'));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('claude, claude'));
+    await tester.pumpAndSettle();
+    expect(holder.sets.last, (AgentRole.lead, const RoleChoice(harness: 'claude')));
+
+    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(_row('lead harness, hermes'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(_row('antigravity, agy'));
+    await tester.tap(_row('antigravity, agy'));
+    await tester.pumpAndSettle();
+    expect(holder.sets.last, (AgentRole.lead, const RoleChoice(harness: 'agy')));
+    semantics.dispose();
   });
 }

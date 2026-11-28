@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use at_harness::models::{Model, ModelsError, ModelsRead, ParseAnswer};
+use at_harness::models::{Catalog, ModelsError, ModelsRead, ParseAnswer};
 use at_harness::Adapter;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -21,7 +21,7 @@ const FRESH: Duration = Duration::from_secs(10 * 60);
 /// signed out.
 const FRESH_AFTER_FAILURE: Duration = Duration::from_secs(60);
 
-type Listed = Result<Vec<Model>, ModelsError>;
+type Listed = Result<Catalog, ModelsError>;
 
 struct Entry {
     read_at: Instant,
@@ -126,7 +126,7 @@ async fn session(
     request: &str,
     parse: ParseAnswer,
     home: &Path,
-) -> Result<Vec<Model>, String> {
+) -> Result<Catalog, String> {
     let (program, args) = argv.split_first().ok_or("no command to run")?;
     let mut command = Command::new(program);
     command.args(args).current_dir(home);
@@ -154,15 +154,21 @@ async fn session(
 
 #[cfg(test)]
 mod tests {
+    use at_harness::models::Model;
+
     use super::*;
 
-    fn parse(text: &str) -> Result<Vec<Model>, String> {
+    fn parse(text: &str) -> Result<Catalog, String> {
         let ids: Vec<Model> = text.split_whitespace().map(|id| Model { provider: None, id: id.to_owned() }).collect();
-        if ids.is_empty() { Err("nothing".to_owned()) } else { Ok(ids) }
+        if ids.is_empty() { Err("nothing".to_owned()) } else { Ok(Catalog::models_only(ids)) }
     }
 
     fn model(id: &str) -> Model {
         Model { provider: None, id: id.into() }
+    }
+
+    fn catalog(ids: &[&str]) -> Catalog {
+        Catalog::models_only(ids.iter().map(|id| model(id)).collect())
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -176,7 +182,7 @@ mod tests {
         let home = scratch("file");
         std::fs::write(home.join("models.txt"), "a b").expect("the file");
         let read_it = |path| read(ModelsRead::File { path, parse }, &home);
-        assert_eq!(read_it("models.txt").await, Ok(vec![model("a"), model("b")]));
+        assert_eq!(read_it("models.txt").await, Ok(catalog(&["a", "b"])));
         match read_it("nope.txt").await {
             Err(ModelsError::Unreadable(why)) => assert!(why.contains("nope.txt"), "{why}"),
             other => panic!("expected an unreadable file, got {other:?}"),
@@ -188,7 +194,7 @@ mod tests {
     async fn a_command_runs_in_the_home_and_its_failure_is_unreadable() {
         let home = scratch("command");
         let listed = read(ModelsRead::Command { argv: &["sh", "-c", "echo m1 m2; pwd >&2"], parse }, &home).await;
-        assert_eq!(listed, Ok(vec![model("m1"), model("m2")]));
+        assert_eq!(listed, Ok(catalog(&["m1", "m2"])));
         for argv in [&["sh", "-c", "exit 3"][..], &["no-such-harness-binary"][..], &["sh", "-c", "true"][..]] {
             match read(ModelsRead::Command { argv, parse }, &home).await {
                 Err(ModelsError::Unreadable(why)) => assert!(why.contains(argv[0]), "{why}"),
@@ -200,12 +206,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_is_asked_on_stdin_and_answers_on_stdout() {
-        fn answer(line: &str) -> Option<Result<Vec<Model>, String>> {
+        fn answer(line: &str) -> Option<Result<Catalog, String>> {
             line.strip_prefix("models ").map(parse)
         }
         let home = scratch("session");
         let source = ModelsRead::Session { argv: &["sh", "-c", "read request; echo noise; echo models $request"], request: "x1", parse: answer };
-        assert_eq!(read(source, &home).await, Ok(vec![model("x1")]));
+        assert_eq!(read(source, &home).await, Ok(catalog(&["x1"])));
         let silent = ModelsRead::Session { argv: &["sh", "-c", "read request; echo noise"], request: "x", parse: answer };
         match read(silent, &home).await {
             Err(ModelsError::Unreadable(why)) => assert!(why.contains("ended without answering"), "{why}"),
@@ -221,8 +227,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_kept_list_is_served_without_reading_again() {
-        let kept = ModelLists::seeded(vec![("codex", Ok(vec![model("kept")]))]);
+        let kept = ModelLists::seeded(vec![("codex", Ok(catalog(&["kept"])))]);
         let codex = crate::adapters::by_agent("codex").expect("codex");
-        assert_eq!(kept.listed(codex, Path::new("/nonexistent")).await, Ok(vec![model("kept")]));
+        assert_eq!(kept.listed(codex, Path::new("/nonexistent")).await, Ok(catalog(&["kept"])));
     }
 }

@@ -89,7 +89,7 @@ mod tests {
             })
             .collect();
         assert_eq!(sources[0], ("hermes", ".hermes/provider_models_cache.json".to_owned()));
-        assert_eq!(sources[2], ("codex", "codex debug models".to_owned()));
+        assert_eq!(sources[2], ("codex", ".codex/models_cache.json".to_owned()));
         assert_eq!(sources[3], ("agy", "agy models".to_owned()));
         assert!(sources[1].1.starts_with("claude -p "), "{sources:?}");
     }
@@ -106,6 +106,23 @@ mod tests {
                 ("claude", flag("--model")),
                 ("codex", flag("--model")),
                 ("agy", flag("--model")),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_adapter_declares_its_efforts_and_arguments() {
+        let args: Vec<(&str, bool, Vec<String>)> = ALL
+            .iter()
+            .map(|adapter| (adapter.agent(), adapter.efforts().is_some(), adapter.effort_args("high")))
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                ("hermes", true, vec!["--reasoning".to_owned(), "high".to_owned()]),
+                ("claude", true, vec!["--effort".to_owned(), "high".to_owned()]),
+                ("codex", true, vec!["-c".to_owned(), "model_reasoning_effort=\"high\"".to_owned()]),
+                ("agy", false, Vec::new()),
             ]
         );
     }

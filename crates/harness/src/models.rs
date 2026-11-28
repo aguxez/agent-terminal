@@ -1,6 +1,7 @@
-//! The models a harness can run, as every adapter reports them: a model id,
-//! with the provider it goes with for a harness where the choice is both
-//! (Hermes, `anthropic · claude-opus-5-5`).
+//! The models and reasoning efforts a harness can run, as every adapter
+//! reports them: a model id, with the provider it goes with for a harness
+//! where the choice is both (Hermes, `anthropic · claude-opus-5-5`), and the
+//! effort levels the harness takes beside it.
 
 use std::fmt;
 
@@ -19,11 +20,64 @@ impl fmt::Display for Model {
     }
 }
 
-/// A harness's text turned into its models, or why it is not a list.
-pub type ParseModels = fn(&str) -> Result<Vec<Model>, String>;
+/// The reasoning efforts a harness offers beside its model (decision CE).
+/// `levels` are the harness's levels for its default model and for any model
+/// not named in `by_model`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Efforts {
+    pub levels: Vec<String>,
+    pub by_model: Vec<ModelEfforts>,
+}
+
+/// The efforts one model takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelEfforts {
+    pub model: Model,
+    pub levels: Vec<String>,
+}
+
+impl Efforts {
+    /// Fixed levels shared by every model of the harness.
+    pub fn fixed(levels: &[&str]) -> Self {
+        Self {
+            levels: levels.iter().map(|level| (*level).to_owned()).collect(),
+            by_model: Vec::new(),
+        }
+    }
+
+    /// The levels `model` (or the harness's default model when None) takes.
+    pub fn levels_for(&self, model: Option<&Model>) -> &[String] {
+        model
+            .and_then(|wanted| self.by_model.iter().find(|entry| &entry.model == wanted))
+            .map_or(self.levels.as_slice(), |entry| entry.levels.as_slice())
+    }
+
+    /// Whether `level` is an effort `model` (or the harness's default) takes.
+    pub fn allows(&self, model: Option<&Model>, level: &str) -> bool {
+        self.levels_for(model).iter().any(|allowed| allowed == level)
+    }
+}
+
+/// What a harness's model source reads into: its models, plus per-model
+/// efforts when the same source carries them (Codex). `None` keeps
+/// [`Adapter::efforts`](crate::Adapter::efforts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Catalog {
+    pub models: Vec<Model>,
+    pub efforts: Option<Efforts>,
+}
+
+impl Catalog {
+    pub fn models_only(models: Vec<Model>) -> Self {
+        Self { models, efforts: None }
+    }
+}
+
+/// A harness's text turned into its catalog, or why it is not a list.
+pub type ParseModels = fn(&str) -> Result<Catalog, String>;
 
 /// One line of a session's output: the answer, or None for any other line.
-pub type ParseAnswer = fn(&str) -> Option<Result<Vec<Model>, String>>;
+pub type ParseAnswer = fn(&str) -> Option<Result<Catalog, String>>;
 
 /// Where a harness keeps its list of models and how it reads into
 /// [`Model`]s. The adapter only names the source and parses what it gave;
@@ -74,5 +128,19 @@ mod tests {
         let hermes = Model { provider: Some("anthropic".into()), id: "claude-opus-5-5".into() };
         assert_eq!(hermes.to_string(), "anthropic · claude-opus-5-5");
         assert_eq!(Model { provider: None, id: "gpt-6.2-sol".into() }.to_string(), "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn efforts_resolve_per_model_or_fall_back_to_the_harness_levels() {
+        let luna = Model { provider: None, id: "gpt-6-luna".into() };
+        let typed = Model { provider: None, id: "gpt-5".into() };
+        let efforts = Efforts {
+            levels: vec!["low".into(), "high".into(), "ultra".into()],
+            by_model: vec![ModelEfforts { model: luna.clone(), levels: vec!["low".into(), "high".into()] }],
+        };
+        assert!(efforts.allows(None, "ultra"));
+        assert!(efforts.allows(Some(&typed), "ultra"), "a model not in by_model takes the harness levels");
+        assert!(efforts.allows(Some(&luna), "high"));
+        assert!(!efforts.allows(Some(&luna), "ultra"), "by_model narrows that model's levels");
     }
 }
