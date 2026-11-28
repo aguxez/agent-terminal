@@ -114,6 +114,61 @@ void main() {
       expect(dropped.pending['p']?.single.delivery, Delivery.sending);
     });
 
+    group('a post never stays sending for good', () {
+      const sent = PendingPost(request: 7, channel: 'nails', text: 'ship it', at: 1762880000);
+      const mine = ChannelMessage(id: '13', by: YouAuthor(), at: 1762880002, text: 'ship it');
+
+      AppState logged(AppState state, List<ChannelEntry> entries) =>
+          reduce(state, ServerEvent(ChannelMsg(channel: 'nails', from: 0, entries: entries)));
+
+      test('no answer from the board in time: unconfirmed, so it can be sent again', () {
+        final state = postUnanswered(postSent(server, sent), 7);
+        expect(state.posts[7]?.delivery, Delivery.unconfirmed);
+      });
+
+      test('an answer that came leaves it alone', () {
+        final acked = reduce(postSent(server, sent), const ServerEvent(PostedMsg(request: 7, id: '13')));
+        expect(identical(postUnanswered(acked, 7), acked), isTrue);
+        final failed = updatePost(postSent(server, sent), 7, (p) => p.failed('board down'));
+        expect(postUnanswered(failed, 7).posts[7]?.delivery, Delivery.failed);
+      });
+
+      test('a dropped link after the board named it keeps it sent, not to be sent twice', () {
+        final acked = reduce(postSent(server, sent), const ServerEvent(PostedMsg(request: 7, id: '13')));
+        final dropped = reduce(acked, const ConnectionEvent(Connection.reconnecting));
+        expect(dropped.posts[7]?.delivery, Delivery.sending);
+        expect(logged(dropped, const [mine]).posts, isEmpty);
+      });
+
+      test('a post the drop caught whose ack was lost settles when the log shows your words', () {
+        final dropped = reduce(postSent(server, sent), const ConnectionEvent(Connection.reconnecting));
+        expect(dropped.posts[7]?.delivery, Delivery.unconfirmed);
+        expect(logged(dropped, const [mine]).posts, isEmpty);
+      });
+
+      test('a reply settles only against its own thread, and not on an older message', () {
+        const reply = PendingPost(request: 8, channel: 'nails', text: 'ship it', thread: '30', at: 1762880000);
+        final dropped = reduce(postSent(server, reply), const ConnectionEvent(Connection.reconnecting));
+        expect(logged(dropped, const [mine]).posts[8]?.delivery, Delivery.unconfirmed);
+        const older = ChannelMessage(id: '9', by: YouAuthor(), at: 1762870000, text: 'ship it', thread: '30');
+        expect(logged(dropped, const [older]).posts[8]?.delivery, Delivery.unconfirmed);
+        const inThread = ChannelMessage(id: '14', by: YouAuthor(), at: 1762880003, text: 'ship it', thread: '30');
+        expect(logged(dropped, const [inThread]).posts, isEmpty);
+      });
+
+      test('an ack that comes after the drop turns it sent again, and the log settles it', () {
+        final dropped = reduce(postSent(server, sent), const ConnectionEvent(Connection.reconnecting));
+        final acked = reduce(dropped, const ServerEvent(PostedMsg(request: 7, id: '13')));
+        expect(acked.posts[7]?.delivery, Delivery.sending);
+        expect(logged(acked, const [mine]).posts, isEmpty);
+      });
+
+      test('the board refusing it ends in failed', () {
+        final state = reduce(postSent(server, sent), const ServerEvent(PostFailedMsg(request: 7, reason: 'no board')));
+        expect(state.posts[7]?.delivery, Delivery.failed);
+      });
+    });
+
     test('a failed send rolls nothing into the turns: the prompt stays, failed, for its retry', () {
       final state = reduce(
         promptSent(server, 'p', 'deploy', 1762880000, id: 3),

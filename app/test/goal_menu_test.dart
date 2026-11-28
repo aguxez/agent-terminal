@@ -285,4 +285,30 @@ void main() {
     native.dispose();
     await gw.stop();
   });
+
+  test('a post the host never answers reads unconfirmed, and its resend goes out as a new one', () async {
+    final gw = await FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet);
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(
+      native: native,
+      pairStore: MemoryPairStore(_pairing(gw.port)),
+      settingsStore: MemorySettingsStore(),
+      postPatience: const Duration(milliseconds: 100),
+    );
+    await controller.boot();
+    await _until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await _until(() => controller.state.connection == Connection.live);
+    expect(controller.post('nails', 'Ship it.'), isTrue);
+    await _until(() => gw.received.whereType<PostMsg>().isNotEmpty);
+    expect(controller.state.posts.values.single.delivery, Delivery.sending);
+    await _until(() => controller.state.posts.values.single.delivery == Delivery.unconfirmed);
+
+    controller.retryPost(controller.state.posts.values.single);
+    await _until(() => gw.received.whereType<PostMsg>().length == 2);
+    expect(controller.state.posts.values.single.delivery, Delivery.sending);
+    controller.dispose();
+    native.dispose();
+    await gw.stop();
+  });
 }

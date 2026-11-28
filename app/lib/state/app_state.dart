@@ -509,7 +509,13 @@ final class PendingPost extends Mutation {
 
   PendingPost failed(String reason) => _with(delivery: Delivery.failed, reason: reason);
 
-  PendingPost posted(String id) => _with(postedId: id);
+  /// The board has it. An unconfirmed post whose ack came late is sent after all.
+  PendingPost posted(String id) =>
+      _with(postedId: id, delivery: delivery == Delivery.unconfirmed ? Delivery.sending : null);
+
+  /// Whether the board's id for it is known: it reached the board, and only
+  /// the log's showing it is left.
+  bool get acked => postedId != null;
 
   PendingPost withUploaded(double uploaded) => _with(uploaded: uploaded);
 
@@ -533,8 +539,8 @@ final class PendingPost extends Mutation {
   @override
   bool settledBy(AppState server) {
     final id = postedId;
-    if (id == null) return false;
     final entries = server.channels[channel]?.entries ?? const <ChannelEntry>[];
+    if (id == null) return delivery == Delivery.unconfirmed && _shownUnacked(entries);
     // A Looks right stays drawn until the goal itself reads agreed, which the
     // host writes just after the reply lands.
     if (agrees case final agreed?) {
@@ -549,9 +555,26 @@ final class PendingPost extends Mutation {
         });
   }
 
-  /// What was sending may or may not have reached the board.
+  /// An unconfirmed post whose ack was lost may still be on the board: the log
+  /// holds your words in this thread, no earlier than it was sent (the same
+  /// match a prompt makes of the host's turns).
+  bool _shownUnacked(List<ChannelEntry> entries) {
+    final sent = PendingPrompt._squash(text);
+    if (sent.isEmpty || hardline != null) return false;
+    final from = (at ?? 0) - PendingPrompt.clockSlack;
+    return entries.any((e) => switch (e) {
+          ChannelMessage() =>
+            e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt._squash(e.text) == sent,
+          ChannelGoal() =>
+            thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt._squash(e.text) == sent,
+          ChannelTask() || ChannelHost() || ChannelUnknown() => false,
+        });
+  }
+
+  /// What was sending may or may not have reached the board; one the board
+  /// named is there, and the log will show it.
   @override
-  Mutation? dropped() => delivery == Delivery.sending ? withDelivery(Delivery.unconfirmed) : this;
+  Mutation? dropped() => delivery == Delivery.sending && !acked ? withDelivery(Delivery.unconfirmed) : this;
 }
 
 /// What each role of a channel starts on from its next goal (decision BO),
@@ -1303,6 +1326,14 @@ AppState _updatePost(AppState state, int request, PendingPost Function(PendingPo
   final mutations = state.mutations.update(request, (m) => m is PendingPost ? change(m) : m);
   return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
+
+/// The board has not answered [request] in time: it may never have arrived,
+/// so it reads unconfirmed, with its resend. [state] when it was answered.
+AppState postUnanswered(AppState state, int request) => _updatePost(
+      state,
+      request,
+      (post) => post.delivery == Delivery.sending && !post.acked ? post.withDelivery(Delivery.unconfirmed) : post,
+    );
 
 /// [request]'s post gone: retried as a new one, or done.
 AppState dropPost(AppState state, int request) {

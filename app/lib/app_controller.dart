@@ -39,6 +39,7 @@ final class AppController extends ChangeNotifier {
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
     this.answerPatience = const Duration(seconds: 10),
+    this.postPatience = const Duration(seconds: 60),
     this.voiceEngine,
     this.captureRoot,
     this.pushTokens = const NoPushTokens(),
@@ -122,7 +123,12 @@ final class AppController extends ChangeNotifier {
   /// How long an answer's question stays hidden with no `resolved`: then the
   /// question shows again, to be answered again.
   final Duration answerPatience;
+
+  /// How long a post may wait for the board's answer before it reads unconfirmed.
+  /// The host gives each board call 30 s, and a hard-line answer or a resume makes two.
+  final Duration postPatience;
   final Set<Timer> _answerTimers = {};
+  final Set<Timer> _postTimers = {};
   final Map<String, DateTime> _syncAsked = {};
   final Set<String> _syncRetried = {};
   // One redial per stuck spell: a Hermes pane the host can't map to a session
@@ -765,7 +771,11 @@ final class AppController extends ChangeNotifier {
             hardline: post.hardline,
           )) ??
           false;
-      if (!sent) _failPost(request, 'the link to ${_state.host} is not open');
+      if (!sent) {
+        _failPost(request, 'the link to ${_state.host} is not open');
+      } else {
+        _awaitPost(request);
+      }
       return sent;
     }
     unawaited(_deliverPost(post, media, mentions));
@@ -807,6 +817,7 @@ final class AppController extends ChangeNotifier {
           )) ??
           false;
       if (!sent) throw UploadError('the link to ${_state.host} dropped');
+      _awaitPost(post.request);
     } on Object catch (error) {
       if (!identical(gateway, _gateway)) return;
       // Anything else (a file gone from the gallery) would leave it sending forever.
@@ -814,6 +825,16 @@ final class AppController extends ChangeNotifier {
       debugPrint('upload for ${post.channel} failed: $reason');
       _failPost(post.request, reason);
     }
+  }
+
+  /// A post the board never answers must not read "sending" for good.
+  void _awaitPost(int request) {
+    late final Timer timer;
+    timer = Timer(postPatience, () {
+      _postTimers.remove(timer);
+      _update(postUnanswered(_state, request));
+    });
+    _postTimers.add(timer);
   }
 
   void _failPost(int request, String reason) {
@@ -1420,7 +1441,7 @@ final class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    for (final timer in _answerTimers) {
+    for (final timer in [..._answerTimers, ..._postTimers]) {
       timer.cancel();
     }
     if (mediaPreviews.fetcher == _fetchPreview) mediaPreviews.fetcher = null;

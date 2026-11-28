@@ -1148,6 +1148,28 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a post the host may not have got reads as zen does and the whole block sends it again',
+      (tester) async {
+    _phone(tester, height: 3000);
+    PendingPost? retried;
+    final state = _state().copyWith(
+      mutations: Mutations.empty.add(const PendingPost(
+        request: 43,
+        channel: 'nails',
+        text: 'Cut the release.',
+        delivery: Delivery.unconfirmed,
+      )),
+    );
+    await tester.pumpWidget(_screen(state, onRetryPost: (post) => retried = post));
+
+    expect(find.text('you · not confirmed · tap to resend'), findsOneWidget);
+    expect(find.text('you · sending …'), findsNothing);
+
+    await tester.tap(find.text('Cut the release.'));
+    await tester.pumpAndSettle();
+    expect(retried?.request, 43);
+  });
+
   testWidgets('an author the fleet does not hold keeps the resting gutter tile and the board\'s name',
       (tester) async {
     _phone(tester, height: 3000);

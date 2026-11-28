@@ -646,7 +646,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       for (final post in id == null ? const <PendingPost>[] : state.pendingPosts(id))
         // An answer to a hard line has no words of its own to draw: the host's
         // reply is its record, and only a failed one stays, with its retry.
-        if ((thread == null || post.thread == thread.id) && (post.hardline == null || post.delivery == Delivery.failed)) post,
+        if ((thread == null || post.thread == thread.id) &&
+            (post.hardline == null || post.delivery == Delivery.failed || post.delivery == Delivery.unconfirmed))
+          post,
     ];
   }
 
@@ -1893,10 +1895,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   }
 
   /// A post the board does not show yet: zen's block, ink from the tap while
-  /// it is on its way (decision 75); a failed one is outlined and says so, and
-  /// the whole block sends it again (decision BH).
+  /// it is on its way (decision 75); a failed or unconfirmed one is outlined
+  /// and says so, and the whole block sends it again (decision BH).
   Widget _pending(PendingPost post) {
     final failed = post.delivery == Delivery.failed;
+    final retry = failed || post.delivery == Delivery.unconfirmed;
     final sending = post.delivery == Delivery.sending;
     final sentAt = _arriving[post.request];
     final arriving = sentAt != null && _fresh(sentAt);
@@ -1913,14 +1916,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             uploading: post.media.isNotEmpty && post.uploaded < 1,
             uploaded: post.uploaded,
           ),
-        Delivery.checking || Delivery.unconfirmed => 'you · sending …',
+        Delivery.unconfirmed => 'you · not confirmed · tap to resend',
+        Delivery.checking => 'you · sending …',
       };
       return YouBlock(
         label: label,
         text: channelMarkup(widget.state, post.text),
         media: [for (final item in post.media) item.media],
         outlined: !sending,
-        onTap: failed ? () => widget.onRetryPost(post) : null,
+        onTap: retry ? () => widget.onRetryPost(post) : null,
         inkFrom: sending && arriving ? label : null,
         onArrived: arriving ? () => _arriving.remove(post.request) : null,
       );
@@ -1939,8 +1943,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
 
     if (sending) return ListenableBuilder(listenable: _slow, builder: (_, _) => captioned());
     final block = captioned();
-    if (!failed) return block;
-    return Semantics(button: true, label: 'Not sent, send again', child: block);
+    if (!retry) return block;
+    return Semantics(button: true, label: failed ? 'Not sent, send again' : null, child: block);
   }
 
   /// A task: its number, its title cut before the state, and the state with
