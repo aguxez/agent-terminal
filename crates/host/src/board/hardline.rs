@@ -9,7 +9,7 @@
 //! once or a Widen; the host writes the grant where the guard reads it, then
 //! unblocks the task.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,6 +21,7 @@ use at_proto::{AskWhen, GoalTerms, HardLineAnswer, HardLineAsk, TaskId};
 use crate::board::channels::finished;
 use crate::board::client::{Message, TaskThread};
 use crate::board::goals::is_goal;
+use crate::board::log::Held;
 use crate::guard::spent_mark;
 
 /// The task label an agent sets with `vb label <task> hardline=<kind>`.
@@ -36,7 +37,16 @@ pub fn line_of(message: &Message) -> Option<HardLine> {
 /// lead stopped at a hard line itself (a lead's task is the goal), and whether
 /// it is parked. Only the members say whether anything else still runs: the
 /// root is claimed by its lead for as long as the goal is open.
-pub fn ask_of(root: Option<&Message>, members: &[&Message], terms: Option<&GoalTerms>, now: i64) -> Option<Box<HardLineAsk>> {
+///
+/// `asked` is the board's history of each held task; it says when the hold was
+/// recorded, so the question can stand where it was asked in the log.
+pub fn ask_of(
+    root: Option<&Message>,
+    members: &[&Message],
+    terms: Option<&GoalTerms>,
+    asked: &BTreeMap<String, Held>,
+    now: i64,
+) -> Option<Box<HardLineAsk>> {
     let open: Vec<&&Message> = members.iter().filter(|member| member.task.as_ref().is_some_and(|task| !finished(&task.state))).collect();
     let (held, line) = open
         .iter()
@@ -47,7 +57,8 @@ pub fn ask_of(root: Option<&Message>, members: &[&Message], terms: Option<&GoalT
     let nothing_else_runs = open.iter().all(|member| member.task.as_ref().is_some_and(|task| task.blocked.is_some()));
     let back = terms.and_then(|terms| terms.back);
     let asks_now = terms.is_none_or(|terms| terms.ask == AskWhen::RightAway) || nothing_else_runs || back.is_some_and(|back| now >= back);
-    Some(Box::new(HardLineAsk { task: TaskId(held.id.clone()), kind: line.kind().to_owned(), words, parked: !asks_now, until: back.filter(|_| !asks_now) }))
+    let at = asked.get(&held.id).and_then(|held| held.at).unwrap_or_default();
+    Some(Box::new(HardLineAsk { task: TaskId(held.id.clone()), kind: line.kind().to_owned(), words, parked: !asks_now, until: back.filter(|_| !asks_now), at }))
 }
 
 /// The tasks of a channel whose hard-line question is parked at `now`: they
@@ -62,7 +73,7 @@ pub fn parked(tasks: &[TaskThread], goal_of: impl Fn(&Message) -> Option<String>
         .filter_map(|root| {
             let members: Vec<&Message> =
                 tasks.iter().map(|thread| &thread.message).filter(|member| goal_of(member).as_deref() == Some(root.id.as_str())).collect();
-            let ask = ask_of(Some(root), &members, crate::board::terms::from_labels(&root.labels).as_ref(), now)?;
+            let ask = ask_of(Some(root), &members, crate::board::terms::from_labels(&root.labels).as_ref(), &BTreeMap::new(), now)?;
             ask.parked.then_some(ask.task.0)
         })
         .collect()
@@ -203,14 +214,26 @@ mod tests {
     }
 
     fn ask(members: &[Message], terms: Option<&GoalTerms>, now: i64) -> Option<Box<HardLineAsk>> {
-        ask_of(None, &members.iter().collect::<Vec<_>>(), terms, now)
+        ask_of(None, &members.iter().collect::<Vec<_>>(), terms, &BTreeMap::new(), now)
     }
 
     #[test]
     fn a_question_is_parked_until_the_check_back_while_other_tasks_carry_on() {
         let tasks = [member("5", "blocked", Some("force-push")), member("6", "working", None)];
         let parked = ask(&tasks, Some(&terms(AskWhen::AtBack, Some(2_000))), 1_000).expect("a question");
-        assert_eq!(*parked, HardLineAsk { task: TaskId("5".into()), kind: "force-push".into(), words: "may I force-push?".into(), parked: true, until: Some(2_000) });
+        assert_eq!(*parked, HardLineAsk { task: TaskId("5".into()), kind: "force-push".into(), words: "may I force-push?".into(), parked: true, until: Some(2_000), at: 0 });
+    }
+
+    #[test]
+    fn a_question_carries_the_time_its_task_was_blocked() {
+        let tasks = [member("5", "blocked", Some("force-push")), member("6", "blocked", Some("delete-data"))];
+        let members: Vec<&Message> = tasks.iter().collect();
+        let held = |at| Held { by: at_proto::Author::You, text: "may I force-push?".into(), at };
+        let asked = BTreeMap::from([("5".to_owned(), held(Some(1_500))), ("6".to_owned(), held(Some(1_800)))]);
+        assert_eq!(ask_of(None, &members, None, &asked, 1_000).expect("a question").at, 1_500);
+        let unknown = BTreeMap::from([("5".to_owned(), held(None))]);
+        assert_eq!(ask_of(None, &members, None, &unknown, 1_000).expect("a question").at, 0, "no history: no time, so the app keeps its old place");
+        assert_eq!(ask_of(None, &members, None, &BTreeMap::new(), 1_000).expect("a question").at, 0);
     }
 
     #[test]
@@ -271,13 +294,13 @@ mod tests {
     fn a_lead_stopped_at_a_hard_line_is_the_goals_question_on_the_goal_itself() {
         let root = member("2", "blocked", Some("merge-to-main"));
         let working = [member("5", "claimed", None)];
-        let parked = ask_of(Some(&root), &working.iter().collect::<Vec<_>>(), Some(&terms(AskWhen::AtBack, Some(2_000))), 1_000).expect("the lead's question");
+        let parked = ask_of(Some(&root), &working.iter().collect::<Vec<_>>(), Some(&terms(AskWhen::AtBack, Some(2_000))), &BTreeMap::new(), 1_000).expect("the lead's question");
         assert_eq!((parked.task.0.as_str(), parked.kind.as_str(), parked.parked), ("2", "merge-to-main", true), "a worker still runs, so it waits");
-        let alone = ask_of(Some(&root), &[], Some(&terms(AskWhen::AtBack, Some(2_000))), 1_000).expect("the lead's question");
+        let alone = ask_of(Some(&root), &[], Some(&terms(AskWhen::AtBack, Some(2_000))), &BTreeMap::new(), 1_000).expect("the lead's question");
         assert!(!alone.parked, "nothing else runs: it asks now");
         let claimed = member("2", "claimed", None);
         let held = [member("5", "blocked", Some("force-push"))];
-        let worker = ask_of(Some(&claimed), &held.iter().collect::<Vec<_>>(), Some(&terms(AskWhen::AtBack, Some(2_000))), 1_000).expect("the worker's question");
+        let worker = ask_of(Some(&claimed), &held.iter().collect::<Vec<_>>(), Some(&terms(AskWhen::AtBack, Some(2_000))), &BTreeMap::new(), 1_000).expect("the worker's question");
         assert!(!worker.parked, "the lead's own claim is not something else running");
     }
 

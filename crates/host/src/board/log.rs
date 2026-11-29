@@ -211,6 +211,8 @@ pub fn state_of(state: &str) -> TaskState {
 pub struct Held {
     pub by: Author,
     pub text: String,
+    /// When the board recorded the hold, unix seconds, when its history says.
+    pub at: Option<i64>,
 }
 
 /// An attachment as the phone draws it, given the SHA-256 of its bytes (the
@@ -235,14 +237,28 @@ pub fn named_sha(file: &Attachment) -> Option<String> {
     file.name.split_once('.').map(|(id, _)| id.to_owned())
 }
 
-/// The newest `task.blocked` on `task` in a thread's events: its actor and
-/// what it asked.
-pub fn last_ask(events: &[Event], task: &str) -> Option<(String, String)> {
+/// The newest `task.blocked` on `task` in a thread's events: its actor, what
+/// it asked and when the board recorded it.
+pub fn last_ask(events: &[Event], task: &str) -> Option<Ask> {
     events
         .iter()
         .rev()
         .filter(|event| event.kind == "task.blocked" && event.payload.id.as_deref() == Some(task))
-        .find_map(|event| Some((event.payload.by.as_ref()?.actor.clone(), event.payload.reason.clone().unwrap_or_default())))
+        .find_map(|event| {
+            Some(Ask {
+                actor: event.payload.by.as_ref()?.actor.clone(),
+                text: event.payload.reason.clone().unwrap_or_default(),
+                at: event.created_at.as_deref().and_then(at_seconds),
+            })
+        })
+}
+
+/// A hold as the board's history records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub actor: String,
+    pub text: String,
+    pub at: Option<i64>,
 }
 
 /// When the board recorded `task` finishing: its newest `task.completed`,
@@ -479,7 +495,7 @@ fn goal_entry(
         .filter(|member| facts.goal_of(member).as_deref() == Some(id))
         .collect();
     let terms = terms::from_labels(&message.labels);
-    let hardline = crate::board::hardline::ask_of(Some(message), &members, terms.as_ref(), crate::board::glue::unix_now()).filter(|_| open);
+    let hardline = crate::board::hardline::ask_of(Some(message), &members, terms.as_ref(), asked, crate::board::glue::unix_now()).filter(|_| open);
     // A parked question holds back nothing: the goal's other tasks carry on, so
     // the goal does not read blocked until the question is asked.
     let parked = hardline.as_ref().is_some_and(|ask| ask.parked);
@@ -678,7 +694,7 @@ mod tests {
     }
 
     fn asked(actor: &str) -> BTreeMap<String, Held> {
-        let held = Held { by: faces(&[]).author(actor), text: "commit it? the sandbox cannot write .git".into() };
+        let held = Held { by: faces(&[]).author(actor), text: "commit it? the sandbox cannot write .git".into(), at: None };
         [("5".to_owned(), held)].into_iter().collect()
     }
 
@@ -773,12 +789,15 @@ mod tests {
         let events: Vec<Event> = serde_json::from_str(
             r#"[{"cursor":"13","type":"task.blocked","payload":{"id":"6","reason":"which greeting?","by":{"actor":"local:user:a+codex","principal":"local:user:a","profile":"codex"}}},
                 {"cursor":"15","type":"task.unblocked","payload":{"id":"6","by":{"actor":"local:user:a","principal":"local:user:a","profile":null}}},
-                {"cursor":"19","type":"task.blocked","payload":{"id":"6","reason":"the exact wording?","by":{"actor":"local:user:a+codex-2","principal":"local:user:a","profile":"codex-2"}}},
+                {"cursor":"19","type":"task.blocked","createdAt":"2026-11-23T10:20:00.000Z","payload":{"id":"6","reason":"the exact wording?","by":{"actor":"local:user:a+codex-2","principal":"local:user:a","profile":"codex-2"}}},
                 {"cursor":"20","type":"task.blocked","payload":{"id":"7","reason":"other task","by":{"actor":"local:user:a+claude","principal":"local:user:a","profile":"claude"}}},
                 {"cursor":"22","type":"task.unblocked","payload":{"id":"6","by":{"actor":"local:user:a","principal":"local:user:a","profile":null}}}]"#,
         )
         .expect("events");
-        assert_eq!(last_ask(&events, "6"), Some(("local:user:a+codex-2".into(), "the exact wording?".into())));
+        assert_eq!(
+            last_ask(&events, "6"),
+            Some(Ask { actor: "local:user:a+codex-2".into(), text: "the exact wording?".into(), at: at_seconds("2026-11-23T10:20:00.000Z") })
+        );
         assert_eq!(last_ask(&events, "8"), None);
     }
 
@@ -1075,6 +1094,18 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_line_question_is_stamped_with_the_time_its_task_was_blocked() {
+        let (messages, mut tasks) = goal_channel();
+        tasks.iter_mut().find(|thread| thread.message.id == "8").expect("task #8").message.labels.insert("hardline".into(), "force-push".into());
+        let asked = BTreeMap::from([("8".to_owned(), Held { by: faces(&[]).author("local:user:aguxez+hermes-1"), text: "may I?".into(), at: Some(1_795_340_500) })]);
+        let read = |asked: &BTreeMap<String, Held>| {
+            goal_line(&entries(&messages, &tasks, asked, &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]), "2").hardline.expect("the goal's question").at
+        };
+        assert_eq!(read(&asked), 1_795_340_500);
+        assert_eq!(read(&BTreeMap::new()), 0, "a hold the history has not yet recorded has no time");
+    }
+
+    #[test]
     fn a_goal_with_nothing_on_hold_reads_its_own_state() {
         let (messages, mut tasks) = goal_channel();
         for thread in &mut tasks {
@@ -1096,7 +1127,7 @@ mod tests {
         goal.state = "blocked".into();
         goal.claim = None;
         goal.blocked = Some(crate::board::client::Blocked { kind: None, reason: "which branch?".into() });
-        let asked = BTreeMap::from([("2".to_owned(), Held { by: faces(&[]).author("local:user:aguxez+hermes-1"), text: "which branch?".into() })]);
+        let asked = BTreeMap::from([("2".to_owned(), Held { by: faces(&[]).author("local:user:aguxez+hermes-1"), text: "which branch?".into(), at: None })]);
         let entries = entries(&messages, &tasks, &asked, &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &goal_facts(), &[]);
         let line = goal_line(&entries, "2");
         assert_eq!(line.state, TaskState::Blocked);

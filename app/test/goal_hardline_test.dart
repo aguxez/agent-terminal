@@ -85,6 +85,10 @@ String _clock(int seconds) {
   return '${at.hour}:${at.minute.toString().padLeft(2, '0')}';
 }
 
+String _plainGoal(String hardline) =>
+    '{"kind":"goal","id":"40","by":{"kind":"you"},"at":1795340060,"text":"Let customers cancel.","state":"blocked",'
+    '"lead":$_lead,"tasks":1,$hardline}';
+
 String _heldTask(String id, String question, {int at = 1795340110}) =>
     '{"kind":"task","id":"$id","by":$_lead,"at":$at,"title":"Task $id","state":"blocked",'
     '"holder":$_codex,"hold":{"by":$_codex,"text":"$question"},"goal":"40"}';
@@ -329,5 +333,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(answers, [('44', HardLineAnswer.deny)]);
     semantics.dispose();
+  });
+
+  group('the question stands where it was asked', () {
+    const earlier = 'The cancel link is in.';
+    const later = 'The reminder email sends it an hour before the booking.';
+    const question = 'May I force-push goal-40?';
+    const you = '{"kind":"you"}';
+
+    String said(String id, int at, String text, {required bool yours}) =>
+        '{"kind":"message","id":"$id","by":${yours ? you : _lead},"at":$at,"thread":"40","text":"$text"}';
+
+    // A resting goal keeps only your messages in the log, the rest behind
+    // `details` (decision BY); a goal sent before terms draws every message.
+    List<String> log({required String hardline, bool lead = false, bool resting = true}) => [
+          resting ? _goal(state: 'blocked', hardline: hardline) : _plainGoal(hardline),
+          if (resting) _readback,
+          if (!lead) _held,
+          said('47', 1795340150, earlier, yours: resting),
+          said('48', 1795340160, later, yours: resting),
+        ];
+
+    Future<double> top(WidgetTester tester, String text) async =>
+        tester.getTopLeft(find.textContaining(text, findRichText: true)).dy;
+
+    Future<void> open(WidgetTester tester, List<String> entries) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state(entries), onHardLine: (_, _) => true));
+      await tester.pumpAndSettle();
+      await _openGoal(tester);
+    }
+
+    for (final resting in [true, false]) {
+      final goal = resting ? 'a resting goal' : 'a goal with no terms';
+
+      testWidgets("$goal: a member task's question asked after the messages draws below them", (tester) async {
+        await open(tester, log(hardline: '"hardline":{"task":"44","kind":"force-push","words":"$question","at":1795340200}', resting: resting));
+        expect(find.byType(HardLineQuestion), findsOneWidget);
+        expect(await top(tester, question), greaterThan(await top(tester, later)));
+        expect(await top(tester, later), greaterThan(await top(tester, earlier)));
+      });
+
+      testWidgets('$goal: a question asked between two messages draws between them', (tester) async {
+        await open(tester, log(hardline: '"hardline":{"task":"44","kind":"force-push","words":"$question","at":1795340155}', resting: resting));
+        expect(await top(tester, question), greaterThan(await top(tester, earlier)));
+        expect(await top(tester, question), lessThan(await top(tester, later)));
+      });
+
+      testWidgets("$goal: the lead's own question asked after the messages draws below them", (tester) async {
+        const own = '"hardline":{"task":"40","kind":"merge-to-main","words":"May I merge goal-40 into main?","at":1795340200}';
+        await open(tester, log(hardline: own, lead: true, resting: resting));
+        expect(find.byType(HardLineQuestion), findsOneWidget);
+        expect(await top(tester, 'May I merge goal-40'), greaterThan(await top(tester, later)));
+      });
+
+      testWidgets("$goal: a member task's question with no time keeps its task line's place", (tester) async {
+        await open(tester, log(hardline: '"hardline":{"task":"44","kind":"force-push","words":"$question"}', resting: resting));
+        expect(await top(tester, question), lessThan(await top(tester, earlier)));
+      });
+
+      testWidgets("$goal: the lead's own question with no time keeps its place under the goal", (tester) async {
+        const own = '"hardline":{"task":"40","kind":"merge-to-main","words":"May I merge goal-40 into main?"}';
+        await open(tester, log(hardline: own, lead: true, resting: resting));
+        expect(await top(tester, 'May I merge goal-40'), lessThan(await top(tester, earlier)));
+      });
+    }
+
+    test('the time the host stamps reads, and an old host that sends none reads 0', () {
+      final stamped = HardLineAsk.fromJson(jsonObject('{"task":"44","kind":"force-push","words":"x","at":1795340200}'));
+      expect(stamped.at, 1795340200);
+      expect(HardLineAsk.fromJson(stamped.toJson().cast<String, Object?>()).at, 1795340200);
+      final old = HardLineAsk.fromJson(jsonObject('{"task":"44","kind":"force-push","words":"x"}'));
+      expect(old.at, 0);
+      expect(old.toJson().containsKey('at'), isFalse);
+    });
   });
 }

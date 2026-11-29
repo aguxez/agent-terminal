@@ -768,8 +768,8 @@ impl Host {
         let mut finished = BTreeMap::new();
         for thread in &tasks {
             let history = self.history(board, thread).await;
-            if let Some((actor, text)) = history.ask {
-                asked.insert(thread.message.id.clone(), log::Held { by: faces.author(&actor), text });
+            if let Some(ask) = history.ask {
+                asked.insert(thread.message.id.clone(), log::Held { by: faces.author(&ask.actor), text: ask.text, at: ask.at });
             }
             if let Some(at) = history.finished {
                 finished.insert(thread.message.id.clone(), at);
@@ -880,8 +880,8 @@ impl Host {
         let Some(task) = thread.message.task.as_ref() else { return History::default() };
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
         // The glue sees the hold's own event first; the history can lag it.
-        if let (Some(text), Some(actor)) = (&held, self.directory.blocked_by(id)) {
-            return History { ask: Some((actor, text.clone())), finished: None, closer: None };
+        if let (Some(text), Some(hold)) = (&held, self.directory.hold_of(id)) {
+            return History { ask: Some(log::Ask { actor: hold.actor, text: text.clone(), at: Some(hold.at) }), finished: None, closer: None };
         }
         if task.epoch == 0 && held.is_none() && !channels::finished(&task.state) {
             return History::default();
@@ -903,7 +903,7 @@ impl Host {
         };
         let ask = match (read.ask, held) {
             // What the board says is asked now wins over an older history read.
-            (Some((actor, _)), Some(text)) => Some((actor, text)),
+            (Some(read), Some(text)) => Some(log::Ask { text, ..read }),
             (ask, _) => ask,
         };
         History { ask, finished: read.finished, closer: read.closer }
@@ -4254,7 +4254,7 @@ mod tests {
         let asking = |parked: bool| {
             let mut entries = entries.to_vec();
             if let Some(ChannelEntry::Goal(goal)) = entries.iter_mut().find(|entry| matches!(entry, ChannelEntry::Goal(goal) if goal.id.0 == "24")) {
-                goal.hardline = Some(Box::new(at_proto::HardLineAsk { task: TaskId("6".into()), kind: "force-push".into(), words: "commit it?".into(), parked, until: parked.then_some(2_000) }));
+                goal.hardline = Some(Box::new(at_proto::HardLineAsk { task: TaskId("6".into()), kind: "force-push".into(), words: "commit it?".into(), parked, until: parked.then_some(2_000), at: 0 }));
             }
             board_needs(&entries).holds.into_iter().map(|(task, ..)| task.0).collect::<Vec<_>>()
         };
@@ -4396,7 +4396,7 @@ mod tests {
         }
 
         pub fn asking(task: &str, parked: bool) -> Option<Box<HardLineAsk>> {
-            Some(Box::new(HardLineAsk { task: TaskId(task.into()), kind: "force-push".into(), words: "may I push?".into(), parked, until: parked.then_some(2_000) }))
+            Some(Box::new(HardLineAsk { task: TaskId(task.into()), kind: "force-push".into(), words: "may I push?".into(), parked, until: parked.then_some(2_000), at: 0 }))
         }
 
         /// One look at a channel: what the notifier decides for these phones.
@@ -5002,6 +5002,24 @@ mod tests {
         let seen = seen.lock().expect("the request log");
         let body: Value = serde_json::from_str(&seen[0].body).expect("a JSON body");
         body["text"].as_str().unwrap_or_default().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_task_still_on_hold_keeps_the_time_its_hold_was_recorded() {
+        let host = host_on("http://127.0.0.1:1", false).await;
+        let board = host.board.as_ref().expect("a board");
+        host.directory.remember_blocked("6", "local:user:ada+codex-2", 1_700_000_000);
+        let thread: client::TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"6","channel":"agent-terminal","text":"t","task":{"state":"blocked","epoch":1,"blocked":{"reason":"may I force-push?"}}}}"#,
+        )
+        .expect("a held task");
+
+        let first = host.history(board, &thread).await;
+        let second = host.history(board, &thread).await;
+
+        let at = |history: &channels::History| history.ask.as_ref().and_then(|ask| ask.at);
+        assert_eq!(at(&first), Some(1_700_000_000), "the question is dated by the hold's event");
+        assert_eq!(at(&second), at(&first), "a later read does not move it to now");
     }
 
     #[tokio::test]

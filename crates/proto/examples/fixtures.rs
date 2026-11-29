@@ -209,13 +209,13 @@ fn main() -> serde_json::Result<()> {
                     g(ChannelGoal {
                         lead: Some(lead()),
                         tasks: 2,
-                        hardline: Some(Box::new(HardLineAsk { task: TaskId("36".into()), kind: "force-push".into(), words: "May I force-push goal-34?".into(), parked: true, until: Some(1_795_344_720) })),
+                        hardline: Some(Box::new(HardLineAsk { task: TaskId("36".into()), kind: "force-push".into(), words: "May I force-push goal-34?".into(), parked: true, until: Some(1_795_344_720), at: 1_795_340_400 })),
                         ..goal("34", 1_795_340_080, "Rebase the reminder branch onto main.", TaskState::Working)
                     }),
                     g(ChannelGoal {
                         lead: Some(lead()),
                         tasks: 2,
-                        hardline: Some(Box::new(HardLineAsk { task: TaskId("38".into()), kind: "delete-data".into(), words: "May I remove the old export folder?".into(), parked: false, until: None })),
+                        hardline: Some(Box::new(HardLineAsk { task: TaskId("38".into()), kind: "delete-data".into(), words: "May I remove the old export folder?".into(), parked: false, until: None, at: 1_795_340_900 })),
                         ..goal("35", 1_795_340_090, "Clean up the old exports.", TaskState::Blocked)
                     }),
                     g(ChannelGoal { waiting: Some(3), ..goal("29", 1_795_340_050, "Send a digest of the week's bookings every Monday.", TaskState::Waiting) }),

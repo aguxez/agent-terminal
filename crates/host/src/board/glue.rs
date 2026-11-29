@@ -458,7 +458,8 @@ impl Glue {
         match event.kind.as_str() {
             "task.blocked" => {
                 if let Some(actor) = actor {
-                    self.directory.remember_blocked(&id, &actor);
+                    let at = event.created_at.as_deref().and_then(at_seconds).unwrap_or_else(unix_now);
+                    self.directory.remember_blocked(&id, &actor, at);
                 }
             }
             "task.unblocked" => {
@@ -1502,7 +1503,7 @@ fn goal_post(event: &Event, principal: &str) -> Option<(String, String)> {
 
 /// The actor of the newest `task.blocked` on `task` in a thread's events.
 fn last_asker(events: &[Event], task: &str) -> Option<String> {
-    crate::board::log::last_ask(events, task).map(|(actor, _)| actor)
+    crate::board::log::last_ask(events, task).map(|ask| ask.actor)
 }
 
 /// Whether `actor` replied in a thread after message `id`: a reply from before
@@ -1880,9 +1881,29 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_event_stores_the_time_the_board_wrote_it() {
+        let directory = channels::Shared::new();
+        let glue = Glue::new(
+            Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada"),
+            PathBuf::from("vb"),
+            directory.clone(),
+        );
+        let blocked: Event = serde_json::from_str(
+            r#"{"cursor":"4","type":"task.blocked","createdAt":"2026-11-23T10:20:00.000Z","payload":{"id":"12","by":{"actor":"local:user:ada+codex-2","principal":"local:user:ada","profile":"codex-2"}}}"#,
+        )
+        .expect("an event");
+
+        glue.note_task_event(&mut Doorbell::new(), &blocked);
+
+        let hold = directory.hold_of("12").expect("the hold");
+        assert_eq!(hold.actor, "local:user:ada+codex-2");
+        assert_eq!(Some(hold.at), at_seconds("2026-11-23T10:20:00.000Z"));
+    }
+
+    #[test]
     fn an_unblocked_task_forgets_its_holder_and_may_ring_them_again() {
         let directory = channels::Shared::new();
-        directory.remember_blocked("12", "local:user:ada+codex-2");
+        directory.remember_blocked("12", "local:user:ada+codex-2", 1);
         let glue = Glue::new(
             Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada"),
             PathBuf::from("vb"),
@@ -2543,7 +2564,7 @@ mod tests {
             ))
             .expect("a task")
         };
-        directory.remember_blocked("50", "local:user:ada+hermes-3");
+        directory.remember_blocked("50", "local:user:ada+hermes-3", 1);
         directory.put(
             "agent-terminal",
             vec![

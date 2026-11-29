@@ -72,12 +72,19 @@ struct Cached {
     read_at: Instant,
 }
 
+/// A task on hold: who put it there, and the unix second the board recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    pub actor: String,
+    pub at: i64,
+}
+
 /// The tasks of every channel this host serves, who put a task on hold, and
 /// what each task's history said.
 #[derive(Debug, Default)]
 pub struct Directory {
     channels: BTreeMap<String, Cached>,
-    blocks: BTreeMap<String, String>,
+    blocks: BTreeMap<String, Hold>,
     histories: BTreeMap<String, (Seen, History)>,
     files: BTreeMap<String, at_proto::Media>,
     /// The goals whose lead failed to start this run, with why (decision BR).
@@ -90,10 +97,10 @@ pub struct Directory {
 }
 
 /// What a task's history says that no view of it does: the newest question
-/// asked on it (actor and text), and when it finished.
+/// asked on it (actor, text and when), and when it finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
-    pub ask: Option<(String, String)>,
+    pub ask: Option<crate::board::log::Ask>,
     pub finished: Option<i64>,
     /// The actor that finished it, which says who closed a goal.
     pub closer: Option<String>,
@@ -148,7 +155,12 @@ impl Directory {
 
     /// The actor that put `task` on hold, when an event or a read said.
     pub fn blocked_by(&self, task: &str) -> Option<&str> {
-        self.blocks.get(task).map(String::as_str)
+        self.blocks.get(task).map(|hold| hold.actor.as_str())
+    }
+
+    /// The hold on `task`: its actor and when it was recorded.
+    pub fn hold_of(&self, task: &str) -> Option<&Hold> {
+        self.blocks.get(task)
     }
 }
 
@@ -203,6 +215,10 @@ impl Shared {
         self.read().blocked_by(task).map(str::to_owned)
     }
 
+    pub fn hold_of(&self, task: &str) -> Option<Hold> {
+        self.read().hold_of(task).cloned()
+    }
+
     pub fn finished_goal(&self, channel: &str, goal: &str) -> Option<String> {
         self.read().finished_goal(channel, goal)
     }
@@ -233,8 +249,8 @@ impl Shared {
         self.write().histories.insert(task.to_owned(), (seen, history));
     }
 
-    pub fn remember_blocked(&self, task: &str, actor: &str) {
-        self.write().blocks.insert(task.to_owned(), actor.to_owned());
+    pub fn remember_blocked(&self, task: &str, actor: &str, at: i64) {
+        self.write().blocks.insert(task.to_owned(), Hold { actor: actor.to_owned(), at });
         self.bump();
     }
 
@@ -400,8 +416,8 @@ pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
             .find(|thread| {
                 thread.message.task.as_ref().is_some_and(|task| task.state == "blocked")
                     && !directory.parked.get(&terminal.channel).is_some_and(|parked| parked.contains(&thread.message.id))
-                    && directory.blocks.get(&thread.message.id).is_some_and(|actor| {
-                        *actor == terminal.profile || *actor == format!("{principal}+{}", terminal.profile)
+                    && directory.blocks.get(&thread.message.id).is_some_and(|hold| {
+                        hold.actor == terminal.profile || hold.actor == format!("{principal}+{}", terminal.profile)
                     })
             })
             .map(|thread| TaskId(thread.message.id.clone()));
@@ -699,8 +715,8 @@ mod tests {
                 read_at: Instant::now(),
             },
         );
-        directory.blocks.insert("6".into(), "local:user:ada+codex-2".into());
-        directory.blocks.insert("8".into(), "local:user:ada+claude".into());
+        directory.blocks.insert("6".into(), Hold { actor: "local:user:ada+codex-2".into(), at: 0 });
+        directory.blocks.insert("8".into(), Hold { actor: "local:user:ada+claude".into(), at: 0 });
         let bound = vec![
             Bound { pane: PaneId("t4".into()), profile: "codex-2".into(), channel: "nails".into(), parent: Some(PaneId("t2".into())), lead: None, goal: None },
             Bound { pane: PaneId("t6".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: None },

@@ -1587,15 +1587,44 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     int? holdAt;
     ({int row, GlobalKey key})? question;
     final keyed = <Key, int>{};
-    // A lead that stopped at a hard line itself holds the goal, not a task
-    // (decision BX): its question stands under the goal's own rows.
+    // The goal's one hard-line question, asked now, draws where it was asked:
+    // in time order with the messages. A lead that stopped at a hard line
+    // itself holds the goal, not a task (decision BX); a member's question
+    // stands in place of its hold. With no time (`at` 0) the lead's stands
+    // under the goal's own rows and a member's at its task's line.
     final ask = goal?.hardline;
-    if (_goalThread && goal != null && ask != null && !ask.parked && ask.task == goal.id) {
-      final key = goal.id == widget.focusTask ? _holdKey : ValueKey('hold-${goal.id}');
-      if (goal.id == widget.focusTask) holdAt = out.length;
-      keyed[key] = out.length;
+    ({String id, Author? holder, Key key})? asking;
+    if (_goalThread && goal != null && ask != null && !ask.parked) {
+      if (ask.task == goal.id) {
+        asking = (
+          id: goal.id,
+          holder: goal.hold?.by ?? goal.lead,
+          key: goal.id == widget.focusTask ? _holdKey : ValueKey('hold-${goal.id}'),
+        );
+      } else {
+        for (final entry in entries) {
+          if (entry is ChannelTask && entry.id == ask.task && entry.hold != null) {
+            asking = (id: entry.id, holder: entry.hold?.by ?? entry.holder, key: _holdKeyOf(entry));
+            break;
+          }
+        }
+      }
+    }
+    final timed = ask != null && ask.at > 0;
+    void addQuestion() {
+      final open = goal;
+      final drawn = asking;
+      if (open == null || ask == null || drawn == null) return;
+      if (drawn.id == widget.focusTask) holdAt = out.length;
+      keyed[drawn.key] = out.length;
       question = (row: out.length, key: _questionKey);
-      out.add(() => _hardLine(goal, ask, holder: goal.hold?.by ?? goal.lead, key: key));
+      out.add(() => _hardLine(open, ask, holder: drawn.holder, key: drawn.key));
+    }
+
+    var questionDrawn = asking == null;
+    if (!timed && asking != null && asking.id == goal?.id) {
+      addQuestion();
+      questionDrawn = true;
     }
     void addHold(ChannelTask task, Hold drawn) {
       if (task.id == widget.focusTask) holdAt = out.length;
@@ -1664,6 +1693,11 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     }
 
     for (final (i, entry) in entries.indexed) {
+      if (timed && !questionDrawn && entry is! ChannelUnknown && entry.at > ask.at) {
+        flush();
+        addQuestion();
+        questionDrawn = true;
+      }
       // The run in progress, if one reaches across the page, goes below the
       // center whole.
       if (i == center && split < 0) split = out.length;
@@ -1693,14 +1727,10 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
           if (_goalThread) {
             // The goal's one hard-line question has answers of its own (decision
             // BX); parked, it is not drawn until the check-back time.
-            final ask = goal?.hardline;
             if (drawn != null && ask != null && ask.task == entry.id) {
-              if (!ask.parked) {
-                final open = goal;
-                if (entry.id == widget.focusTask) holdAt = out.length;
-                keyed[_holdKeyOf(entry)] = out.length;
-                question = (row: out.length, key: _questionKey);
-                out.add(() => _hardLine(open!, ask, holder: entry.hold?.by ?? entry.holder, key: _holdKeyOf(entry)));
+              if (!ask.parked && !timed) {
+                addQuestion();
+                questionDrawn = true;
               }
               break;
             }
@@ -1749,6 +1779,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       }
     }
     flush();
+    if (timed && !questionDrawn) addQuestion();
     if (split < 0) split = out.length;
     for (final post in drawPosts ? _posts(widget.state) : const <PendingPost>[]) {
       out.add(() => _pending(post));

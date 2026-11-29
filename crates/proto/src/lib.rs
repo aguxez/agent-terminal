@@ -106,6 +106,10 @@ fn is_zero(count: &u32) -> bool {
     *count == 0
 }
 
+fn is_zero_at(at: &i64) -> bool {
+    *at == 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GridSize {
     pub cols: u16,
@@ -324,6 +328,10 @@ pub struct HardLineAsk {
     /// The check-back time, unix seconds, while parked; None is `no rush`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// When the task was blocked, unix seconds like `ChannelEntry.at`, so the
+    /// log draws the question where it was asked; 0 when the host cannot say.
+    #[serde(default, skip_serializing_if = "is_zero_at")]
+    pub at: i64,
 }
 
 /// What the person answers a hard-line question (decision BX).

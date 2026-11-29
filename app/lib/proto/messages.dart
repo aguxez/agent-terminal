@@ -1080,7 +1080,7 @@ final class ChannelGoal extends ChannelEntry {
 /// asks the person. While [parked] the host holds the question back until
 /// the check-back time, [until], and the goal's other tasks carry on.
 final class HardLineAsk {
-  const HardLineAsk({required this.task, required this.kind, required this.words, this.parked = false, this.until});
+  const HardLineAsk({required this.task, required this.kind, required this.words, this.parked = false, this.until, this.at = 0});
 
   factory HardLineAsk.fromJson(Map<String, Object?> m) => HardLineAsk(
         task: jsonStr(m, 'task'),
@@ -1088,6 +1088,7 @@ final class HardLineAsk {
         words: jsonStr(m, 'words'),
         parked: m['parked'] == true,
         until: jsonOptInt(m, 'until'),
+        at: jsonOptInt(m, 'at') ?? 0,
       );
 
   final String task;
@@ -1102,12 +1103,18 @@ final class HardLineAsk {
   /// The check-back time, Unix seconds, while parked; null is no rush.
   final int? until;
 
+  /// When the task was blocked, Unix seconds like [ChannelEntry.at]: the log
+  /// draws the question there. 0 when the host cannot say, and it stands where
+  /// it always did.
+  final int at;
+
   Map<String, Object?> toJson() => {
         'task': task,
         'kind': kind,
         'words': words,
         if (parked) 'parked': true,
         'until': ?until,
+        if (at != 0) 'at': at,
       };
 }
 
