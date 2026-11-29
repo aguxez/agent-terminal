@@ -369,6 +369,20 @@ fn readback_of(root: &Message, newest: Option<&str>) -> Option<ReadBack> {
     }
 }
 
+/// The read-back a goal's thread waits on the person for: its lead's newest,
+/// while the goal runs on terms, nobody said Looks right and no hold of the
+/// goal's own asks first.
+pub fn waiting_readback(root: &Message, replies: &[Message], faces: &Faces) -> Option<String> {
+    if !goals::is_goal(root) || terms::from_labels(&root.labels).is_none() {
+        return None;
+    }
+    if root.task.as_ref().is_some_and(|task| task.state == "blocked" || crate::board::channels::finished(&task.state)) {
+        return None;
+    }
+    let newest = readbacks(replies, faces).get(root.id.as_str()).copied();
+    readback_of(root, newest).filter(|readback| readback.agreed.is_none()).map(|readback| readback.id)
+}
+
 fn entry_at(entry: &ChannelEntry) -> i64 {
     match entry {
         ChannelEntry::Message { at, .. } | ChannelEntry::Task { at, .. } | ChannelEntry::Host { at, .. } => *at,
@@ -936,6 +950,33 @@ mod tests {
             "labels": labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<BTreeMap<_, _>>(),
         }))
         .expect("a reply")
+    }
+
+    #[test]
+    fn a_goal_waits_on_its_newest_read_back_until_looks_right() {
+        let (_, mut tasks) = goal_channel();
+        let root = &mut tasks.iter_mut().find(|thread| thread.message.id == "2").expect("goal #2").message;
+        if let Some(task) = root.task.as_mut() {
+            task.blocked = None;
+            task.state = "claimed".into();
+        }
+        let lead = format!("{ME}+hermes-1");
+        let replies = [reply("40", "2", &lead, &[(terms::READBACK_LABEL, "1")]), reply("41", "2", ME, &[(terms::READBACK_LABEL, "1")])];
+        assert_eq!(waiting_readback(root, &replies, &faces(&[])), None, "a goal sent before terms has no read-back");
+
+        root.labels.extend(terms::labels(&GoalTerms { done: DoneMeans::Merge, access: Access::Full, back: None, ask: AskWhen::RightAway }));
+        assert_eq!(waiting_readback(root, &replies, &faces(&[])).as_deref(), Some("40"), "the person's own label is not a read-back");
+        assert_eq!(waiting_readback(root, &replies[1..], &faces(&[])), None);
+
+        if let Some(task) = root.task.as_mut() {
+            task.state = "blocked".into();
+        }
+        assert_eq!(waiting_readback(root, &replies, &faces(&[])), None, "a hold of the goal's own asks first");
+        if let Some(task) = root.task.as_mut() {
+            task.state = "claimed".into();
+        }
+        root.labels.extend(terms::agreed_label("40", 1_795_340_080));
+        assert_eq!(waiting_readback(root, &replies, &faces(&[])), None, "Looks right was said");
     }
 
     #[test]

@@ -975,8 +975,12 @@ impl Host {
         self.warm_media(&attachments::sent(media, &attached));
         if resume {
             let task = thread.ok_or_else(|| format!("{id} is posted, but a resume needs the task's thread"))?;
-            if let Err(error) = board.unblock(task).await {
-                return Err(format!("{id} is posted, but lifting the hold on #{task} failed: {error}"));
+            // A reply to a read-back the phone was told of as a hold asks for a
+            // change: there is no hold to lift.
+            if self.waiting_readback(board, task).await.is_none() {
+                if let Err(error) = board.unblock(task).await {
+                    return Err(format!("{id} is posted, but lifting the hold on #{task} failed: {error}"));
+                }
             }
         }
         match (thread, terms, agrees) {
@@ -985,19 +989,24 @@ impl Host {
                     return Err(format!("{id} is posted, but keeping its terms failed: {error}"));
                 }
             }
-            (Some(goal), _, Some(readback)) => {
-                let agrees = BTreeMap::from([(crate::board::terms::AGREES_LABEL.to_owned(), readback.to_owned())]);
-                let agreed = crate::board::terms::agreed_label(readback, crate::board::glue::unix_now());
-                if let Err(error) = board.label(&id, &agrees).await {
-                    return Err(format!("{id} is posted, but marking it Looks right failed: {error}"));
-                }
-                if let Err(error) = board.label(goal, &agreed).await {
-                    return Err(format!("{id} is posted, but marking goal #{goal} agreed failed: {error}"));
-                }
-            }
+            (Some(goal), _, Some(readback)) => agree(board, &id, goal, readback).await?,
             _ => {}
         }
         Ok(id)
+    }
+
+    /// The read-back `task`'s thread waits on, with the goal's channel; None
+    /// when it is no goal, waits on none, or its thread could not be read.
+    async fn waiting_readback(&self, board: &client::Client, task: &str) -> Option<(String, String)> {
+        let detail = match board.thread(task).await {
+            Ok(detail) => detail,
+            Err(error) => {
+                eprintln!("board: #{task}'s thread could not be read for its read-back: {error}");
+                return None;
+            }
+        };
+        let readback = log::waiting_readback(&detail.message, &detail.replies, &self.faces(board))?;
+        Some((detail.message.channel, readback))
     }
 
     /// The person's answer to a task held on a hard line: the grant first, so
@@ -1095,9 +1104,17 @@ impl Host {
         Ok(())
     }
 
-    /// Lift a task's hold with no words.
+    /// Lift a task's hold with no words. On a goal whose read-back waits, which
+    /// the phone was told of as a hold, Resume is the person's Looks right.
     pub(crate) async fn resume(&self, task: &TaskId) -> Result<(), String> {
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
+        if let Some((channel, readback)) = self.waiting_readback(board, &task.0).await {
+            let id = board
+                .post_message(&channel, "Looks right", Some(&task.0), &[])
+                .await
+                .map_err(|error| format!("saying Looks right on #{} failed: {error}", task.0))?;
+            return agree(board, &id, &task.0, &readback).await;
+        }
         board.unblock(&task.0).await.map_err(|error| format!("lifting the hold on #{} failed: {error}", task.0))
     }
 
@@ -2685,7 +2702,8 @@ impl BoardMarks {
 /// A parked hard-line question marks as `parked`, so the check-back time that
 /// unparks it moves the marks with nothing new on the board. A goal whose lead
 /// did not start is a fact only this host holds (the board still has it
-/// ready), so it marks too.
+/// ready), so it marks too. An open goal marks with its newest reply, since a
+/// read-back and its Looks right are replies that change no task state.
 fn board_marks(
     tasks: &[crate::board::client::TaskThread],
     parked: &BTreeSet<String>,
@@ -2700,7 +2718,16 @@ fn board_marks(
                 return Some((id.clone(), "unstarted".to_owned(), task.epoch));
             }
             let state = if parked.contains(id) { "parked" } else { task.state.as_str() };
-            matches!(task.state.as_str(), "blocked" | "failed").then(|| (id.clone(), state.to_owned(), task.epoch))
+            let held = matches!(task.state.as_str(), "blocked" | "failed");
+            let open_goal = crate::board::goals::is_goal(&thread.message) && !crate::board::channels::finished(&task.state);
+            match (held, open_goal) {
+                (_, true) => {
+                    let last = thread.last.as_ref().map_or("", |last| last.id.as_str());
+                    Some((id.clone(), format!("{state} {last}"), task.epoch))
+                }
+                (true, false) => Some((id.clone(), state.to_owned(), task.epoch)),
+                (false, false) => None,
+            }
         })
         .collect()
 }
@@ -2734,12 +2761,48 @@ fn board_needs(entries: &[ChannelEntry]) -> BoardNeeds {
                     needs.holds.push((goal.id.clone(), true, hold.by.clone(), hold.text.clone()));
                 }
                 (TaskState::Failed, _) => needs.failed_goals.push((goal.id.clone(), goal.lead.clone(), goal.result.clone())),
-                _ => {}
+                _ => {
+                    if let Some((by, text)) = readback_waiting(goal, entries) {
+                        needs.holds.push((goal.id.clone(), true, by, text));
+                    }
+                }
             },
             _ => {}
         }
     }
     needs
+}
+
+/// A goal's read-back that waits for the person's Looks right, as who said it
+/// and its words: the phone hears it like a hold on the goal (goal #5327), as
+/// the channel draws its answers (`readBackWaits`).
+fn readback_waiting(goal: &at_proto::ChannelGoal, entries: &[ChannelEntry]) -> Option<(Author, String)> {
+    goal.terms.as_ref()?;
+    let readback = goal.readback.as_ref().filter(|readback| readback.agreed.is_none())?;
+    if matches!(goal.state, TaskState::Done | TaskState::Failed | TaskState::Canceled) {
+        return None;
+    }
+    entries.iter().find_map(|entry| match entry {
+        ChannelEntry::Message { id, by, text, .. } if *id == readback.id && !matches!(by, Author::You) => {
+            Some((by.clone(), text.clone()))
+        }
+        _ => None,
+    })
+}
+
+/// Mark the person's reply `reply` as Looks right to `readback`, and goal
+/// `goal` agreed, so the lead reads it whichever page holds the reply.
+async fn agree(board: &client::Client, reply: &str, goal: &str, readback: &str) -> Result<(), String> {
+    let agrees = BTreeMap::from([(crate::board::terms::AGREES_LABEL.to_owned(), readback.to_owned())]);
+    let agreed = crate::board::terms::agreed_label(readback, crate::board::glue::unix_now());
+    board
+        .label(reply, &agrees)
+        .await
+        .map_err(|error| format!("{reply} is posted, but marking it Looks right failed: {error}"))?;
+    board
+        .label(goal, &agreed)
+        .await
+        .map_err(|error| format!("{reply} is posted, but marking goal #{goal} agreed failed: {error}"))
 }
 
 /// What one channel's needs tell the notifier, in the order they are decided:
@@ -4200,6 +4263,75 @@ mod tests {
     }
 
     #[test]
+    fn a_read_back_that_waits_for_looks_right_needs_the_person_like_a_hold() {
+        use at_proto::{AskWhen, ChannelGoal, DoneMeans, GoalTerms, ReadBack};
+        let lead = Author::Agent { pane: None, profile: "claude-9".into() };
+        let goal = |id: &str, state, terms: bool, agreed: Option<i64>| {
+            ChannelEntry::Goal(ChannelGoal {
+                id: TaskId(id.into()),
+                by: Author::You,
+                at: 1,
+                text: "g".into(),
+                media: Vec::new(),
+                state,
+                lead: Some(lead.clone()),
+                tasks: 0,
+                waiting: None,
+                hold: None,
+                result: None,
+                closed: None,
+                finished_at: None,
+                terms: terms.then_some(GoalTerms { done: DoneMeans::Merge, access: at_proto::Access::Full, back: None, ask: AskWhen::RightAway }),
+                readback: Some(ReadBack { id: format!("{id}1"), agreed }),
+                stalled: false,
+                hardline: None,
+                receipt: None,
+            })
+        };
+        let said = |id: &str, by: Author| ChannelEntry::Message {
+            id: format!("{id}1"),
+            by,
+            at: 2,
+            text: format!("Readback of {id}"),
+            thread: Some(id.into()),
+            media: Vec::new(),
+        };
+        let entries = [
+            goal("40", TaskState::Working, true, None),
+            said("40", lead.clone()),
+            goal("41", TaskState::Working, true, Some(3)),
+            said("41", lead.clone()),
+            goal("42", TaskState::Working, false, None),
+            said("42", lead.clone()),
+            goal("43", TaskState::Done, true, None),
+            said("43", lead.clone()),
+        ];
+        assert_eq!(
+            board_needs(&entries).holds,
+            vec![(TaskId("40".into()), true, lead.clone(), "Readback of 40".into())],
+            "an agreed read-back, a goal sent before terms and a finished goal ask nothing"
+        );
+        let blocked = [goal("40", TaskState::Blocked, true, None), said("40", lead.clone())];
+        assert_eq!(board_needs(&blocked).holds.len(), 1, "a goal blocked only on a task still waits on its read-back");
+    }
+
+    #[test]
+    fn an_open_goal_is_read_again_when_its_thread_gains_a_reply() {
+        let goal = |state: &str, last: Option<&str>| -> crate::board::client::TaskThread {
+            serde_json::from_value(serde_json::json!({
+                "message": { "id": "40", "labels": { "goal": "40" }, "task": { "state": state, "epoch": 1 } },
+                "last": last.map(|id| serde_json::json!({ "id": id })),
+            }))
+            .expect("a goal thread")
+        };
+        let none = BTreeSet::new();
+        let before = board_marks(&[goal("claimed", None)], &none, &BTreeMap::new());
+        assert_eq!(before.len(), 1);
+        assert_ne!(before, board_marks(&[goal("claimed", Some("41"))], &none, &BTreeMap::new()), "a read-back is a reply");
+        assert!(board_marks(&[goal("completed", Some("41"))], &none, &BTreeMap::new()).is_empty(), "a finished goal waits on nobody");
+    }
+
+    #[test]
     fn a_channel_is_read_again_only_when_a_hold_or_a_failure_moves() {
         let thread = |id: &str, state: &str, epoch: u64| -> crate::board::client::TaskThread {
             serde_json::from_value(serde_json::json!({ "message": { "id": id, "task": { "state": state, "epoch": epoch } } })).expect("a task thread")
@@ -5422,12 +5554,75 @@ mod tests {
             ServerMsg::Posted { request, id } => assert_eq!((request, id.as_str()), (10, "79")),
             other => panic!("expected a post, got {other:?}"),
         }
-        let seen: Vec<String> = seen.lock().expect("the request log").iter().map(|request| format!("{} {}", request.method, request.path)).collect();
+        let seen: Vec<String> = seen
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|request| request.method == "POST")
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect();
         assert_eq!(
             seen,
             vec!["POST /api/board/messages".to_owned(), "POST /api/board/tasks/5/unblock".to_owned()],
             "the words land before the hold is lifted"
         );
+    }
+
+    const READBACK_WAITS: &str = r#"{"message":{"id":"5","channel":"nails","text":"fix it","labels":{"goal":"5","terms.done":"merge","terms.access":"full"},"task":{"state":"claimed"}},"replies":[{"id":"6","channel":"nails","text":"Readback","re":"5","by":{"actor":"local:user:ada+claude-9","principal":"local:user:ada","profile":"claude-9"},"labels":{"goal.readback":"1"}}]}"#;
+
+    #[tokio::test]
+    async fn resume_on_a_read_back_says_looks_right_and_lifts_nothing() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages/5", READBACK_WAITS),
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"80"}}"#),
+            Page::ok("POST", "/api/board/messages/80/labels", "{}"),
+            Page::ok("POST", "/api/board/messages/5/labels", "{}"),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone.say(&ClientMsg::Resume { request: 13, channel: ChannelId("nails".into()), task: TaskId("5".into()) }).await;
+        match phone.until(|message| matches!(message, ServerMsg::Resumed { .. } | ServerMsg::ResumeFailed { .. })).await {
+            ServerMsg::Resumed { request } => assert_eq!(request, 13),
+            other => panic!("expected a resume, got {other:?}"),
+        }
+        let seen = seen.lock().expect("the request log");
+        let posts: Vec<String> = seen.iter().filter(|request| request.method == "POST").map(|request| request.path.clone()).collect();
+        assert_eq!(posts, ["/api/board/messages", "/api/board/messages/80/labels", "/api/board/messages/5/labels"], "no hold is lifted");
+        let said = seen.iter().find(|request| request.path == "/api/board/messages").expect("the reply");
+        assert!(said.body.contains("Looks right"), "{}", said.body);
+        let agrees = seen.iter().find(|request| request.path == "/api/board/messages/80/labels").expect("its label");
+        assert!(agrees.body.contains("goal.agrees") && agrees.body.contains("\"6\""), "{}", agrees.body);
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_a_read_back_asks_for_a_change_and_lifts_nothing() {
+        let (url, seen) = board_pages(vec![
+            Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"81"}}"#),
+            Page::ok("GET", "/api/board/messages/5", READBACK_WAITS),
+        ])
+        .await;
+        let mut phone = phone(host_on(&url, false).await).await;
+        phone
+            .say(&ClientMsg::Post {
+                request: 14,
+                channel: ChannelId("nails".into()),
+                text: "also cover questions".into(),
+                thread: Some("5".into()),
+                mentions: Vec::new(),
+                media: Vec::new(),
+                files: Vec::new(),
+                resume: true,
+                terms: None,
+                agrees: None,
+                hardline: None,
+            })
+            .await;
+        match phone.until(|message| matches!(message, ServerMsg::Posted { .. } | ServerMsg::PostFailed { .. })).await {
+            ServerMsg::Posted { request, id } => assert_eq!((request, id.as_str()), (14, "81")),
+            other => panic!("expected a post, got {other:?}"),
+        }
+        let posts: Vec<String> = seen.lock().expect("the request log").iter().filter(|request| request.method == "POST").map(|request| request.path.clone()).collect();
+        assert_eq!(posts, ["/api/board/messages"]);
     }
 
     const HELD_ON_FORCE_PUSH: &str = r#"{"message":{"id":"5","channel":"nails","text":"push it","labels":{"hardline":"force-push","goal":"30"},"task":{"state":"blocked","blocked":{"reason":"may I force-push?"}}},"replies":[]}"#;
