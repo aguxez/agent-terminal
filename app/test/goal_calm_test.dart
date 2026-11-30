@@ -7,6 +7,8 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -49,12 +51,6 @@ AppState _state(List<String> entries) {
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 Widget _screen(AppState state, {ChannelPost? onPost, void Function(Pane)? onOpenAgent}) => MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
@@ -90,7 +86,7 @@ String _clock(int seconds) {
 
 void main() {
   testWidgets('the read-back waits for Looks right, which names it', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final posted = <({String text, String? thread, String? agrees})>[];
     await tester.pumpWidget(_screen(
@@ -112,7 +108,7 @@ void main() {
   });
 
   testWidgets('Change puts you in the box to say what is off', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(readback: '{"id":"41"}'), ..._thread])));
     await tester.pumpAndSettle();
@@ -125,7 +121,7 @@ void main() {
   });
 
   testWidgets('agreed, the thread rests on one line and keeps the rest behind details', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(readback: '{"id":"41","agreed":1795340080}'), ..._thread])));
     await tester.pumpAndSettle();
@@ -160,7 +156,7 @@ void main() {
   final withWorker = RegExp(r'^codex 01, working$');
 
   testWidgets('a calm goal whose task a worker holds shows the worker in the strip', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working')])));
     await tester.pumpAndSettle();
@@ -171,7 +167,7 @@ void main() {
   });
 
   testWidgets('a worker whose task in the goal is done leaves the strip', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('done')])));
     await tester.pumpAndSettle();
@@ -182,7 +178,7 @@ void main() {
   });
 
   testWidgets("another goal's worker is not in the strip", (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working', goal: '99')])));
     await tester.pumpAndSettle();
@@ -193,7 +189,7 @@ void main() {
   });
 
   testWidgets('stalled: on the channel line, in the head, and the way to the terminal', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     Pane? opened;
     await tester.pumpWidget(_screen(
@@ -216,7 +212,7 @@ void main() {
   });
 
   testWidgets('the receipt: the outcome, then only the checks the host found', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     const receipt = '{"pr":{"number":212,"url":"https://forge/acme/nails/pulls/212","state":"merged"},'
         '"tests":"passed","diff":{"files":6,"added":184,"removed":21},"commit":"9f2c1aa0b1"}';
@@ -246,7 +242,7 @@ void main() {
   });
 
   testWidgets('a done goal without a receipt keeps today\'s thread', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([
       _goal(state: 'done', readback: '{"id":"41","agreed":1795340080}', result: 'done'),

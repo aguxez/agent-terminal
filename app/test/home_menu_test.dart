@@ -9,6 +9,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 Pane _pane(String id) => Pane(
       id: id,
       tab: 1,
@@ -51,12 +53,6 @@ AppState _state({
       creation: creation,
     );
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _home(
   AppState state, {
   VoidCallback? onHome,
@@ -77,7 +73,7 @@ Widget _home(
       freshWorkspace: fresh,
     );
 
-Widget _menu(AppState state, {int startAt = 1, void Function(String, String?)? onCreate}) => _frame(
+Widget _menu(AppState state, {int startAt = 1, void Function(String, String?)? onCreate}) => frame(
       Align(
         alignment: Alignment.bottomCenter,
         child: SizedBox(
@@ -104,7 +100,7 @@ void main() {
     for (final connection in [Connection.connecting, Connection.live]) {
       testWidgets('${connection.name}: no empty-state or herdr-down copy yet, and no hold', (tester) async {
         var opened = 0;
-        await tester.pumpWidget(_frame(_home(_state(connection: connection, workspaces: const []), onHome: () => opened++)));
+        await tester.pumpWidget(frame(_home(_state(connection: connection, workspaces: const []), onHome: () => opened++)));
         expect(find.textContaining('No workspaces'), findsNothing);
         expect(find.textContaining('not running'), findsNothing);
         expect(find.text('[ pi ]'), findsOneWidget);
@@ -117,7 +113,7 @@ void main() {
     }
 
     testWidgets('an empty fleet shows the empty state', (tester) async {
-      await tester.pumpWidget(_frame(_home(AppState(
+      await tester.pumpWidget(frame(_home(AppState(
         connection: Connection.live,
         host: 'devbox',
         session: 'pi',
@@ -130,7 +126,7 @@ void main() {
   group('holding empty space on Home', () {
     testWidgets('a tap does nothing; a 450 ms hold opens the Home menu', (tester) async {
       var opened = 0;
-      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+      await tester.pumpWidget(frame(_home(_state(), onHome: () => opened++)));
 
       await tester.tapAt(_emptySpace(tester));
       await tester.pumpAndSettle();
@@ -150,7 +146,7 @@ void main() {
 
     testWidgets('moving the finger cancels the hold', (tester) async {
       var opened = 0;
-      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+      await tester.pumpWidget(frame(_home(_state(), onHome: () => opened++)));
       final gesture = await tester.startGesture(_emptySpace(tester));
       await tester.pump(const Duration(milliseconds: 100));
       await gesture.moveBy(const Offset(0, -80));
@@ -163,7 +159,7 @@ void main() {
     testWidgets('a held workspace name opens its own menu, without the ring', (tester) async {
       var home = 0;
       final workspaces = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
       final gesture = await tester.startGesture(tester.getCenter(find.text('nails')));
       await tester.pump(const Duration(milliseconds: 300));
       expect(_ring, findsNothing);
@@ -177,7 +173,7 @@ void main() {
     testWidgets('the rest of a workspace row holds for its menu too, not the Home menu', (tester) async {
       var home = 0;
       final workspaces = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onHome: () => home++, onWorkspace: (w) => workspaces.add(w.id))));
       final row = tester.getRect(find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)));
       for (final at in [Offset(row.center.dx, tester.getCenter(find.text('nails')).dy), row.topLeft + const Offset(3, 3)]) {
         final gesture = await tester.startGesture(at);
@@ -198,7 +194,7 @@ void main() {
     testWidgets('a held agent icon opens its own menu, not the workspace menu', (tester) async {
       final agents = <String>[];
       final workspaces = <String>[];
-      await tester.pumpWidget(_frame(_home(
+      await tester.pumpWidget(frame(_home(
         _state(),
         onWorkspace: (w) => workspaces.add(w.id),
         onAgent: (p) => agents.add(p.id),
@@ -223,7 +219,7 @@ void main() {
     testWidgets('screen readers get a Home menu action', (tester) async {
       final handle = tester.ensureSemantics();
       var opened = 0;
-      await tester.pumpWidget(_frame(_home(_state(), onHome: () => opened++)));
+      await tester.pumpWidget(frame(_home(_state(), onHome: () => opened++)));
       final node = tester.getSemantics(find.byType(HoldSpace));
       final action = node.getSemanticsData().customSemanticsActionIds!.single;
       node.owner!.performAction(
@@ -237,7 +233,7 @@ void main() {
 
     testWidgets('with no session to reach, holding does nothing', (tester) async {
       var opened = 0;
-      await tester.pumpWidget(_frame(_home(
+      await tester.pumpWidget(frame(_home(
         _state(connection: Connection.offline, workspaces: const []),
         onHome: () => opened++,
       )));
@@ -248,7 +244,7 @@ void main() {
     });
 
     testWidgets('the new row lights up across its width, its name goes to ink, and both settle', (tester) async {
-      await tester.pumpWidget(_frame(_home(_state(), fresh: 'w3')));
+      await tester.pumpWidget(frame(_home(_state(), fresh: 'w3')));
       final light = find.descendant(of: find.byType(RowLight), matching: find.byType(ColoredBox)).first;
       Color band() => tester.widget<ColoredBox>(light).color;
       Color? name() => tester
@@ -274,7 +270,7 @@ void main() {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_home(_state(), fresh: 'w2')));
+      await tester.pumpWidget(frame(_home(_state(), fresh: 'w2')));
       await tester.pump(const Duration(milliseconds: 600));
       final light = find.descendant(of: find.byType(RowLight), matching: find.byType(ColoredBox)).first;
       final screen = tester.getRect(find.byType(HomeScreen));
@@ -465,7 +461,7 @@ void main() {
 
   testWidgets('a worker the lead just started lights its workspace row once, and nothing moves', (tester) async {
     final state = _state().copyWith(joined: {'w3:p1': DateTime.now()});
-    await tester.pumpWidget(_frame(_home(state)));
+    await tester.pumpWidget(frame(_home(state)));
     Finder lit(String workspace) => find.byWidgetPredicate(
           (w) => w is RowLight && w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('join-$workspace-'),
         );

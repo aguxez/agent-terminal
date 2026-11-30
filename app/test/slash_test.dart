@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
 import 'support/frame.dart';
 
 const _cmd = SlashKind.command;
@@ -49,12 +50,6 @@ AppState _state() {
     state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(line))));
   }
   return reduce(state, const ConnectionEvent(Connection.live));
-}
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
 }
 
 Widget _terminal({
@@ -140,7 +135,7 @@ void main() {
   });
 
   testWidgets('a slash opens the list above the message box and typing filters it', (tester) async {
-    _phone(tester);
+    phone(tester);
     final sent = <String>[], used = <String>[];
     await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.pump();
@@ -167,7 +162,7 @@ void main() {
   });
 
   testWidgets('while the agent works, the list sits between the working line and the box', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.enterText(find.byType(TextField), '/');
     await tester.pump();
@@ -178,7 +173,7 @@ void main() {
   });
 
   testWidgets('a tap puts the command in the box and sends nothing', (tester) async {
-    _phone(tester);
+    phone(tester);
     final sent = <String>[], used = <String>[];
     await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.enterText(find.byType(TextField), '/re');
@@ -193,7 +188,7 @@ void main() {
   });
 
   testWidgets('a hardware Enter picks the highlighted row; the next one adds a line and ↵ sends', (tester) async {
-    _phone(tester);
+    phone(tester);
     final sent = <String>[], used = <String>[];
     await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.tap(find.byType(TextField));
@@ -212,7 +207,7 @@ void main() {
   });
 
   testWidgets('arrow keys move the highlight, Tab picks, Escape closes', (tester) async {
-    _phone(tester);
+    phone(tester);
     final sent = <String>[], used = <String>[];
     await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.tap(find.byType(TextField));
@@ -238,7 +233,7 @@ void main() {
   });
 
   testWidgets('the raw view offers the same list on its input line', (tester) async {
-    _phone(tester);
+    phone(tester);
     final sent = <String>[], used = <String>[];
     final native = FakeAtNative();
     final link = native.openLink(LinkOptions(
@@ -267,7 +262,7 @@ void main() {
   });
 
   testWidgets('terminal slash list', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.enterText(find.byType(TextField), '/re');
     await tester.pumpAndSettle();
@@ -277,7 +272,7 @@ void main() {
   });
 
   testWidgets('a sent command shows in mono', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(frame(_terminal(sent: [], used: [])));
     await tester.pump();
     final rich = tester.widget<RichText>(find.byWidgetPredicate(

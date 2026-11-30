@@ -12,6 +12,8 @@ import 'package:at_native/at_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -66,12 +68,6 @@ Widget _screen(
       ),
     );
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 TextField _field(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField));
 
 AtButton _button(WidgetTester tester, String label) =>
@@ -79,7 +75,7 @@ AtButton _button(WidgetTester tester, String label) =>
 
 void main() {
   testWidgets('zen keeps the draft, the caret and the keyboard through a drop', (tester) async {
-    _phone(tester);
+    phone(tester);
     var retried = 0;
     final live = _live();
     await tester.pumpWidget(_screen(live, onRetry: () => retried++));
@@ -111,7 +107,7 @@ void main() {
   });
 
   testWidgets('the top line keeps the machine name while devbox is away', (tester) async {
-    _phone(tester);
+    phone(tester);
     final live = _live();
     for (final to in [Connection.reconnecting, Connection.offline]) {
       await tester.pumpWidget(_screen(_drop(live, to, next: 5)));
@@ -122,7 +118,7 @@ void main() {
   });
 
   testWidgets('Retry now keeps its place while an attempt runs, so nothing jumps', (tester) async {
-    _phone(tester);
+    phone(tester);
     final live = _live();
     await tester.pumpWidget(_screen(_drop(live, Connection.offline, next: 5)));
     final boxAt = tester.getRect(find.byType(TextField));
@@ -132,7 +128,7 @@ void main() {
   });
 
   testWidgets('Enter is orange only while it can send', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_live()));
     expect(_button(tester, '↵').onPressed, isNull, reason: 'nothing to send in an empty box');
     await tester.enterText(find.byType(TextField), 'go');
@@ -143,7 +139,7 @@ void main() {
   });
 
   testWidgets('the raw line stays editable while devbox is away; keys and Enter wait', (tester) async {
-    _phone(tester);
+    phone(tester);
     final live = _live();
     await tester.pumpWidget(_screen(live, view: TerminalView.raw));
     expect(_button(tester, '↵').look, ButtonLook.primary);
@@ -160,7 +156,7 @@ void main() {
   });
 
   testWidgets('a question stays readable while devbox is away and answers once it is back', (tester) async {
-    _phone(tester);
+    phone(tester);
     final answers = <Answer>[];
     final blocked = _live(blocked: true);
     await tester.pumpWidget(_screen(_drop(blocked, Connection.offline, next: 5), answers: answers));

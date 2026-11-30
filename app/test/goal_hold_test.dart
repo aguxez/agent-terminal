@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -45,12 +47,6 @@ AppState _state({Connection connection = Connection.live, bool closed = false}) 
   state = _apply(state, _fleet);
   state = _apply(state, closed ? _closedChannel : _channel);
   return reduce(state, ConnectionEvent(connection));
-}
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
 }
 
 final _navigator = GlobalKey<NavigatorState>();
@@ -109,7 +105,7 @@ List<MethodCall> _ticks(WidgetTester tester) {
 }
 
 Future<ValueNotifier<AppState>> _open(WidgetTester tester, {bool closed = false}) async {
-  _phone(tester);
+  phone(tester);
   final state = ValueNotifier(_state(closed: closed));
   addTearDown(state.dispose);
   await tester.pumpWidget(_host(state));

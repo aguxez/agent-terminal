@@ -9,6 +9,8 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -28,12 +30,6 @@ AppState _state(List<String> entries) {
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
       '{"type":"channel","channel":"nails","from":0,"entries":[${entries.join(',')}]}'))));
   return reduce(state, const ConnectionEvent(Connection.live));
-}
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
 }
 
 Widget _screen(
@@ -124,7 +120,7 @@ void main() {
 
   group('the sentence above the box', () {
     testWidgets('shows with a draft at the top level, and goes when it is cleared', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state([_goal('23', 'Ship it.')])));
       await tester.pumpAndSettle();
       expect(find.byType(TermsLine), findsNothing);
@@ -138,7 +134,7 @@ void main() {
     });
 
     testWidgets("a goal's thread has none: a reply is not a goal", (tester) async {
-      _phone(tester);
+      phone(tester);
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(_screen(_state([_goal('23', 'Ship it.')])));
       await tester.pumpAndSettle();
@@ -203,7 +199,7 @@ void main() {
     });
 
     testWidgets('a goal is sent with its terms, a reply without', (tester) async {
-      _phone(tester);
+      phone(tester);
       GoalTerms? sent;
       String? replied;
       await tester.pumpWidget(_screen(
@@ -229,7 +225,7 @@ void main() {
 
   group('the caption', () {
     testWidgets("under a goal's message, from the terms it was sent with", (tester) async {
-      _phone(tester);
+      phone(tester);
       const terms = '{"done":"pr","access":"branch","ask":"at_back"}';
       await tester.pumpWidget(_screen(_state([_goal('23', 'Ship it.', terms: terms), _goal('24', 'Old one.')])));
       await tester.pumpAndSettle();
@@ -238,7 +234,7 @@ void main() {
     });
 
     testWidgets('under a goal still on its way', (tester) async {
-      _phone(tester);
+      phone(tester);
       final terms = const TermsChoice(access: Access.full).at(now);
       final state = postSent(
         _state([_goal('23', 'Ship it.')]),
@@ -250,7 +246,7 @@ void main() {
     });
 
     testWidgets("once the goal lands, the app follows it into its thread", (tester) async {
-      _phone(tester);
+      phone(tester);
       final terms = const TermsChoice().at(now);
       var state = postSent(
         _state([_goal('23', 'Ship it.')]),

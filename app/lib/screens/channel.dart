@@ -911,24 +911,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
   Widget build(BuildContext context) {
     final workspace = _workspace;
     if (workspace == null) {
-      return ColoredBox(
-        color: AtColors.bg,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(AtSpace.edgeSheet),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Lbl('// channel'),
-                const SizedBox(height: AtSpace.space3),
-                Text('This workspace is gone.', style: AtText.display),
-                const SizedBox(height: AtSpace.space4),
-                AtButton(label: 'Back', look: ButtonLook.ghost, onPressed: widget.onBack),
-              ],
-            ),
-          ),
-        ),
-      );
+      return GoneScreen(label: '// channel', text: 'This workspace is gone.', onBack: widget.onBack);
     }
     final members = channelMembers(workspace);
     final thread = _thread;

@@ -8,6 +8,8 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -43,12 +45,6 @@ AppState _state(List<String> entries) {
   state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(
       '{"type":"channel","channel":"nails","from":0,"entries":[${entries.join(',')}]}'))));
   return reduce(state, const ConnectionEvent(Connection.live));
-}
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
 }
 
 Widget _screen(AppState state, {bool Function(String, HardLineAnswer)? onHardLine}) => MaterialApp(
@@ -116,7 +112,7 @@ List<String> _threeHeld({String text = 'Let customers cancel.'}) => [
 
 void main() {
   testWidgets('a parked question waits behind the resting line and asks nothing yet', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state([_goal(hardline: _parked), _readback, _held])));
     await tester.pumpAndSettle();
@@ -131,7 +127,7 @@ void main() {
   });
 
   testWidgets('with no check-back time a parked question waits for when it is stuck', (tester) async {
-    _phone(tester);
+    phone(tester);
     final goal = ChannelGoal.fromJson(jsonObject(_goal(hardline: '"hardline":{"task":"44","kind":"off-branch","words":"x","parked":true}')));
     expect(parkedLine(goal), "1 question waits for when it's stuck");
     expect(parkedLine(ChannelGoal.fromJson(jsonObject(_goal(hardline: _asking)))), isNull);
@@ -139,7 +135,7 @@ void main() {
   });
 
   testWidgets('asked, the goal reads blocked and the question has Deny, Allow once and Widen', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final answers = <(String, HardLineAnswer)>[];
     await tester.pumpWidget(_screen(
@@ -169,7 +165,7 @@ void main() {
   });
 
   testWidgets('Widen unfolds one grant named for the refused line, and the grant answers', (tester) async {
-    _phone(tester);
+    phone(tester);
     final answers = <(String, HardLineAnswer)>[];
     await tester.pumpWidget(_screen(
       _state([_goal(state: 'blocked', hardline: _asking), _readback, _held]),
@@ -200,7 +196,7 @@ void main() {
   });
 
   testWidgets("a lead stopped at a hard line itself asks on the goal, with the same answers", (tester) async {
-    _phone(tester);
+    phone(tester);
     final answers = <(String, HardLineAnswer)>[];
     const own = '"hardline":{"task":"40","kind":"merge-to-main","words":"May I merge goal-40 into main?"}';
     await tester.pumpWidget(_screen(
@@ -220,7 +216,7 @@ void main() {
   });
 
   testWidgets('Deny answers with the deny answer', (tester) async {
-    _phone(tester);
+    phone(tester);
     final answers = <(String, HardLineAnswer)>[];
     await tester.pumpWidget(_screen(
       _state([_goal(state: 'blocked', hardline: _asking), _readback, _held]),
@@ -237,7 +233,7 @@ void main() {
   });
 
   testWidgets('a question the link cannot carry stays unanswerable, and can be answered once it can', (tester) async {
-    _phone(tester);
+    phone(tester);
     var live = false;
     final answers = <HardLineAnswer>[];
     await tester.pumpWidget(_screen(
@@ -257,7 +253,7 @@ void main() {
   });
 
   testWidgets('the receipt names the hard lines the grants show it went past', (tester) async {
-    _phone(tester);
+    phone(tester);
     const past = '{"pr":{"number":212,"url":"https://forge/acme/nails/pulls/212","state":"open"},"tests":"passed","past":["force-push","delete-data"]}';
     await tester.pumpWidget(_screen(_state([_goal(state: 'done', receipt: past), _readback])));
     await tester.pumpAndSettle();
@@ -358,7 +354,7 @@ void main() {
         tester.getTopLeft(find.textContaining(text, findRichText: true)).dy;
 
     Future<void> open(WidgetTester tester, List<String> entries) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state(entries), onHardLine: (_, _) => true));
       await tester.pumpAndSettle();
       await _openGoal(tester);

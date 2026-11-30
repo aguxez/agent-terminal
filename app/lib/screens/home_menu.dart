@@ -7,11 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/app_state.dart';
-import '../state/derive.dart';
 import 'menu_parts.dart';
-
-/// `~/x` for a path under the home folder, so the field and the chips read alike.
-String folderLabel(String path) => shortFolder(path);
 
 /// The folder's last part, which is what herdr names a workspace given no label.
 String folderName(String typed) {

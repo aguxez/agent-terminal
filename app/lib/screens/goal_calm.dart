@@ -47,12 +47,6 @@ String? parkedLine(ChannelGoal goal) {
   return '1 question waits for $when';
 }
 
-/// Whether the goal's question is asked now: a hard line that is not parked.
-bool hardLineAsks(ChannelGoal goal, String task) {
-  final ask = goal.hardline;
-  return ask != null && !ask.parked && ask.task == task;
-}
-
 /// Where the question's head says it waited: `held for 11:12` when the goal
 /// asked at its check-back time.
 String? heldFor(ChannelGoal goal) {

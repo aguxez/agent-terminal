@@ -28,6 +28,35 @@ final Map<String, double?> _scrollMemory = {};
 /// The row each saved position was measured from ([ConversationScroll.centerAnchor]).
 final Map<String, String?> _anchorMemory = {};
 
+/// What a screen shows when the workspace or pane it was opened on is gone.
+class GoneScreen extends StatelessWidget {
+  const GoneScreen({required this.label, required this.text, required this.onBack, super.key});
+
+  final String label;
+  final String text;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+        color: AtColors.bg,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AtSpace.edgeSheet),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Lbl(label),
+                const SizedBox(height: AtSpace.space3),
+                Text(text, style: AtText.display),
+                const SizedBox(height: AtSpace.space4),
+                AtButton(label: 'Back', look: ButtonLook.ghost, onPressed: onBack),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
 /// How many rows before its end a log is centered when it opens. A lazy list
 /// lays out every row between its first and where it is put, so opening a
 /// thousand-row log at its end would build them all; the rows before the

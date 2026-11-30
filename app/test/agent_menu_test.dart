@@ -8,6 +8,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 Pane _pane(String id, {AgentStatus status = AgentStatus.idle}) => Pane(
       id: id,
       tab: 1,
@@ -46,13 +48,7 @@ AppState _state({
       termination: termination,
     );
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
-Widget _menu(AppState state, {VoidCallback? onTerminate, Pane? pane}) => _frame(Align(
+Widget _menu(AppState state, {VoidCallback? onTerminate, Pane? pane}) => frame(Align(
       alignment: Alignment.bottomCenter,
       child: SizedBox(
         width: 412,
@@ -89,7 +85,7 @@ void main() {
   group('an agent icon on Home', () {
     testWidgets('a tap opens the sheet; a 450 ms hold opens its options', (tester) async {
       final opened = <String>[], held = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (p) => opened.add(p.id), onHold: (p) => held.add(p.id))));
+      await tester.pumpWidget(frame(_home(_state(), onOpen: (p) => opened.add(p.id), onHold: (p) => held.add(p.id))));
 
       await tester.tap(find.bySemanticsLabel('hermes 01, resting'));
       await tester.pumpAndSettle();
@@ -109,7 +105,7 @@ void main() {
     testWidgets('a screen reader taps for the sheet and long-presses for the options', (tester) async {
       final handle = tester.ensureSemantics();
       final opened = <String>[], held = <String>[];
-      await tester.pumpWidget(_frame(_home(_state(), onOpen: (p) => opened.add(p.id), onHold: (p) => held.add(p.id))));
+      await tester.pumpWidget(frame(_home(_state(), onOpen: (p) => opened.add(p.id), onHold: (p) => held.add(p.id))));
 
       final node = tester.getSemantics(find.bySemanticsLabel('hermes 01, resting'));
       node.owner!.performAction(node.id, SemanticsAction.tap);
@@ -121,7 +117,7 @@ void main() {
     });
 
     testWidgets('up to three tiles sit in place; past three the row keeps two and counts the rest', (tester) async {
-      await tester.pumpWidget(_frame(SizedBox(
+      await tester.pumpWidget(frame(SizedBox(
         width: 412,
         child: _home(_state(panes: [_pane('w1:p1'), _pane('w1:p2'), _shell])),
       )));
@@ -134,7 +130,7 @@ void main() {
         _pane('w1:p5', status: AgentStatus.blocked),
         _shell,
       ];
-      await tester.pumpWidget(_frame(SizedBox(width: 412, child: _home(_state(panes: many)))));
+      await tester.pumpWidget(frame(SizedBox(width: 412, child: _home(_state(panes: many)))));
       expect(find.byType(AgentTile), findsNWidgets(2));
       expect(find.bySemanticsLabel(RegExp('needs you')), findsOneWidget, reason: 'needs-you sorts first, so it never folds');
       expect(find.text('+4'), findsOneWidget, reason: 'three agents and a shell folded');

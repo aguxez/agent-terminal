@@ -11,6 +11,8 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -62,12 +64,6 @@ Widget _terminalTurn(AppState state) => TerminalScreen(
       onSwitch: (_) {},
     );
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _home() => HomeScreen(
       state: _state(),
       settings: const Settings(),
@@ -100,7 +96,7 @@ Future<void> _window(WidgetTester tester, Size size) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(_frame(_home()));
+  await tester.pumpWidget(frame(_home()));
   await tester.pumpAndSettle();
 }
 
@@ -149,7 +145,7 @@ void main() {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_terminal()));
+      await tester.pumpWidget(frame(_terminal()));
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byType(CustomScrollView)).width, 412);
     });
@@ -158,7 +154,7 @@ void main() {
       tester.view.physicalSize = const Size(820, 1180);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_terminal()));
+      await tester.pumpWidget(frame(_terminal()));
       await tester.pumpAndSettle();
       final log = tester.getRect(find.byType(CustomScrollView));
       expect(log.width, AtSizes.colMax);
@@ -178,7 +174,7 @@ void main() {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_terminalTurn(_state())));
+      await tester.pumpWidget(frame(_terminalTurn(_state())));
       await tester.pumpAndSettle();
       final rect = tester.getRect(block('build it'));
       expect(rect.width, lessThan(200), reason: 'no full-width stripe');
@@ -189,7 +185,7 @@ void main() {
       tester.view.physicalSize = const Size(1203, 752);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_terminalTurn(_longState())));
+      await tester.pumpWidget(frame(_terminalTurn(_longState())));
       await tester.pumpAndSettle();
       final rect = tester.getRect(block('a sentence that keeps going ' * 12));
       expect(rect.width, AtSizes.msgYouMax);
@@ -203,7 +199,7 @@ void main() {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_frame(_terminalTurn(_longState())));
+      await tester.pumpWidget(frame(_terminalTurn(_longState())));
       await tester.pumpAndSettle();
       final log = tester.getRect(find.byType(CustomScrollView));
       final rect = tester.getRect(block('a sentence that keeps going ' * 12));

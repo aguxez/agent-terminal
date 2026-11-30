@@ -11,6 +11,9 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -102,12 +105,6 @@ class _Voice extends ChangeNotifier implements VoiceSession {
   }
 }
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _home(
   AppState state, {
   VoiceSession? voice,
@@ -125,15 +122,9 @@ Widget _home(
       voice: voice,
     );
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 Future<void> _shot(WidgetTester tester, Widget child, String path) async {
-  _phone(tester);
-  await tester.pumpWidget(_frame(child));
+  phone(tester);
+  await tester.pumpWidget(frame(child));
   await tester.pumpAndSettle();
   await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
 }
@@ -158,8 +149,8 @@ void main() {
   setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
 
   testWidgets('the glyph sits 16px above the bottom and never moves', (tester) async {
-    _phone(tester);
-    await tester.pumpWidget(_frame(_home(_state(), voice: _Voice())));
+    phone(tester);
+    await tester.pumpWidget(frame(_home(_state(), voice: _Voice())));
     await tester.pumpAndSettle();
 
     final glyph = tester.getRect(find.byType(VoiceGlyph));
@@ -169,16 +160,16 @@ void main() {
     expect(tester.getRect(find.byType(VoiceBand)).width, 412);
 
     // agents waiting or not, the glyph keeps its place
-    await tester.pumpWidget(_frame(_home(_state(fleet: _quiet), voice: _Voice())));
+    await tester.pumpWidget(frame(_home(_state(fleet: _quiet), voice: _Voice())));
     await tester.pumpAndSettle();
     expect(tester.getRect(find.byType(VoiceGlyph)).bottom, 915 - 16);
   });
 
   testWidgets('a tap turns voice on and again off', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final voice = _Voice();
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     expect(find.bySemanticsLabel('Voice off'), findsOneWidget);
@@ -216,9 +207,9 @@ void main() {
   });
 
   testWidgets('one edge fills the glyph and leaves the band behind it', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice();
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(VoiceGlyph));
@@ -243,9 +234,9 @@ void main() {
   });
 
   testWidgets('the band is up in every phase voice is on, and says what the phase is', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice();
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(VoiceGlyph));
@@ -270,9 +261,9 @@ void main() {
   });
 
   testWidgets('off waits for the word, draws the line into the glyph, then takes the ink', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.on);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     expect(_band(tester), 1);
 
@@ -318,9 +309,9 @@ void main() {
   });
 
   testWidgets('off from fully on is over in about 560ms', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.on);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(VoiceGlyph));
@@ -337,9 +328,9 @@ void main() {
   });
 
   testWidgets('a tap mid-way turns the edge round from where it stands', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice();
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(VoiceGlyph));
@@ -372,12 +363,12 @@ void main() {
   });
 
   testWidgets('reduced motion turns voice on and off at once', (tester) async {
-    _phone(tester);
+    phone(tester);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final voice = _Voice();
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     expect(_band(tester), 0);
 
@@ -404,9 +395,9 @@ void main() {
       expect(loud[i], lessThanOrEqualTo(1));
     }
 
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.on);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     voice.speak(VoicePhase.listening);
     await tester.pump();
@@ -437,9 +428,9 @@ void main() {
   });
 
   testWidgets('the row the conductor names takes the light, and keeps it', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.on);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     expect(find.byType(RowLight), findsNothing);
 
@@ -466,10 +457,10 @@ void main() {
 
   testWidgets('a dropped link keeps voice for its grace, then ends it; the glyph only turns it off',
       (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final voice = _Voice(phase: VoicePhase.on);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
 
     for (final down in [
@@ -480,7 +471,7 @@ void main() {
     ]) {
       final before = voice.offs;
       voice.speak(VoicePhase.on);
-      await tester.pumpWidget(_frame(_home(down, voice: voice)));
+      await tester.pumpWidget(frame(_home(down, voice: voice)));
       await tester.pump(const Duration(seconds: 29));
       expect(voice.offs, before, reason: 'a drop the engine can ride out keeps the mic');
       expect(voice.phase, VoicePhase.on);
@@ -493,39 +484,39 @@ void main() {
       await tester.tap(find.byType(VoiceGlyph));
       await tester.pumpAndSettle();
       expect(voice.ons, 0, reason: 'down, the glyph never turns voice on');
-      await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+      await tester.pumpWidget(frame(_home(_state(), voice: voice)));
       await tester.pumpAndSettle();
     }
 
     voice.speak(VoicePhase.listening);
-    await tester.pumpWidget(_frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
     await tester.pump();
     final before = voice.offs;
     await tester.tap(find.byType(VoiceGlyph));
     await tester.pumpAndSettle();
     expect(voice.offs, before + 1, reason: 'while it rides the drop out, a tap still turns it off');
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     semantics.dispose();
   });
 
   testWidgets('a link that comes back within the grace keeps voice on', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.listening);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
-    await tester.pumpWidget(_frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(connection: Connection.reconnecting), voice: voice)));
     await tester.pump(const Duration(seconds: 10));
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pump(const Duration(seconds: 40));
     expect(voice.offs, 0);
     expect(voice.phase, VoicePhase.listening);
   });
 
   testWidgets('a session that ends on its own takes the edge all the way out', (tester) async {
-    _phone(tester);
+    phone(tester);
     final voice = _Voice(phase: VoicePhase.listening);
-    await tester.pumpWidget(_frame(_home(_state(), voice: voice)));
+    await tester.pumpWidget(frame(_home(_state(), voice: voice)));
     await tester.pumpAndSettle();
     expect(_band(tester), 1);
 
@@ -538,7 +529,7 @@ void main() {
   });
 
   testWidgets('voice screens', (tester) async {
-    _phone(tester);
+    phone(tester);
     final lit = _Voice(phase: VoicePhase.speaking)
       ..about = 'w1:p2'
       ..hear(0.75);
@@ -565,8 +556,8 @@ void main() {
     );
     // The light starts when `about` names a row, so it is named after Home is up.
     lit.about = null;
-    _phone(tester);
-    await tester.pumpWidget(_frame(_home(_state(), voice: lit)));
+    phone(tester);
+    await tester.pumpWidget(frame(_home(_state(), voice: lit)));
     lit.speak(VoicePhase.speaking, of: 'w1:p2');
     // the light's clock starts on the first frame after it mounts
     await tester.pump();

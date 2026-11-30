@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -89,12 +91,6 @@ AppState _state(List<String> entries) {
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 Widget _screen(AppState state, {Map<String?, DateTime> reads = const {}, bool reduced = false}) {
   final screen = MaterialApp(
     theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
@@ -149,7 +145,7 @@ Future<void> _open(WidgetTester tester) async {
 
 void main() {
   testWidgets('the strip ends in the goals count, the yellow dot while one needs you', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
@@ -161,7 +157,7 @@ void main() {
   });
 
   testWidgets('the strip counts the goals still open, not the done, failed or canceled ones', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state([
       _goal('1', 1795340000, 'Old one.', 'done'),
       _goal('2', 1795340010, 'Dropped.', 'canceled'),
@@ -173,14 +169,14 @@ void main() {
   });
 
   testWidgets('with every goal closed the strip stays and reads 0 goals', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state([_goal('1', 1795340000, 'Old one.', 'done')])));
     await tester.pumpAndSettle();
     expect(_count('0 goals'), findsOneWidget);
   });
 
   testWidgets('without goals the strip has no count and does not pull', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state([_said('1', 1795340000, 'w17:p3G', 'hermes-2', '1', 'hi')])));
     await tester.pumpAndSettle();
     expect(find.textContaining('goals'), findsNothing);
@@ -188,7 +184,7 @@ void main() {
   });
 
   testWidgets('the drop groups the goals by what they ask of you, done folded to a count', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -231,7 +227,7 @@ void main() {
   });
 
   testWidgets('a goal that is working with replies you have not read rises to new replies', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -243,7 +239,7 @@ void main() {
   });
 
   testWidgets('the pull follows the finger 1:1 and opens past 40% of its height', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     final strip = tester.getCenter(find.byType(DropPull).first);
@@ -271,7 +267,7 @@ void main() {
   });
 
   testWidgets('let go early it returns on the spring, and a flick opens at any distance', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     final strip = tester.getCenter(find.byType(DropPull).first);
@@ -291,7 +287,7 @@ void main() {
   });
 
   testWidgets('a sideways first move never pulls', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     final strip = tester.getCenter(find.byType(DropPull).first);
@@ -306,7 +302,7 @@ void main() {
   });
 
   testWidgets('it shuts by dragging up, a tap on the scrim, the count and Back', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
 
@@ -333,7 +329,7 @@ void main() {
   });
 
   testWidgets('a tap on a goal opens its thread and the drop is shut when you come back', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -344,7 +340,7 @@ void main() {
   });
 
   testWidgets('a swipe right opens the thread, 1:1 to 40% of the row with open › under it', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -364,7 +360,7 @@ void main() {
   });
 
   testWidgets('a row let go before the tick returns on the spring', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -381,7 +377,7 @@ void main() {
   });
 
   testWidgets('a swipe left sends what asks something of you to the back of its group; the rest only open', (tester) async {
-    _phone(tester);
+    phone(tester);
     final more = [
       ..._goals,
       _goal('31', 1795340500, 'Print the receipts in Spanish.', 'failed', tasks: 1, lead: _agent('w17:p3S', 'hermes-3'), result: 'no template'),
@@ -419,7 +415,7 @@ void main() {
   });
 
   testWidgets('a tap on a goal and a vertical drag on a row scroll, never swipe', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}));
     await tester.pumpAndSettle();
     await _open(tester);
@@ -436,7 +432,7 @@ void main() {
   });
 
   testWidgets('reduced motion lands every change at once and keeps the drags tracking', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_screen(_state(_goals), reads: {null: _seen, '24': _seen}, reduced: true));
     await tester.pumpAndSettle();
     await tester.tap(find.text('↓'));
@@ -464,7 +460,7 @@ void main() {
     }
 
     testWidgets("the strip holds the goal's own agents and ends in N tasks ↓", (tester) async {
-      _phone(tester);
+      phone(tester);
       await goal23(tester);
       expect(find.text('nails › #23'), findsOneWidget);
       expect(find.text('2 tasks'), findsOneWidget);
@@ -477,7 +473,7 @@ void main() {
     });
 
     testWidgets('the same pull drops its tasks: failed, working, waiting, done folded', (tester) async {
-      _phone(tester);
+      phone(tester);
       await goal23(tester);
       await _open(tester);
       expect(_in('// failed · 1'), findsOneWidget);
@@ -497,7 +493,7 @@ void main() {
     });
 
     testWidgets('a task opens its thread, and Back returns to the goal', (tester) async {
-      _phone(tester);
+      phone(tester);
       await goal23(tester);
       await _open(tester);
       await tester.tap(_in('Send the reminder 24 h before'));
@@ -510,7 +506,7 @@ void main() {
     });
 
     testWidgets('the count carries the yellow dot while a task needs you', (tester) async {
-      _phone(tester);
+      phone(tester);
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(_screen(_state([_goals[2], _goals[3]])));
       await tester.pumpAndSettle();
@@ -525,7 +521,7 @@ void main() {
     });
 
     testWidgets("the goal's chat draws no task lines", (tester) async {
-      _phone(tester);
+      phone(tester);
       await goal23(tester);
       await tester.pumpAndSettle();
       expect(_in('Send the reminder 24 h before'), findsNothing);
@@ -533,7 +529,7 @@ void main() {
     });
 
     testWidgets("a task's own thread has no strip and no drop", (tester) async {
-      _phone(tester);
+      phone(tester);
       await goal23(tester);
       await _open(tester);
       await tester.tap(_in('Send the reminder 24 h before'));

@@ -10,6 +10,8 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome = '{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"],'
     '"launchers":[{"kind":"hermes","args":["--tui"]},{"kind":"claude","args":[]},'
     '{"kind":"codex","args":[]},{"kind":"agy","args":[]}]}';
@@ -69,12 +71,6 @@ AppState _state({List<String> more = const [_settings]}) {
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 /// The menu over [state], kept in a holder so a test can feed it the host's answers.
 class _Holder {
   _Holder(this.state);
@@ -117,7 +113,7 @@ class _Left extends NavigatorObserver {
 
 void main() {
   testWidgets('the menu has no Channel settings row: the channel head opens it (BU)', (tester) async {
-    _phone(tester);
+    phone(tester);
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(_menu(holder));
 
@@ -130,7 +126,7 @@ void main() {
   });
 
   testWidgets('opened for the channel it reads the settings, and back leaves the sheet', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const []));
     var left = false;
@@ -163,7 +159,7 @@ void main() {
   });
 
   testWidgets('no channel, no settings read', (tester) async {
-    _phone(tester);
+    phone(tester);
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(MaterialApp(
       home: Material(
@@ -180,7 +176,7 @@ void main() {
   });
 
   testWidgets('settings: each role a harness row over its model row, and the note', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_menu(_Holder(_state()), startAt: 5));
     await tester.pumpAndSettle();
@@ -203,7 +199,7 @@ void main() {
   });
 
   testWidgets('a role with no model reads harness default, first and current in its list (BP)', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const [_settingsNoModel, _codexModels]));
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -226,7 +222,7 @@ void main() {
   });
 
   testWidgets('choose a model: the list read from hermes, the current one marked', (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state());
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -259,7 +255,7 @@ void main() {
   });
 
   testWidgets("a failed read says so, shows the host's reason and the host file's list", (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const [_settings, _hermesFailed]));
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -276,7 +272,7 @@ void main() {
 
   testWidgets('choose a harness: New agent\'s rows, the current one marked; a pick opens its models (BP)',
       (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state());
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -311,7 +307,7 @@ void main() {
   });
 
   testWidgets("a refused setting says so under its list, with the host's reason", (tester) async {
-    _phone(tester);
+    phone(tester);
     final holder = _Holder(_state(more: const [_settings, _hermesModels]));
     await tester.pumpWidget(_menu(holder, startAt: 5));
     await tester.pumpAndSettle();
@@ -329,7 +325,7 @@ void main() {
   });
 
   testWidgets("settings the host can't read say so with its reason and show no rows (BR)", (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state());
     holder.state = settingsReadSent(holder.state, 'nails');
@@ -438,7 +434,7 @@ void main() {
 
   testWidgets('effort row shows under the model row when the harness takes efforts, and hides for Antigravity (CE)',
       (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -485,7 +481,7 @@ void main() {
 
   testWidgets('choose an effort: harness default first, per-model levels, current marked, pick sets and goes back (CE)',
       (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     final holder = _Holder(_state(more: const [_settingsWithEffort, _hermesWithEfforts, _codexWithEfforts]));
     await tester.pumpWidget(_menu(holder, startAt: 5));
@@ -539,7 +535,7 @@ void main() {
 
   testWidgets('changing model or harness drops an effort the new target does not take and keeps one it does (CE)',
       (tester) async {
-    _phone(tester);
+    phone(tester);
     final semantics = tester.ensureSemantics();
     const ultraWorkers = '{"type":"channel_settings","channel":"nails",'
         '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"},"effort":"ultra"},"own":true},'

@@ -7,6 +7,8 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -91,14 +93,8 @@ class _App {
   bool get inChannel => navigator.currentState?.canPop() ?? false;
 }
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 Future<_App> _inChannel(WidgetTester tester) async {
-  _phone(tester);
+  phone(tester);
   final app = _App();
   await tester.pumpWidget(app.build());
   await tester.fling(find.text('home'), const Offset(-200, 0), 1200);

@@ -14,6 +14,8 @@ import 'package:agent_terminal/voice/voice_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 // The keyboard opens only on a tap (goal #3866): the box never takes focus on
 // its own, in zen and in a channel alike.
 
@@ -112,12 +114,6 @@ Widget _channel() => _app(ChannelScreen(
       voice: _Voice(),
     ));
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 Finder get _box => find.byType(TextField).last;
 bool _focused(WidgetTester tester) => tester.widget<TextField>(_box).focusNode?.hasFocus ?? false;
 
@@ -168,7 +164,7 @@ void main() {
   for (final MapEntry(key: name, value: screen) in screens.entries) {
     group(name, () {
       testWidgets('opening it leaves the keyboard down, and a tap on the box brings it up', (tester) async {
-        _phone(tester);
+        phone(tester);
         await tester.pumpWidget(screen());
         await tester.pumpAndSettle();
         expect(_focused(tester), isFalse);
@@ -177,7 +173,7 @@ void main() {
       });
 
       testWidgets('putting the keyboard away lets go of the box and keeps the text', (tester) async {
-        _phone(tester);
+        phone(tester);
         await tester.pumpWidget(screen());
         await _tapBox(tester);
         await tester.enterText(_box, 'half a thought');
@@ -187,7 +183,7 @@ void main() {
       });
 
       testWidgets('a sheet closing after the keyboard was put away does not bring it back', (tester) async {
-        _phone(tester);
+        phone(tester);
         await tester.pumpWidget(screen());
         await _tapBox(tester);
         await _keyboardAway(tester);
@@ -196,7 +192,7 @@ void main() {
       });
 
       testWidgets('an attach with the keyboard down leaves it down; with it up, it comes back', (tester) async {
-        _phone(tester);
+        phone(tester);
         await tester.pumpWidget(screen());
         await tester.pumpAndSettle();
         await _cancelledFiles(tester);
@@ -208,7 +204,7 @@ void main() {
       });
 
       testWidgets('dictation with the keyboard down leaves it down; with it up, it comes back', (tester) async {
-        _phone(tester);
+        phone(tester);
         await tester.pumpWidget(screen());
         await tester.pumpAndSettle();
         await _dictateAndFinish(tester);
@@ -223,7 +219,7 @@ void main() {
   }
 
   testWidgets('zen: Stop leaves the keyboard where it was', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_zen(working: true));
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel(RegExp('^Stop ')));
@@ -232,7 +228,7 @@ void main() {
   });
 
   testWidgets('zen: a just-started agent opens with the box ready for its first prompt (decision T)', (tester) async {
-    _phone(tester);
+    phone(tester);
     await tester.pumpWidget(_zen(startedIn: '~/src/datfit'));
     await tester.pumpAndSettle();
     expect(_focused(tester), isTrue);

@@ -789,28 +789,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   Widget build(BuildContext context) {
     final pane = _pane;
     if (pane == null) {
-      return ColoredBox(
-        color: AtColors.bg,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(AtSpace.edgeSheet),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Lbl('// pane'),
-                const SizedBox(height: 12),
-                Text('This pane is gone.', style: AtText.display),
-                const SizedBox(height: 16),
-                AtButton(
-                  label: 'Back',
-                  look: ButtonLook.ghost,
-                  onPressed: widget.onBack,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
+      return GoneScreen(label: '// pane', text: 'This pane is gone.', onBack: widget.onBack);
     }
     final agent = pane.agent;
     // Only agents have a zen view to switch to (decisions AJ, BB).

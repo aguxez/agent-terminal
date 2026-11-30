@@ -1,10 +1,6 @@
-import 'dart:typed_data';
-
 import 'package:agent_terminal/app_controller.dart';
-import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/channel.dart';
@@ -16,6 +12,8 @@ import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+import 'support/screen_helpers.dart';
 import 'support/fake_gateway.dart';
 
 const _welcome =
@@ -54,25 +52,13 @@ ChannelGoal _goal(AppState state, String id) => goalIn(state, 'nails', id)!;
 AppState _sent(AppState state) =>
     closeGoalSent(state, const GoalClose(request: 4, channel: 'nails', goal: '23'));
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _sheet(Widget child) =>
-    _frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
+    frame(Align(alignment: Alignment.bottomCenter, child: SizedBox(width: 412, child: child)));
 
 Widget _menu(AppState state, {VoidCallback? onClose, int startAt = 1}) =>
     _sheet(GoalMenu(state: state, goal: _goal(state, '23'), onClose: onClose ?? () {}, startAt: startAt));
 
-Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => _frame(ChannelScreen(
+Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => frame(ChannelScreen(
       state: state,
       workspaceId: 'w17',
       onBack: () {},
@@ -91,31 +77,10 @@ Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => _frame(C
 
 Finder _knob() => find.bySemanticsLabel('Close #23').last;
 
-SavedPairing _pairing(int port) => SavedPairing(
-      host: 'devbox',
-      addr: '127.0.0.1:7322',
-      serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
-      session: 'pi',
-      gatewayPort: port,
-      deviceKeyPkcs8: Uint8List.fromList(List<int>.filled(32, 7)),
-      devicePublicKey: 'ZmFrZQ==',
-      clientId: 'client',
-      deviceName: 'Pixel',
-      pairedAt: DateTime.now(),
-    );
-
-Future<void> _until(bool Function() done, {int ms = 3000}) async {
-  final end = DateTime.now().add(Duration(milliseconds: ms));
-  while (!done()) {
-    if (DateTime.now().isAfter(end)) throw StateError('condition not met in ${ms}ms');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-  }
-}
-
 void main() {
   group('holding a goal line (decision BP)', () {
     testWidgets('opens its menu; a tap still opens its thread', (tester) async {
-      _phone(tester);
+      phone(tester);
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
       await tester.pumpAndSettle();
@@ -131,7 +96,7 @@ void main() {
     });
 
     testWidgets('a finished goal, done or canceled, opens its menu too (decision BS)', (tester) async {
-      _phone(tester);
+      phone(tester);
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
       await tester.pumpAndSettle();
@@ -142,7 +107,7 @@ void main() {
     });
 
     testWidgets('a screen reader long-presses the line for the menu', (tester) async {
-      _phone(tester);
+      phone(tester);
       final semantics = tester.ensureSemantics();
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
@@ -238,7 +203,7 @@ void main() {
     testWidgets('closed: the sheet goes, and the log says the rest', (tester) async {
       final state = ValueNotifier(_sent(_state()));
       addTearDown(state.dispose);
-      await tester.pumpWidget(_frame(Builder(
+      await tester.pumpWidget(frame(Builder(
         builder: (context) => TextButton(
           onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
             builder: (_) => ValueListenableBuilder(
@@ -270,15 +235,15 @@ void main() {
     final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
     final controller = AppController(
       native: native,
-      pairStore: MemoryPairStore(_pairing(gw.port)),
+      pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
     );
     await controller.boot();
-    await _until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
+    await until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
     await Future<void>.delayed(const Duration(milliseconds: 200));
-    await _until(() => controller.state.connection == Connection.live);
+    await until(() => controller.state.connection == Connection.live);
     expect(controller.closeGoal('nails', '23'), isTrue);
-    await _until(() => gw.received.whereType<CloseGoalMsg>().isNotEmpty);
+    await until(() => gw.received.whereType<CloseGoalMsg>().isNotEmpty);
     final sent = gw.received.whereType<CloseGoalMsg>().single;
     expect((sent.channel, sent.goal), ('nails', '23'));
     expect(controller.state.closes['23']?.request, sent.request);
@@ -292,21 +257,21 @@ void main() {
     final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
     final controller = AppController(
       native: native,
-      pairStore: MemoryPairStore(_pairing(gw.port)),
+      pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
       postPatience: const Duration(milliseconds: 100),
     );
     await controller.boot();
-    await _until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
+    await until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
     await Future<void>.delayed(const Duration(milliseconds: 200));
-    await _until(() => controller.state.connection == Connection.live);
+    await until(() => controller.state.connection == Connection.live);
     expect(controller.post('nails', 'Ship it.'), isTrue);
-    await _until(() => gw.received.whereType<PostMsg>().isNotEmpty);
+    await until(() => gw.received.whereType<PostMsg>().isNotEmpty);
     expect(controller.state.posts.values.single.delivery, Delivery.sending);
-    await _until(() => controller.state.posts.values.single.delivery == Delivery.unconfirmed);
+    await until(() => controller.state.posts.values.single.delivery == Delivery.unconfirmed);
 
     controller.retryPost(controller.state.posts.values.single);
-    await _until(() => gw.received.whereType<PostMsg>().length == 2);
+    await until(() => gw.received.whereType<PostMsg>().length == 2);
     expect(controller.state.posts.values.single.delivery, Delivery.sending);
     controller.dispose();
     native.dispose();

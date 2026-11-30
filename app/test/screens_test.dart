@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -28,6 +27,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
 import 'support/theme_switch.dart';
 
 const _welcome =
@@ -77,17 +77,11 @@ AppState _state({List<String> extra = const [], Connection connection = Connecti
   return reduce(state, ConnectionEvent(connection));
 }
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
   tester.view.physicalSize = const Size(412, 915);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(_frame(child));
+  await tester.pumpWidget(frame(child));
   await tester.pumpAndSettle();
   await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
 }
@@ -95,7 +89,7 @@ Future<void> _screenshot(WidgetTester tester, Widget child, String path) async {
 /// A screen switched light, dark and back while open (decision BZ), its dark
 /// state written to [darkPath].
 Future<void> _darkWhileOpen(WidgetTester tester, Widget child, String darkPath) =>
-    switchesWhileOpen(tester, () => _frame(child), darkPath: darkPath);
+    switchesWhileOpen(tester, () => frame(child), darkPath: darkPath);
 
 Widget _switchable(
   AppState state,
@@ -348,7 +342,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(HomeScreen(
+    await tester.pumpWidget(frame(HomeScreen(
       state: _state(extra: crowd),
       settings: const Settings(labelsOn: true),
       onOpenAgent: (_) {},
@@ -483,7 +477,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(agentMenu(_state())));
+    await tester.pumpWidget(frame(agentMenu(_state())));
     await tester.tap(find.text('Terminate'));
     await tester.pumpAndSettle();
     final gesture = await tester.startGesture(tester.getCenter(find.bySemanticsLabel('Terminate claude 01').last));
@@ -524,7 +518,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: state,
       paneId: 'w1:p1',
       native: FakeAtNative(),
@@ -561,7 +555,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: _state(extra: const [_askedSecret]),
       paneId: 'w1:p1',
       native: native,
@@ -585,7 +579,7 @@ void main() {
       _state(extra: const [_askedSecret]),
       ServerEvent(ServerMsg.fromJson(jsonObject(r'{"type":"resolved","pane":"w1:p1","episode":40}'))),
     );
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: resolved,
       paneId: 'w1:p1',
       native: native,
@@ -610,7 +604,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    await tester.pumpWidget(frame(_switchable(state, (_) {})));
     await tester.pumpAndSettle();
     expect(find.text('2 subagents'), findsOneWidget);
     expect(find.text('Lint the repo'), findsNothing);
@@ -628,7 +622,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    await tester.pumpWidget(frame(_switchable(state, (_) {})));
     await tester.pumpAndSettle();
     expect(find.text('1 subagent · 2 processes'), findsOneWidget);
     expect(find.text('npm run dev -- --port 5173'), findsNothing);
@@ -743,7 +737,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: state,
       paneId: 'w1:p1',
       native: FakeAtNative(),
@@ -767,14 +761,14 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     expect(find.text('// syncing …'), findsOneWidget);
     expect(find.text('// devbox [ pi ]'), findsNothing);
     expect(find.text('// fetching the conversation …'), findsNothing);
     expect(find.text('// no turns in this snapshot'), findsNothing);
 
     final synced = reduce(_state(), ServerEvent(ServerMsg.fromJson(jsonObject(_turns))));
-    await tester.pumpWidget(_frame(_switchable(synced, (_) {})));
+    await tester.pumpWidget(frame(_switchable(synced, (_) {})));
     expect(find.text('// syncing …'), findsNothing);
     expect(find.text('// devbox [ pi ]'), findsOneWidget);
   });
@@ -785,7 +779,7 @@ void main() {
     addTearDown(tester.view.reset);
     var stops = 0;
     final state = _state(extra: const [_turns, _hermesWorking, _workingBar]);
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: state,
       paneId: 'w1:p1',
       native: FakeAtNative(),
@@ -827,7 +821,7 @@ void main() {
     var stops = 0;
     final sent = <String>[];
     final state = _state(extra: const [_turns, _hermesWorking, _workingBar]);
-    Widget screen({bool still = false}) => _frame(Builder(
+    Widget screen({bool still = false}) => frame(Builder(
           builder: (context) => MediaQuery(
             data: MediaQuery.of(context).copyWith(disableAnimations: still),
             child: TerminalScreen(
@@ -895,7 +889,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final sent = <String>[];
-    await tester.pumpWidget(_frame(TerminalScreen(
+    await tester.pumpWidget(frame(TerminalScreen(
       state: _state(extra: const [_turns, _hermesIdle]),
       paneId: 'w1:p1',
       native: FakeAtNative(),
@@ -935,7 +929,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    Widget screen({bool still = false}) => _frame(Builder(
+    Widget screen({bool still = false}) => frame(Builder(
           builder: (context) => MediaQuery(
             data: MediaQuery.of(context).copyWith(disableAnimations: still),
             child: _switchable(_state(extra: const [_turns, _hermesIdle]), (_) {}),
@@ -967,7 +961,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final state = _state(extra: const [_turns, _hermesIdle, _workingBar]);
-    await tester.pumpWidget(_frame(_switchable(state, (_) {})));
+    await tester.pumpWidget(frame(_switchable(state, (_) {})));
     expect(find.text('contemplating…'), findsNothing);
     expect(find.bySemanticsLabel('Stop hermes 01'), findsNothing);
     expect(find.text('↵'), findsOneWidget);
@@ -1055,7 +1049,7 @@ void main() {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
     await expectLater(
@@ -1065,7 +1059,7 @@ void main() {
   });
 
   testWidgets('tapping the breadcrumb does not open the switcher (decision Z)', (tester) async {
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await tester.tap(find.bySemanticsLabel(RegExp('^Switch pane')));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
@@ -1074,7 +1068,7 @@ void main() {
   testWidgets('a swipe up from the message box opens the switcher and a pick switches', (tester) async {
     _phoneSlop(tester);
     final picked = <String>[];
-    await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
+    await tester.pumpWidget(frame(_switchable(_state(), (pane) => picked.add(pane.id))));
     await _swipeUp(tester, up: 500);
     await tester.pumpAndSettle();
 
@@ -1090,7 +1084,7 @@ void main() {
 
   testWidgets('the switcher follows the finger, then drops back from a slow short pull', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     final finger = await _swipeUp(tester, up: 120, over: const Duration(seconds: 1), lift: false);
     final sheet = tester.getRect(find.byType(PaneSwitcher));
     final screen = tester.getRect(find.byType(TerminalScreen));
@@ -1106,7 +1100,7 @@ void main() {
     // Android reports an 8 dp slop and moves arrive a few px at a time; the
     // scroll counts both fingers, so it used to claim them first.
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_twoViews(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpWidget(frame(_twoViews(_state(), [], initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     final a = await tester.createGesture(pointer: 21);
     final b = await tester.createGesture(pointer: 22);
@@ -1127,7 +1121,7 @@ void main() {
 
   testWidgets('a short flick up from the message box opens the switcher', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await _swipeUp(tester, up: 80, over: const Duration(milliseconds: 60));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsOneWidget);
@@ -1135,7 +1129,7 @@ void main() {
 
   testWidgets('two fingers swiped up leave zen alone while the message box shows (decision AR)', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await _twoFingers(tester, up: 500);
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
@@ -1143,7 +1137,7 @@ void main() {
 
   testWidgets('a swipe down or sideways on the message box leaves the switcher shut', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_switchable(_state(), (_) {})));
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await _swipeUp(tester, up: -200);
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsNothing);
@@ -1160,7 +1154,7 @@ void main() {
   testWidgets('two fingers moved sideways switch zen to raw and back (decision BB)', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     final before = tester.getRect(find.text('cargo build')).left;
 
     final fingers = await _slide(tester, by: -120, lift: false);
@@ -1191,7 +1185,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), [])));
 
     // 40% of 412 px is about 165: 152 moved after the claim is short of it.
     final fingers = await _slide(tester, by: -160, lift: false);
@@ -1215,7 +1209,7 @@ void main() {
 
   testWidgets('the switch crossfades: the old view fades where the fingers left it', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), [])));
     await _slide(tester, by: -200);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
@@ -1240,7 +1234,7 @@ void main() {
 
   testWidgets('two fingers caught while the views crossfade jump nowhere', (tester) async {
     _phoneSlop(tester);
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), [])));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), [])));
     await _slide(tester, by: -200);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
@@ -1277,7 +1271,7 @@ void main() {
   testWidgets('fingers the system takes past the switch point switch nothing', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     final fingers = await _slide(tester, by: -220, lift: false);
     await fingers.a.cancel();
     await fingers.b.cancel();
@@ -1290,7 +1284,7 @@ void main() {
   testWidgets('a slow short slide springs back and switches nothing', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     await _slide(tester, by: -80, over: const Duration(seconds: 1));
     await tester.pumpAndSettle();
     expect(opened, isEmpty);
@@ -1301,7 +1295,7 @@ void main() {
   testWidgets('a slow slide past 40% of the width switches', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     await _slide(tester, by: -200, over: const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(opened, ['w1:p1']);
@@ -1310,7 +1304,7 @@ void main() {
   testWidgets('a quick short flick switches', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     await _slide(tester, by: 60, over: const Duration(milliseconds: 40));
     await tester.pumpAndSettle();
     expect(opened, ['w1:p1']);
@@ -1319,7 +1313,7 @@ void main() {
   testWidgets('a pinch in zen does nothing: there is nothing to zoom', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     await _pinch(tester, to: 120);
     await tester.pumpAndSettle();
     await _pinch(tester, to: 320);
@@ -1332,7 +1326,7 @@ void main() {
   testWidgets('a pinch in raw zooms the terminal and switches nothing', (tester) async {
     _phoneSlop(tester);
     final zoom = _PinchLog();
-    await tester.pumpWidget(_frame(_switchable(
+    await tester.pumpWidget(frame(_switchable(
       _state(extra: [_turns]),
       (_) {},
       initialView: TerminalView.raw,
@@ -1355,7 +1349,7 @@ void main() {
   testWidgets('two fingers sideways on a shell do nothing: it has one view', (tester) async {
     _phoneSlop(tester);
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(), opened, paneId: 'w1:p3', initial: TerminalView.raw)));
+    await tester.pumpWidget(frame(_twoViews(_state(), opened, paneId: 'w1:p3', initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     expect(opened, ['w1:p3']);
     await _slide(tester, by: -200);
@@ -1370,7 +1364,7 @@ void main() {
     final opened = <String>[];
     await tester.pumpWidget(MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
-      child: _frame(_twoViews(_state(extra: [_turns]), opened)),
+      child: frame(_twoViews(_state(extra: [_turns]), opened)),
     ));
     await _slide(tester, by: -200);
     await tester.pump();
@@ -1380,7 +1374,7 @@ void main() {
 
   testWidgets('keyboards switch the view from a control that draws nothing', (tester) async {
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     expect(tester.getSize(find.byKey(TerminalScreen.viewSwitchKey)), Size.zero);
     final focus = tester
         .widget<Focus>(find.descendant(of: find.byKey(TerminalScreen.viewSwitchKey), matching: find.byType(Focus)).first)
@@ -1395,7 +1389,7 @@ void main() {
   testWidgets('the zen fallback\'s Show raw crossfades like the sideways swipe', (tester) async {
     final opened = <String>[];
     const noTurns = r'{"type":"turns","pane":"w1:p1","from":0,"turns":[]}';
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [noTurns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [noTurns]), opened)));
     await tester.tap(find.text('Show raw'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
@@ -1408,7 +1402,7 @@ void main() {
   testWidgets('screen readers switch the view from the breadcrumb', (tester) async {
     final semantics = tester.ensureSemantics();
     final opened = <String>[];
-    await tester.pumpWidget(_frame(_twoViews(_state(extra: [_turns]), opened)));
+    await tester.pumpWidget(frame(_twoViews(_state(extra: [_turns]), opened)));
     tester.semantics.customAction(
       find.semantics.byLabel(RegExp('^Switch pane')),
       const CustomSemanticsAction(label: 'Show the raw terminal'),
@@ -1419,7 +1413,7 @@ void main() {
   });
 
   testWidgets('one finger on the conversation, or two going down, leave the switcher shut', (tester) async {
-    await tester.pumpWidget(_frame(_twoViews(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpWidget(frame(_twoViews(_state(), [], initial: TerminalView.raw)));
     await tester.pumpAndSettle();
     await tester.dragFrom(const Offset(200, 500), const Offset(0, -400));
     await tester.pumpAndSettle();
@@ -1433,7 +1427,7 @@ void main() {
   testWidgets('screen readers open it from the breadcrumb; Back and Close shut it', (tester) async {
     final semantics = tester.ensureSemantics();
     final picked = <String>[];
-    await tester.pumpWidget(_frame(_switchable(_state(), (pane) => picked.add(pane.id))));
+    await tester.pumpWidget(frame(_switchable(_state(), (pane) => picked.add(pane.id))));
 
     tester.semantics.tap(find.semantics.byLabel(RegExp('^Switch pane')));
     await tester.pumpAndSettle();
@@ -1461,7 +1455,7 @@ void main() {
     final picked = <String>[];
     final workspaces = <String>[];
     final agents = <String>[];
-    await tester.pumpWidget(_frame(_switchable(
+    await tester.pumpWidget(frame(_switchable(
       _state(),
       (pane) => picked.add(pane.id),
       onWorkspaceMenu: (w) => workspaces.add(w.id),

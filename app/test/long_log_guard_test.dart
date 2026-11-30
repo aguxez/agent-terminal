@@ -5,23 +5,18 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/long_log.dart';
+import 'support/screen_helpers.dart';
 
 /// The guards of docs/PERFORMANCE.md: what a long log costs must not grow with
 /// its length, and what does not touch it must not rebuild it. The numbers are
 /// counts of widgets and parses, not times, so they hold on any machine.
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
 
 MarkdownView _firstMarkdown(WidgetTester tester) => tester.widget<MarkdownView>(find.byType(MarkdownView).last);
 
 void main() {
   group('a long log builds about a screenful', () {
     testWidgets('a channel of 1,000 entries', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(channelScreen(channelState(1000, inOrder: true)));
       await tester.pumpAndSettle();
       expect(find.byType(MarkdownView).evaluate().length, lessThan(30));
@@ -29,7 +24,7 @@ void main() {
     });
 
     testWidgets('a zen log of 600 turns', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(zenScreen(zenState(zenTurns(600))));
       await tester.pumpAndSettle();
       expect(find.byType(MarkdownView).evaluate().length, lessThan(30));
@@ -39,7 +34,7 @@ void main() {
 
   group('what does not touch the log leaves its rows alone', () {
     testWidgets('the channel: another slice of the state, and typing', (tester) async {
-      _phone(tester);
+      phone(tester);
       final state = channelState(1000, inOrder: true);
       await tester.pumpWidget(channelScreen(state));
       await tester.pumpAndSettle();
@@ -58,7 +53,7 @@ void main() {
     });
 
     testWidgets('zen: another slice of the state', (tester) async {
-      _phone(tester);
+      phone(tester);
       final state = zenState(zenTurns(600));
       await tester.pumpWidget(zenScreen(state));
       await tester.pumpAndSettle();
@@ -74,7 +69,7 @@ void main() {
 
   group('new output costs what it adds', () {
     testWidgets('a channel entry at the end parses only itself', (tester) async {
-      _phone(tester);
+      phone(tester);
       final state = channelState(1000, inOrder: true);
       await tester.pumpWidget(channelScreen(state));
       await tester.pumpAndSettle();
@@ -86,7 +81,7 @@ void main() {
     });
 
     testWidgets('a zen reply that grows parses its own text and nothing else', (tester) async {
-      _phone(tester);
+      phone(tester);
       final turns = zenTurns(600);
       await tester.pumpWidget(zenScreen(zenState(turns)));
       await tester.pumpAndSettle();
@@ -99,7 +94,7 @@ void main() {
     });
 
     testWidgets('a zen reply that grows is not measured for the fold', (tester) async {
-      _phone(tester);
+      phone(tester);
       final turns = zenTurns(600);
       await tester.pumpWidget(zenScreen(zenState(turns)));
       await tester.pumpAndSettle();
@@ -120,7 +115,7 @@ void main() {
       ('channel', () => channelScreen(channelState(1000, inOrder: true)), 'migration'),
     ]) {
       testWidgets('$name keeps a selection while its row scrolls out of view and back', (tester) async {
-        _phone(tester);
+        phone(tester);
         String? copied;
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
           if (call.method == 'Clipboard.setData') copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
@@ -146,7 +141,7 @@ void main() {
   });
 
   testWidgets('a source is parsed once however often its row is built', (tester) async {
-    _phone(tester);
+    phone(tester);
     forgetMarkdown();
     final base = markdownParses;
     await tester.pumpWidget(channelScreen(channelState(400, inOrder: true)));

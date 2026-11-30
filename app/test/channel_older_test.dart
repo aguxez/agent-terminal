@@ -1,11 +1,9 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:agent_terminal/app_controller.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/channel.dart';
@@ -14,6 +12,7 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
 import 'support/fake_gateway.dart';
 
 const _welcome =
@@ -105,35 +104,8 @@ Widget _screen(AppState state, {VoidCallback? onReadOlder, VoidCallback? onRetry
       ),
     );
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 ScrollPosition _log(WidgetTester tester) =>
     tester.state<ScrollableState>(find.byType(Scrollable).first).position;
-
-SavedPairing _pairing(int port) => SavedPairing(
-      host: 'devbox',
-      addr: '127.0.0.1:7322',
-      serverKey: 'k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=',
-      session: 'pi',
-      gatewayPort: port,
-      deviceKeyPkcs8: Uint8List.fromList(List<int>.filled(32, 7)),
-      devicePublicKey: 'ZmFrZQ==',
-      clientId: 'client',
-      deviceName: 'Pixel',
-      pairedAt: DateTime.now(),
-    );
-
-Future<void> _until(bool Function() done, {int ms = 3000}) async {
-  final end = DateTime.now().add(Duration(milliseconds: ms));
-  while (!done()) {
-    if (DateTime.now().isAfter(end)) throw StateError('condition not met in ${ms}ms');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-  }
-}
 
 void main() {
   group('the log keeps older pages (decision BN)', () {
@@ -188,7 +160,7 @@ void main() {
   group('the top of a channel (decision BN)', () {
     testWidgets('reading to the top asks for the page before, and it lands without moving what you read',
         (tester) async {
-      _phone(tester);
+      phone(tester);
       var asked = 0;
       var state = _state(_channel(_leads(501, 540)));
       await tester.pumpWidget(_screen(state, onReadOlder: () => asked += 1));
@@ -214,7 +186,7 @@ void main() {
     });
 
     testWidgets('a channel shorter than a page draws where it starts, and asks for nothing', (tester) async {
-      _phone(tester);
+      phone(tester);
       var asked = 0;
       await tester.pumpWidget(_screen(_state(_channel(_leads(1, 3), start: true)), onReadOlder: () => asked += 1));
       await tester.pumpAndSettle();
@@ -223,7 +195,7 @@ void main() {
     });
 
     testWidgets('a page that did not load says so, and retry asks again', (tester) async {
-      _phone(tester);
+      phone(tester);
       var retried = 0;
       var state = _state(_channel(_leads(501, 503)));
       state = _apply(state, _olderFailed('501'));
@@ -242,29 +214,29 @@ void main() {
       final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
       final controller = AppController(
         native: native,
-        pairStore: MemoryPairStore(_pairing(gw.port)),
+        pairStore: MemoryPairStore(pairing(gw.port)),
         settingsStore: MemorySettingsStore(),
       );
       gw.channelFor = (_) => [_channel(_leads(501, 503))];
       var answer = (ReadOlder read) => [_olderFailed(read.before)];
       gw.olderFor = (read) => answer(read);
       await controller.boot();
-      await _until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
+      await until(() => controller.state.connection == Connection.live && controller.state.hasFleet);
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      await _until(() => controller.state.connection == Connection.live);
+      await until(() => controller.state.connection == Connection.live);
       controller.watchChannel('nails');
-      await _until(() => controller.state.channelById('nails')?.entries.isNotEmpty ?? false);
+      await until(() => controller.state.channelById('nails')?.entries.isNotEmpty ?? false);
 
       controller.readOlder('nails');
       controller.readOlder('nails');
-      await _until(() => controller.state.channelById('nails')?.olderFailure != null);
+      await until(() => controller.state.channelById('nails')?.olderFailure != null);
       controller.readOlder('nails');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(gw.received.whereType<ReadOlder>().map((r) => r.before), ['501'], reason: 'a failed page waits for retry');
 
       answer = (read) => [_older(read.before, _leads(1, 500), start: true)];
       controller.retryOlder('nails');
-      await _until(() => controller.state.channelById('nails')?.start ?? false);
+      await until(() => controller.state.channelById('nails')?.start ?? false);
       controller.readOlder('nails');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(gw.received.whereType<ReadOlder>().map((r) => r.before), ['501', '501']);

@@ -272,11 +272,6 @@ final class Dictation extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Reduced motion turned on mid-sweep lands it at once.
-  void settleMotion() {
-    if (reduceMotion() && _listen.isAnimating) _listen.value = 1;
-  }
-
   void _stopTimers() {
     _clock?.cancel();
     _tick?.cancel();
@@ -1037,10 +1032,6 @@ class VoiceNoteLine extends StatelessWidget {
     );
   }
 }
-
-/// The name the settings link reads; the shelf's own model, kept here so the
-/// note needs no voice imports.
-const parakeetName = 'Parakeet';
 
 /// What the message box carries (decision AB): a thumbnail per item with a
 /// remove ✕ on its corner, then a + that opens the media sheet again.

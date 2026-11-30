@@ -14,6 +14,8 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -37,12 +39,6 @@ String _id(int n) => '${n.toRadixString(16).padLeft(2, '0')}${'a' * 62}';
 
 String _media(Iterable<(String, String)> items) =>
     jsonEncode([for (final (id, kind) in items) {'id': id, 'kind': kind}]);
-
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
 
 AppState _zenState(List<String> turns) {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
@@ -163,7 +159,7 @@ void main() {
 
   group('zen', () {
     testWidgets('one photo draws full frame, 10px under the reply text', (tester) async {
-      _phone(tester);
+      phone(tester);
       final id = _id(1);
       mediaPreviews[id] = _picture();
       await tester.pumpWidget(_zen(_zenState([_reply('Here is the screenshot.', media: _media([(id, 'photo')]))])));
@@ -177,7 +173,7 @@ void main() {
     });
 
     testWidgets('three photos sit in one row of open-photo buttons', (tester) async {
-      _phone(tester);
+      phone(tester);
       final semantics = tester.ensureSemantics();
       final ids = [for (var i = 1; i <= 3; i++) _id(i)];
       for (final id in ids) {
@@ -192,7 +188,7 @@ void main() {
     });
 
     testWidgets('five photos fold into the stack', (tester) async {
-      _phone(tester);
+      phone(tester);
       final ids = [for (var i = 1; i <= 5; i++) _id(i)];
       for (final id in ids) {
         mediaPreviews[id] = _picture();
@@ -203,7 +199,7 @@ void main() {
     });
 
     testWidgets('a video shows its length', (tester) async {
-      _phone(tester);
+      phone(tester);
       final id = _id(7);
       mediaPreviews[id] = _picture(seconds: 12);
       await tester.pumpWidget(_zen(_zenState([_reply('Recorded it.', media: _media([(id, 'video')]))])));
@@ -213,7 +209,7 @@ void main() {
     });
 
     testWidgets('a preview that arrives after the row is drawn swaps the plain tile for the picture', (tester) async {
-      _phone(tester);
+      phone(tester);
       final id = _id(3);
       final asked = <String>[];
       mediaPreviews.fetcher = (id) {
@@ -233,7 +229,7 @@ void main() {
     });
 
     testWidgets('a failed preview leaves the plain tile and is not asked for again', (tester) async {
-      _phone(tester);
+      phone(tester);
       final id = _id(4);
       final asked = <String>[];
       mediaPreviews.fetcher = (id) {
@@ -250,7 +246,7 @@ void main() {
     });
 
     testWidgets('a photo with no id (a failed send) is never asked for', (tester) async {
-      _phone(tester);
+      phone(tester);
       final asked = <String>[];
       mediaPreviews.fetcher = (id) {
         asked.add(id);
@@ -262,7 +258,7 @@ void main() {
     });
 
     testWidgets('a folded reply still shows its media', (tester) async {
-      _phone(tester);
+      phone(tester);
       final id = _id(5);
       mediaPreviews[id] = _picture();
       final long = List.generate(40, (i) => 'line $i of a long reply').join('\n\n');
@@ -281,7 +277,7 @@ void main() {
 
   group('channel', () {
     testWidgets('an agent message draws its photos under its text, as zen does', (tester) async {
-      _phone(tester);
+      phone(tester);
       final ids = [for (var i = 1; i <= 3; i++) _id(i)];
       for (final id in ids) {
         mediaPreviews[id] = _picture();
@@ -296,7 +292,7 @@ void main() {
     });
 
     testWidgets('five photos fold into the stack and a video shows its length', (tester) async {
-      _phone(tester);
+      phone(tester);
       final ids = [for (var i = 1; i <= 5; i++) _id(i)];
       for (final id in ids) {
         mediaPreviews[id] = _picture();
@@ -312,7 +308,7 @@ void main() {
     });
 
     testWidgets("another person's message and an agent's get their previews when they arrive", (tester) async {
-      _phone(tester);
+      phone(tester);
       final asked = <String>[];
       mediaPreviews.fetcher = (id) {
         asked.add(id);
@@ -334,7 +330,7 @@ void main() {
     });
 
     testWidgets('an agent reply in a task thread draws its media too', (tester) async {
-      _phone(tester);
+      phone(tester);
       mediaPreviews[_id(1)] = _picture();
       const task = '{"kind":"task","id":"8","by":$_agent,"at":1795340051,"title":"Send the reminder","state":"working",'
           '"holder":$_agent}';

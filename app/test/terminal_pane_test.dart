@@ -14,6 +14,8 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/frame.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -37,12 +39,6 @@ AppState _state() {
   return reduce(state, ConnectionEvent(Connection.live));
 }
 
-Widget _frame(Widget child) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-      home: Material(color: AtColors.bg, child: child),
-    );
-
 Widget _terminal({String paneId = 'w1:p1', ValueChanged<Pane>? onSwitch}) => TerminalScreen(
       state: _state(),
       paneId: paneId,
@@ -65,7 +61,7 @@ Future<void> _open(WidgetTester tester, Size size, {Widget? screen}) async {
   // The phone's own slop, so the two-finger gesture wins its race for real.
   tester.view.gestureSettings = const ui.GestureSettings(physicalTouchSlop: 8);
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(_frame(screen ?? _terminal()));
+  await tester.pumpWidget(frame(screen ?? _terminal()));
   await tester.pumpAndSettle();
 }
 

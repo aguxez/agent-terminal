@@ -17,6 +17,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/screen_helpers.dart';
+
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
 
@@ -135,12 +137,6 @@ Widget _screen(
       ),
     );
 
-void _phone(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 915);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
-
 final _divider = find.byType(SinceLine);
 
 /// The log's viewport on screen.
@@ -149,7 +145,7 @@ Rect _logRect(WidgetTester tester) => tester.getRect(find.byType(CustomScrollVie
 void main() {
   group('a channel opened after it moved on (decision BK)', () {
     testWidgets('opens at since you left, above the first post since, with new below', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state([..._before(), ..._since()]), reads: {null: _left}));
       await tester.pumpAndSettle();
 
@@ -166,7 +162,7 @@ void main() {
     });
 
     testWidgets('nothing new, or never opened before: no divider, the log opens at its end', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(
         _state(_before()),
         reads: {null: _left},
@@ -182,7 +178,7 @@ void main() {
     });
 
     testWidgets('opened with nothing new, what comes while you watch draws no divider', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state(_before()), reads: {null: _left}));
       await tester.pumpAndSettle();
       expect(_divider, findsNothing);
@@ -193,7 +189,7 @@ void main() {
     });
 
     testWidgets('a thread opened with nothing new draws no divider for a reply while you watch', (tester) async {
-      _phone(tester);
+      phone(tester);
       final now = DateTime.now();
       final reads = {null: _left, '8': now};
       await tester.pumpWidget(_screen(_state(_before()), reads: reads));
@@ -213,7 +209,7 @@ void main() {
     });
 
     testWidgets('your own posts since then are not new', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(
         _state([..._before(), _you('y1', _leftAt + 30, 'Posted from the laptop.')]),
         reads: {null: _left},
@@ -233,7 +229,7 @@ void main() {
     });
 
     testWidgets('posting ends the catch-up: the divider goes and the log follows you', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state([..._before(), ..._since()]), reads: {null: _left}));
       await tester.pumpAndSettle();
       expect(_divider, findsOneWidget);
@@ -249,7 +245,7 @@ void main() {
     });
 
     testWidgets('a task line counts its new replies at the end of its title', (tester) async {
-      _phone(tester);
+      phone(tester);
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(_screen(_state([..._before(), ..._since(count: 1)]), reads: {null: _left}));
       await tester.pumpAndSettle();
@@ -268,7 +264,7 @@ void main() {
     });
 
     testWidgets('the count leaves the state column where it was; the title is cut first', (tester) async {
-      _phone(tester);
+      phone(tester);
       final long = _task8(_leftAt - 2800).replaceFirst(
         'Send the reminder 24 h before',
         'Send the reminder 24 h before every booking, with the link to change it',
@@ -287,7 +283,7 @@ void main() {
     });
 
     testWidgets('opening the thread clears its count; it opens at its own divider', (tester) async {
-      _phone(tester);
+      phone(tester);
       final read = <_Read>[];
       await tester.pumpWidget(_screen(
         _state([..._before(), ..._since(count: 1)]),
@@ -312,7 +308,7 @@ void main() {
     });
 
     testWidgets('a thread never opened counts from when you last had the channel', (tester) async {
-      _phone(tester);
+      phone(tester);
       await tester.pumpWidget(_screen(_state([..._before(), ..._since(count: 1)]), reads: {null: _left}));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Send the reminder 24 h before'));
@@ -323,7 +319,7 @@ void main() {
     });
 
     testWidgets('leaving records the newest moment on screen, in the board\'s time', (tester) async {
-      _phone(tester);
+      phone(tester);
       final read = <_Read>[];
       await tester.pumpWidget(_screen(_state(_before()), read: read));
       await tester.pumpAndSettle();
@@ -335,7 +331,7 @@ void main() {
     });
 
     testWidgets('leaving before the log came records nothing', (tester) async {
-      _phone(tester);
+      phone(tester);
       final read = <_Read>[];
       await tester.pumpWidget(_screen(_state(const []), read: read));
       await tester.pumpAndSettle();
@@ -344,7 +340,7 @@ void main() {
     });
 
     testWidgets('putting the phone away records only while the channel is on top', (tester) async {
-      _phone(tester);
+      phone(tester);
       final read = <_Read>[];
       await tester.pumpWidget(_screen(_state(_before()), read: read));
       await tester.pumpAndSettle();

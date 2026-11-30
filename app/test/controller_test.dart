@@ -17,7 +17,6 @@ import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_gateway.dart';
-
 import 'support/push_token.dart';
 
 const _turns =
