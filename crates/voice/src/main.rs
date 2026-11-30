@@ -1,5 +1,17 @@
 //! CLI entry point.
 
+mod audio;
+mod brain;
+mod claude;
+mod conductor;
+mod fleet;
+mod gateway;
+mod log;
+mod mcp;
+mod say;
+mod session;
+mod tools;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,15 +21,15 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
-use redil_voice::audio::capture::Captures;
-use redil_voice::audio::frame::{MIC_RATE, SPEAKER_RATE};
-use redil_voice::audio::server::{forward, serve, ServeConfig, Speech, Transcripts};
-use redil_voice::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
-use redil_voice::brain::{Brain, BrainConfig, HermesBrain};
-use redil_voice::claude::{ClaudeBrain, ClaudeConfig};
-use redil_voice::conductor::{Conductor, Input, Voice};
-use redil_voice::gateway::Gateway;
-use redil_voice::session::SessionDir;
+use crate::audio::capture::Captures;
+use crate::audio::frame::{MIC_RATE, SPEAKER_RATE};
+use crate::audio::server::{forward, serve, ServeConfig, Speech, Transcripts};
+use crate::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
+use crate::brain::{Brain, BrainConfig, HermesBrain};
+use crate::claude::{ClaudeBrain, ClaudeConfig};
+use crate::conductor::{Conductor, Input, Voice};
+use crate::gateway::Gateway;
+use crate::session::SessionDir;
 
 #[derive(Debug, Parser)]
 #[command(name = "redil-voice", about = "Redil's voice conductor: runs the fleet through the host's gateway")]
@@ -116,8 +128,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Mcp { gateway, session_dir } => {
-            let fleet = redil_voice::tools::Fleet::connect(&gateway, SessionDir::new(session_dir)).await?;
-            redil_voice::mcp::serve_stdio(fleet).await?;
+            let fleet = crate::tools::Fleet::connect(&gateway, SessionDir::new(session_dir)).await?;
+            crate::mcp::serve_stdio(fleet).await?;
             Ok(())
         }
         Command::Chat(args) => chat(args).await,

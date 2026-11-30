@@ -334,8 +334,8 @@ impl<B: Brain + Send, F: FleetLink + Send, V: Voice + Send> Conductor<B, F, V> {
         Self { brain, fleet, voice, session, state: State::Idle, queue: VecDeque::new(), since: Since::default(), turns: 0, spoken: 0, deadline: TURN_DEADLINE }
     }
 
-    /// A shorter deadline, for a front end that cannot wait as long as the phone.
-    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+    #[cfg(test)]
+    fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
     }

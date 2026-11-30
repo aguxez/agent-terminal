@@ -199,6 +199,7 @@ impl FromPhone {
         }
     }
 
+    #[cfg(test)]
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Hello(hello) => frame(kind::HELLO, &json(hello)),
@@ -249,6 +250,7 @@ impl FromHost {
         }
     }
 
+    #[cfg(test)]
     fn decode(kind: u8, payload: Vec<u8>) -> Result<Self, FrameError> {
         Ok(match kind {
             kind::READY => Self::Ready,
@@ -264,6 +266,7 @@ impl FromHost {
         })
     }
 
+    #[cfg(test)]
     pub async fn read<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Self, FrameError> {
         let (kind, payload) = read_raw(reader).await?;
         Self::decode(kind, payload)

@@ -90,10 +90,6 @@ impl FleetView {
         }
     }
 
-    pub fn workspaces(&self) -> &[Workspace] {
-        &self.workspaces
-    }
-
     pub fn launchers(&self) -> &[Launcher] {
         &self.launchers
     }

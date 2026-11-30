@@ -8,10 +8,6 @@ license.workspace = true
 name = "redil-voice"
 path = "src/main.rs"
 
-[lib]
-name = "redil_voice"
-path = "src/lib.rs"
-
 [dependencies]
 anyhow = "1"
 at-proto.workspace = true
