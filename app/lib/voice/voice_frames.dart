@@ -22,9 +22,6 @@ const voiceProto = 1;
 /// Microphone audio: 16 kHz mono, 20 ms frames.
 const micRate = 16000;
 
-/// The conductor's voice: 24 kHz mono, 20 ms frames.
-const speakerRate = 24000;
-
 /// No frame is near this; past it the stream is broken, not big.
 const maxPayload = 64 * 1024;
 

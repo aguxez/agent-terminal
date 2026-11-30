@@ -946,6 +946,3 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
   }
 }
-
-/// Kept for the pair-again flow: the screen needs only the outcome kinds.
-typedef PairFn = Future<PairOutcome> Function(String link);

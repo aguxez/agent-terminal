@@ -675,23 +675,6 @@ class SheetSurface extends StatelessWidget {
   }
 }
 
-/// `// value` in the app's orange-as-text, for host labels and the breadcrumb.
-class HostLabel extends StatelessWidget {
-  const HostLabel(this.host, this.session, {this.color, super.key});
-
-  final String host;
-  final String session;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) => Text(
-        '// $host [ $session ]',
-        style: AtText.label.copyWith(color: color ?? AtColors.accText),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      );
-}
-
 /// Settings' switch: orange with an ink knob when on, a tile with a grey knob
 /// when off. Also the workspace menu's Priority (decision AP).
 class AtSwitch extends StatelessWidget {

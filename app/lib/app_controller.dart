@@ -18,7 +18,6 @@ import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
-import 'proto/pair.dart';
 import 'state/app_state.dart';
 import 'state/channel_reads.dart';
 import 'state/goal_terms.dart';
@@ -1459,13 +1458,6 @@ final class AppController extends ChangeNotifier {
     super.dispose();
   }
 }
-
-/// Kept out of [AppController] so the screens never import the service.
-PairProblemKind? problemOf(PairOutcome outcome) =>
-    outcome is PairFailed ? outcome.kind : null;
-
-/// The pairing link the host prints, as a pasteable string.
-String? encodePairLink(PairCode code) => PairLink.encode(code);
 
 final class UploadError implements Exception {
   const UploadError(this.reason);

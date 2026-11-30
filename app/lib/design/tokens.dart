@@ -148,9 +148,6 @@ abstract final class AtType {
   static const textLg = 18.0;
   static const textXl = 22.0;
   static const text2xl = 26.0;
-  static const weightLight = 300;
-  static const weightRegular = 400;
-  static const weightMedium = 500;
   static const leadingTight = 1.15;
   static const leadingUi = 1.3;
   static const leadingBody = 1.55;
@@ -173,7 +170,6 @@ abstract final class AtSpace {
   static const edgeHome = 18.0;
   static const edgeSheet = 20.0;
   static const edgeInput = 12.0;
-  static const edgeSeam = 12.0;
 }
 
 abstract final class AtSizes {

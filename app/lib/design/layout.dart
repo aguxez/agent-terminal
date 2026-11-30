@@ -2,13 +2,12 @@ import 'package:flutter/widgets.dart';
 
 import 'tokens.dart';
 
-/// Window size classes (OD decision BD), Material 3's bands.
-///
-/// The app lays itself out to the window it is in: a phone stays a phone, a
-/// medium window gets one column, and an expanded window puts a sheet beside
-/// the content instead of over it. Numbers come from tokens.css; this file is
-/// the one place that turns a width into a decision.
-enum AtWindow { compact, medium, expanded }
+// Window size classes (OD decision BD), Material 3's bands.
+//
+// The app lays itself out to the window it is in: a phone stays a phone, a
+// medium window gets one column, and an expanded window puts a sheet beside
+// the content instead of over it. Numbers come from tokens.css; this file is
+// the one place that turns a width into a decision.
 
 /// Below this the window is a phone.
 const double atMediumMin = 600;
@@ -24,16 +23,6 @@ const double atDockMinHeight = 600;
 
 /// Whether a window has room to put a pane beside its content (decision BD).
 bool atDocksBeside(double width, double height) => width >= atExpandedMin && height >= atDockMinHeight;
-
-AtWindow atWindowOf(double width) {
-  if (width >= atExpandedMin) return AtWindow.expanded;
-  if (width >= atMediumMin) return AtWindow.medium;
-  return AtWindow.compact;
-}
-
-extension AtWindowContext on BuildContext {
-  AtWindow get atWindow => atWindowOf(MediaQuery.sizeOf(this).width);
-}
 
 /// The width a docked pane takes on an expanded window: a share of the window,
 /// held between [AtSizes.paneWMin] and [AtSizes.paneW] so the content beside it

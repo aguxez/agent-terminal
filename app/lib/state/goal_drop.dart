@@ -281,10 +281,6 @@ List<DropSection> dropSections(List<DropRow> rows, List<String> later) {
   ];
 }
 
-/// How many rows ask something of you: the yellow dot on the strip's count.
-int dropNeeds(List<DropRow> rows) =>
-    rows.where((r) => r.group == DropGroup.needsYou).length;
-
 /// `4 goals`, `1 task`: the strip's count.
 String dropCount(int count, {required bool goals}) {
   final noun = goals ? 'goal' : 'task';
