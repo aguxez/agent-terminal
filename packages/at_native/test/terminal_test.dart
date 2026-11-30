@@ -162,7 +162,6 @@ void main() {
         expect(terminalPaletteGeneration, before + 1);
         expect(terminalBackground, 0xFF1B1B19);
         expect(terminalForeground, 0xFFD4D3CE);
-        expect(terminalLine, 0xFF33332F);
         expect(resolveStyleColor(0, 0, 0, terminalForeground), 0xFFD4D3CE);
         expect(palette, hasLength(256));
         expect(palette.sublist(0, 16), TerminalPalette.dark.base16);

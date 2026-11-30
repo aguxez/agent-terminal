@@ -13,12 +13,9 @@ typedef RowIteratorHandle = Pointer<Void>;
 typedef RowCellsHandle = Pointer<Void>;
 typedef KeyEncoderHandle = Pointer<Void>;
 typedef KeyEventHandle = Pointer<Void>;
-typedef FormatterHandle = Pointer<Void>;
 
 const int ghosttySuccess = 0;
 const int ghosttyOutOfSpace = -2;
-const int ghosttyInvalidValue = -3;
-const int ghosttyNoValue = -4;
 
 final class GhosttyColorRgb extends Struct {
   @Uint8()
@@ -42,10 +39,6 @@ final class GhosttyStyleColor extends Struct {
   external int tag;
   external GhosttyStyleColorValue value;
 }
-
-const int styleColorNone = 0;
-const int styleColorPalette = 1;
-const int styleColorRgb = 2;
 
 final class GhosttyStyle extends Struct {
   @Size()
@@ -170,9 +163,6 @@ final class GhosttyFormatterTerminalOptions extends Struct {
 const int formatterFormatPlain = 0;
 
 // Render state data kinds.
-const int dataCols = 1;
-const int dataRows = 2;
-const int dataDirty = 3;
 const int dataRowIterator = 4;
 const int rowDataCells = 3;
 
@@ -192,7 +182,6 @@ const int scrollViewportRow = 3;
 
 // Cell data kinds.
 const int cellStyle = 2;
-const int cellGraphemesLen = 3;
 const int cellGraphemesUtf8 = 9;
 
 // Key encoder / event.

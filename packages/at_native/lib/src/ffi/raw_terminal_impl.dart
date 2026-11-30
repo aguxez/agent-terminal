@@ -472,8 +472,6 @@ final class RawTerminalImpl extends ChangeNotifier
     return (rgb.r << 16) | (rgb.g << 8) | rgb.b;
   }
 
-  bool get isDisposed => _disposed;
-
   @override
   void dispose() {
     if (_disposed) return;

@@ -140,7 +140,6 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
   final StreamController<LinkState> _states =
       StreamController<LinkState>.broadcast();
   LinkState _state = LinkState.connecting;
-  String? _carrier;
   bool _closed = false;
 
   @override
@@ -148,8 +147,6 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
 
   @override
   LinkState get state => _state;
-
-  String? get carrier => _carrier;
 
   @override
   void onOutput(Uint8List bytes) {}
@@ -173,10 +170,6 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
   @override
   void onEvent(String json) {}
 
-  void onStats(int srttUs, String? carrier) {
-    if (carrier != null) _carrier = carrier;
-  }
-
   static void _outputCallback(Pointer<Void> ctx, Pointer<Uint8> bytes, int len) {
     try {
       final target = targetFor(ctx);
@@ -192,14 +185,10 @@ final class OsewaLinkImpl implements OsewaLink, NativeCallbackTarget {
     targetFor(ctx)?.onState(state, text);
   }
 
-  static void _statsCallback(
-    Pointer<Void> ctx,
-    int srttUs,
-    Pointer<Utf8> carrier,
-  ) {
-    final text = takeString(carrier);
-    final target = targetFor(ctx);
-    if (target is OsewaLinkImpl) target.onStats(srttUs, text);
+  /// The bridge hands over a copy of the carrier string; nothing reads it, but
+  /// the copy still has to be freed.
+  static void _statsCallback(Pointer<Void> ctx, int srttUs, Pointer<Utf8> carrier) {
+    takeString(carrier);
   }
 
   static void _eventCallback(Pointer<Void> ctx, Pointer<Utf8> json) {

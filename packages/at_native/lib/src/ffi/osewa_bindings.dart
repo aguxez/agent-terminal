@@ -58,9 +58,7 @@ final class OsewaLinkOptions extends Struct {
   external Pointer<Utf8> deviceName;
 }
 
-const int osewaErr = -1;
 const int osewaErrFull = -2;
-const int osewaConnecting = 0;
 const int osewaConnected = 1;
 const int osewaReconnecting = 2;
 const int osewaClosed = 3;
@@ -95,10 +93,6 @@ class OsewaLibrary {
             Void Function(Pointer<Void>, Uint16, Uint16, Uint32, Uint32),
             void Function(
                 Pointer<Void>, int, int, int, int)>('osewa_resize'),
-        redraw = lib.lookupFunction<Void Function(Pointer<Void>),
-            void Function(Pointer<Void>)>('osewa_redraw'),
-        networkChanged = lib.lookupFunction<Void Function(Pointer<Void>),
-            void Function(Pointer<Void>)>('osewa_network_changed'),
         close = lib.lookupFunction<Void Function(Pointer<Void>),
             void Function(Pointer<Void>)>('osewa_close'),
         kill = lib.lookupFunction<Void Function(Pointer<Void>),
@@ -126,8 +120,6 @@ class OsewaLibrary {
   final int Function(Pointer<Void>, Pointer<Uint8>, int) send;
   final int Function(Pointer<Void>, Pointer<Utf8>) paste;
   final void Function(Pointer<Void>, int, int, int, int) resize;
-  final void Function(Pointer<Void>) redraw;
-  final void Function(Pointer<Void>) networkChanged;
   final void Function(Pointer<Void>) close;
   final void Function(Pointer<Void>) kill;
   final int Function(Pointer<Uint8>, int, Pointer<Size>) generateKey;

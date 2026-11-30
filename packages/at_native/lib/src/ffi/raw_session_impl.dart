@@ -48,7 +48,6 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
 
   final StreamController<LinkState> _states =
       StreamController<LinkState>.broadcast();
-  LinkState _state = LinkState.connecting;
   bool _closed = false;
   final _sized = Completer<void>();
 
@@ -60,10 +59,6 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
 
   @override
   RawTerminal get terminal => _terminal;
-
-  RawTerminalImpl get rawTerminal => _terminal;
-
-  LinkState get state => _state;
 
   @override
   void onOutput(Uint8List bytes) {
@@ -88,7 +83,6 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
       osewaClosed => LinkState.closed,
       _ => LinkState.connecting,
     };
-    _state = next;
     _states.add(next);
   }
 
@@ -133,35 +127,18 @@ final class RawSessionImpl implements RawSession, NativeCallbackTarget {
     _lib.resize(_handle, cols, rows, 0, 0);
   }
 
-  /// Repaint the whole screen into [terminal] after recreating a view.
-  void redraw() {
-    if (_closed) return;
-    _lib.redraw(_handle);
-  }
+  @override
+  void close() => _end(_lib.close);
 
   @override
-  void close() {
+  void kill() => _end(_lib.kill);
+
+  void _end(void Function(Pointer<Void>) end) {
     if (_closed) return;
     _closed = true;
     if (!_sized.isCompleted) _sized.complete();
     unregisterTarget(_ctx);
-    _lib.close(_handle);
-    releaseBridge(_ctx);
-    malloc.free(_ctx);
-    _outputCallable.close();
-    _stateCallable.close();
-    _eventCallable.close();
-    _terminal.dispose();
-    _states.close();
-  }
-
-  @override
-  void kill() {
-    if (_closed) return;
-    _closed = true;
-    if (!_sized.isCompleted) _sized.complete();
-    unregisterTarget(_ctx);
-    _lib.kill(_handle);
+    end(_handle);
     releaseBridge(_ctx);
     malloc.free(_ctx);
     _outputCallable.close();
