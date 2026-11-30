@@ -218,20 +218,10 @@ mod tests {
 
     fn terminal(pane: &str, kind: &str, parent: Option<&str>) -> Terminal {
         Terminal {
-            pane: pane.into(),
-            profile: pane.into(),
-            actor: format!("local:user:ada+{pane}"),
-            channel: "agent-terminal".into(),
             kind: Some(kind.into()),
             parent: parent.map(str::to_owned),
-            lead: None,
             cwd: Some("/home/u/src/agent-terminal".into()),
-            status: Status::Idle,
-            ready: true,
-            exited: false,
-            since: 1,
-            goal: None,
-            driver: false,
+            ..Terminal::test(pane, pane)
         }
     }
 

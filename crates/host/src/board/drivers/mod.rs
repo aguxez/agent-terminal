@@ -315,15 +315,11 @@ impl Drivers {
         &self.shared.client
     }
 
-    /// Open a driver for `start` under its lead, in `tree`, and connect to it.
+    /// Open a driver for `start` under its lead, in `tree`, and connect to it,
+    /// under a goal's access when `launch` is given: the driver's line carries
+    /// the preset's environment, and its guard reads the task from the
+    /// driver's task file, which the driver rewrites as each task arrives.
     /// Returns its pane. A driver that never says Ready is closed again.
-    pub async fn start(&self, host: &Host, start: &workers::Start, tree: &worktree::Made) -> Result<String> {
-        self.start_governed(host, start, tree, None).await
-    }
-
-    /// [`Drivers::start`] under a goal's access: the driver's line carries the
-    /// preset's environment, and its guard reads the task from the driver's
-    /// task file, which the driver rewrites as each task arrives.
     pub async fn start_governed(&self, host: &Host, start: &workers::Start, tree: &worktree::Made, launch: Option<hc::DriverLaunch>) -> Result<String> {
         if !KNOWN_DRIVER_KINDS.contains(&start.kind.as_str()) {
             bail!("{} is unavailable as a headless Redil agent", start.kind);
@@ -827,7 +823,6 @@ mod tests {
     use super::*;
     use crate::agent::run::{run as drive, AgentOptions, Harness};
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
-    use crate::runtime::Status;
     use crate::testing::{fake_board, logging_vb, write_script};
 
     const WAIT: Duration = Duration::from_secs(10);
@@ -974,7 +969,7 @@ mod tests {
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
         let tree = bench.tree(PROFILE);
-        let pane = drivers.start(&bench.host, &start(Some("40")), &tree).await.expect("the driver starts");
+        let pane = drivers.start_governed(&bench.host, &start(Some("40")), &tree, None).await.expect("the driver starts");
         assert_eq!(pane, "w1:p2");
 
         let socket = bench.socket(PROFILE);
@@ -1016,7 +1011,7 @@ mod tests {
 
         // A driver that never comes up is closed again and never registered.
         let silent = bench.drivers(NO_BOARD).with_ready_within(Duration::from_millis(300));
-        let error = silent.start(&bench.host, &start(None), &bench.tree("agy-3")).await.expect_err("nothing listens");
+        let error = silent.start_governed(&bench.host, &start(None), &bench.tree("agy-3"), None).await.expect_err("nothing listens");
         assert!(format!("{error:#}").contains("did not come up"), "{error:#}");
         assert!(bench.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "{:?}", bench.runtime.calls());
         assert!(!silent.registry().knows("agy-3"));
@@ -1029,7 +1024,7 @@ mod tests {
         let bench = Bench::new("end").await;
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         drivers.end(&bench.host, PROFILE).await.expect("ended");
         assert!(!drivers.registry().knows(PROFILE));
         assert!(!bench.socket(PROFILE).exists(), "the ended driver's socket goes with it");
@@ -1046,7 +1041,7 @@ mod tests {
         let bench = Bench::new("endbusy").await;
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
         drivers.end(&bench.host, PROFILE).await.expect("ended");
         let calls = bench.logged("tasks fail", 1).await;
@@ -1198,7 +1193,7 @@ mod tests {
         let bench = Bench::new("dispatch").await;
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
         assert_eq!((view.state, view.reply.as_deref(), view.worker.as_deref()), (TaskState::Completed, Some("pong"), Some(PROFILE)));
@@ -1225,7 +1220,7 @@ mod tests {
         let driver = bench.driver();
         let log = bench.dir.join("calls.jsonl");
         let drivers = bench.drivers(NO_BOARD).with_guard_log(Some(log.clone()));
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         // Ahead of the send, as the guard writes it during the turn.
         let during = crate::board::glue::unix_now() + 5;
         std::fs::write(&log, format!("{{\"at\":{during},\"kind\":\"force-push\",\"goal\":\"40\",\"task\":\"7\",\"harness\":\"hermes\"}}\n")).expect("the log is written");
@@ -1252,7 +1247,7 @@ mod tests {
         let bench = Bench::new("wait").await;
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
         let began = Instant::now();
         let view = drivers.wait(&tid("7"), Duration::from_millis(100)).await.expect("a view");
@@ -1270,20 +1265,13 @@ mod tests {
 
     fn terminal(pane: &str, profile: &str, parent: Option<&str>, cwd: &str, driver: bool) -> Terminal {
         Terminal {
-            pane: pane.into(),
-            profile: profile.into(),
-            actor: format!("local:user:ada+{profile}"),
             channel: "ch".into(),
             kind: Some("hermes".into()),
             parent: parent.map(str::to_owned),
-            lead: None,
             cwd: Some(cwd.into()),
-            status: Status::Idle,
-            ready: true,
-            exited: false,
             since: 0,
-            goal: None,
             driver,
+            ..Terminal::test(pane, profile)
         }
     }
 
@@ -1312,7 +1300,7 @@ mod tests {
         let driver = bench.driver();
         let first = bench.drivers(NO_BOARD);
         let tree = bench.tree(PROFILE);
-        first.start(&bench.host, &start(None), &tree).await.expect("the driver starts");
+        first.start_governed(&bench.host, &start(None), &tree, None).await.expect("the driver starts");
         assert!(first.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
         drop(first);
         // The turn ends with no host connected, so the driver holds its end.
@@ -1461,7 +1449,7 @@ mod tests {
         let bench = Bench::new("twice").await;
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         let (seven, eight) = (tid("7"), tid("8"));
         let (first, second) = tokio::join!(drivers.dispatch(PROFILE, &seven, "slow"), drivers.dispatch(PROFILE, &eight, "slow"));
         assert!(first.expect("the first is sent"));
@@ -1478,7 +1466,7 @@ mod tests {
         write_script(&bench.vb, "#!/bin/sh\necho '{\"reason\":\"task_claimed\",\"message\":\"taken\"}'\nexit 1\n");
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(!drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("a refusal is no error"));
         assert!(drivers.registry().idle_in("ch", None, None).is_some(), "free for the next task");
         assert!(drivers.registry().view(&tid("7")).is_none(), "nothing was sent");
@@ -1506,7 +1494,7 @@ mod tests {
         let drivers = Arc::new(bench.drivers(NO_BOARD));
         let starting = {
             let (drivers, host, tree) = (drivers.clone(), bench.host.clone(), bench.tree(PROFILE));
-            tokio::spawn(async move { drivers.start(&host, &start(None), &tree).await })
+            tokio::spawn(async move { drivers.start_governed(&host, &start(None), &tree, None).await })
         };
         let opened = tokio::time::timeout(WAIT, async {
             while !bench.runtime.calls().iter().any(|call| matches!(call, Call::OpenDriver { .. })) {
@@ -1535,7 +1523,7 @@ mod tests {
         ])
         .await;
         let drivers = bench.drivers(&board);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
         let view = drivers.cancel("lead-1", &tid("7")).await.expect("cancelled");
         assert_eq!((view.state, view.worker.as_deref()), (TaskState::Canceled, Some(PROFILE)));
@@ -1557,7 +1545,7 @@ mod tests {
         let driver = bench.driver();
         let (board, seen) = fake_board(vec![("GET /api/board/messages/7", r#"{"message":{"id":"7","task":{"state":"open"}}}"#)]).await;
         let drivers = Arc::new(bench.drivers(&board));
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
 
         let began = Instant::now();
         let view = drivers.wait(&tid("7"), Duration::ZERO).await.expect("read from the board");
@@ -1661,7 +1649,7 @@ mod tests {
         flaky_vb(&bench, "complete", 2);
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD).with_settle_backoff(vec![Duration::from_millis(10); 5]);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         let calls = bench.logged("tasks complete", 3).await;
         assert_eq!(count(&calls, "reply 7 "), 1, "{calls:?}");
@@ -1678,7 +1666,7 @@ mod tests {
         flaky_vb(&bench, "complete", 2);
         let driver = bench.driver();
         let drivers = bench.drivers(NO_BOARD).with_settle_backoff(vec![Duration::from_millis(10)]);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         bench.logged("tasks complete", 2).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1704,7 +1692,7 @@ mod tests {
         let driver = bench.driver();
         let board = board_in_turn("POST /api/board/tasks/7/cancel", vec![None, Some("{}")]).await;
         let drivers = bench.drivers(&board);
-        drivers.start(&bench.host, &start(None), &bench.tree(PROFILE)).await.expect("the driver starts");
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "slow").await.expect("dispatched"));
         assert!(drivers.cancel("lead-1", &tid("7")).await.is_err(), "the board was down");
         assert_eq!(drivers.registry().view(&tid("7")).map(|view| view.state), Some(TaskState::Canceled));

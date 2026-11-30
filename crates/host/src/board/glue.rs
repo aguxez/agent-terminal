@@ -1699,8 +1699,21 @@ mod tests {
     use super::*;
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call};
     use crate::runtime::Runtime as _;
-    use crate::runtime::{Episode, RuntimeAgent, Status};
+    use crate::runtime::{RuntimeAgent, Status};
     use crate::testing::recording_vb;
+
+    fn agent_on(pane: &str, status: Status, episode: u64) -> crate::runtime::RuntimeAgent {
+        crate::runtime::RuntimeAgent {
+            pane_id: pane.into(),
+            kind: Some("hermes".into()),
+            name: Some("hermes-2".into()),
+            status,
+            completion_seq: None,
+            episode: crate::runtime::Episode(episode),
+            interactive_ready: true,
+            session: None,
+        }
+    }
 
     #[test]
     fn a_poll_the_board_answers_at_once_with_nothing_is_not_repeated_in_a_hot_loop() {
@@ -1716,14 +1729,9 @@ mod tests {
         labelled.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
         let plain = fake_pane("t1", "w1", Some("/home/u/src/agent-terminal"));
         let agent = |pane: &str, status: Status, since: u64| RuntimeAgent {
-            pane_id: pane.into(),
             kind: Some("codex".into()),
             name: None,
-            status,
-            completion_seq: None,
-            episode: Episode(since),
-            interactive_ready: true,
-            session: None,
+            ..agent_on(pane, status, since)
         };
         let fleet = fleet_with(
             vec![fake_workspace("w1", "agent-terminal", None)],
@@ -1734,20 +1742,11 @@ mod tests {
         assert_eq!(
             bound,
             vec![Terminal {
-                pane: "t2".into(),
-                profile: "codex-2".into(),
-                actor: "local:user:ada+codex-2".into(),
-                channel: "agent-terminal".into(),
                 kind: Some("codex".into()),
-                parent: None,
-                lead: None,
                 cwd: Some("/home/u/src/agent-terminal".into()),
                 status: Status::Working,
-                ready: true,
-                exited: false,
                 since: 7,
-                goal: None,
-                driver: false,
+                ..Terminal::test("t2", "codex-2")
             }],
             "the unlabelled terminal is not bound, and a labelled one is"
         );
@@ -1764,16 +1763,7 @@ mod tests {
             }
             pane
         };
-        let agent = |pane: &str| RuntimeAgent {
-            pane_id: pane.into(),
-            kind: Some("hermes".into()),
-            name: None,
-            status: Status::Idle,
-            completion_seq: None,
-            episode: Episode(1),
-            interactive_ready: true,
-            session: None,
-        };
+        let agent = |pane: &str| RuntimeAgent { name: None, ..agent_on(pane, Status::Idle, 1) };
         let fleet = fleet_with(
             vec![fake_workspace("w1", "agent-terminal", None)],
             vec![labelled("t1", None), labelled("t2", Some("/run/redil/t2.sock"))],
@@ -1855,20 +1845,10 @@ mod tests {
         let url = fake_board(Box::leak(body.into_boxed_str())).await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), recording_vb(&dir, &record, exit), channels::Shared::new());
         let terminal = Terminal {
-            pane: "t1".into(),
-            profile: "codex-2".into(),
-            actor: "local:user:ada+codex-2".into(),
-            channel: "agent-terminal".into(),
             kind: Some("codex".into()),
-            parent: None,
-            lead: None,
             cwd: Some("/home/u/src/agent-terminal".into()),
             status,
-            ready: true,
-            exited: false,
-            since: 1,
-            goal: None,
-            driver: false,
+            ..Terminal::test("t1", "codex-2")
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
         let said = std::fs::read_to_string(&record).ok();
@@ -1909,22 +1889,7 @@ mod tests {
             PathBuf::from("vb"),
             directory.clone(),
         );
-        let idle = vec![Terminal {
-            pane: "t1".into(),
-            profile: "codex-2".into(),
-            actor: "local:user:ada+codex-2".into(),
-            channel: "agent-terminal".into(),
-            kind: Some("codex".into()),
-            parent: None,
-            lead: None,
-            cwd: None,
-            status: Status::Idle,
-            ready: true,
-            exited: false,
-            since: 1,
-            goal: None,
-            driver: false,
-        }];
+        let idle = vec![Terminal { kind: Some("codex".into()), ..Terminal::test("t1", "codex-2") }];
         let note = Note::Mention {
             id: "12".into(),
             root: "12".into(),
@@ -2355,20 +2320,11 @@ mod tests {
     /// A lead of `goal` and the channel's own lead, idle, both Hermes.
     fn goal_terminals() -> Vec<Terminal> {
         let terminal = |pane: &str, profile: &str, goal: Option<&str>, parent: Option<&str>| Terminal {
-            pane: pane.into(),
-            profile: profile.into(),
-            actor: format!("local:user:ada+{profile}"),
-            channel: "agent-terminal".into(),
             kind: Some("hermes".into()),
             parent: parent.map(str::to_owned),
-            lead: None,
             cwd: Some(CHECKOUT.into()),
-            status: Status::Idle,
-            ready: true,
-            exited: false,
-            since: 1,
             goal: goal.map(str::to_owned),
-            driver: false,
+            ..Terminal::test(pane, profile)
         };
         vec![
             terminal("t2", "hermes", None, None),
@@ -2926,19 +2882,6 @@ mod tests {
         assert_eq!(writes, Vec::<String>::new(), "a running goal keeps its label");
     }
 
-    fn agent_on(pane: &str, status: Status, episode: u64) -> crate::runtime::RuntimeAgent {
-        crate::runtime::RuntimeAgent {
-            pane_id: pane.into(),
-            kind: Some("hermes".into()),
-            name: Some("hermes-2".into()),
-            status,
-            completion_seq: None,
-            episode: crate::runtime::Episode(episode),
-            interactive_ready: true,
-            session: None,
-        }
-    }
-
     #[tokio::test]
     async fn a_goal_lead_that_took_a_turn_since_the_pass_read_it_is_not_closed() {
         let dir = std::env::temp_dir().join(format!("at-board-turned-{}", std::process::id()));
@@ -3205,7 +3148,7 @@ mod tests {
             let tree = worktree::make(&self.repo, "hermes", &[]).await.expect("a tree");
             let driver = self.driver(&tree.profile);
             let start = workers::Start { channel: CHANNEL.into(), kind: "hermes".into(), lead: "w1:p1".into(), task: "1".into(), goal: Some("40".into()), model: None, effort: None };
-            self.drivers.start(&self.host, &start, &tree).await.expect("the driver starts");
+            self.drivers.start_governed(&self.host, &start, &tree, None).await.expect("the driver starts");
             (driver, tree)
         }
 
@@ -3365,25 +3308,6 @@ mod tests {
         assert_eq!(tuis, ["claude"], "{runtime:?}");
         assert_eq!(runtime.iter().filter(|call| matches!(call, Call::CreateTab { .. })).count(), 1, "{runtime:?}");
         driver.abort();
-        rig.cleanup();
-    }
-
-    #[tokio::test]
-    async fn a_codex_start_opens_a_driver_and_a_claude_start_a_tui() {
-        let rig = Rig::new("codex-claude", &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
-        let terminals = rig.terminals().await;
-        let ledger = Arc::new(Mutex::new(Ledger::default()));
-        rig.glue.work(&rig.host, &terminals, vec![ready_in_40("50", Some("codex")), ready_in_40("51", Some("claude"))], &ledger).await;
-        until("the codex driver opens and the claude tui starts", || {
-            opened_drivers(&rig.runtime) == 1 && starts_of_agents(&rig.runtime).len() == 1
-        })
-        .await;
-        let runtime = rig.runtime.calls();
-        let drivers: Vec<&Vec<String>> = runtime.iter().filter_map(|call| match call { Call::OpenDriver { argv, .. } => Some(argv), _ => None }).collect();
-        assert_eq!(drivers.len(), 1, "{runtime:?}");
-        assert!(drivers[0].iter().any(|arg| arg == "codex"), "{:?}", drivers[0]);
-        let tuis: Vec<&str> = runtime.iter().filter_map(|call| match call { Call::StartAgent { kind, .. } => Some(kind.as_str()), _ => None }).collect();
-        assert_eq!(tuis, ["claude"], "{runtime:?}");
         rig.cleanup();
     }
 
@@ -3614,20 +3538,11 @@ mod tests {
             .expect("an event")
         };
         let terminal = |pane: &str, profile: &str, parent: Option<&str>| Terminal {
-            pane: pane.into(),
-            profile: profile.into(),
             actor: format!("local:user:aguxez+{profile}"),
             channel: "channel-trial".into(),
             kind: Some("codex".into()),
             parent: parent.map(str::to_owned),
-            lead: None,
-            cwd: None,
-            status: Status::Idle,
-            ready: true,
-            exited: false,
-            since: 1,
-            goal: None,
-            driver: false,
+            ..Terminal::test(pane, profile)
         };
         let terminals = vec![terminal("t9", "hermes", None), terminal("t11", "codex-2", Some("t9"))];
         assert_eq!(done_by_worker(&completed("codex-2"), &terminals), Some(Note::done("6", "channel-trial", "codex-2", None)));

@@ -62,6 +62,28 @@ impl Terminal {
     fn busy(&self) -> bool {
         !self.ready || busy(self.status)
     }
+
+    /// An idle, ready terminal in `agent-terminal`, for tests to adjust with
+    /// struct update.
+    #[cfg(test)]
+    pub(crate) fn test(pane: &str, profile: &str) -> Self {
+        Self {
+            pane: pane.into(),
+            profile: profile.into(),
+            actor: format!("local:user:ada+{profile}"),
+            channel: "agent-terminal".into(),
+            kind: None,
+            parent: None,
+            lead: None,
+            cwd: None,
+            status: Status::Idle,
+            ready: true,
+            exited: false,
+            since: 1,
+            goal: None,
+            driver: false,
+        }
+    }
 }
 
 /// Something on the board that wants one profile's attention.
@@ -488,22 +510,7 @@ mod tests {
     use super::*;
 
     fn terminal(pane: &str, profile: &str, status: Status, since: u64) -> Terminal {
-        Terminal {
-            pane: pane.into(),
-            profile: profile.into(),
-            actor: format!("local:user:ada+{profile}"),
-            channel: "agent-terminal".into(),
-            kind: None,
-            parent: None,
-            lead: None,
-            cwd: None,
-            status,
-            ready: true,
-            exited: false,
-            since,
-            goal: None,
-            driver: false,
-        }
+        Terminal { status, since, ..Terminal::test(pane, profile) }
     }
 
     fn ready(id: &str, assigned: Option<&str>) -> Note {

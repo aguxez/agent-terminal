@@ -118,23 +118,22 @@ impl Client {
     /// writes as, with no discovery and no token.
     #[cfg(test)]
     pub(crate) fn for_test(url: &str, principal: &str) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            url: url.trim_end_matches('/').to_owned(),
-            token: Arc::new(RwLock::new(String::new())),
-            token_file: None,
-            me: Me { principal: principal.to_owned(), handle: String::new() },
-        }
+        Self::with_token(url, principal, "", None)
     }
 
     /// A client whose token is re-read from `file` when the board answers 401.
     #[cfg(test)]
     pub(crate) fn with_token_file(url: &str, principal: &str, token: &str, file: PathBuf) -> Self {
+        Self::with_token(url, principal, token, Some(file))
+    }
+
+    #[cfg(test)]
+    fn with_token(url: &str, principal: &str, token: &str, token_file: Option<PathBuf>) -> Self {
         Self {
             http: reqwest::Client::new(),
             url: url.trim_end_matches('/').to_owned(),
             token: Arc::new(RwLock::new(token.to_owned())),
-            token_file: Some(file),
+            token_file,
             me: Me { principal: principal.to_owned(), handle: String::new() },
         }
     }

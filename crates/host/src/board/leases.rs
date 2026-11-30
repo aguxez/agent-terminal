@@ -237,20 +237,12 @@ mod tests {
         let before = until_of(&client, &id).await;
         let glue = crate::board::glue::Glue::new(client.clone(), vb.clone(), crate::board::channels::Shared::new());
         let terminal = crate::board::doorbell::Terminal {
-            pane: "t1".into(),
-            profile: "codex-2".into(),
             actor: format!("{}+codex-2", client.principal()),
             channel: "work".into(),
             kind: Some("codex".into()),
-            parent: None,
-            lead: None,
             cwd: Some("/work".into()),
             status: crate::runtime::Status::Working,
-            ready: true,
-            exited: false,
-            since: 1,
-            goal: None,
-            driver: false,
+            ..crate::board::doorbell::Terminal::test("t1", "codex-2")
         };
         glue.renew(&[terminal], &mut Leases::new()).await;
         let after = until_of(&client, &id).await;

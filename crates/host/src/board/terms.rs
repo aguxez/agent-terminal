@@ -237,20 +237,13 @@ mod tests {
 
     fn terminal(pane: &str, goal: &str, parent: Option<&str>, status: Status, since: u64) -> Terminal {
         Terminal {
-            pane: pane.into(),
-            profile: pane.into(),
             actor: format!("me+{pane}"),
             channel: "c".into(),
-            kind: None,
             parent: parent.map(str::to_owned),
-            lead: None,
-            cwd: None,
             status,
-            ready: true,
-            exited: false,
             since,
             goal: Some(goal.into()),
-            driver: false,
+            ..Terminal::test(pane, pane)
         }
     }
 

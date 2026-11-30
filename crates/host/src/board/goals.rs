@@ -244,20 +244,11 @@ mod tests {
 
     fn terminal(pane: &str, goal: Option<&str>, parent: Option<&str>) -> Terminal {
         Terminal {
-            pane: pane.into(),
-            profile: format!("hermes-{pane}"),
-            actor: format!("local:user:ada+hermes-{pane}"),
-            channel: "agent-terminal".into(),
             kind: Some("hermes".into()),
             parent: parent.map(str::to_owned),
-            lead: None,
             cwd: Some("/home/u/src/agent-terminal".into()),
-            status: Status::Idle,
-            ready: true,
-            exited: false,
-            since: 1,
             goal: goal.map(str::to_owned),
-            driver: false,
+            ..Terminal::test(pane, &format!("hermes-{pane}"))
         }
     }
 
