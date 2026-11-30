@@ -15,6 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// name (which could be a link planted in the folder) is never opened.
 static TEMPS: AtomicU64 = AtomicU64::new(0);
 
+/// A mutex's guard, taken whether or not a panicking holder poisoned it: every
+/// lock in the host guards plain data that stays whole across a panic.
+pub fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The folder every host file lives in.
 pub fn dir() -> io::Result<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")

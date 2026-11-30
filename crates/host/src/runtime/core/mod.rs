@@ -5,7 +5,6 @@ pub mod hc;
 pub mod mirror;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,12 +33,6 @@ impl CoreRuntime {
     pub fn with_hermes_home(mut self, hermes_home: Option<hc::HermesHome>) -> Self {
         self.hermes_home = hermes_home;
         self
-    }
-
-    /// The argv for a `redil agent` driver of `kind`, on this host's own
-    /// Hermes home when it has one.
-    pub fn driver_argv(&self, exe: &Path, kind: &str, socket: &Path, cwd: &str, model: Option<&str>) -> Vec<String> {
-        hc::driver_argv(exe, kind, socket, cwd, model, self.hermes_home.as_ref())
     }
 
     /// Read the screen of every agent that reports no status and let its

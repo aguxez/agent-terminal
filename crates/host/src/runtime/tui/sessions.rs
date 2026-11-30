@@ -69,7 +69,7 @@ impl Sessions {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Served>> {
-        self.others.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::state::lock(&self.others)
     }
 
     /// Every host now served, the primary first.

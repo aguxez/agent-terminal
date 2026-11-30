@@ -954,11 +954,6 @@ async fn drain(stream: &mut TcpStream) {
     .await;
 }
 
-/// Give a pairing request a moment to arrive before the host shuts down.
-pub async fn wait_for_shutdown() {
-    tokio::time::sleep(Duration::from_millis(1)).await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

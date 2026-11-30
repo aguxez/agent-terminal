@@ -169,7 +169,7 @@ impl MediaStore {
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
-        self.inner.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::state::lock(&self.inner.known)
     }
 
     /// Every complete agent turn with the photos and videos its text names.

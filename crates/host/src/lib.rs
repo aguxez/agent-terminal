@@ -5,35 +5,35 @@
 //! `mirror` repaints one pane into an osewa session's PTY.
 
 mod accept;
-pub mod adapters;
+pub(crate) mod adapters;
 pub mod agent;
 pub mod a2a;
-pub mod agents;
-pub mod asked;
-pub mod attachments;
+pub(crate) mod agents;
+pub(crate) mod asked;
+pub(crate) mod attachments;
 pub(crate) mod board;
 pub(crate) mod channel_settings;
-pub mod checkout;
-pub mod commands;
-pub mod enroll_name;
-pub mod failures;
-pub mod fleet;
-pub mod follow;
+pub(crate) mod checkout;
+pub(crate) mod commands;
+pub(crate) mod enroll_name;
+pub(crate) mod failures;
+pub(crate) mod fleet;
+pub(crate) mod follow;
 pub mod guard;
-pub mod launch;
-pub mod media_store;
-pub mod model_lists;
+pub(crate) mod launch;
+pub(crate) mod media_store;
+pub(crate) mod model_lists;
 pub mod pair;
-pub mod pairing;
-pub mod runtime;
+pub(crate) mod pairing;
+pub(crate) mod runtime;
 pub mod push;
-pub mod sent_media;
+pub(crate) mod sent_media;
 pub mod serve;
-pub mod state;
-pub mod stops;
+pub(crate) mod state;
+pub(crate) mod stops;
 #[cfg(test)]
 mod testing;
-pub mod uploads;
-pub mod waiting;
+pub(crate) mod uploads;
+pub(crate) mod waiting;
 
 pub use runtime::{core::hc, mirror};

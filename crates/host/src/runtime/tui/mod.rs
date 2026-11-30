@@ -37,10 +37,6 @@ impl TuiRuntime {
     pub fn for_session(session: &str) -> Result<Self> {
         Ok(Self { client: herdr::Client::for_session(session)?, named: true })
     }
-
-    pub fn client(&self) -> &herdr::Client {
-        &self.client
-    }
 }
 
 impl Runtime for TuiRuntime {

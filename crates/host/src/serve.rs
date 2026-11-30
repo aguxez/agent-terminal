@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock, Semaphore};
 
+use crate::state::lock;
 use crate::adapters;
 use crate::attachments;
 use crate::asked::Asked;
@@ -1247,10 +1248,10 @@ impl Host {
         // Hermes pane waiting on a panel still reads `working`: ask the adapter.
         let fallback = self.probe_waiting(&built, &snapshot).await;
         {
-            let waiting = self.lock_waiting();
+            let waiting = lock(&self.waiting);
             waiting::apply(&mut built, waiting.overrides());
         }
-        apply_subagents(&mut built, &self.lock_subagents());
+        apply_subagents(&mut built, &lock(&self.subagents));
         if let Some(board) = self.board.as_ref() {
             let bound = channels::bound(&snapshot, board.url());
             fleet::apply_board(&mut built, &self.directory.view(board.principal(), &bound));
@@ -1304,16 +1305,12 @@ impl Host {
         Ok(())
     }
 
-    fn lock_waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
-        self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// Read every working Hermes pane the fallback is due to look at, so a pane
     /// hidden behind a panel shows as blocked. Returns the questions it found.
     async fn probe_waiting(&self, fleet: &Fleet, snapshot: &RuntimeFleet) -> Vec<(PaneId, u64, Question)> {
         let screened = without_drivers(fleet, snapshot);
         let due = {
-            let mut waiting = self.lock_waiting();
+            let mut waiting = lock(&self.waiting);
             waiting.retain(&screened);
             waiting.due(&screened, Instant::now())
         };
@@ -1329,7 +1326,7 @@ impl Host {
                     continue;
                 }
             };
-            match self.lock_waiting().record(&pane, episode, question) {
+            match lock(&self.waiting).record(&pane, episode, question) {
                 waiting::Decision::Asked { pane, episode, question } => {
                     eprintln!(
                         "waiting fallback: {} is waiting on a panel but herdr says working; showing it blocked in episode {episode}",
@@ -1337,7 +1334,7 @@ impl Host {
                     );
                     asked.push((pane, episode, question));
                 }
-                waiting::Decision::Silent { .. } => {}
+                waiting::Decision::Silent => {}
             }
         }
         asked
@@ -1353,7 +1350,7 @@ impl Host {
         if !blocked.is_empty() {
             return true;
         }
-        let waiting = self.lock_waiting();
+        let waiting = lock(&self.waiting);
         !waiting.overrides().is_empty() || waiting.any_due(&fleet, Instant::now())
     }
 
@@ -1472,7 +1469,7 @@ impl Host {
                 self.confirm_sent(pane, adapter, &attachments::unsent_text(text, &attached)).await?;
                 let sent = attachments::sent(media, &attached);
                 self.warm_media(&sent);
-                self.lock_sent_media().sent(pane, text, &sent);
+                lock(&self.sent_media).sent(pane, text, &sent);
                 Ok(())
             }
             None => {
@@ -1524,22 +1521,6 @@ impl Host {
         }
     }
 
-    fn lock_sent_media(&self) -> std::sync::MutexGuard<'_, SentMedia> {
-        self.sent_media.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn lock_failures(&self) -> std::sync::MutexGuard<'_, Failures> {
-        self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn lock_follow(&self) -> std::sync::MutexGuard<'_, Follow> {
-        self.follow.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn lock_stops(&self) -> std::sync::MutexGuard<'_, Stops> {
-        self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// Every agent pane's failure as its screen shows it. The zen view makes
     /// this read while a client watches the pane; the notifier needs it with
     /// no client at all, because a failed turn must reach the phone too.
@@ -1556,10 +1537,6 @@ impl Host {
         failures
     }
 
-    fn lock_subagents(&self) -> std::sync::MutexGuard<'_, HashMap<PaneId, u32>> {
-        self.subagents.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// Read every agent pane's subagents; refresh the fleet when a count moved.
     async fn read_subagents(&self) -> Result<()> {
         let panes = {
@@ -1574,10 +1551,10 @@ impl Host {
                 counts.insert(pane, live);
             }
         }
-        if *self.lock_subagents() == counts {
+        if *lock(&self.subagents) == counts {
             return Ok(());
         }
-        *self.lock_subagents() = counts;
+        *lock(&self.subagents) = counts;
         self.refresh().await
     }
 
@@ -1617,11 +1594,11 @@ impl Host {
         self.media.register_sources(sources).await;
         let read_session = session.clone();
         let read = Read { session, failure: adapter.failure(&view), at: crate::pairing::now_secs() };
-        let turns = self.lock_failures().apply(pane, turns, queued, read);
-        let turns = self.lock_sent_media().apply(pane, turns);
+        let turns = lock(&self.failures).apply(pane, turns, queued, read);
+        let turns = lock(&self.sent_media).apply(pane, turns);
         let busy = adapter.working(&view);
-        let turns = self.lock_stops().apply(pane, turns, queued, busy.as_ref());
-        let (turns, behind) = self.lock_follow().apply(pane, turns, queued, working, Instant::now());
+        let turns = lock(&self.stops).apply(pane, turns, queued, busy.as_ref());
+        let (turns, behind) = lock(&self.follow).apply(pane, turns, queued, working, Instant::now());
         let turns = self.media.apply(turns).await;
         if behind {
             eprintln!(
@@ -1671,7 +1648,7 @@ impl Host {
         self.run_actions(pane, interrupt.keys)
             .await
             .map_err(|error| format!("stopping {} failed: {error}", pane.0))?;
-        self.lock_stops().sent(pane, interrupt.label, elapsed);
+        lock(&self.stops).sent(pane, interrupt.label, elapsed);
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a stop failed: {error:#}");
         }
@@ -6123,7 +6100,7 @@ mod tests {
         tokio::time::sleep(crate::waiting::POLL_INTERVAL).await;
         assert!(!host.waiting_in_use().await, "a driver's questions come over its socket, so nothing is due");
         host.refresh().await.expect("the fleet");
-        assert!(host.lock_waiting().overrides().is_empty());
+        assert!(lock(&host.waiting).overrides().is_empty());
         assert!(!runtime.calls().iter().any(|call| matches!(call, Call::Screen(_))), "{:?}", runtime.calls());
     }
 

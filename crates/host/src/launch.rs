@@ -109,6 +109,7 @@ pub struct Governed {
 
 /// `kind` started on `model` and `effort` under `held`'s access. None when
 /// `kind` is not an agent this host starts.
+#[cfg(test)]
 pub fn governed(
     kind: &str,
     model: Option<&at_harness::models::Model>,

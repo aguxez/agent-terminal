@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,12 +33,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// 30 s startup timeout, so its own answer can take longer than a plain read.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// Refusal codes the host tells apart: a name another agent took, and a fresh
-/// tab's shell that is not at its prompt yet.
-pub const AGENT_NAME_TAKEN: &str = "agent_name_taken";
-pub const AGENT_PANE_BUSY: &str = "agent_pane_busy";
-pub const AGENT_NOT_FOUND: &str = "agent_not_found";
-
 /// herdr's refusal as the host's error, in this runtime's own words.
 fn refused(method: &str, code: &str, message: &str) -> anyhow::Error {
     anyhow::Error::new(Refused::new(
@@ -51,10 +44,6 @@ fn refused(method: &str, code: &str, message: &str) -> anyhow::Error {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
-    pub version: String,
-    #[serde(default)]
-    pub protocol: u32,
-    #[serde(default)]
     pub workspaces: Vec<WorkspaceInfo>,
     #[serde(default)]
     pub tabs: Vec<TabInfo>,
@@ -64,27 +53,13 @@ pub struct Snapshot {
     pub layouts: Vec<LayoutSnapshot>,
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
-    #[serde(default)]
-    pub focused_workspace_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WorkspaceInfo {
     pub workspace_id: String,
     #[serde(default)]
-    pub number: u32,
-    #[serde(default)]
     pub label: String,
-    #[serde(default)]
-    pub focused: bool,
-    #[serde(default)]
-    pub pane_count: u32,
-    #[serde(default)]
-    pub tab_count: u32,
-    #[serde(default)]
-    pub active_tab_id: Option<String>,
-    #[serde(default)]
-    pub agent_status: String,
     #[serde(default)]
     pub worktree: Option<WorkspaceWorktree>,
 }
@@ -93,10 +68,6 @@ pub struct WorkspaceInfo {
 pub struct WorkspaceWorktree {
     #[serde(default)]
     pub repo_key: String,
-    #[serde(default)]
-    pub repo_name: String,
-    #[serde(default)]
-    pub repo_root: String,
     #[serde(default)]
     pub checkout_path: String,
     #[serde(default)]
@@ -107,33 +78,15 @@ pub struct WorkspaceWorktree {
 pub struct TabInfo {
     pub tab_id: String,
     pub workspace_id: String,
-    #[serde(default)]
-    pub number: u32,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub focused: bool,
-    #[serde(default)]
-    pub pane_count: u32,
-    #[serde(default)]
-    pub agent_status: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PaneInfo {
     pub pane_id: String,
     #[serde(default)]
-    pub terminal_id: String,
-    #[serde(default)]
     pub workspace_id: String,
     #[serde(default)]
     pub tab_id: String,
-    #[serde(default)]
-    pub focused: bool,
-    #[serde(default)]
-    pub agent_status: String,
-    #[serde(default)]
-    pub revision: u64,
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
@@ -148,8 +101,6 @@ pub struct PaneInfo {
     pub terminal_title: Option<String>,
     #[serde(default)]
     pub terminal_title_stripped: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
     #[serde(default)]
     pub scroll: Option<PaneScroll>,
 }
@@ -167,10 +118,6 @@ pub struct PaneScroll {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LayoutSnapshot {
-    pub workspace_id: String,
-    pub tab_id: String,
-    #[serde(default)]
-    pub zoomed: bool,
     #[serde(default)]
     pub panes: Vec<LayoutPane>,
 }
@@ -179,17 +126,11 @@ pub struct LayoutSnapshot {
 pub struct LayoutPane {
     pub pane_id: String,
     #[serde(default)]
-    pub focused: bool,
-    #[serde(default)]
     pub rect: Rect,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Rect {
-    #[serde(default)]
-    pub x: u64,
-    #[serde(default)]
-    pub y: u64,
     #[serde(default)]
     pub width: u64,
     #[serde(default)]
@@ -209,16 +150,6 @@ pub struct AgentInfo {
     pub completion_seq: Option<u64>,
     #[serde(default)]
     pub state_change_seq: u64,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub tab_id: String,
-    #[serde(default)]
-    pub terminal_title: Option<String>,
-    #[serde(default)]
-    pub terminal_title_stripped: Option<String>,
     #[serde(default)]
     pub interactive_ready: bool,
     /// The harness's own session, when herdr's integration reports it.
@@ -357,11 +288,6 @@ impl Client {
             return Err(refused(method, code, message));
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
-    }
-
-    pub async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
-        let result = self.request(method, params).await?;
-        serde_json::from_value(result).with_context(|| format!("decoding herdr {method} result"))
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot> {
@@ -628,7 +554,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_get_is_none_for_a_shell_and_carries_the_episode_for_an_agent() {
         let shell = FakeHerdr::start(std::sync::Arc::new(|_, _| Reply::Refused {
-            code: AGENT_NOT_FOUND,
+            code: "agent_not_found",
             message: "agent target w1:p1 not found",
         }));
         assert!(shell.client().agent("w1:p1").await.expect("read").is_none());
@@ -654,7 +580,7 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_keeps_the_code_callers_switch_on() {
         let fake = FakeHerdr::start(std::sync::Arc::new(|_, _| Reply::Refused {
-            code: AGENT_NAME_TAKEN,
+            code: "agent_name_taken",
             message: "agent name hermes is taken",
         }));
         let error = fake.client().start_agent("hermes", "hermes", "w1:p2", &[]).await.expect_err("refused");

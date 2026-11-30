@@ -206,7 +206,7 @@ struct Phones {
 
 impl Phones {
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::state::lock(&self.store)
     }
 
     /// Forget the phone a note was sealed to, when the push service said its

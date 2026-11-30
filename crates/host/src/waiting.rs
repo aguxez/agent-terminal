@@ -34,7 +34,7 @@ pub enum Decision {
     /// The adapter read a question: the pane is blocked from this episode on.
     Asked { pane: PaneId, episode: u64, question: Question },
     /// Nothing readable: the pane is no longer waiting.
-    Silent { pane: PaneId },
+    Silent,
 }
 
 fn panes(fleet: &Fleet) -> impl Iterator<Item = &Pane> {
@@ -95,7 +95,7 @@ impl Waiting {
             }
             None => {
                 self.overridden.remove(pane);
-                Decision::Silent { pane: pane.clone() }
+                Decision::Silent
             }
         }
     }
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(status(&overridden, "w1:p1"), AgentStatus::Blocked);
 
         let decision = waiting.record(&PaneId("w1:p1".into()), 11, None);
-        assert!(matches!(decision, Decision::Silent { .. }));
+        assert!(matches!(decision, Decision::Silent));
         let mut rebuilt = raw.clone();
         apply(&mut rebuilt, waiting.overrides());
         assert_eq!(status(&rebuilt, "w1:p1"), AgentStatus::Working, "herdr's status comes back");
