@@ -6,6 +6,7 @@ import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/composer.dart' show SweepClip;
 import 'package:agent_terminal/screens/conversation.dart';
 import 'package:agent_terminal/screens/home.dart' show AgentTile;
 import 'package:agent_terminal/screens/menu_parts.dart';
@@ -19,6 +20,7 @@ import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey, TextInputAction, TextInputType;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -1019,6 +1021,102 @@ void main() {
     expect(posted.single.text, '@[w17:pZ2] ship it');
     expect(posted.single.mentions, ['w17:pZ2']);
     semantics.dispose();
+  });
+
+  testWidgets('Enter in the channel box adds a line and sends nothing; only ↵ sends (decision BI)', (tester) async {
+    _phone(tester);
+    final posted = <String>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
+        posted.add(text);
+        return true;
+      },
+    ));
+    final box = tester.widget<EditableText>(find.byType(EditableText));
+    expect(box.keyboardType, TextInputType.multiline);
+    expect(box.textInputAction, TextInputAction.newline);
+
+    await tester.tap(find.byType(TextField));
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(posted, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, startsWith('one'));
+
+    await tester.tap(find.widgetWithText(AtButton, '↵'));
+    await tester.pumpAndSettle();
+    expect(posted, ['one']);
+  });
+
+  testWidgets('a hardware Enter takes the member the @ list marks and sends nothing', (tester) async {
+    _phone(tester);
+    final posted = <String>[];
+    await tester.pumpWidget(_screen(
+      _state(),
+      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
+        posted.add(text);
+        return true;
+      },
+    ));
+    await tester.tap(find.byType(TextField));
+    await tester.enterText(find.byType(TextField), '@cl');
+    await tester.pumpAndSettle();
+    expect(find.byType(MentionList), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, '@claude 01 ');
+    expect(find.byType(MentionList), findsNothing);
+    expect(posted, isEmpty);
+  });
+
+  group('↵ sweeps as zen\'s does (decisions AO, BI)', () {
+    double fill(WidgetTester tester) => tester.widget<SweepClip>(find.byType(SweepClip)).part;
+
+    testWidgets('it sweeps in when the box can send, draws back when it can\'t, and reverses mid-way', (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      expect(fill(tester), 0, reason: 'nothing to send: the outline alone');
+
+      await tester.enterText(find.byType(TextField), 'a');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final mid = fill(tester);
+      expect(mid, inExclusiveRange(0, 1), reason: 'partly painted mid-animation');
+      await tester.tapAt(tester.getCenter(find.widgetWithText(AtButton, '↵')));
+      await tester.pumpAndSettle();
+      expect(fill(tester), 0, reason: 'the send emptied the box and the fill drew back');
+
+      await tester.enterText(find.byType(TextField), 'a');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final again = fill(tester);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(fill(tester), inExclusiveRange(0, again), reason: 'deleting turns it back from where it is');
+
+      await tester.enterText(find.byType(TextField), 'a');
+      await tester.pumpAndSettle();
+      expect(fill(tester), 1);
+    });
+
+    testWidgets('reduced motion is full at once', (tester) async {
+      _phone(tester);
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pumpWidget(_screen(_state()));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'a');
+      await tester.pump();
+      expect(fill(tester), 1);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(fill(tester), 0);
+    });
   });
 
   testWidgets('@ offers the agents that are not members yet, never a shell, and posts them as tokens',

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -191,20 +192,20 @@ void main() {
     expect(_list, findsNothing);
   });
 
-  testWidgets('Enter picks the highlighted row, the next Enter sends it', (tester) async {
+  testWidgets('a hardware Enter picks the highlighted row; the next one adds a line and ↵ sends', (tester) async {
     _phone(tester);
     final sent = <String>[], used = <String>[];
     await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
     await tester.tap(find.byType(TextField));
     await tester.enterText(find.byType(TextField), '/compress');
     await tester.pump();
-    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     final controller = tester.widget<TextField>(find.byType(TextField)).controller;
     expect(controller?.text, '/compress ');
     expect(sent, isEmpty);
 
-    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.tap(find.widgetWithText(AtButton, '↵'));
     await tester.pump();
     expect(sent, ['/compress']);
     expect(used, ['compress']);

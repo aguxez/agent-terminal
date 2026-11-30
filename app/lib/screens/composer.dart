@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart' show ClipRectLayer, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -371,8 +372,8 @@ class _KeyboardFocusGuardState extends State<KeyboardFocusGuard> with WidgetsBin
 /// The composer row as the terminal and a channel draw it: the box, the tray
 /// beside Enter, and — while listening — ✕, the time and the ✓ square.
 ///
-/// [enter] is the host's own Enter's slot, so the terminal keeps its stop ⇄ ↵
-/// sweep and a channel draws ↵ only. [wrapper] is applied to the inner row, for
+/// [enter] is the screen's [EnterSlot]: zen gives it a stop, a channel does not.
+/// [wrapper] is applied to the inner row, for
 /// the gestures and focus a screen adds around it.
 class ComposerRow extends StatelessWidget {
   const ComposerRow({
@@ -386,8 +387,6 @@ class ComposerRow extends StatelessWidget {
     this.mic = false,
     this.onAttach,
     this.onMic,
-    this.onSubmitted,
-    this.onEditingComplete,
     this.onInsert,
     this.readOnly = false,
     this.textStyle,
@@ -398,7 +397,7 @@ class ComposerRow extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focus;
 
-  /// Enter's slot; grey while [onSubmitted] can't send.
+  /// Enter's slot. The box's own Enter adds a line; only this sends.
   final Widget enter;
   final Dictation? dictation;
 
@@ -411,8 +410,6 @@ class ComposerRow extends StatelessWidget {
   final bool mic;
   final VoidCallback? onAttach;
   final VoidCallback? onMic;
-  final ValueChanged<String>? onSubmitted;
-  final VoidCallback? onEditingComplete;
 
   /// What the keyboard pastes that is not text (a copied photo, a GIF); null
   /// and the box tells the keyboard it takes text only.
@@ -458,9 +455,8 @@ class ComposerRow extends StatelessWidget {
         minLines: 1,
         maxLines: 4,
         readOnly: readOnly || !idle,
-        textInputAction: TextInputAction.send,
-        onEditingComplete: onEditingComplete,
-        onSubmitted: onSubmitted,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
         contentInsertionConfiguration: switch (onInsert) {
           final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
           null => null,
@@ -562,6 +558,178 @@ class ComposerRow extends StatelessWidget {
         else
           enter,
       ],
+    );
+  }
+}
+
+/// Enter's slot (decisions U, AO, BI): the ↵ fill sweeps in from the box side
+/// when the box can send and draws back the same way when it can't. Where a
+/// screen has a stop, it is the outlined ■ the fill sweeps over. The outline
+/// under the fill changes at once, so a letter typed and deleted reverses
+/// mid-way instead of jumping and no in-between colour shows.
+class EnterSlot extends StatefulWidget {
+  const EnterSlot({
+    required this.onSend,
+    this.stop = false,
+    this.name = '',
+    this.onStop,
+    super.key,
+  });
+
+  /// Stop shows in place of ↵ (zen, while the agent works and the box is empty).
+  final bool stop;
+  final String name;
+  final VoidCallback? onStop;
+
+  /// Null while ↵ can't send: the slot is the outline alone.
+  final VoidCallback? onSend;
+
+  @override
+  State<EnterSlot> createState() => _EnterSlotState();
+}
+
+class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMixin {
+  late final AnimationController _fill;
+
+  /// The ■ stays in the outline while the fill sweeps in over a stop.
+  bool _fromStop = false;
+
+  /// What the fill sends while it draws back, after [EnterSlot.onSend] has gone null.
+  VoidCallback? _drawnSend;
+
+  bool get _filled => !widget.stop && widget.onSend != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _drawnSend = widget.onSend;
+    _fill = AnimationController(vsync: this, value: _filled ? 1 : 0)..addStatusListener(_settled);
+  }
+
+  void _settled(AnimationStatus status) {
+    if (status.isCompleted && _fromStop) setState(() => _fromStop = false);
+    if (status.isDismissed && _drawnSend != null && widget.onSend == null) setState(() => _drawnSend = null);
+  }
+
+  /// Reduced motion turned on mid-sweep lands it at once.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_fill.isAnimating && MediaQuery.disableAnimationsOf(context)) _fill.value = _filled ? 1 : 0;
+  }
+
+  @override
+  void didUpdateWidget(EnterSlot old) {
+    super.didUpdateWidget(old);
+    _drawnSend = widget.onSend ?? _drawnSend;
+    final was = !old.stop && old.onSend != null;
+    if (widget.stop) {
+      _fromStop = false;
+    } else if (old.stop) {
+      _fromStop = true;
+    }
+    if (was == _filled) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _fill.value = _filled ? 1 : 0;
+      _fromStop = false;
+    } else if (_filled) {
+      _fill.animateTo(1, duration: AtMotion.tFade, curve: AtMotion.easeOut);
+    } else {
+      _fill.animateBack(0, duration: AtMotion.tExit, curve: AtMotion.easeOut);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fill.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stop = widget.stop;
+    final send = widget.onSend;
+    final ring = stop ? AtColors.ink : send == null ? AtColors.line : AtColors.acc;
+    final outline = DecoratedBox(
+      decoration: BoxDecoration(border: Border.all(color: ring, width: 1.5)),
+      child: Center(
+        child: stop || _fromStop
+            ? SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))
+            // Not a Text: the one ↵ the fill carries is the slot's label to readers and finders.
+            : RichText(
+                textScaler: MediaQuery.textScalerOf(context),
+                text: TextSpan(text: '↵', style: AtText.small.copyWith(color: AtColors.mu)),
+              ),
+      ),
+    );
+    return SizedBox(
+      width: 48,
+      height: AtSizes.hit,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (stop)
+            Semantics(
+              container: true,
+              button: true,
+              label: 'Stop ${widget.name}',
+              excludeSemantics: true,
+              child: Pressable(onTap: widget.onStop, child: outline),
+            )
+          else
+            ExcludeSemantics(child: outline),
+          AnimatedBuilder(
+            animation: _fill,
+            builder: (context, fill) => stop && _fill.value == 0
+                ? const SizedBox.shrink()
+                : SweepClip(part: _fill.value, child: fill),
+            child: IgnorePointer(
+              ignoring: stop || send == null,
+              child: ExcludeSemantics(
+                excluding: stop,
+                child: AtButton(label: '↵', small: true, onPressed: send ?? _drawnSend),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Paints the left [part] (0 to 1) of its child. Unlike a [ClipRect] it
+/// clips no taps, so ↵ takes one from the first frame of its sweep.
+class SweepClip extends SingleChildRenderObjectWidget {
+  const SweepClip({required this.part, required super.child, super.key});
+
+  final double part;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => RenderSweepClip(part);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderSweepClip renderObject) => renderObject.part = part;
+}
+
+class RenderSweepClip extends RenderProxyBox {
+  RenderSweepClip(this._part);
+
+  double _part;
+
+  set part(double value) {
+    if (value == _part) return;
+    _part = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & Size(size.width * _part.clamp(0, 1), size.height),
+      super.paint,
+      oldLayer: layer as ClipRectLayer?,
     );
   }
 }

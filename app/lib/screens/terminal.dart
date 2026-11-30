@@ -10,9 +10,7 @@ import 'dart:ui' as ui;
 import 'package:at_native/at_native.dart';
 import 'package:flutter/rendering.dart'
     show
-        ClipRectLayer,
         CustomSemanticsAction,
-        RenderProxyBox,
         RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -658,8 +656,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     _input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
   }
 
-  /// Hardware keys while the list is open: ↑ ↓ move, Tab picks, Escape closes.
-  /// Enter picks through the field's own submit, like the phone keyboard's.
+  /// Hardware keys while the list is open: ↑ ↓ move, Enter and Tab pick, Escape closes.
+  /// The box's own Enter only adds a line, so the list takes the key first.
   KeyEventResult _onSlashKey(FocusNode node, KeyEvent event) {
     final rows = _slashRows;
     if (rows == null || event is KeyUpEvent) return KeyEventResult.ignored;
@@ -670,7 +668,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) return KeyEventResult.ignored;
-    if (key == LogicalKeyboardKey.tab) {
+    if (key == LogicalKeyboardKey.tab || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
       _pickSlash(rows[_slashSel.clamp(0, rows.length - 1)].command);
       return KeyEventResult.handled;
     }
@@ -1243,7 +1241,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     // Enter's look; while words are on their way it is grey and takes nothing.
     final waiting = _dictation.waiting;
     final empty = !_typed && attached.isEmpty;
-    final Widget enter = _EnterSlot(
+    final Widget enter = EnterSlot(
       stop: working && empty && !waiting,
       name: name,
       onStop: widget.onStop,
@@ -1261,11 +1259,6 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       onAttach: !camera || trouble ? null : openAttach,
       onInsert: !camera || trouble ? null : insertContent,
       onMic: !mic || trouble ? null : startVoice,
-      onSubmitted: (_) => _sendComposer(),
-      // Nothing goes while devbox is away, so the keyboard stays up with the text.
-      onEditingComplete: () {
-        if (!trouble) _keepFocusForSlash(_composerFocus);
-      },
       wrapper: switcherPullable,
     );
     final note = _dictation.note;
@@ -1782,145 +1775,6 @@ String workingClock(int seconds) {
   if (seconds < 60) return '${seconds}s';
   if (seconds < 3600) return '${seconds ~/ 60}m ${seconds % 60}s';
   return '${seconds ~/ 3600}h ${seconds ~/ 60 % 60}m';
-}
-
-/// Enter's slot (decisions U, AO): stop while the agent works and the box is
-/// empty, ↵ once you type. One slot holds both: the ↵ fill sweeps in from the
-/// box side over the outlined stop and draws back the same way, so a letter
-/// typed and deleted at once reverses mid-way instead of jumping.
-class _EnterSlot extends StatefulWidget {
-  const _EnterSlot({
-    required this.stop,
-    required this.name,
-    required this.onStop,
-    required this.onSend,
-  });
-
-  final bool stop;
-  final String name;
-  final VoidCallback onStop;
-
-  /// Null while ↵ can't send: the fill is grey.
-  final VoidCallback? onSend;
-
-  @override
-  State<_EnterSlot> createState() => _EnterSlotState();
-}
-
-class _EnterSlotState extends State<_EnterSlot> with SingleTickerProviderStateMixin {
-  late final AnimationController _fill;
-
-  @override
-  void initState() {
-    super.initState();
-    _fill = AnimationController(vsync: this, value: widget.stop ? 0 : 1);
-  }
-
-  /// Reduced motion turned on mid-sweep lands it at once.
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_fill.isAnimating && MediaQuery.disableAnimationsOf(context)) _fill.value = widget.stop ? 0 : 1;
-  }
-
-  @override
-  void didUpdateWidget(_EnterSlot old) {
-    super.didUpdateWidget(old);
-    if (old.stop == widget.stop) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _fill.value = widget.stop ? 0 : 1;
-    } else if (widget.stop) {
-      _fill.animateBack(0, duration: AtMotion.tExit, curve: AtMotion.easeOut);
-    } else {
-      _fill.animateTo(1, duration: AtMotion.tFade, curve: AtMotion.easeOut);
-    }
-  }
-
-  @override
-  void dispose() {
-    _fill.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final stop = widget.stop;
-    // Under the fill it changes at once, so no in-between colour shows.
-    final ring = stop ? AtColors.ink : widget.onSend == null ? AtColors.line : AtColors.acc;
-    final outline = DecoratedBox(
-      decoration: BoxDecoration(border: Border.all(color: ring, width: 1.5)),
-      child: Center(child: SizedBox.square(dimension: 12, child: ColoredBox(color: AtColors.ink))),
-    );
-    return SizedBox(
-      width: 48,
-      height: AtSizes.hit,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (stop)
-            Semantics(
-              container: true,
-              button: true,
-              label: 'Stop ${widget.name}',
-              excludeSemantics: true,
-              child: Pressable(onTap: widget.onStop, child: outline),
-            )
-          else
-            outline,
-          AnimatedBuilder(
-            animation: _fill,
-            builder: (context, fill) => stop && _fill.value == 0
-                ? const SizedBox.shrink()
-                : SweepClip(part: _fill.value, child: fill),
-            child: IgnorePointer(
-              ignoring: stop,
-              child: ExcludeSemantics(
-                excluding: stop,
-                child: AtButton(label: '↵', small: true, onPressed: widget.onSend),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Paints the left [part] (0 to 1) of its child. Unlike a [ClipRect] it
-/// clips no taps, so ↵ takes one from the first frame of its sweep.
-class SweepClip extends SingleChildRenderObjectWidget {
-  const SweepClip({required this.part, required super.child, super.key});
-
-  final double part;
-
-  @override
-  RenderObject createRenderObject(BuildContext context) => RenderSweepClip(part);
-
-  @override
-  void updateRenderObject(BuildContext context, RenderSweepClip renderObject) => renderObject.part = part;
-}
-
-class RenderSweepClip extends RenderProxyBox {
-  RenderSweepClip(this._part);
-
-  double _part;
-
-  set part(double value) {
-    if (value == _part) return;
-    _part = value;
-    markNeedsPaint();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    layer = context.pushClipRect(
-      needsCompositing,
-      offset,
-      Offset.zero & Size(size.width * _part.clamp(0, 1), size.height),
-      super.paint,
-      oldLayer: layer as ClipRectLayer?,
-    );
-  }
 }
 
 /// The old view while the views crossfade: a still image, drawn where the

@@ -785,7 +785,8 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     _focus.requestFocus();
   }
 
-  /// ↑ ↓ walk the list, Tab takes the marked member, Escape closes it.
+  /// ↑ ↓ walk the list, Enter and Tab take the marked member, Escape closes it.
+  /// The box's own Enter only adds a line, so the list takes the key first.
   KeyEventResult _onMentionKey(FocusNode node, KeyEvent event) {
     final list = _mention;
     if (list == null || event is KeyUpEvent) return KeyEventResult.ignored;
@@ -796,7 +797,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) return KeyEventResult.ignored;
-    if (key == LogicalKeyboardKey.tab) {
+    if (key == LogicalKeyboardKey.tab || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
       _pickMention(list.rows[_mentionSel.clamp(0, list.rows.length - 1)]);
       return KeyEventResult.handled;
     }
@@ -2596,11 +2597,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
             child: ComposerRow(
               controller: _composer,
               focus: _focus,
-              enter: SizedBox(
-                width: 48,
-                height: AtSizes.hit,
-                child: AtButton(label: '↵', small: true, onPressed: _canSend ? _send : null),
-              ),
+              enter: EnterSlot(onSend: _canSend ? _send : null),
               dictation: _dictation,
               tray: attachCurve,
               trayOpen: attachOpen,
@@ -2609,11 +2606,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
               onAttach: openAttach,
               onInsert: insertContent,
               onMic: _live ? startVoice : null,
-              onSubmitted: (_) => _submit(),
-              // Taking a member keeps the keyboard up; a real send closes it, as zen's slash list does.
-              onEditingComplete: () {
-                if (_mention == null) _focus.unfocus();
-              },
               // Decision AR: one finger up from the box pulls the switcher, as in zen.
               wrapper: (row) => switcherPullable(
                 Listener(
@@ -2628,16 +2620,6 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         ),
       ),
     );
-  }
-
-  /// Enter takes the member the list marks while it is open; otherwise it sends.
-  void _submit() {
-    final list = _mention;
-    if (list == null) {
-      _send();
-      return;
-    }
-    _pickMention(list.rows[_mentionSel.clamp(0, list.rows.length - 1)]);
   }
 
   void _send() {

@@ -11,6 +11,7 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/agent_menu.dart';
 import 'package:agent_terminal/screens/agent_sheet.dart';
 import 'package:agent_terminal/pairing/pairing_service.dart';
+import 'package:agent_terminal/screens/composer.dart' show SweepClip;
 import 'package:agent_terminal/screens/connect.dart';
 import 'package:agent_terminal/screens/home.dart';
 import 'package:agent_terminal/screens/pane_switcher.dart';
@@ -887,6 +888,78 @@ void main() {
     await tester.enterText(find.byType(TextField), 'a');
     await tester.pump();
     expect(fill(), 1, reason: 'reduced motion swaps in one frame');
+  });
+
+  testWidgets('Enter in zen\'s box adds a line and sends nothing; only ↵ sends', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final sent = <String>[];
+    await tester.pumpWidget(_frame(TerminalScreen(
+      state: _state(extra: const [_turns, _hermesIdle]),
+      paneId: 'w1:p1',
+      native: FakeAtNative(),
+      initialView: TerminalView.zen,
+      openRaw: (_) async => throw StateError('the zen view never opens a session'),
+      onSend: (text) {
+        sent.add(text);
+        return true;
+      },
+      onResend: (_) {},
+      onDelete: (_) {},
+      onAnswer: (_) {},
+      onStop: () {},
+      onBack: () {},
+      onRetry: () {},
+      onSwitch: (_) {},
+    )));
+    final box = tester.widget<EditableText>(find.byType(EditableText));
+    expect(box.keyboardType, TextInputType.multiline);
+    expect(box.textInputAction, TextInputAction.newline);
+
+    await tester.tap(find.byType(TextField));
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(sent, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, startsWith('one'));
+
+    await tester.tap(find.text('↵'));
+    await tester.pump();
+    expect(sent, ['one']);
+  });
+
+  testWidgets('with nothing running ↵ sweeps between the outline and the fill (decision AO)', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Widget screen({bool still = false}) => _frame(Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: still),
+            child: _switchable(_state(extra: const [_turns, _hermesIdle]), (_) {}),
+          ),
+        ));
+    double fill() => tester.widget<SweepClip>(find.byType(SweepClip)).part;
+
+    await tester.pumpWidget(screen());
+    await tester.pumpAndSettle();
+    expect(fill(), 0);
+    await tester.enterText(find.byType(TextField), 'a');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(fill(), inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(fill(), 1);
+
+    await tester.pumpWidget(screen(still: true));
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(fill(), 0, reason: 'reduced motion draws back at once');
+    await tester.enterText(find.byType(TextField), 'a');
+    await tester.pump();
+    expect(fill(), 1);
   });
 
   testWidgets('zen with nothing running has no bar and no stop', (tester) async {
