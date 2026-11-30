@@ -102,7 +102,7 @@ impl Adapter for Claude {
     }
 
     fn prompt(&self, text: &str) -> Vec<KeyAction> {
-        ask::prompt(text)
+        at_harness::approval::prompt(text)
     }
 
     /// Each photo's path pasted on its own (it becomes an `[Image #N]`

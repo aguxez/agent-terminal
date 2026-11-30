@@ -15,7 +15,8 @@
 use at_proto::{Answer, QuestionKind};
 
 use crate::choices::Choices;
-use crate::AnswerError;
+use crate::list::{CursorList, REDRAW};
+use crate::{text, AnswerError, KeyAction};
 
 /// What one row of a harness's approval list does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,59 @@ impl Ask {
             Self::Kind(kind) => kind.clone(),
         }
     }
+}
+
+/// A cursor-list ask read off a screen: its heading text, the list, and what
+/// the screen asks.
+pub struct Asked {
+    pub text: String,
+    pub list: CursorList,
+    pub ask: Ask,
+}
+
+impl Asked {
+    pub fn kind(&self) -> QuestionKind {
+        self.ask.kind()
+    }
+
+    /// A footer with no list above it the reader knows: the user answers in raw.
+    pub fn unreadable(lines: &[String], footer: usize) -> Self {
+        let tail = text::tail(lines, footer, 8);
+        let list = CursorList { rows: Vec::new(), cursor: 0, first_line: footer };
+        Self { text: String::new(), list, ask: Ask::Kind(QuestionKind::Unreadable { tail }) }
+    }
+
+    /// The keys for an approval's answer, or a pick of one of the choices.
+    pub fn answer(&self, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
+        match (&self.ask, answer) {
+            (Ask::Approve { approval, choices, .. }, _) => Ok(self.list.choose(approval.pick(answer, choices)?)),
+            (Ask::Choose(choices), Answer::Pick(index)) => {
+                let (row, _) = choices.choice(usize::from(*index)).ok_or(AnswerError::Mismatch)?;
+                Ok(self.list.choose(row))
+            }
+            _ => Err(AnswerError::Mismatch),
+        }
+    }
+}
+
+/// The text, a pause, then Enter; text with line breaks goes as one bracketed
+/// paste, because a typed newline would submit its first line alone.
+pub fn prompt(text: &str) -> Vec<KeyAction> {
+    let body = if text.contains('\n') { KeyAction::Paste(text.to_owned()) } else { KeyAction::Text(text.to_owned()) };
+    vec![body, KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".to_owned()])]
+}
+
+/// The first row of the screen's last paragraph, the footer that closes an
+/// ask: at most four rows, which a narrow pane wraps it over.
+pub fn footer(lines: &[String]) -> Option<usize> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
+    (last - first < 4).then_some(first)
+}
+
+/// The rows `first..` up to the next blank one, trimmed and joined by spaces.
+pub fn paragraph(lines: &[String], first: usize) -> String {
+    lines[first..].iter().take_while(|line| !line.trim().is_empty()).map(|line| line.trim()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

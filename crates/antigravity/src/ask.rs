@@ -1,32 +1,21 @@
-use at_harness::approval::{Approval, Ask, Row};
+use at_harness::approval::{Approval, Ask, Asked, Row};
 use at_harness::choices::Choices;
-use at_harness::list::{self, CursorList, REDRAW};
+use at_harness::list::{self, REDRAW};
 use at_harness::{screen, text, AnswerError, KeyAction};
 use at_proto::{Answer, QuestionKind};
 
-pub(crate) struct Asked {
-    pub text: String,
-    pub ask: Ask,
-    list: CursorList,
-}
-
-impl Asked {
-    pub fn answer(&self, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-        let row = match (&self.ask, answer) {
-            (Ask::Approve { approval, choices, .. }, answer) => approval.pick(answer, choices)?,
-            (Ask::Choose(choices), Answer::Pick(index)) => choices.choice(usize::from(*index)).map(|(row, _)| row).ok_or(AnswerError::Mismatch)?,
-            (Ask::Kind(QuestionKind::Text), Answer::Reply(value)) => {
-                return Ok(vec![KeyAction::Paste(value.clone()), KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".into()])]);
-            }
-            (Ask::Choose(_), Answer::Reply(value)) => {
-                let row = self.list.rows.iter().position(|row| row == "Write-in...").ok_or(AnswerError::Mismatch)?;
-                let mut keys = self.list.choose(row);
-                keys.extend([KeyAction::Wait(REDRAW), KeyAction::Paste(value.clone()), KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".into()])]);
-                return Ok(keys);
-            }
-            _ => return Err(AnswerError::Mismatch),
-        };
-        Ok(self.list.choose(row))
+pub(crate) fn answer(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
+    match (&asked.ask, answer) {
+        (Ask::Kind(QuestionKind::Text), Answer::Reply(value)) => {
+            Ok(vec![KeyAction::Paste(value.clone()), KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".into()])])
+        }
+        (Ask::Choose(_), Answer::Reply(value)) => {
+            let row = asked.list.rows.iter().position(|row| row == "Write-in...").ok_or(AnswerError::Mismatch)?;
+            let mut keys = asked.list.choose(row);
+            keys.extend([KeyAction::Wait(REDRAW), KeyAction::Paste(value.clone()), KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".into()])]);
+            Ok(keys)
+        }
+        _ => asked.answer(answer),
     }
 }
 

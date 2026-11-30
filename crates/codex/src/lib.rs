@@ -111,12 +111,11 @@ impl Adapter for Codex {
     }
 
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-        let asked = ask::read(view.screen).ok_or(AnswerError::NoQuestion)?;
-        ask::actions(&asked, answer)
+        ask::read(view.screen).ok_or(AnswerError::NoQuestion)?.answer(answer)
     }
 
     fn prompt(&self, text: &str) -> Vec<KeyAction> {
-        ask::prompt(text)
+        at_harness::approval::prompt(text)
     }
 
     /// Each photo's path pasted on its own (it becomes an `[Image #N]`

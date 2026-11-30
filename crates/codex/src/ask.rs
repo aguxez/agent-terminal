@@ -3,24 +3,10 @@
 //! folder-trust picker, so answers walk the cursor and press Enter. Rows end
 //! in their shortcut (`Yes, proceed (y)`), which the phone does not need.
 
-use at_harness::approval::{Approval, Ask, Row};
+use at_harness::approval::{footer as footer_row, paragraph, Approval, Ask, Asked, Row};
 use at_harness::choices::Choices;
-use at_harness::list::{self, CursorList, REDRAW};
-use at_harness::{screen, text, AnswerError, KeyAction};
-use at_proto::{Answer, QuestionKind};
-
-pub(crate) struct Asked {
-    pub text: String,
-    list: CursorList,
-    /// What the screen asks, with the choices every answer lands on.
-    ask: Ask,
-}
-
-impl Asked {
-    pub fn kind(&self) -> QuestionKind {
-        self.ask.kind()
-    }
-}
+use at_harness::list::{self, CursorList};
+use at_harness::{screen, text};
 
 const CURSOR: [char; 1] = ['›'];
 
@@ -28,7 +14,7 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     let lines = screen::lines(screen_text);
     let footer = footer(&lines)?;
     let Some(list) = list::read(&lines, 0, footer, &CURSOR) else {
-        return Some(unreadable(&lines, footer));
+        return Some(Asked::unreadable(&lines, footer));
     };
     let top = heading_top(&lines, list.first_line);
     let list = CursorList { rows: labels(&lines[list.first_line..footer], &list.rows), ..list };
@@ -54,10 +40,9 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
 /// Enter and Esc (`Press enter to confirm or esc to cancel`, `enter continue ·
 /// esc quit`); on a narrow pane it wraps over two or three rows.
 fn footer(lines: &[String]) -> Option<usize> {
-    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
-    let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
-    let hint = lines[first..=last].iter().map(|line| line.trim().to_lowercase()).collect::<Vec<_>>().join(" ");
-    (last - first < 4 && hint.contains("enter") && hint.contains("esc ")).then_some(first)
+    let first = footer_row(lines)?;
+    let hint = paragraph(lines, first).to_lowercase();
+    (hint.contains("enter") && hint.contains("esc ")).then_some(first)
 }
 
 /// Where the ask's heading starts: walking up from the list, past the blank
@@ -141,12 +126,6 @@ fn command(heading: &[&str]) -> Option<String> {
     Some(rows.join("\n"))
 }
 
-fn unreadable(lines: &[String], footer: usize) -> Asked {
-    let tail = text::tail(lines, footer, 8);
-    let list = CursorList { rows: Vec::new(), cursor: 0, first_line: footer };
-    Asked { text: String::new(), list, ask: Ask::Kind(QuestionKind::Unreadable { tail }) }
-}
-
 fn starts_entry(line: &str) -> bool {
     line.chars().next().is_some_and(|c| matches!(c, '•' | '›' | '■' | '╰' | '─' | '└'))
 }
@@ -178,27 +157,12 @@ fn approval_row(label: &str) -> Option<Row> {
     }
 }
 
-pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-    match (&asked.ask, answer) {
-        (Ask::Approve { approval, choices, .. }, _) => Ok(asked.list.choose(approval.pick(answer, choices)?)),
-        (Ask::Choose(choices), Answer::Pick(index)) => {
-            let (row, _) = choices.choice(usize::from(*index)).ok_or(AnswerError::Mismatch)?;
-            Ok(asked.list.choose(row))
-        }
-        _ => Err(AnswerError::Mismatch),
-    }
-}
-
-/// The text, a pause, then Enter; text with line breaks goes as one bracketed
-/// paste, because a typed newline would submit its first line alone.
-pub(crate) fn prompt(text: &str) -> Vec<KeyAction> {
-    let body = if text.contains('\n') { KeyAction::Paste(text.to_owned()) } else { KeyAction::Text(text.to_owned()) };
-    vec![body, KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".to_owned()])]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use at_harness::list::REDRAW;
+    use at_harness::{AnswerError, KeyAction};
+    use at_proto::{Answer, QuestionKind};
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!("{}/tests/fixtures/{name}.txt", env!("CARGO_MANIFEST_DIR"))).expect("fixture")
@@ -222,10 +186,10 @@ mod tests {
             asked.text,
             "Would you like to run the following command?\n\nEnvironment: local\n\nReason: May I run the exact curl command with network access outside the sandbox?\n\n$ curl -sI https://example.com | head -3"
         );
-        assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Pick(1)), Err(AnswerError::Mismatch));
+        assert_eq!(asked.answer(&Answer::Allow), Ok(vec![keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Pick(0)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Deny), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Pick(1)), Err(AnswerError::Mismatch));
     }
 
     #[test]
@@ -237,7 +201,7 @@ mod tests {
             &["Yes, and don't ask again for commands that start with `git worktree add ../codexask-wt -b codexask-wt`".to_owned()]
         );
         assert!(asked.text.starts_with("Would you like to run the following command?"), "{}", asked.text);
-        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Deny), Ok(vec![keys(&["down", "down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 
     #[test]
@@ -257,7 +221,7 @@ mod tests {
             }
         );
         assert_eq!(asked.text, "Update available · 0.166.0 → 0.167.2\nRelease notes: https://github.com/openai/codex/releases/latest");
-        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 
     /// Two choices painted with the same words each answer by their own row:
@@ -267,8 +231,8 @@ mod tests {
         let screen = "• Ran a command\n\n  Which colour?\n› 1. Blue\n  2. Blue\n\n  Press enter to confirm or esc to cancel";
         let asked = read(screen).expect("a question");
         assert_eq!(asked.kind(), QuestionKind::Choose { options: vec!["Blue".into(), "Blue".into()] });
-        assert_eq!(actions(&asked, &Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Pick(0)), Ok(vec![keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Pick(1)), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Pick(0)), Ok(vec![keys(&["enter"])]));
     }
 
     #[test]
@@ -276,8 +240,8 @@ mod tests {
         let screen = "• Running rm -rf build\n\n  Would you like to run the following command?\n\n  $ rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel";
         let asked = read(screen).expect("an approval");
         assert_eq!(asked.kind(), QuestionKind::Approve { command: Some("rm -rf build".into()), more: Vec::new() });
-        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
-        assert_eq!(actions(&asked, &Answer::Allow), Ok(vec![keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Allow), Ok(vec![keys(&["enter"])]));
     }
 
     #[test]
@@ -296,7 +260,7 @@ mod tests {
         let QuestionKind::Approve { command: Some(command), .. } = asked.kind() else { panic!("{:?}", asked.kind()) };
         let squashed: String = command.split_whitespace().collect();
         assert_eq!(squashed, "foriin123;doecho«línea$i»—coste3€curl-sIhttps://example.com/$idone");
-        assert_eq!(actions(&asked, &Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
+        assert_eq!(asked.answer(&Answer::Deny), Ok(vec![keys(&["down"]), KeyAction::Wait(REDRAW), keys(&["enter"])]));
     }
 
     #[test]

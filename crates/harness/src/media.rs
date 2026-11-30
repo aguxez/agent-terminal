@@ -187,10 +187,6 @@ pub fn caption_with_sources(text: &str) -> (String, Vec<Media>, Vec<MediaSource>
 
 /// The video or file a hint line names; None for any other line, or a hint
 /// whose path names no upload.
-pub fn read_hint(line: &str) -> Option<Media> {
-    read_hint_with_source(line).map(|(media, _)| media)
-}
-
 fn read_hint_with_source(line: &str) -> Option<(Media, Option<MediaSource>)> {
     if let Some((media, path)) = read_video_hint(line) {
         let source = MediaSource::File { id: media.id.clone(), path: PathBuf::from(path) };

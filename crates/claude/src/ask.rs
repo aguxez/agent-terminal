@@ -5,24 +5,11 @@
 //! rule, `Chat about this`, which the phone does not offer. The folder trust
 //! prompt is the same list without numbers.
 
-use at_harness::approval::{Approval, Ask, Row};
+use at_harness::approval::{footer as footer_row, paragraph, prompt, Approval, Ask, Asked, Row};
 use at_harness::choices::Choices;
-use at_harness::list::{self, CursorList, REDRAW};
+use at_harness::list::{self, CursorList};
 use at_harness::{screen, text, AnswerError, KeyAction};
 use at_proto::{Answer, QuestionKind};
-
-pub(crate) struct Asked {
-    pub text: String,
-    list: CursorList,
-    /// What the screen asks, with the choices every answer lands on.
-    ask: Ask,
-}
-
-impl Asked {
-    pub fn kind(&self) -> QuestionKind {
-        self.ask.kind()
-    }
-}
 
 const CURSOR: [char; 1] = ['❯'];
 const TYPE_ROW: &str = "Type something.";
@@ -34,14 +21,14 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
     let rules: Vec<usize> = (0..footer).filter(|&at| is_rule(&lines[at], '─')).collect();
     let tops = rules.iter().rev().map(|rule| rule + 1).chain(std::iter::once(0));
     let Some((top, list)) = tops.into_iter().find_map(|top| Some((top, list::read(&lines, top, footer, &CURSOR)?))) else {
-        return Some(unreadable(&lines, footer));
+        return Some(Asked::unreadable(&lines, footer));
     };
     // `AskUserQuestion` lists say `Enter to select`; approvals and the trust prompt do not.
     let not_a_question = !said.contains("Enter to select");
     // A multi-select ticks rows and confirms on a `Submit` row; the phone
     // cannot drive that, so the user answers it in raw.
     if list.rows.iter().any(|row| is_checkbox(row)) {
-        return Some(unreadable(&lines, footer));
+        return Some(Asked::unreadable(&lines, footer));
     }
     let mut list = list;
     if !is_numbered(&lines[list.first_line]) {
@@ -80,15 +67,9 @@ pub(crate) fn read(screen_text: &str) -> Option<Asked> {
 /// `Esc to cancel`, and what it says: below ~48 columns Ink wraps it over two
 /// or three rows.
 fn footer(lines: &[String]) -> Option<(usize, String)> {
-    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
-    let first = lines[..=last].iter().rposition(|line| line.trim().is_empty()).map_or(0, |blank| blank + 1);
+    let first = footer_row(lines)?;
     let said = paragraph(lines, first);
-    (last - first < 4 && said.contains("Esc to cancel")).then_some((first, said))
-}
-
-/// The paragraph that starts at `first`, its rows joined by spaces.
-fn paragraph(lines: &[String], first: usize) -> String {
-    lines[first..].iter().take_while(|line| !line.trim().is_empty()).map(|line| line.trim()).collect::<Vec<_>>().join(" ")
+    said.contains("Esc to cancel").then_some((first, said))
 }
 
 fn is_checkbox(label: &str) -> bool {
@@ -157,13 +138,6 @@ fn unwrapped(list: CursorList) -> CursorList {
         }
     }
     CursorList { rows, cursor, first_line: list.first_line }
-}
-
-/// A footer with no list above it this reader knows: the user answers in raw.
-fn unreadable(lines: &[String], footer: usize) -> Asked {
-    let tail = text::tail(lines, footer, 8);
-    let list = CursorList { rows: Vec::new(), cursor: 0, first_line: footer };
-    Asked { text: String::new(), list, ask: Ask::Kind(QuestionKind::Unreadable { tail }) }
 }
 
 /// The lines above the list as the question, and the command between `╌` rules.
@@ -251,14 +225,10 @@ fn denies(label: &str) -> bool {
 
 pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
     match (&asked.ask, answer) {
-        (Ask::Approve { approval, choices, .. }, _) => Ok(asked.list.choose(approval.pick(answer, choices)?)),
         (Ask::Choose(choices), Answer::Pick(index)) => {
             let (row, label) = choices.choice(usize::from(*index)).ok_or(AnswerError::Mismatch)?;
             // The free-text row takes its answer as typing; picked bare, it only gets the cursor.
-            if label == TYPE_ROW {
-                return Ok(asked.list.walk(row));
-            }
-            Ok(asked.list.choose(row))
+            Ok(if label == TYPE_ROW { asked.list.walk(row) } else { asked.list.choose(row) })
         }
         (Ask::Choose(choices), Answer::Reply(reply)) => {
             let row = choices.pick_of(TYPE_ROW).ok_or(AnswerError::Mismatch)?;
@@ -268,21 +238,14 @@ pub(crate) fn actions(asked: &Asked, answer: &Answer) -> Result<Vec<KeyAction>, 
         }
         // The cursor sits on `Type something.` already, so keys type into it.
         (Ask::Kind(QuestionKind::Text), Answer::Reply(reply)) => Ok(prompt(reply)),
-        _ => Err(AnswerError::Mismatch),
+        _ => asked.answer(answer),
     }
-}
-
-/// Composer text sent as a prompt: the text, a pause so Ink takes it all in,
-/// then Enter. Text with line breaks goes as one bracketed paste, because a
-/// typed newline would submit the first line on its own.
-pub(crate) fn prompt(text: &str) -> Vec<KeyAction> {
-    let body = if text.contains('\n') { KeyAction::Paste(text.to_owned()) } else { KeyAction::Text(text.to_owned()) };
-    vec![body, KeyAction::Wait(REDRAW), KeyAction::Keys(vec!["enter".to_owned()])]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use at_harness::list::REDRAW;
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!("{}/tests/fixtures/{name}.txt", env!("CARGO_MANIFEST_DIR"))).expect("fixture")

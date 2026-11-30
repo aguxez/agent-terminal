@@ -76,11 +76,12 @@ impl Adapter for Antigravity {
 
     fn question(&self, view: &PaneView, episode: u64) -> Option<Question> {
         let asked = ask::read(view.screen)?;
-        Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind: asked.ask.kind() })
+        let kind = asked.kind();
+        Some(Question { pane: PaneId(view.pane_id.to_owned()), episode, text: asked.text, kind })
     }
 
     fn answer(&self, view: &PaneView, answer: &Answer) -> Result<Vec<KeyAction>, AnswerError> {
-        ask::read(view.screen).ok_or(AnswerError::NoQuestion)?.answer(answer)
+        ask::answer(&ask::read(view.screen).ok_or(AnswerError::NoQuestion)?, answer)
     }
 
     fn prompt(&self, text: &str) -> Vec<KeyAction> {
