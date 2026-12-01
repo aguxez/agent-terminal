@@ -2,21 +2,21 @@
 
 Last verified: 2026-11-27
 
-Status: implementing (phases 1–3 merged; Hermes and Codex workers are headless by default, also under a goal's Branch or Full access; Claude waits for phase 4's approvals behind `--driver-kinds`; phase 4 next)
+Status: implementing (phases 1–3 merged; Hermes and Codex workers are headless by default, also under a goal's Branch or Full access; Claude and agy wait for phase 4's approvals behind `--driver-kinds`; phase 4 next)
 Owner: orchestrator
 Final outcome:
 
-Antigravity headless support was removed. The measurements below record the
-scratch tests. See [AGENTS.md](../../../AGENTS.md#antigravity-and-google-accounts)
-for current project policy.
+Antigravity (`agy acp`) is a headless driver again. Google's terms §6 and FAQ allow
+spawning the unmodified CLI on its own sign-in (checked 2026-12-01); see
+[AGENTS.md](../../../AGENTS.md#antigravity-and-google-accounts) for the limits.
 
 ## Objective
 
 - Task: run a channel's workers without a TUI. The host starts each worker as
   a small driver (`redil agent`) in a core terminal; the driver runs the
-  harness headless (Claude `stream-json`, Codex `app-server`, Hermes `acp`).
-  The host talks to it over a local socket in A2A's shapes (Task, Message,
-  Artifact, task states). A lead hands work to a worker
+  harness headless (Claude `stream-json`, Codex `app-server`, Hermes and
+  Antigravity `acp`) and the host talks to it over a local socket in A2A's
+  shapes (Task, Message, Artifact, task states). A lead hands work to a worker
   with `redil a2a send` and gets the worker's reply back in its own turn, or a
   task to check later. The board stays the record: every A2A task is a board
   task.
@@ -133,7 +133,7 @@ shape; and one CLI serves every lead harness without four MCP configs.
 | Part | Owns | New or changed |
 | --- | --- | --- |
 | `redil agent` (driver) | One harness session: starts it headless, turns A2A messages into turns, events into task state, approvals into questions; prints a readable transcript to its terminal; emits OSC 7501 | New mode of the `redil` binary |
-| Binding, one per protocol | The harness's wire: ACP (Hermes), Codex app-server, Claude stream-json + control protocol | One binding per protocol |
+| Binding, one per protocol | The harness's wire: ACP (Hermes, agy), Codex app-server, Claude stream-json + control protocol | New; ACP is one binding for two harnesses |
 | Host | Starts drivers for workers, connects to their sockets, routes `a2a` calls, mirrors tasks to the board, answers questions from the phone | `board/glue`, `workers`, `doorbell` change for driver workers |
 | `redil a2a` | The lead's CLI: `send`, `get`, `wait`, `cancel` | New; talks to the running host on a local socket |
 | Board | Goals, tasks, claims, dependencies, the log | Unchanged |
@@ -209,7 +209,7 @@ names the episode it was asked in.
 Each harness keeps the approval behaviour its workers have today (Miguel,
 2026-11-27): Codex with its own approver (today's `--approve-for-me`, in the
 app-server's terms), Claude with the user's settings allow rules, Hermes with
-`approvals.mode` as configured (`smart` by default).
+`approvals.mode` as configured (`smart` by default), agy with its defaults.
 Only what those pass on reaches the phone. The prototype tests the protocol,
 not a policy change; tightening it is a decision of its own.
 

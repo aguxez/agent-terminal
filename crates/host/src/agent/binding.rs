@@ -1,4 +1,4 @@
-//! The uniform binding surface behind `redil agent`: ACP (Hermes), Codex
+//! The uniform binding surface behind `redil agent`: ACP (Hermes, agy), Codex
 //! app-server, and Claude stream-json all produce the same events and take the
 //! same four operations.
 
@@ -86,14 +86,15 @@ pub async fn start(
     options: &AgentOptions,
 ) -> anyhow::Result<Started> {
     match harness {
-        Harness::Hermes => {
+        Harness::Hermes | Harness::Agy => {
+            // A Hermes TUI never asks before an edit; agy's TUI does, so its driver asks too.
             let (acp, id, events) = Acp::start_with(
                 stdout,
                 stdin,
                 &options.cwd,
                 options.resume.as_deref(),
                 options.model.as_deref(),
-                true,
+                harness == Harness::Hermes,
             )
             .await?;
             Ok(Started {
@@ -137,7 +138,7 @@ pub fn command_line(options: &AgentOptions) -> Vec<String> {
         return options.command.clone();
     }
     let mut command = match options.harness {
-        Harness::Hermes => {
+        Harness::Hermes | Harness::Agy => {
             let mut argv = vec![options.harness.name().to_string()];
             argv.extend(options.harness_args.iter().cloned());
             argv.push("acp".to_string());
@@ -289,8 +290,9 @@ mod tests {
     }
 
     #[test]
-    fn hermes_command_is_acp() {
+    fn acp_commands_are_unchanged() {
         assert_eq!(command_line(&options(Harness::Hermes)), ["hermes", "acp"]);
+        assert_eq!(command_line(&options(Harness::Agy)), ["agy", "acp"]);
         let mut hermes = options(Harness::Hermes);
         hermes.harness_args = vec!["--yolo".into()];
         hermes.model = Some("m1".into());

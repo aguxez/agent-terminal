@@ -1,7 +1,5 @@
 # Headless workers, phase 3: Codex and Claude bindings — implementation plan
 
-> Historical plan. Antigravity headless support was removed. Follow the current [Antigravity policy](../../../AGENTS.md#antigravity-and-google-accounts) for any further work.
-
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `redil agent codex` and `redil agent claude` run their harness headless (Codex `app-server`, Claude `-p` stream-json with the control protocol) behind the same driver core and socket as Hermes, and the host hands a channel's Codex workers to drivers by default, Claude's when asked.
