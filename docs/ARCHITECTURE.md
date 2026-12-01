@@ -55,3 +55,14 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 - `packages/at_native/`: a Dart package with the `dart:ffi` bindings. `libosewa.so` (osewa's C API, `osewa.h`) and `libghostty-vt.so` (Ghostty's stable C API) are loaded with `DynamicLibrary.open`. osewa callbacks arrive on osewa's threads and cross into Dart with `NativeCallable.listener`. The raw view is a `CustomPainter` over libghostty-vt's render state.
 - `app/lib/voice/`: dictation for the zen message box (decision 32). The mic is read with `record` (16 kHz PCM) and transcribed on the phone by sherpa-onnx's Parakeet TDT 0.6B v3 (int8), which Settings downloads into the app's support folder. Nothing about voice reaches the host.
 - Android first. iOS later from the same code: osewa ships an iOS framework, libghostty-vt builds for iOS.
+
+## Android APK
+
+`.forgejo/workflows/apk.yml` builds a release APK for arm64-v8a only on every push to `main` and publishes it as a prerelease named `apk-<run>-<sha>` with `redil-<version>-arm64.apk` attached; download it from the repo's Releases page on the phone. A pull request that touches the workflow, the native build scripts or `app/android` builds the same APK with `REDIL_ALLOW_NO_FIREBASE=true` and a throwaway debug key, and publishes nothing.
+
+The build number is the run number, so each APK installs over the one before. That holds only while the signing key is stable, so a push run fails if `ANDROID_DEBUG_KEYSTORE_B64` is empty. Repo secrets the push run needs:
+
+- `ANDROID_DEBUG_KEYSTORE_B64`: `base64 -w0 ~/.android/debug.keystore`, restored to `~/.android/debug.keystore` before the build (release signs with the debug config).
+- `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_SENDER_ID`, `FIREBASE_PROJECT_ID`: passed as `--dart-define`.
+
+`AT_ABIS` (default `arm64-v8a x86_64`) narrows `scripts/build-osewa.sh`, `packages/at_native/scripts/build-ghostty.sh`, `build-bridge.sh` and `stageNativeLibs`; `AT_SKIP_HOST_LIB=1` leaves the Linux `libosewa.so` out of `build-osewa.sh`. The workflow sets both.

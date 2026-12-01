@@ -5,6 +5,7 @@
 #         (defaults to <repo>/target/ghostty/android, gitignored).
 #
 # Usage: scripts/build-ghostty.sh [--force] [arm64-v8a] [x86_64]
+# With no ABI argument it builds the ABIs in AT_ABIS (default both).
 # Idempotent: an existing .so is left alone unless --force (or the pinned
 # commit changed, which rebuilds it).
 set -euo pipefail
@@ -25,7 +26,7 @@ for arg in "$@"; do
     *) abis+=("$arg") ;;
   esac
 done
-[ ${#abis[@]} -eq 0 ] && abis=(arm64-v8a x86_64)
+if [ ${#abis[@]} -eq 0 ]; then read -r -a abis <<<"${AT_ABIS:-arm64-v8a x86_64}"; fi
 
 triple() {
   case "$1" in
