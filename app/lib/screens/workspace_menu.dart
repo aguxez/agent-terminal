@@ -119,8 +119,17 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     _branch.addListener(_changed);
     _base.addListener(_changed);
     if (_level == 4) _focusBranch();
-    if (_level == 5) widget.onReadSettings?.call();
-    if (_level == 5 || _level == 8) _readMissingModels();
+    if (_level == 5 || _level == 8) _readAfterFrame(settings: _level == 5);
+  }
+
+  /// Reads after this frame: a read updates the controller this sheet's own
+  /// builder listens to, and notifying it mid-build throws.
+  void _readAfterFrame({required bool settings}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (settings) widget.onReadSettings?.call();
+      if (_level == 5 || _level == 8) _readMissingModels();
+    });
   }
 
   /// Reads models (and with them, efforts) for each role's harness once when
@@ -168,7 +177,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   void didUpdateWidget(WorkspaceMenu old) {
     super.didUpdateWidget(old);
     if (widget.state.connection != Connection.live) _askedModels.clear();
-    if (_level == 5 || _level == 8) _readMissingModels();
+    if (_level == 5 || _level == 8) _readAfterFrame(settings: false);
     if (_closure is CloseWorkspaceDone && _closing == null) {
       _closing = Timer(const Duration(milliseconds: 900), () {
         if (mounted) Navigator.of(context).maybePop();
