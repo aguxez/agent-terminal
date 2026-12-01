@@ -1965,7 +1965,10 @@ impl Host {
         }
         self.greet(&launched.pane, kind, self.binding_for(&launched.name, Some(channel))).await;
         let at = crate::board::glue::unix_now();
-        if let Err(error) = self.runtime.label(&launched.pane, &[(crate::board::STARTED_LABEL, &at.to_string())]).await {
+        let started_at = at.to_string();
+        let mut marks: Vec<(&str, &str)> = vec![(crate::board::STARTED_LABEL, &started_at)];
+        marks.extend(of.map(|of| (crate::board::TASK_LABEL, of.task)));
+        if let Err(error) = self.runtime.label(&launched.pane, &marks).await {
             eprintln!("board: marking when {} started failed: {error:#}", launched.pane);
         }
         if let Ok(mut started) = self.started.lock() {
@@ -6244,6 +6247,18 @@ mod tests {
         assert!(get("CODEX_HOME").is_some_and(|home| home.ends_with("/state/launch/branch/codex/codex")), "{env:?}");
         assert!(dir.join("state/launch/branch/codex/codex/hooks.json").is_file(), "the hook is there before the line is typed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_worker_is_labelled_with_the_task_it_was_started_for() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        let labelled = runtime.calls().into_iter().find_map(|call| match call {
+            Call::Label { labels, .. } if labels.contains_key(crate::board::STARTED_LABEL) => Some(labels),
+            _ => None,
+        });
+        assert_eq!(labelled.and_then(|labels| labels.get(crate::board::TASK_LABEL).cloned()).as_deref(), Some("42"));
     }
 
     #[tokio::test]

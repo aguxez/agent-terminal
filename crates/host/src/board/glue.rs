@@ -1020,8 +1020,8 @@ impl Glue {
         }
     }
 
-    /// End the idle workers that finished a task and left their tree clean:
-    /// close the terminal. Its tree and branch go only once the lead's
+    /// End the idle workers that finished a task, or whose goal is over, and
+    /// left their tree clean: close the terminal. Its tree and branch go only once the lead's
     /// checkout has its work; until then they stay, the commits being in the
     /// repo the lead works in. A worker with unsaved changes stays, and so
     /// does one whose terminal would not close.
@@ -1030,7 +1030,8 @@ impl Glue {
         let tuis: Vec<Terminal> = terminals.iter().filter(|terminal| !(self.drivers.is_some() && terminal.driver)).cloned().collect();
         let terminals = tuis.as_slice();
         let holding = self.holding(terminals);
-        let finished = self.finishers(host, terminals, &holding, owed).await;
+        let mut finished = self.finishers(host, terminals, &holding, owed).await;
+        finished.extend(workers::of_over_goals(terminals, &|channel, goal| self.directory.finished_goal(channel, goal).is_some()));
         for retire in workers::retirable(terminals, &holding, owed, &finished) {
             match worktree::clean(&retire.tree).await {
                 Ok(true) => {
@@ -1129,33 +1130,33 @@ impl Glue {
     /// a task is unchanged). Worker names come back (`hermes-7` is many
     /// workers over a day), so a task an earlier holder of the name finished
     /// does not count; a worker with no `started` label yet counts as none.
+    /// A worker labelled with the task it was started for counts too once that
+    /// task finished, whoever closed it.
     async fn finishers(&self, host: &Host, terminals: &[Terminal], holding: &BTreeSet<String>, owed: &BTreeSet<String>) -> BTreeSet<String> {
         let candidates = workers::retirable(terminals, holding, owed, &terminals.iter().map(|terminal| terminal.actor.clone()).collect());
         if candidates.is_empty() {
             return BTreeSet::new();
         }
-        let started: BTreeMap<String, i64> = match host.runtime_fleet().await {
-            Ok(fleet) => fleet
-                .panes
-                .iter()
-                .filter_map(|pane| Some((pane.id.clone(), pane.labels.get(crate::board::STARTED_LABEL)?.parse().ok()?)))
-                .collect(),
+        let fleet = match host.runtime_fleet().await {
+            Ok(fleet) => fleet,
             Err(error) => {
                 eprintln!("board: reading when workers started failed: {error:#}");
                 return BTreeSet::new();
             }
         };
-        let mut wanted: BTreeMap<&str, BTreeMap<&str, i64>> = BTreeMap::new();
+        let mut wanted: BTreeMap<&str, Vec<workers::Watched>> = BTreeMap::new();
         for retire in candidates {
-            let Some(&since) = started.get(&retire.pane) else { continue };
+            let Some(pane) = fleet.panes.iter().find(|pane| pane.id == retire.pane) else { continue };
+            let Some(since) = pane.labels.get(crate::board::STARTED_LABEL).and_then(|at| at.parse().ok()) else { continue };
             if let Some(terminal) = terminals.iter().find(|terminal| terminal.pane == retire.pane) {
-                wanted.entry(terminal.channel.as_str()).or_default().insert(terminal.actor.as_str(), since);
+                let task = pane.labels.get(crate::board::TASK_LABEL).cloned();
+                wanted.entry(terminal.channel.as_str()).or_default().push(workers::Watched { actor: terminal.actor.clone(), since, task });
             }
         }
         let mut finished = BTreeSet::new();
-        for (channel, actors) in wanted {
+        for (channel, watched) in wanted {
             for thread in self.directory.tasks(channel) {
-                if actors.keys().all(|actor| finished.contains(*actor)) {
+                if watched.iter().all(|watch| finished.contains(&watch.actor)) {
                     break;
                 }
                 if !thread.message.task.as_ref().is_some_and(|task| channels::finished(&task.state)) {
@@ -1177,10 +1178,8 @@ impl Glue {
                         }
                     },
                 };
-                if let (Some(closer), Some(at)) = (history.closer, history.finished) {
-                    if actors.get(closer.as_str()).is_some_and(|since| at >= *since) {
-                        finished.insert(closer);
-                    }
+                if let Some(at) = history.finished {
+                    finished.extend(workers::finished_by(id, history.closer.as_deref(), at, &watched));
                 }
             }
         }
@@ -3491,6 +3490,33 @@ mod tests {
         assert!(rig.runtime.calls().contains(&Call::ClosePane("w1:p2".into())), "{:?}", rig.runtime.calls());
         assert!(!rig.drivers.registry().knows(&tree.profile));
         assert!(Path::new(&tree.path).exists(), "a tree whose work is not in the lead's checkout stays");
+        driver.abort();
+        rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_worker_counts_as_finished_when_someone_else_finished_the_task_it_was_started_for() {
+        let rig = Rig::new("labelled", &[("w1:t2", "w1:p2")]).await;
+        let (driver, tree) = rig.started().await;
+        let terminals = rig.terminals().await;
+        let lead = format!("{PRINCIPAL}+lead");
+        let wrapper: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"50","channel":"agent-terminal","text":"Do board task #51","labels":{"goal":"40"},"task":{"state":"canceled","epoch":1}}}"#,
+        )
+        .expect("a task");
+        let directory = rig.host.directory();
+        directory.remember_history(
+            "50",
+            channels::Seen::of(&wrapper).expect("a task"),
+            channels::History { closer: Some(lead), finished: Some(unix_now() + 60), ask: None },
+        );
+        directory.put(CHANNEL, vec![goal_thread("40", "claimed"), wrapper]);
+        let actor = format!("{PRINCIPAL}+{}", tree.profile);
+        let none = BTreeSet::new();
+        assert_eq!(rig.glue.finishers(&rig.host, &terminals, &none, &none).await, BTreeSet::new(), "no label, and the lead closed it");
+        rig.runtime.label("w1:p2", &[(crate::board::TASK_LABEL, "50")]).await.expect("labelled");
+        rig.host.refresh().await.expect("the fleet");
+        assert_eq!(rig.glue.finishers(&rig.host, &terminals, &none, &none).await, BTreeSet::from([actor]));
         driver.abort();
         rig.cleanup();
     }

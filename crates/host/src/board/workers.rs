@@ -139,8 +139,9 @@ pub struct Retire {
 /// stays), `owed` are profiles the doorbell rang this idle stretch or holds a
 /// note for, since a worker about to start its next task must not be closed.
 /// `finished` are the actors that finished a task (completed, failed or
-/// canceled): a worker that never did has not done its task yet, or has not
-/// been given one.
+/// canceled), or whose task someone else finished, or whose goal is over
+/// ([`of_over_goals`]): a worker that never did has not done its task yet, or
+/// has not been given one.
 pub fn retirable(
     terminals: &[Terminal],
     holding: &BTreeSet<String>,
@@ -170,6 +171,40 @@ pub fn retirable(
                 lead_cwd: lead.cwd.clone()?,
             })
         })
+        .collect()
+}
+
+/// A worker the host watches for having finished its task: its actor, when its
+/// terminal started (unix seconds), and the task it was started for when its
+/// terminal says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watched {
+    pub actor: String,
+    pub since: i64,
+    pub task: Option<String>,
+}
+
+/// The watched actors that `task` finishing at `at` finishes: its closer when
+/// it closed it, and the worker it was started for whoever closed it (a lead
+/// that completes or cancels the wrapper task its worker was started for).
+/// A finish before a terminal started is an earlier holder of the name's.
+pub fn finished_by(task: &str, closer: Option<&str>, at: i64, watched: &[Watched]) -> Vec<String> {
+    watched
+        .iter()
+        .filter(|watch| at >= watch.since)
+        .filter(|watch| closer == Some(watch.actor.as_str()) || watch.task.as_deref() == Some(task))
+        .map(|watch| watch.actor.clone())
+        .collect()
+}
+
+/// The actors of the terminals working for a goal that is over (`over` says,
+/// by channel and goal): nothing is left for them to do, so they count as
+/// finished whether or not they closed a task themselves.
+pub fn of_over_goals(terminals: &[Terminal], over: &dyn Fn(&str, &str) -> bool) -> BTreeSet<String> {
+    terminals
+        .iter()
+        .filter(|terminal| terminal.goal.as_deref().is_some_and(|goal| over(&terminal.channel, goal)))
+        .map(|terminal| terminal.actor.clone())
         .collect()
 }
 
@@ -591,5 +626,62 @@ mod tests {
             "never one setting's harness with another's model or effort"
         );
         assert_eq!(reads.get(), 2, "one read per start");
+    }
+
+    fn goal_worker(pane: &str, goal: &str) -> Terminal {
+        Terminal { goal: Some(goal.into()), ..finished_worker(pane) }
+    }
+
+    #[test]
+    fn a_worker_of_a_finished_goal_retires_though_it_never_closed_a_task() {
+        let terminals = vec![goal_lead("t2", "40"), goal_worker("t3", "40"), goal_worker("t4", "41")];
+        let over = |_: &str, goal: &str| goal == "40";
+        let finished = of_over_goals(&terminals, &over);
+        assert_eq!(finished, actors(&["t2", "t3"]), "by goal alone: the lead is no worker, and goal 41 is open");
+        let retired = retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &finished);
+        assert_eq!(retired.iter().map(|retire| (&retire.pane[..], &retire.lead[..])).collect::<Vec<_>>(), [("t3", "t2")]);
+    }
+
+    #[test]
+    fn a_worker_of_a_finished_goal_still_stays_while_it_holds_a_task_or_is_owed_a_ring() {
+        let terminals = vec![goal_lead("t2", "40"), goal_worker("t3", "40"), goal_worker("t4", "40")];
+        let finished = of_over_goals(&terminals, &|_: &str, _: &str| true);
+        assert_eq!(retirable(&terminals, &actors(&["t3"]), &profiles(&["t4"]), &finished), Vec::new());
+    }
+
+    #[test]
+    fn a_worker_of_an_open_goal_that_closed_nothing_stays() {
+        let terminals = vec![goal_lead("t2", "40"), goal_worker("t3", "40")];
+        let finished = of_over_goals(&terminals, &|_: &str, _: &str| false);
+        assert_eq!(finished, BTreeSet::new());
+        assert_eq!(retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &finished), Vec::new());
+    }
+
+    #[test]
+    fn a_task_a_lead_canceled_finishes_the_worker_it_was_started_for() {
+        let watched = vec![
+            Watched { actor: "local:user:ada+t3".into(), since: 100, task: Some("5295".into()) },
+            Watched { actor: "local:user:ada+t4".into(), since: 100, task: None },
+        ];
+        let lead = "local:user:ada+t2";
+        assert_eq!(finished_by("5295", Some(lead), 150, &watched), ["local:user:ada+t3"], "whoever closed it; a worker with no label is not named by it");
+        assert_eq!(finished_by("5295", None, 150, &watched), ["local:user:ada+t3"], "even when no event says who");
+        assert_eq!(finished_by("5295", Some(lead), 99, &watched), Vec::<String>::new(), "an earlier holder of the name's task does not count");
+        assert_eq!(finished_by("5296", Some(lead), 150, &watched), Vec::<String>::new(), "another task");
+    }
+
+    #[test]
+    fn a_worker_without_the_task_label_finishes_only_what_it_closed() {
+        let watched = vec![Watched { actor: "local:user:ada+t4".into(), since: 100, task: None }];
+        assert_eq!(finished_by("7", Some("local:user:ada+t4"), 100, &watched), ["local:user:ada+t4"]);
+        assert_eq!(finished_by("7", Some("local:user:ada+t2"), 150, &watched), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_worker_of_an_open_goal_whose_task_is_blocked_stays() {
+        let terminals = vec![goal_lead("t2", "40"), goal_worker("t3", "40")];
+        let finished = of_over_goals(&terminals, &|_: &str, _: &str| false);
+        let blocked = actors(&["t3"]);
+        assert_eq!(retirable(&terminals, &blocked, &BTreeSet::new(), &finished), Vec::new(), "still asking the person");
     }
 }

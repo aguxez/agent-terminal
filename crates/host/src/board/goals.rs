@@ -356,6 +356,25 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_goals_lead_ends_on_the_pass_after_its_last_worker_retires() {
+        let goals: BTreeMap<String, Vec<Goal>> = [("agent-terminal".to_owned(), vec![goal("40", "completed")])].into();
+        let lead = terminal("t5", Some("40"), None);
+        let worker = terminal("t6", Some("40"), Some("t5"));
+        let with_worker = vec![lead.clone(), worker];
+        assert_eq!(ending(&goals, &with_worker, &BTreeSet::new(), &BTreeSet::new()), Vec::new(), "its worker goes first");
+        let ended: Vec<String> = ending(&goals, &[lead], &BTreeSet::new(), &BTreeSet::new()).into_iter().map(|end| end.pane).collect();
+        assert_eq!(ended, ["t5"], "then it ends");
+    }
+
+    #[test]
+    fn an_open_goals_lead_stays_while_its_task_waits_on_the_person() {
+        let goals: BTreeMap<String, Vec<Goal>> = [("agent-terminal".to_owned(), vec![goal("41", "blocked")])].into();
+        let terminals = vec![terminal("t5", Some("41"), None)];
+        let holding: BTreeSet<String> = ["local:user:ada+hermes-t5".to_owned()].into();
+        assert_eq!(ending(&goals, &terminals, &holding, &BTreeSet::new()), Vec::new());
+    }
+
+    #[test]
     fn a_finished_goal_leaves_only_its_own_root_and_nothing_open() {
         let lead = terminal("t5", Some("40"), None);
         let made: TaskThread = thread(r#"{"message":{"id":"51","channel":"agent-terminal","text":"t","task":{"state":"blocked","by":"local:user:ada+hermes-t5"}}}"#);
