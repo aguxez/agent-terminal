@@ -448,7 +448,9 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     final divider = _divider(entries);
     // Nothing new as the log arrives: what comes next comes while you watch.
     if (divider == null && entries.isNotEmpty) _channelFrom = null;
-    if (_seekHold) {
+    if (_seekHold && _thread == null && _openGoalOf(widget.focusTask)) {
+      // Opened inside the goal's thread, which seeks the hold itself.
+    } else if (_seekHold) {
       _toHold();
     } else if (divider != null) {
       _openAtDivider();
@@ -464,6 +466,30 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
         _nearTop();
       });
     }
+  }
+
+  /// A goal's tasks and its hard-line question draw only in its thread
+  /// (decision BO), so a hold [task] names there opens that thread. False when
+  /// [task] is no goal's, or its goal is not in the loaded page.
+  bool _openGoalOf(String? task) {
+    if (task == null) return false;
+    final log = _log(widget.state);
+    String? goal;
+    for (final entry in log) {
+      if (entry is ChannelGoal && entry.id == task) {
+        goal = task;
+        break;
+      }
+      if (entry is ChannelTask && entry.id == task) goal = entry.goal;
+    }
+    if (goal == null) return false;
+    for (final entry in log) {
+      if (entry is ChannelGoal && entry.id == goal) {
+        _openThread(goalHead(widget.state, entry), goal: true);
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Older pages are read only once the log has opened where it opens.
@@ -2290,6 +2316,15 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
     setAttach(false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // Next or a notification named a hold in this goal: the thread opens
+      // on it, as the channel does.
+      if (_seekHold) {
+        if (_rows?.holdAt != null) {
+          _toHold();
+          return;
+        }
+        _seekHold = false;
+      }
       // A goal's question, asked now, is the one row that needs you: the
       // thread opens on it, with `new below ↓` for what is under it.
       if (_openOnQuestion()) return;
