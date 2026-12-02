@@ -538,6 +538,7 @@ Widget seated(
     alignment: Alignment.centerRight,
     child: SizedBox(
       width: width,
+      height: view.size.height,
       child: slide(
         MediaQuery(
           data: view.copyWith(size: Size(width, view.size.height)),

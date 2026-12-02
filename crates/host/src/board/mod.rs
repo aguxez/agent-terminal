@@ -111,6 +111,11 @@ pub fn is_driver(labels: &BTreeMap<String, String>) -> bool {
 /// the channel's `started` line outlives a host restart.
 pub const STARTED_LABEL: &str = "started";
 
+/// The task a worker was started for, kept on its terminal: when someone else
+/// finishes that task (a lead that completes or cancels it) the worker still
+/// counts as finished.
+pub const TASK_LABEL: &str = "task";
+
 /// Tell agents how to use the board when their tools cannot read the terminal's
 /// environment. Hermes also needs the terminal's working folder.
 pub fn introduction(profile: &str, url: &str, folder: Option<&str>) -> String {

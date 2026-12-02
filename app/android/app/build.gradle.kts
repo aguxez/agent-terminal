@@ -50,6 +50,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Plugin AARs ship armeabi-v7a and x86_64 libraries that --target-platform
+            // and abiFilters leave in; AT_ABIS (CI sets it) keeps the APK to the ABIs built.
+            System.getenv("AT_ABIS")?.split(" ")?.filter { it.isNotEmpty() }?.let { keep ->
+                listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                    .filter { it !in keep }
+                    .forEach { excludes += "lib/$it/**" }
+            }
         }
     }
 }

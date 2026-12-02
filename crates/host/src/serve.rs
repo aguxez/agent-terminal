@@ -1965,7 +1965,10 @@ impl Host {
         }
         self.greet(&launched.pane, kind, self.binding_for(&launched.name, Some(channel))).await;
         let at = crate::board::glue::unix_now();
-        if let Err(error) = self.runtime.label(&launched.pane, &[(crate::board::STARTED_LABEL, &at.to_string())]).await {
+        let started_at = at.to_string();
+        let mut marks: Vec<(&str, &str)> = vec![(crate::board::STARTED_LABEL, &started_at)];
+        marks.extend(of.map(|of| (crate::board::TASK_LABEL, of.task)));
+        if let Err(error) = self.runtime.label(&launched.pane, &marks).await {
             eprintln!("board: marking when {} started failed: {error:#}", launched.pane);
         }
         if let Ok(mut started) = self.started.lock() {
@@ -2679,8 +2682,10 @@ impl BoardMarks {
 /// A parked hard-line question marks as `parked`, so the check-back time that
 /// unparks it moves the marks with nothing new on the board. A goal whose lead
 /// did not start is a fact only this host holds (the board still has it
-/// ready), so it marks too. An open goal marks with its newest reply, since a
-/// read-back and its Looks right are replies that change no task state.
+/// ready), so it marks too. An open goal marks with its newest reply, whether
+/// that reply is labelled a read-back, and the root's agreement: a read-back
+/// and its Looks right are replies that change no task state, and the labels
+/// that make them so are put on after the post the board announces.
 fn board_marks(
     tasks: &[crate::board::client::TaskThread],
     parked: &BTreeSet<String>,
@@ -2699,8 +2704,11 @@ fn board_marks(
             let open_goal = crate::board::goals::is_goal(&thread.message) && !crate::board::channels::finished(&task.state);
             match (held, open_goal) {
                 (_, true) => {
-                    let last = thread.last.as_ref().map_or("", |last| last.id.as_str());
-                    Some((id.clone(), format!("{state} {last}"), task.epoch))
+                    let last = thread.last.as_ref();
+                    let word = |labels: Option<&BTreeMap<String, String>>, key: &str| labels.and_then(|labels| labels.get(key)).cloned().unwrap_or_default();
+                    let (id_of_last, readback) = (last.map_or("", |last| last.id.as_str()), word(last.map(|last| &last.labels), crate::board::terms::READBACK_LABEL));
+                    let agreed = word(Some(&thread.message.labels), crate::board::terms::AGREED_LABEL);
+                    Some((id.clone(), format!("{state} {id_of_last} {readback} {agreed}"), task.epoch))
                 }
                 (true, false) => Some((id.clone(), state.to_owned(), task.epoch)),
                 (false, false) => None,
@@ -4306,6 +4314,28 @@ mod tests {
         assert_eq!(before.len(), 1);
         assert_ne!(before, board_marks(&[goal("claimed", Some("41"))], &none, &BTreeMap::new()), "a read-back is a reply");
         assert!(board_marks(&[goal("completed", Some("41"))], &none, &BTreeMap::new()).is_empty(), "a finished goal waits on nobody");
+    }
+
+    #[test]
+    fn an_open_goal_is_read_again_when_its_read_back_is_labelled_or_agreed() {
+        // The person's Looks right is a post followed by two labels, and the
+        // board announces only the post: the labels move no reply, state or
+        // claim, so they have to move the marks themselves.
+        let goal = |root: serde_json::Value, last: serde_json::Value| -> crate::board::client::TaskThread {
+            serde_json::from_value(serde_json::json!({
+                "message": { "id": "40", "labels": root, "task": { "state": "claimed", "epoch": 1 } },
+                "last": last,
+            }))
+            .expect("a goal thread")
+        };
+        let marks = |root: serde_json::Value, last: serde_json::Value| board_marks(&[goal(root, last)], &BTreeSet::new(), &BTreeMap::new());
+        let root = serde_json::json!({ "goal": "40" });
+        let said = serde_json::json!({ "id": "41" });
+        let labelled = serde_json::json!({ "id": "41", "labels": { "goal.readback": "1" } });
+        assert_ne!(marks(root.clone(), said.clone()), marks(root.clone(), labelled.clone()), "a reply that is labelled a read-back after it was posted");
+        let agreed = serde_json::json!({ "goal": "40", "goal.agreed": "41@1795340080" });
+        assert_ne!(marks(root.clone(), labelled.clone()), marks(agreed.clone(), labelled.clone()), "the root's Looks right, with the same last reply");
+        assert_eq!(marks(agreed.clone(), labelled.clone()), marks(agreed, labelled), "nothing moved");
     }
 
     #[test]
@@ -6217,6 +6247,18 @@ mod tests {
         assert!(get("CODEX_HOME").is_some_and(|home| home.ends_with("/state/launch/branch/codex/codex")), "{env:?}");
         assert!(dir.join("state/launch/branch/codex/codex/hooks.json").is_file(), "the hook is there before the line is typed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_worker_is_labelled_with_the_task_it_was_started_for() {
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        let labelled = runtime.calls().into_iter().find_map(|call| match call {
+            Call::Label { labels, .. } if labels.contains_key(crate::board::STARTED_LABEL) => Some(labels),
+            _ => None,
+        });
+        assert_eq!(labelled.and_then(|labels| labels.get(crate::board::TASK_LABEL).cloned()).as_deref(), Some("42"));
     }
 
     #[tokio::test]

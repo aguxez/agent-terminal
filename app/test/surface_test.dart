@@ -429,5 +429,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(atPaneDocked.value, isFalse);
     });
+
+    testWidgets('a docked page whose Stack holds a Positioned.fill and a shrunk child, as a channel does, gets the window height', (tester) async {
+      _window(tester, size: const Size(1203, 752));
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: const SizedBox.shrink()));
+      navigator.currentState!.push(
+        SurfaceRoute(
+          docked: true,
+          width: 480,
+          still: true,
+          page: (_) => Stack(
+            children: [
+              Positioned.fill(child: ColoredBox(key: const ValueKey('page'), color: AtColors.bg)),
+              const SizedBox.shrink(),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byKey(const ValueKey('page'))), const Size(480, 752));
+      expect(tester.getTopLeft(find.byKey(const ValueKey('page'))).dx, 1203 - 480);
+    });
   });
 }

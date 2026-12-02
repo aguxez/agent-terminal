@@ -1,0 +1,258 @@
+name: Android APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - ".forgejo/workflows/apk.yml"
+      - "scripts/build-osewa.sh"
+      - "packages/at_native/scripts/**"
+      - "packages/at_native/src/**"
+      - "packages/at_native/android/**"
+      - "app/android/**"
+
+# Every push to main (a merged PR) builds a release APK for arm64-v8a only and
+# publishes it as a prerelease. A pull request builds the same APK without the
+# secrets and publishes nothing. See docs/ARCHITECTURE.md, "Android APK".
+jobs:
+  apk:
+    name: Build arm64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    container:
+      image: node:22-bookworm
+
+    env:
+      AT_ABIS: arm64-v8a
+      AT_SKIP_HOST_LIB: "1"
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_NDK_HOME: /opt/android-sdk/ndk/27.1.12297006
+      JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+      RUSTUP_HOME: /opt/rustup
+      CARGO_HOME: /opt/cargo
+      GRADLE_USER_HOME: /opt/gradle
+      PUB_CACHE: /opt/pub-cache
+
+    steps:
+      - name: Check out repository
+        # Forgejo's public URL is tailnet-only; job containers use the internal address.
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "http://forgejo:3000/${{ github.repository }}.git"
+          git -c http.extraHeader="Authorization: token $TOKEN" fetch -q --depth 1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Install JDK 17
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless xz-utils unzip
+
+      - name: Cache Android SDK
+        id: sdk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /opt/android-sdk
+          key: android-sdk-cmdline16111833-p36-p37.0-bt36.0.0-ndk27.1.12297006-ndk28.2.13676358
+
+      - name: Install Android SDK and NDKs
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        env:
+          CMDLINE_TOOLS_SHA256: "0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8"
+        run: |
+          curl -fsSLo /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip"
+          echo "${CMDLINE_TOOLS_SHA256}  /tmp/cmdline-tools.zip" | sha256sum -c -
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # osewa builds with NDK 27 and the app's Gradle build wants 28.2 (scripts/env.sh).
+          "$sdkmanager" "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" \
+            "ndk;27.1.12297006" "ndk;28.2.13676358" > /dev/null
+
+      - name: Cache Flutter and zig
+        id: tools-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /opt/flutter
+            /opt/zig-0.15.2
+            /opt/zig-0.17.0
+          key: flutter-3.50.0-zig-0.15.2-0.17.0
+
+      # Both archives are pinned by hash. zig 0.15.2 builds the app's libghostty-vt;
+      # osewa's own libghostty needs 0.17.0, which it finds first on PATH.
+      - name: Install Flutter and zig
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        env:
+          FLUTTER_VERSION: "3.50.0"
+          FLUTTER_SHA256: "6ea2d806fd57269ae783e6788e2a81fc26eaad782f1e0d0ff38623bb765ff9f5"
+          ZIG_015_SHA256: "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
+          ZIG_017_SHA256: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+        run: |
+          curl -fsSLo /tmp/flutter.tar.xz "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
+          echo "${FLUTTER_SHA256}  /tmp/flutter.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/flutter.tar.xz -C /opt
+          for v in 0.15.2 0.17.0; do
+            [ "$v" = 0.15.2 ] && sum=$ZIG_015_SHA256 || sum=$ZIG_017_SHA256
+            curl -fsSLo /tmp/zig.tar.xz "https://ziglang.org/download/$v/zig-x86_64-linux-$v.tar.xz"
+            echo "$sum  /tmp/zig.tar.xz" | sha256sum -c -
+            mkdir -p "/opt/zig-$v"
+            tar -xJf /tmp/zig.tar.xz -C "/opt/zig-$v" --strip-components=1
+          done
+
+      - name: Cache Rust
+        id: rust-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /opt/rustup
+            /opt/cargo
+          key: rust-1.97.1-aarch64-linux-android
+
+      - name: Install Rust
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.97.1 \
+            --target aarch64-linux-android
+
+      - name: Cache Gradle and pub
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /opt/gradle
+            /opt/pub-cache
+          key: gradle-pub-${{ hashFiles('app/pubspec.lock', 'app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'packages/at_native/android/build.gradle') }}
+          restore-keys: |
+            gradle-pub-
+
+      # The libraries change only with their scripts, so a hit skips the zig and Rust builds.
+      - name: Cache native libraries
+        id: native-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            target/osewa
+            target/ghostty/android
+            target/bridge
+          key: native-arm64-${{ hashFiles('scripts/build-osewa.sh', 'packages/at_native/scripts/*.sh', 'packages/at_native/src/*') }}-zig0.15.2-0.17.0-rust1.97.1-ndk27.1.12297006
+
+      - name: Build native libraries
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export PATH="/opt/zig-0.17.0:$CARGO_HOME/bin:$PATH"
+          scripts/build-osewa.sh
+          packages/at_native/scripts/build-bridge.sh
+          PATH="/opt/zig-0.15.2:$PATH" packages/at_native/scripts/build-ghostty.sh
+
+      # A fresh container makes a fresh random debug key, and an APK signed with it cannot
+      # update the one before. Releases therefore sign with a key kept in a secret; a pull
+      # request has no use for one.
+      - name: Restore the signing key
+        if: github.event_name == 'push'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret ANDROID_DEBUG_KEYSTORE_B64 is not set; refusing to publish an APK signed with a throwaway key."
+            exit 1
+          fi
+          mkdir -p ~/.android
+          printf '%s' "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+
+      - name: Build the release APK
+        env:
+          PUSH: ${{ github.event_name == 'push' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_SENDER_ID: ${{ secrets.FIREBASE_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export PATH="/opt/flutter/bin:$JAVA_HOME/bin:$PATH"
+          git config --global --add safe.directory /opt/flutter
+          flutter --disable-analytics
+          flutter pub get --enforce-lockfile
+          defines=(--dart-define="AT_BUILD=$(git rev-parse --short=7 HEAD)")
+          if [ "$PUSH" = true ]; then
+            for name in FIREBASE_API_KEY FIREBASE_APP_ID FIREBASE_SENDER_ID FIREBASE_PROJECT_ID; do
+              if [ -z "${!name}" ]; then
+                echo "::error::Secret $name is not set."
+                exit 1
+              fi
+              defines+=(--dart-define="$name=${!name}")
+            done
+          else
+            defines+=(--dart-define=REDIL_ALLOW_NO_FIREBASE=true)
+          fi
+          flutter build apk --release --target-platform android-arm64 \
+            --build-number="$BUILD_NUMBER" "${defines[@]}"
+
+      - name: Check the APK
+        run: |
+          set -euo pipefail
+          apk=app/build/app/outputs/flutter-apk/app-release.apk
+          libs=$(unzip -Z1 "$apk" 'lib/*')
+          echo "$libs"
+          [ -z "$(grep -v '^lib/arm64-v8a/' <<<"$libs")" ] || { echo "::error::APK holds libraries for another ABI."; exit 1; }
+          for lib in libosewa.so libghostty-vt.so libat_bridge.so; do
+            grep -qx "lib/arm64-v8a/$lib" <<<"$libs" || { echo "::error::APK is missing $lib."; exit 1; }
+          done
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep 'SHA-256 digest'
+          ls -l "$apk"
+
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          api="http://forgejo:3000/api/v1/repos/$REPO"
+          auth="Authorization: token $TOKEN"
+          short=${SHA:0:7}
+          name=$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' app/pubspec.yaml)
+          version="$name-$BUILD_NUMBER"
+          tag="apk-$BUILD_NUMBER-$short"
+          asset="redil-$version-arm64.apk"
+          cp app/build/app/outputs/flutter-apk/app-release.apk "$asset"
+
+          status=$(curl -sS -o release.json -w '%{http_code}' -H "$auth" "$api/releases/tags/$tag")
+          if [ "$status" = 404 ]; then
+            TAG="$tag" SHA="$SHA" VERSION="$version" SUBJECT="$(git log -1 --format=%s)" node -e '
+              const e = process.env;
+              process.stdout.write(JSON.stringify({
+                tag_name: e.TAG,
+                target_commitish: e.SHA,
+                name: `Redil ${e.VERSION}`,
+                body: `${e.SUBJECT}\n\nCommit ${e.SHA}. arm64-v8a only.`,
+                prerelease: true,
+              }));' > request.json
+            curl -fsS -X POST -H "$auth" -H 'Content-Type: application/json' -d @request.json \
+              -o release.json "$api/releases"
+          elif [ "$status" != 200 ]; then
+            echo "::error::Looking up release $tag returned HTTP $status."
+            cat release.json
+            exit 1
+          fi
+          id=$(node -p 'require("./release.json").id')
+
+          # A re-run of the same run replaces its APK rather than adding a second one.
+          for stale in $(node -p '(require("./release.json").assets || []).filter(a => a.name === process.argv[1]).map(a => a.id).join(" ")' "$asset"); do
+            curl -fsS -X DELETE -H "$auth" "$api/releases/$id/assets/$stale"
+          done
+          curl -fsS -H "$auth" -F "attachment=@$asset" "$api/releases/$id/assets?name=$asset" > /dev/null
+          echo "Published $asset as release $tag."

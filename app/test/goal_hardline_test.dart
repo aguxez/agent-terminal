@@ -47,13 +47,14 @@ AppState _state(List<String> entries) {
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-Widget _screen(AppState state, {bool Function(String, HardLineAnswer)? onHardLine}) => MaterialApp(
+Widget _screen(AppState state, {bool Function(String, HardLineAnswer)? onHardLine, String? focusTask}) => MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
         color: AtColors.bg,
         child: ChannelScreen(
           state: state,
           workspaceId: 'w17',
+          focusTask: focusTask,
           onBack: () {},
           onOpenAgent: (_) {},
           onWatch: () {},
@@ -185,6 +186,90 @@ void main() {
     await tester.tap(find.text('Force-push, for #40'));
     await tester.pumpAndSettle();
     expect(answers, [('44', HardLineAnswer.widen)]);
+  });
+
+  group('a notification tap on a goal lands in the goal thread', () {
+    double top(WidgetTester tester, Finder found) => tester.getTopLeft(found).dy;
+    double foot(WidgetTester tester) => tester.view.physicalSize.height / tester.view.devicePixelRatio;
+
+    testWidgets("the goal's own id opens its thread on the hard-line question", (tester) async {
+      phone(tester);
+      final entries = [
+        _goal(state: 'blocked', hardline: _asking),
+        _readback,
+        _held,
+        for (var i = 0; i < 120; i++) _said('m$i', 1795340200 + i, 'later line $i', '40'),
+      ];
+      await tester.pumpWidget(_screen(_state(entries), focusTask: '40'));
+      await tester.pumpAndSettle();
+      final ask = find.text('May I force-push goal-40?');
+      expect(ask, findsOneWidget, reason: 'the question draws only inside the goal thread');
+      expect(find.text('Allow once'), findsOneWidget);
+      expect(top(tester, ask), inInclusiveRange(0, foot(tester)));
+      expect(find.text('later line 119').hitTestable(), findsNothing, reason: 'it opens on the question, not the end');
+    });
+
+    testWidgets("the lead's own hard line on the goal opens its thread on it", (tester) async {
+      phone(tester);
+      const own = '"hardline":{"task":"40","kind":"merge-to-main","words":"May I merge goal-40 into main?"}';
+      await tester.pumpWidget(_screen(_state([_goal(state: 'blocked', hardline: own), _readback]), focusTask: '40'));
+      await tester.pumpAndSettle();
+      expect(find.text('May I merge goal-40 into main?').hitTestable(), findsOneWidget);
+      expect(find.text('Allow once'), findsOneWidget);
+    });
+
+    testWidgets("a task in the goal opens the thread at that task's hold, far above the end", (tester) async {
+      phone(tester);
+      final entries = [
+        _goal(state: 'working'),
+        _readback,
+        _held,
+        for (var i = 0; i < 120; i++) _said('m$i', 1795340200 + i, 'later line $i', '40'),
+      ];
+      await tester.pumpWidget(_screen(_state(entries), focusTask: '44'));
+      await tester.pumpAndSettle();
+      final hold = find.text('May I force-push goal-40?');
+      expect(hold, findsOneWidget, reason: "a goal's task holds draw only inside the goal thread");
+      expect(top(tester, hold), inInclusiveRange(0, foot(tester)));
+      expect(find.text('later line 119').hitTestable(), findsNothing);
+    });
+
+    testWidgets('a goal that came with the log after the screen opened is still opened on', (tester) async {
+      phone(tester);
+      final entries = [_goal(state: 'blocked', hardline: _asking), _readback, _held];
+      await tester.pumpWidget(_screen(_state(const []), focusTask: '40'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_screen(_state(entries), focusTask: '40'));
+      await tester.pumpAndSettle();
+      expect(find.text('May I force-push goal-40?').hitTestable(), findsOneWidget);
+    });
+
+    testWidgets("a task whose goal is not in the loaded page keeps the channel's log", (tester) async {
+      phone(tester);
+      await tester.pumpWidget(_screen(_state([_readback, _held]), focusTask: '44'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp(r'^goal 40,')), findsNothing);
+      expect(find.text('Let customers cancel.'), findsNothing);
+    });
+
+    testWidgets('a plain channel task stays in the channel log, scrolled to its hold', (tester) async {
+      phone(tester);
+      const plain = '{"kind":"task","id":"6","by":$_lead,"at":1795340300,"title":"Migrate","state":"blocked",'
+          '"holder":$_codex,"hold":{"by":$_codex,"text":"Run the migration?"}}';
+      final entries = [
+        _goal(state: 'blocked', hardline: _asking),
+        _readback,
+        _held,
+        plain,
+        for (var i = 0; i < 120; i++) _said('m$i', 1795340400 + i, 'later line $i', '6'),
+      ];
+      await tester.pumpWidget(_screen(_state(entries), focusTask: '6'));
+      await tester.pumpAndSettle();
+      final hold = find.text('Run the migration?');
+      expect(hold, findsOneWidget);
+      expect(top(tester, hold), inInclusiveRange(0, foot(tester)));
+      expect(find.text('May I force-push goal-40?'), findsNothing, reason: "still the channel: the goal's question is in its thread");
+    });
   });
 
   test("Widen's grant reads as the line it lifts, and off the branch as going full", () {

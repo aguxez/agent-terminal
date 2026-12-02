@@ -589,4 +589,40 @@ void main() {
     expect(holder.sets.last, (AgentRole.lead, const RoleChoice(harness: 'agy')));
     semantics.dispose();
   });
+
+  testWidgets('opening it under a listener that the reads notify builds without a build-phase error', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // The app's sheet rebuilds on the controller, and a read notifies it.
+    final controller = ValueNotifier(0);
+    addTearDown(controller.dispose);
+    final holder = _Holder(_state());
+    await tester.pumpWidget(MaterialApp(
+      home: Material(
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (_, _) => WorkspaceMenu(
+            state: holder.state,
+            workspace: holder.state.workspaceById('w17')!,
+            startAt: 5,
+            onClose: () {},
+            onReadSettings: () {
+              holder.reads.add('nails');
+              controller.value++;
+            },
+            onReadModels: (harness) {
+              holder.models.add(harness);
+              controller.value++;
+            },
+            onStart: (_) {},
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(holder.reads, ['nails']);
+    expect(holder.models, ['hermes', 'codex']);
+  });
 }

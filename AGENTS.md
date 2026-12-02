@@ -25,14 +25,22 @@ A change made for one harness is made for every harness that has the same thing,
 
 ## Antigravity and Google accounts
 
-Keep Antigravity out of Redil’s headless drivers. Do not add, restore or test
-`agy acp`, wrap `agy -p`, or reuse a personal Antigravity or Google One AI
-sign-in, OAuth token or subscription in Redil or another harness. This is an
-intentional exception to harness parity. Before changing how Redil interacts
-with Antigravity, check the current [Google terms][agy-terms] and [FAQ][agy-faq]
-for that use. Keep personal accounts out of Redil-managed goals and workers.
-Use Google’s [Remote Control][agy-remote] for interactive Antigravity from a
-phone, or [Hermes with a Gemini API key][hermes-gemini] for Redil workers.
+Redil may spawn the unmodified `agy acp` (or `agy -p`) as a headless worker, on
+the CLI's own cached sign-in. Google's [terms][agy-terms] §6 and [FAQ][agy-faq]
+allow that use (checked 2026-12-01). The limits:
+
+- Never read, copy or use Antigravity's OAuth tokens or credentials outside the
+  `agy` process (§6a). Redil never touches its sign-in files.
+- Never use `agy` as a raw model proxy for another agent loop (§6b). It runs as
+  the worker, with its own loop.
+- Never share or pool one person's entitlement across users (§6c).
+
+Before changing how Redil interacts with Antigravity, check the current terms
+and FAQ for that use. `agy` is a driver kind that opts in with `--driver-kinds`,
+like `claude`; the default stays `hermes,codex`. Google's [Remote
+Control][agy-remote] reaches an interactive Antigravity from a phone, and
+[Hermes with a Gemini API key][hermes-gemini] is the other route to Gemini in a
+worker.
 
 [agy-terms]: https://antigravity.google/terms
 [agy-faq]: https://antigravity.google/docs/faq
