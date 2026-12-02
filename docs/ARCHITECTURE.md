@@ -69,7 +69,7 @@ A phone client for herdr on a remote dev machine. herdr owns workspaces, tabs, p
 
 `.forgejo/workflows/apk.yml` builds a release APK for arm64-v8a only on every push to `main` and publishes it as a prerelease named `apk-<run>-<sha>` with `redil-<version>-arm64.apk` attached; download it from the repo's Releases page on the phone. A run started by hand (Actions > Android APK > Run workflow) builds and publishes the same way, for a commit already on `main`. A pull request that touches the workflow, the native build scripts or `app/android` builds the same APK with `REDIL_ALLOW_NO_FIREBASE=true` and a throwaway debug key, and publishes nothing.
 
-The build number is the run number, so each APK installs over the one before. That holds only while the signing key is stable, so a push run fails if `ANDROID_DEBUG_KEYSTORE_B64` is empty. Repo secrets the push run needs:
+The build number is the run number, and the APK is built with `--split-per-abi`, so its versionCode is 2000 + the run number, like the arm64 APKs `flutter build apk --split-per-abi` makes on the devbox (2001). Each APK installs over the one before and over a devbox arm64 build; without the split the versionCode would be the bare run number, a downgrade Android refuses with "App not installed", and the check step fails if it is not 2000 + the run number. Installing over the one before also needs a stable signing key, so a push run fails if `ANDROID_DEBUG_KEYSTORE_B64` is empty. Repo secrets the push run needs:
 
 - `ANDROID_DEBUG_KEYSTORE_B64`: `base64 -w0 ~/.android/debug.keystore`, restored to `~/.android/debug.keystore` before the build (release signs with the debug config).
 - `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_SENDER_ID`, `FIREBASE_PROJECT_ID`: passed as `--dart-define`.

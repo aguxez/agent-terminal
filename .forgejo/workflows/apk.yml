@@ -207,8 +207,12 @@ jobs:
             systemProp.org.gradle.internal.repository.max.retries=6 \
             systemProp.org.gradle.internal.repository.initial.backoff=2000 \
             > "$GRADLE_USER_HOME/gradle.properties"
+          # --split-per-abi makes the arm64 versionCode 2000 + the build number, as the
+          # arm64 APKs built on the devbox have (2001). Without it the versionCode is the
+          # bare run number, lower than what the phone has, and Android refuses the
+          # downgrade with "App not installed".
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 \
+            if flutter build apk --release --split-per-abi --target-platform android-arm64 \
               --build-number="$BUILD_NUMBER" "${defines[@]}"; then
               exit 0
             fi
@@ -217,9 +221,14 @@ jobs:
           exit 1
 
       - name: Check the APK
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          apk=app/build/app/outputs/flutter-apk/app-release.apk
+          apk=app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          code=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | sed -n "s/^package:.* versionCode='\([0-9]*\)'.*/\1/p")
+          echo "versionCode $code"
+          [ "$code" = $((2000 + BUILD_NUMBER)) ] || { echo "::error::versionCode $code is not 2000 + build number $BUILD_NUMBER."; exit 1; }
           libs=$(unzip -Z1 "$apk" 'lib/*')
           echo "$libs"
           [ -z "$(grep -v '^lib/arm64-v8a/' <<<"$libs")" ] || { echo "::error::APK holds libraries for another ABI."; exit 1; }
@@ -245,7 +254,7 @@ jobs:
           version="$name-$BUILD_NUMBER"
           tag="apk-$BUILD_NUMBER-$short"
           asset="redil-$version-arm64.apk"
-          cp app/build/app/outputs/flutter-apk/app-release.apk "$asset"
+          cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$asset"
 
           status=$(curl -sS -o release.json -w '%{http_code}' -H "$auth" "$api/releases/tags/$tag")
           if [ "$status" = 404 ]; then
