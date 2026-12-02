@@ -13,8 +13,11 @@
 ///     PlatformException when Android refuses the start itself.
 ///   - `stop`: stops playback and the service. Idempotent.
 ///   - `play` (Uint8List): queues 24 kHz mono PCM16 little-endian samples on
-///     a streaming AudioTrack with voice-communication usage, so the phone's
-///     echo canceller hears what is playing.
+///     a streaming AudioTrack. It plays as call audio, so the phone's echo
+///     canceller hears it, through a headset when one is in and the
+///     loudspeaker otherwise; on headphones that only play (Bluetooth A2DP)
+///     it plays as media. The service owns the call device: the mic must not
+///     manage Bluetooth itself.
 ///   - `flush`: drops everything queued, at once (barge-in).
 ///   - `pending` → int: milliseconds queued but not played yet, 0 with no
 ///     track.
