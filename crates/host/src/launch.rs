@@ -399,8 +399,8 @@ mod tests {
             ("hermes", Branch, "hermes --tui", "branch", "hermes"),
             ("hermes", Full, "hermes --tui --yolo", "full", "hermes"),
             ("agy", Ask, "agy --settings", "ask", "agy"),
-            ("agy", Branch, "agy --settings", "branch", "agy"),
-            ("agy", Full, "agy --settings", "full", "agy"),
+            ("agy", Branch, "agy --mode auto --sandbox", "branch", "agy"),
+            ("agy", Full, "agy --dangerously-skip-permissions", "full", "agy"),
         ];
         for (kind, access, command, word, folder) in cases {
             let own = match kind {
@@ -410,7 +410,7 @@ mod tests {
             };
             let settings = match kind {
                 "claude" => format!(" {}/claude-settings.json", state(word, folder)),
-                "agy" => format!(" {}/agy-settings.json", state(word, folder)),
+                "agy" if access == Ask => format!(" {}/agy-settings.json", state(word, folder)),
                 _ => String::new(),
             };
             assert_eq!(line(kind, access, &dir), format!("env {own}{} {command}{settings}", tail(word)), "{kind} under {word}");
@@ -528,7 +528,9 @@ mod tests {
         governed.write().expect("written");
         governed.write().expect("written again");
         let hooks = fs::read_to_string(tree.join(".agents/hooks.json")).expect("hook file");
-        assert!(hooks.contains("guard --harness antigravity") && hooks.contains("\"PreToolUse\""), "{hooks}");
+        let value: serde_json::Value = serde_json::from_str(&hooks).expect("json");
+        let command = value["redil-guard"]["PreToolUse"][0]["hooks"][0]["command"].as_str();
+        assert_eq!(command, Some("/opt/redil/redil guard --harness antigravity"), "{hooks}");
         let exclude = fs::read_to_string(tree.join(".git/info/exclude")).expect("exclude");
         assert_eq!(exclude.lines().filter(|line| *line == "/.agents/hooks.json").count(), 1, "{exclude}");
         let status = Command::new("git").arg("-C").arg(&tree).args(["status", "--porcelain"]).output().expect("git status");

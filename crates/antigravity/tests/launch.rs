@@ -25,31 +25,45 @@ fn words(args: &[String]) -> Vec<&str> {
 const SETTINGS: &str = "/state/launch/branch/antigravity/agy-settings.json";
 
 #[test]
-fn every_preset_launches_strict_since_no_hook_or_rule_of_its_own_holds() {
-    for access in [Access::Ask, Access::Branch, Access::Full] {
-        assert_eq!(words(&Antigravity.launch(access, &guard()).args), vec!["--settings", SETTINGS], "{access:?}: no mode that skips asking");
-        let settings = settings(access);
-        assert_eq!(settings["toolPermission"], "strict", "{access:?}");
-        assert!(settings.get("permissions").is_none(), "{access:?}: a deny rule would beat a grant, and 1.5.18 ignored it anyway");
-    }
-}
-
-fn settings(access: Access) -> serde_json::Value {
-    let launch = Antigravity.launch(access, &guard());
-    let file = launch.files.iter().find(|file| file.path.as_path() == Path::new(SETTINGS)).expect("settings");
+fn ask_launches_strict_from_a_settings_file_of_its_own() {
+    let launch = Antigravity.launch(Access::Ask, &guard());
+    assert_eq!(words(&launch.args), vec!["--settings", SETTINGS]);
+    let [file] = launch.files.as_slice() else { panic!("one settings file") };
+    assert_eq!(file.path.as_path(), Path::new(SETTINGS));
     let Body::Text(text) = &file.body else { panic!("text") };
-    serde_json::from_str(text).expect("json")
+    let settings: serde_json::Value = serde_json::from_str(text).expect("json");
+    assert_eq!(settings, serde_json::json!({ "toolPermission": "strict" }));
 }
 
 #[test]
-fn the_hook_is_a_grouped_project_file_that_stays_out_of_the_repo() {
+fn stay_on_the_branch_runs_auto_in_the_sandbox() {
     let launch = Antigravity.launch(Access::Branch, &guard());
-    let [hooks] = launch.in_tree.as_slice() else { panic!("one project file") };
-    assert_eq!(hooks.rel, PathBuf::from(".agents/hooks.json"));
-    let value: serde_json::Value = serde_json::from_str(&hooks.text).expect("json");
-    let entry = &value["PreToolUse"][0];
-    assert_eq!(entry["matcher"], "run_command");
-    assert_eq!(entry["hooks"][0]["type"], "command");
-    assert_eq!(entry["hooks"][0]["command"], "/opt/redil/redil guard --harness antigravity");
-    assert!(launch.env.is_empty());
+    assert_eq!(words(&launch.args), vec!["--mode", "auto", "--sandbox"]);
+    assert!(launch.files.is_empty());
+}
+
+#[test]
+fn go_full_skips_permissions() {
+    let launch = Antigravity.launch(Access::Full, &guard());
+    assert_eq!(words(&launch.args), vec!["--dangerously-skip-permissions"]);
+    assert!(launch.files.is_empty());
+}
+
+#[test]
+fn every_preset_writes_a_named_hook_into_a_project_file_that_stays_out_of_the_repo() {
+    for access in [Access::Ask, Access::Branch, Access::Full] {
+        let launch = Antigravity.launch(access, &guard());
+        let [hooks] = launch.in_tree.as_slice() else { panic!("{access:?}: one project file") };
+        assert_eq!(hooks.rel, PathBuf::from(".agents/hooks.json"));
+        let value: serde_json::Value = serde_json::from_str(&hooks.text).expect("json");
+        assert_eq!(
+            value,
+            serde_json::json!({ "redil-guard": { "PreToolUse": [{
+                "matcher": "run_command",
+                "hooks": [{ "type": "command", "command": "/opt/redil/redil guard --harness antigravity" }],
+            }] } }),
+            "{access:?}"
+        );
+        assert!(launch.env.is_empty());
+    }
 }

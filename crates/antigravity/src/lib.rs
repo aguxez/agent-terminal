@@ -36,21 +36,27 @@ impl Adapter for Antigravity {
     fn agent(&self) -> &'static str { "agy" }
     fn launch_args(&self) -> &'static [&'static str] { &[] }
 
-    /// Every preset launches `strict`, asking before each tool: Antigravity
-    /// 1.5.18 never runs its `PreToolUse` hook, nor did its `command(regex:)`
-    /// deny stop a force-push (#4195), so nothing of its own can hold a hard
-    /// line and the person is the guard. The hook is still written (a project
-    /// file in the folder the agent starts in, kept out of git, in the grouped
-    /// shape that fired on 1.5.12), so a version that runs it is guarded.
-    fn launch(&self, _access: Access, guard: &Guard) -> Launch {
-        let path = guard.dir.join("agy-settings.json");
-        let settings = serde_json::json!({ "toolPermission": "strict" });
-        let args = vec!["--settings".to_owned(), path.to_string_lossy().into_owned()];
-        let hooks = serde_json::json!({ "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] });
+    /// Ask launches `strict`, so the person answers each tool; stay on the
+    /// branch runs `--mode auto` in the sandbox; go full skips permissions.
+    /// Every preset writes the guard's hook into the folder the agent starts in,
+    /// kept out of git. Each top-level key of `.agents/hooks.json` is a hook's
+    /// name wrapping its events; an event written at the top level is ignored.
+    fn launch(&self, access: Access, guard: &Guard) -> Launch {
+        let (args, files) = match access {
+            Access::Ask => {
+                let path = guard.dir.join("agy-settings.json");
+                let settings = serde_json::json!({ "toolPermission": "strict" });
+                let args = vec!["--settings".to_owned(), path.to_string_lossy().into_owned()];
+                (args, vec![File { path, body: Body::Text(format!("{settings:#}\n")) }])
+            }
+            Access::Branch => (["--mode", "auto", "--sandbox"].map(str::to_owned).to_vec(), Vec::new()),
+            Access::Full => (vec!["--dangerously-skip-permissions".to_owned()], Vec::new()),
+        };
+        let hooks = serde_json::json!({ "redil-guard": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] } });
         Launch {
             args,
             env: Vec::new(),
-            files: vec![File { path, body: Body::Text(format!("{settings:#}\n")) }],
+            files,
             in_tree: vec![TreeFile { rel: ".agents/hooks.json".into(), text: format!("{hooks:#}\n") }],
         }
     }
