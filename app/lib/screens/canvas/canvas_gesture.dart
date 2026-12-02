@@ -25,7 +25,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   CanvasGesture({super.debugOwner});
 
   /// A finger came down; true when it caught the canvas in motion.
-  bool Function() onTouch = _no;
+  bool Function(int pointer) onTouch = _no;
 
   CanvasGrab Function(Offset at) grabs = _canvas;
 
@@ -52,7 +52,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   /// touch was taken away.
   void Function(Offset at, Offset velocity, bool kept) onDrop = _dropped;
 
-  static bool _no() => false;
+  static bool _no(int pointer) => false;
   static CanvasGrab _canvas(Offset at) => CanvasGrab.canvas;
   static void _none(Offset focal) {}
   static void _nowhere(Offset focal, double spread) {}
@@ -93,7 +93,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   void addAllowedPointer(PointerDownEvent event) {
     final first = _fingers.isEmpty;
     if (first) {
-      final caught = onTouch();
+      final caught = onTouch(event.pointer);
       _grab = caught ? CanvasGrab.canvas : grabs(event.localPosition);
       if (_grab == CanvasGrab.none) return;
       startTrackingPointer(event.pointer, event.transform);

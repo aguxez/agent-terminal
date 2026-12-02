@@ -56,7 +56,9 @@ class CanvasHead extends StatelessWidget {
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
       child: Row(
         children: [
-          _Key(label: 'Back to Home', onTap: onBack, child: const Glyph(GlyphShape.back)),
+          // Back closes what is open a layer at a time, so its tap must not
+          // also count as a tap away from the note being typed.
+          TextFieldTapRegion(child: _Key(label: 'Back to Home', onTap: onBack, child: const Glyph(GlyphShape.back))),
           const SizedBox(width: AtSpace.space1),
           Expanded(
             child: Column(

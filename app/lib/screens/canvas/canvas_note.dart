@@ -13,7 +13,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_aside.dart';
+import '../composer.dart' show KeyboardFocusGuard;
 import '../focus_ring.dart';
+import 'tap_away.dart';
 
 const _padX = 12.0;
 const _padY = 10.0;
@@ -89,6 +91,8 @@ class NoteTile extends StatelessWidget {
     this.onAction,
     this.onSay,
     this.onRetry,
+    this.onAnswering,
+    this.caught = _none,
     super.key,
   });
 
@@ -109,6 +113,14 @@ class NoteTile extends StatelessWidget {
   final ValueChanged<String>? onSay;
   final VoidCallback? onRetry;
 
+  /// The field under a thought's question took the keyboard, or let it go.
+  final ValueChanged<bool>? onAnswering;
+
+  /// Whether a touch was spent catching the canvas in motion.
+  final bool Function(int pointer) caught;
+
+  static bool _none(int pointer) => false;
+
   @override
   Widget build(BuildContext context) {
     final mine = card.look == NoteLook.mine;
@@ -127,7 +139,7 @@ class NoteTile extends StatelessWidget {
             const SizedBox(height: _gap),
             ConstrainedBox(
               constraints: const BoxConstraints(minHeight: AtSizes.hit),
-              child: _Field(field: field, style: _typing(card)),
+              child: _Field(field: field, style: _typing(card), caught: caught),
             ),
           ] else if (card.text.isNotEmpty) ...[
             const SizedBox(height: _gap),
@@ -154,7 +166,7 @@ class NoteTile extends StatelessWidget {
               _act(choice, onSay == null ? null : () => onSay!(choice)),
             ],
             const SizedBox(height: _gap),
-            _Answer(onSay: onSay),
+            _Answer(onSay: onSay, onAnswering: onAnswering, caught: caught),
           ] else if (card.action case final action?) ...[
             const SizedBox(height: _gap * 2),
             _act(action, onAction),
@@ -183,7 +195,12 @@ class NoteTile extends StatelessWidget {
     );
     final tap = onTap;
     if (field != null || tap == null && onGather == null) {
-      return Semantics(container: true, explicitChildNodes: true, child: scaled);
+      // A tap on the edge of the note being typed is not a tap away from it.
+      return Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: field == null ? scaled : TextFieldTapRegion(child: scaled),
+      );
     }
     // A note with nothing to press on it reads as the one control it is.
     final alone = _controls(card) == 0;
@@ -255,34 +272,54 @@ class _Gathered extends CustomPainter {
   bool shouldRepaint(_Gathered old) => old.color != color;
 }
 
-class _Field extends StatelessWidget {
-  const _Field({required this.field, required this.style});
+class _Field extends StatefulWidget {
+  const _Field({required this.field, required this.style, required this.caught});
 
   final NoteField field;
   final TextStyle style;
+  final bool Function(int pointer) caught;
 
   @override
-  Widget build(BuildContext context) => TextField(
-        controller: field.text,
-        focusNode: field.focus,
-        autofocus: true,
-        style: style,
-        maxLines: null,
-        minLines: 2,
-        textInputAction: TextInputAction.done,
-        textCapitalization: TextCapitalization.sentences,
-        cursorColor: style.color,
-        decoration: const InputDecoration.collapsed(hintText: null),
-        onSubmitted: (_) => field.done(),
-        onTapOutside: (_) => field.done(),
+  State<_Field> createState() => _FieldState();
+}
+
+class _FieldState extends State<_Field> {
+  late final _away = TapAway(onTap: () => widget.field.done(), caught: (pointer) => widget.caught(pointer));
+
+  @override
+  void dispose() {
+    _away.dispose();
+    super.dispose();
+  }
+
+  // No autofocus: the desk asks for the keyboard once, when the note opens.
+  @override
+  Widget build(BuildContext context) => KeyboardFocusGuard(
+        focus: widget.field.focus,
+        child: TextField(
+          controller: widget.field.text,
+          focusNode: widget.field.focus,
+          style: widget.style,
+          maxLines: null,
+          minLines: 2,
+          textInputAction: TextInputAction.done,
+          textCapitalization: TextCapitalization.sentences,
+          cursorColor: widget.style.color,
+          decoration: const InputDecoration.collapsed(hintText: null),
+          onSubmitted: (_) => widget.field.done(),
+          onTapOutside: _away.down,
+          onTapUpOutside: _away.up,
+        ),
       );
 }
 
 /// `or say it your way`.
 class _Answer extends StatefulWidget {
-  const _Answer({required this.onSay});
+  const _Answer({required this.onSay, required this.onAnswering, required this.caught});
 
   final ValueChanged<String>? onSay;
+  final ValueChanged<bool>? onAnswering;
+  final bool Function(int pointer) caught;
 
   @override
   State<_Answer> createState() => _AnswerState();
@@ -291,15 +328,34 @@ class _Answer extends StatefulWidget {
 class _AnswerState extends State<_Answer> {
   final _text = TextEditingController();
   final _focus = FocusNode();
+  late final _away = TapAway(onTap: _focus.unfocus, caught: (pointer) => widget.caught(pointer));
+  late final AppLifecycleListener _lifecycle;
+  bool _answering = false;
 
   @override
   void initState() {
     super.initState();
-    _focus.addListener(() => setState(() {}));
+    _focus.addListener(_focused);
+    // Left focused, it would raise the keyboard again on the way back.
+    _lifecycle = AppLifecycleListener(onHide: _focus.unfocus);
+  }
+
+  void _focused() {
+    if (_answering != _focus.hasFocus) {
+      _answering = _focus.hasFocus;
+      widget.onAnswering?.call(_answering);
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    if (_answering) {
+      final tell = widget.onAnswering;
+      WidgetsBinding.instance.addPostFrameCallback((_) => tell?.call(false));
+    }
+    _lifecycle.dispose();
+    _away.dispose();
     _text.dispose();
     _focus.dispose();
     super.dispose();
@@ -322,18 +378,22 @@ class _AnswerState extends State<_Answer> {
         ),
         child: Semantics(
           label: 'Or say it your way',
-          child: TextField(
-            controller: _text,
-            focusNode: _focus,
-            enabled: widget.onSay != null,
-            style: AtText.body,
-            textInputAction: TextInputAction.send,
-            decoration: InputDecoration.collapsed(
-              hintText: 'or say it your way',
-              hintStyle: AtText.small.copyWith(color: AtColors.mu),
+          child: KeyboardFocusGuard(
+            focus: _focus,
+            child: TextField(
+              controller: _text,
+              focusNode: _focus,
+              enabled: widget.onSay != null,
+              style: AtText.body,
+              textInputAction: TextInputAction.send,
+              decoration: InputDecoration.collapsed(
+                hintText: 'or say it your way',
+                hintStyle: AtText.small.copyWith(color: AtColors.mu),
+              ),
+              onSubmitted: _send,
+              onTapOutside: _away.down,
+              onTapUpOutside: _away.up,
             ),
-            onSubmitted: _send,
-            onTapOutside: (_) => _focus.unfocus(),
           ),
         ),
       );

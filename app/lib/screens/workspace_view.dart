@@ -239,6 +239,9 @@ final class _Read {
 class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin, BoxAttach<WorkspaceScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
+
+  /// Where the keys go once a note lets go of them.
+  final _here = FocusNode(debugLabel: 'workspace');
   late final CanvasController _canvas;
   late final _memory = widget.memory ?? CanvasMemory();
   final _dials = GlobalKey<TermDialsState>();
@@ -355,6 +358,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       reduceMotion: () => MediaQuery.disableAnimationsOf(context),
       onStall: _showStall,
       onMakeGoal: (words) => unawaited(_newGoal(words)),
+      front: () => ModalRoute.of(context)?.isCurrent ?? true,
     )..addListener(_deskChanged);
     _desk.dictation.addListener(_deskChanged);
     _seenBack = widget.state.sentBack?.seq;
@@ -444,6 +448,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _dictation.dispose();
     _composer.dispose();
     _focus.dispose();
+    _here.dispose();
     _canvas.dispose();
     super.dispose();
   }
@@ -539,6 +544,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
           ..gather(choice.notes)
           ..makeGoal(title: title);
     }
+  }
+
+  /// Closes the topmost thing open over the canvas; false when nothing is.
+  bool _stepOut() {
+    if (_desk.typing != null) {
+      _desk.commit();
+    } else if (_desk.gathered.isNotEmpty) {
+      _desk.clear();
+    } else if (_docked) {
+      _closeDock();
+    } else {
+      return false;
+    }
+    return true;
   }
 
   Future<void> _shelf() => showShelfSheet(
@@ -883,7 +902,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       said: attentionSaid(attention),
       onWaiting: listed ? null : _openDock,
       onFit: listed ? null : () => _canvas.fit(still: MediaQuery.disableAnimationsOf(context)),
-      onSettings: _channel == null ? null : widget.onSettings,
+      onSettings: _channel == null || widget.onSettings == null
+          ? null
+          : () {
+              _focus.unfocus();
+              widget.onSettings?.call();
+            },
     );
     final body = listed
         ? _back(_list(workspace, read))
@@ -942,15 +966,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
               ),
       ),
     );
-    BesideBack.maybeOf(context)?.canvasFirst = view != null;
+    final open = view != null || _desk.typing != null || _desk.gathered.isNotEmpty;
+    BesideBack.maybeOf(context)?.canvasFirst = open;
     return PopScope(
-      canPop: view == null,
+      canPop: !open,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) _closeDock();
+        // A swipe on the head leaves whatever is open: the words go with it.
+        if (popped) {
+          _desk.commit();
+        } else {
+          _stepOut();
+        }
       },
       child: CallbackShortcuts(
-        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _docked ? _closeDock() : widget.onBack()},
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (_stepOut()) {
+              _here.requestFocus();
+            } else {
+              widget.onBack();
+            }
+          },
+        },
         child: Focus(
+          focusNode: _here,
           autofocus: true,
           child: ColoredBox(color: AtColors.bg, child: AtPaneSeat(child: column)),
         ),
@@ -1021,7 +1060,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
           key: ValueKey('agent ${pane.id}'),
           agent: tileAgent(widget.state, pane),
           tab: pane.tab,
-          onTap: () => widget.onOpenAgent(pane),
+          // The box lets go first, or it would raise the keyboard again on
+          // the way back.
+          onTap: () {
+            _focus.unfocus();
+            widget.onOpenAgent(pane);
+          },
         );
       },
     );

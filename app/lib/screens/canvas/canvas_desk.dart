@@ -63,11 +63,11 @@ class CanvasDesk extends ChangeNotifier {
     required bool Function() reduceMotion,
     required this.onStall,
     required this.onMakeGoal,
+    required this.front,
   }) {
     dictation = Dictation(vsync: vsync, voice: voice, controller: _spoken, reduceMotion: reduceMotion);
     dictation.addListener(notifyListeners);
     text.addListener(_typed);
-    focus.addListener(_focused);
   }
 
   final CanvasController controller;
@@ -84,6 +84,9 @@ class CanvasDesk extends ChangeNotifier {
   /// Opens the New goal sheet on these words.
   ValueChanged<String> onMakeGoal;
 
+  /// Whether nothing stands over the canvas, so a field may take the keyboard.
+  bool Function() front;
+
   /// Where in the world a point of the window is; null off the canvas. The
   /// surface sets it.
   Offset? Function(Offset global)? dropAt;
@@ -94,7 +97,35 @@ class CanvasDesk extends ChangeNotifier {
   late final Dictation dictation;
   final _spoken = TextEditingController();
   final text = TextEditingController();
-  final focus = FocusNode(debugLabel: 'canvas note');
+
+  /// A node for each note opened, so that going from one note to the next asks
+  /// for the keyboard again.
+  FocusNode get focus => _focus;
+  late FocusNode _focus = _node();
+
+  FocusNode _node() => FocusNode(debugLabel: 'canvas note')..addListener(_focused);
+
+  /// The touch that last caught the canvas in motion: it is not a tap away
+  /// from a field.
+  int? _caught;
+  String? _answering;
+
+  /// The thought's card whose own field has the keyboard.
+  String? get answering => _answering;
+
+  void catches(int pointer) => _caught = pointer;
+  bool caughtBy(int pointer) => _caught == pointer;
+
+  void answers(String card, bool on) {
+    if (on) {
+      _answering = card;
+    } else if (_answering == card) {
+      _answering = null;
+    } else {
+      return;
+    }
+    notifyListeners();
+  }
 
   /// The goal a carried note is over, and the one something just landed in.
   final over = ValueNotifier<String?>(null);
@@ -148,9 +179,11 @@ class CanvasDesk extends ChangeNotifier {
     if (!_disposed) super.notifyListeners();
   }
 
+  /// Gathering ends the note being typed: the foot is the gathered notes'.
   void toggle(String id) {
     if (!_gathered.remove(id)) {
       if (!(aside.card(id)?.gatherable ?? false)) return;
+      commit();
       _gathered.add(id);
     }
     notifyListeners();
@@ -158,6 +191,7 @@ class CanvasDesk extends ChangeNotifier {
 
   void gather(Iterable<String> ids) {
     final taken = [for (final id in ids) if (aside.card(id)?.gatherable ?? false) id];
+    if (taken.isNotEmpty) commit();
     _gathered.addAll(taken);
     notifyListeners();
   }
@@ -228,7 +262,9 @@ class CanvasDesk extends ChangeNotifier {
   void _open(String words) {
     text.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
     _lines = words.length;
-    focus.requestFocus();
+    final old = _focus..removeListener(_focused);
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    _focus = _node()..requestFocus();
     notifyListeners();
   }
 
@@ -317,11 +353,13 @@ class CanvasDesk extends ChangeNotifier {
     if (_disposed) return;
     _listening = null;
     final words = _spoken.text.trim();
-    if (kept && words.isNotEmpty) {
+    if (kept && words.isNotEmpty && front()) {
       startNote(at, words: words, still: true);
-    } else {
-      notifyListeners();
+      return;
     }
+    // Something was opened while they were read: they are kept, unchecked.
+    if (kept && words.isNotEmpty) _keep(asks()?.addNote(words), at);
+    notifyListeners();
   }
 
   // What the gathered can become.

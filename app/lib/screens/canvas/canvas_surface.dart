@@ -139,6 +139,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   bool _far = false;
   bool _wasTyping = false;
 
+  /// The touch came down close enough to read what is typed.
+  bool _wasNear = false;
+
+  /// The fingers on the canvas: while there is one, only it moves the camera.
+  final _fingers = <int>{};
+
   CanvasController get _controller => widget.controller;
   CanvasDesk get _desk => widget.desk;
 
@@ -153,7 +159,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _controller.handover.addListener(_handedOver);
     _desk.addListener(_deskChanged);
     _desk.dropAt = _dropAt;
-    _lifecycle = AppLifecycleListener(onHide: _remember, onShow: _comeBack);
+    _lifecycle = AppLifecycleListener(onHide: _hidden, onShow: _comeBack);
   }
 
   @override
@@ -206,6 +212,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     widget.memory
       ..camera = _controller.camera.value
       ..leftAt = DateTime.now();
+  }
+
+  /// A note left open would raise the keyboard again on the way back.
+  void _hidden() {
+    _desk.commit();
+    _remember();
   }
 
   void _comeBack() {
@@ -410,7 +422,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final still = _still;
     final foot = AtSpace.space3 + (widget.corner == null ? 0 : AtSizes.hit + AtSpace.space3);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _fingers.isNotEmpty) return;
       final camera = _controller.restingAt;
       if (camera == null) return;
       final below = camera.rectToScreen(rect).bottom - (_controller.viewport.height - foot);
@@ -488,10 +500,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   Camera _anchorCamera = const Camera();
   Offset _anchor = Offset.zero;
 
-  bool _touch() {
+  bool _touch(int pointer) {
     final caught = _controller.moving;
+    if (caught) _desk.catches(pointer);
     _controller.stop();
-    _wasTyping = _desk.typing != null;
+    _wasTyping = _desk.typing != null || _desk.answering != null;
+    _wasNear = !_controller.handover.value.isFar;
     return caught;
   }
 
@@ -544,6 +558,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   void _release(Offset focal, Offset velocity) {
+    // Pinched far out, what was being typed is part of the pile, out of sight.
+    if (_wasNear && _controller.handover.value.isFar) {
+      _desk.commit();
+      if (_desk.answering != null) FocusManager.instance.primaryFocus?.unfocus();
+    }
     final camera = _controller.camera.value;
     final held = clampScale(camera, focal);
     if (held != camera) {
@@ -666,7 +685,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   /// A tap that landed on nothing: from far away it goes to the goal under it,
   /// else it puts the gathered down, else a thought is typed there.
   void _tapped(TapUpDetails details) {
-    // It only closed the note that was being typed.
+    // It only closed what was being typed.
     if (_wasTyping) return;
     final at = _world(details.localPosition);
     if (_controller.handover.value.isFar) {
@@ -775,6 +794,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       onAction: card.action == null ? null : () => _desk.act(card),
       onSay: asking ? (words) => _desk.answer(card, words) : null,
       onRetry: card.failure == null ? null : () => _desk.retry(card),
+      onAnswering: asking ? (on) => _desk.answers(card.id, on) : null,
+      caught: _desk.caughtBy,
     );
     final built = RepaintBoundary(
       child: _Detail(
@@ -894,8 +915,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       final card = _cards[id];
       final key = _noteKey(id);
       final held = lifted.contains(id);
-      // The field and what a finger holds stay built wherever they are.
-      if (card == null || !_shown.contains(key) && !held && id != typing) continue;
+      // A field with the keyboard and what a finger holds stay built wherever
+      // they are.
+      if (card == null || !_shown.contains(key) && !held && id != typing && id != _desk.answering) continue;
       final note = _note(card);
       drawn[key] = (widget: note, rect: rect);
       (held ? on : children).add(CanvasItem(
@@ -981,6 +1003,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                       fit: StackFit.expand,
                       children: [
                         Listener(
+                          onPointerDown: (event) => _fingers.add(event.pointer),
+                          onPointerUp: (event) => _fingers.remove(event.pointer),
+                          onPointerCancel: (event) => _fingers.remove(event.pointer),
                           onPointerSignal: _wheel,
                           child: RawGestureDetector(
                             behavior: HitTestBehavior.opaque,

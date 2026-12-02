@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/canvas/attention_dock.dart';
 import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
 import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
+import 'package:agent_terminal/screens/canvas/canvas_head.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
 import 'package:agent_terminal/screens/canvas/canvas_sheets.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
@@ -19,6 +22,7 @@ import 'package:agent_terminal/state/canvas_camera.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
 import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/term_dials.dart';
+import 'package:agent_terminal/voice/voice_input.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -101,9 +105,9 @@ String _canvas({
 
 ServerEvent _event(String line) => ServerEvent(ServerMsg.fromJson(jsonObject(line)));
 
-AppState _state(String canvas, {String? log}) {
+AppState _state(String canvas, {String? log, String? fleet}) {
   var state = reduce(const AppState(), _event(_welcome));
-  for (final line in [_fleet, log ?? _log, canvas]) {
+  for (final line in [fleet ?? _fleet, log ?? _log, canvas]) {
     state = reduce(state, _event(line));
   }
   return reduce(state, const ConnectionEvent(Connection.live));
@@ -162,6 +166,24 @@ final class _Asks implements CanvasAsks {
 
 typedef _Sent = ({String text, List<String> notes, List<String> mentions, GoalTerms? terms});
 
+const _keyboard = 320.0;
+
+final class _Voice implements VoiceInput {
+  final words = Completer<String>();
+
+  @override
+  Future<VoiceRefusal?> start() async => null;
+
+  @override
+  double get level => 0.5;
+
+  @override
+  Future<String> finish() => words.future;
+
+  @override
+  Future<void> cancel() async {}
+}
+
 final class _Screen {
   final asks = _Asks();
   final memory = CanvasMemory();
@@ -169,36 +191,64 @@ final class _Screen {
   final remembered = <TermsChoice>[];
   bool accepts = true;
   final opened = <String>[];
+  final navigator = GlobalKey<NavigatorState>();
+  int left = 0;
+  bool pushed = false;
+  VoiceInput? voice;
 
-  Widget app(AppState state) => MaterialApp(
+  Widget app(AppState state) => _shell(home: _workspace(state));
+
+  Widget _shell({required Widget home}) => MaterialApp(
+        navigatorKey: navigator,
         debugShowCheckedModeBanner: false,
         theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
-        home: Material(
-          color: AtColors.bg,
-          child: WorkspaceScreen(
-            state: state,
-            workspaceId: 'w17',
-            memory: memory,
-            asks: (_) => asks,
-            onDecide: (_) => true,
-            onOpenTerminal: (_) {},
-            onBack: () {},
-            onOpenGoal: opened.add,
-            onCorrect: (_, _, _) => true,
-            onOpenAgent: (_) {},
-            onWatch: (_) {},
-            onUnwatch: (_) {},
-            onPost: (_, text, {mentions = const [], media = const [], terms, notes = const []}) {
-              sent.add((text: text, notes: notes, mentions: mentions, terms: terms));
-              return accepts;
-            },
-            onTerms: (_, choice) => remembered.add(choice),
-            onRetryPost: (_) {},
-            onDeletePost: (_) {},
-            onRetry: () {},
-          ),
+        home: home,
+      );
+
+  Widget _workspace(AppState state) => Material(
+        color: AtColors.bg,
+        child: WorkspaceScreen(
+          state: state,
+          workspaceId: 'w17',
+          memory: memory,
+          asks: (_) => asks,
+          onDecide: (_) => true,
+          onOpenTerminal: (_) {},
+          onBack: () => navigator.currentState?.maybePop(),
+          onOpenGoal: (goal) {
+            opened.add(goal);
+            _cover();
+          },
+          onCorrect: (_, _, _) => true,
+          onOpenAgent: (_) => _cover(),
+          onWatch: (_) {},
+          onUnwatch: (_) {},
+          onPost: (_, text, {mentions = const [], media = const [], terms, notes = const []}) {
+            sent.add((text: text, notes: notes, mentions: mentions, terms: terms));
+            return accepts;
+          },
+          onTerms: (_, choice) => remembered.add(choice),
+          onRetryPost: (_) {},
+          onDeletePost: (_) {},
+          onRetry: () {},
+          voice: voice,
         ),
       );
+
+  /// Something opens over the canvas, as in the app.
+  void _cover() {
+    if (!pushed) return;
+    unawaited(navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => const Material())));
+  }
+
+  /// The canvas pushed over Home, so a Back that gets through leaves it.
+  Future<void> push(WidgetTester tester, AppState state) async {
+    pushed = true;
+    await tester.pumpWidget(_shell(home: const Material()));
+    final route = MaterialPageRoute<void>(builder: (_) => _workspace(state));
+    unawaited(navigator.currentState!.push(route).then((_) => left++));
+    await tester.pumpAndSettle();
+  }
 }
 
 Future<_Screen> _mount(WidgetTester tester, AppState state, {Size size = const Size(412, 915)}) async {
@@ -236,6 +286,68 @@ Future<void> _hold(WidgetTester tester, String id) async {
   await tester.longPress(_tile(id));
   await tester.pumpAndSettle();
 }
+
+Future<_Screen> _pushed(WidgetTester tester, AppState state, {VoiceInput? voice}) async {
+  tester.view.physicalSize = const Size(412, 915);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final screen = _Screen()..voice = voice;
+  await screen.push(tester, state);
+  await _toNotes(tester);
+  return screen;
+}
+
+Finder _fieldIn(String id) => find.descendant(of: _tile(id), matching: find.byType(EditableText));
+
+bool _keyboardAsked(WidgetTester tester) => tester.testTextInput.isVisible;
+
+/// What a tap on a note does on a phone: the field, then the keyboard rises.
+Future<void> _type(WidgetTester tester, String id, {String? words}) async {
+  await tester.tap(_tile(id));
+  await tester.pumpAndSettle();
+  tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+  await tester.pumpAndSettle();
+  if (words != null) await tester.enterText(_fieldIn(id), words);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _keyboardAway(WidgetTester tester) async {
+  tester.view.viewInsets = FakeViewPadding.zero;
+  await tester.pumpAndSettle();
+}
+
+/// A point of the canvas with nothing on it.
+Offset _bareSpot(WidgetTester tester) {
+  final canvas = tester.getRect(find.byType(CanvasSurface));
+  final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+  final layout = surface.controller.layout;
+  final camera = surface.controller.camera.value;
+  final taken = [...layout.notes.values, ...layout.regions.values, ...layout.agents.values, ...layout.thoughts.values];
+  for (var down = canvas.height - 60; down > 80; down -= 20) {
+    for (var across = canvas.width - 40; across > 40; across -= 20) {
+      final world = camera.toWorld(Offset(across, down));
+      if (!taken.any((rect) => rect.inflate(30).contains(world))) return canvas.topLeft + Offset(across, down);
+    }
+  }
+  throw StateError('no bare canvas');
+}
+
+Future<void> _back(WidgetTester tester) async {
+  await tester.binding.handlePopRoute();
+  await tester.pumpAndSettle();
+}
+
+final _asking = {
+  'id': '80',
+  'at': 1795340300,
+  'kind': 'think',
+  'notes': ['61'],
+  'state': {'is': 'answered'},
+  'by': {'kind': 'agent', 'pane': 'w17:p1', 'profile': 'hermes'},
+  'said': [
+    {'at': 1795340300, 'by': _hermes, 'kind': 'asks', 'text': 'Which page first?', 'choices': ['Booking']},
+  ],
+};
 
 void main() {
   testWidgets('from far the loose notes are one pile; a tap flies to them and offers a sort', (tester) async {
@@ -949,5 +1061,327 @@ void main() {
     await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(screen.asks.retried, ['80']);
+  });
+
+  group('the keyboard', () {
+    testWidgets('a pan or a pinch while typing keeps the note and its keyboard', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+      final before = _camera(tester);
+
+      await tester.dragFrom(_bareSpot(tester), const Offset(-60, -40));
+      await tester.pumpAndSettle();
+      expect(_camera(tester), isNot(before));
+      expect(desk(tester).typing?.card?.id, '62');
+      expect(_keyboardAsked(tester), isTrue);
+
+      // One finger rests while the other pinches.
+      final spot = _bareSpot(tester);
+      final resting = await tester.startGesture(spot);
+      final moving = await tester.startGesture(spot - const Offset(100, 100));
+      await moving.moveBy(const Offset(-30, -30));
+      await moving.up();
+      await resting.up();
+      await tester.pumpAndSettle();
+      expect(desk(tester).typing?.card?.id, '62');
+      expect(_keyboardAsked(tester), isTrue);
+      expect(screen.asks.added, isEmpty);
+    });
+
+    testWidgets('a tap away ends the note and starts no other', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      final finger = await tester.startGesture(_bareSpot(tester));
+      await finger.moveBy(const Offset(3, 3));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(desk(tester).typing, isNull);
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets('a touch that catches the canvas in flight keeps the note', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62');
+      final spot = _bareSpot(tester);
+
+      await tester.flingFrom(spot, const Offset(0, -120), 1500);
+      await tester.pump(const Duration(milliseconds: 16));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      expect(surface.controller.moving, isTrue);
+      await tester.tapAt(spot);
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing?.card?.id, '62');
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('a tap on the edge of the note being typed keeps it', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62');
+
+      await tester.tapAt(tester.getTopLeft(_tile('62')) + const Offset(4, 4));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing?.card?.id, '62');
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('a tap on another note moves the keyboard to it', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      await tester.tap(_tile('61'));
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(desk(tester).typing?.card?.id, '61');
+      expect(tester.widget<EditableText>(_fieldIn('61')).focusNode.hasFocus, isTrue);
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('holding a note while another is typed ends it and gathers', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      await _hold(tester, '61');
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(desk(tester).typing, isNull);
+      expect(find.text('1 gathered'), findsOneWidget);
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets('a pinch out until the note is part of the pile ends it', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+      final spot = _bareSpot(tester);
+
+      final one = await tester.startGesture(spot);
+      final two = await tester.startGesture(spot - const Offset(200, 200));
+      await one.moveBy(const Offset(-70, -70));
+      await two.moveBy(const Offset(70, 70));
+      await tester.pump();
+      expect(desk(tester).typing, isNotNull, reason: 'the fingers may still come back');
+      await one.up();
+      await two.up();
+      await tester.pumpAndSettle();
+
+      expect(_camera(tester).scale, lessThan(0.85));
+      expect(desk(tester).typing, isNull);
+      expect(screen.asks.added.single.replaces, '62');
+    });
+
+    testWidgets('the keyboard moving under a finger leaves the canvas to the finger', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62');
+
+      final finger = await tester.startGesture(_bareSpot(tester) - const Offset(0, 200));
+      await finger.moveBy(const Offset(0, 150));
+      await finger.moveBy(const Offset(0, 150));
+      await tester.pump();
+      final held = _camera(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(_camera(tester), held);
+      await finger.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a rising keyboard brings the note up one way, and putting it away moves nothing back', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await tester.dragFrom(_bareSpot(tester), const Offset(0, 250));
+      await tester.pumpAndSettle();
+      await tester.tap(_tile('62'));
+      await tester.pump();
+
+      var last = _camera(tester).offset.dy;
+      for (var up = 40.0; up <= 520; up += 40) {
+        tester.view.viewInsets = FakeViewPadding(bottom: up);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(_camera(tester).offset.dy, lessThanOrEqualTo(last + 0.5));
+        last = _camera(tester).offset.dy;
+      }
+      await tester.pumpAndSettle();
+      final canvas = tester.getRect(find.byType(CanvasSurface));
+      expect(tester.getRect(_tile('62')).bottom, lessThanOrEqualTo(canvas.bottom));
+
+      final brought = _camera(tester);
+      await _keyboardAway(tester);
+      expect(_camera(tester), brought);
+    });
+
+    testWidgets('putting the keyboard away ends the note and stays on the canvas', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      await _keyboardAway(tester);
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(desk(tester).typing, isNull);
+      expect(screen.left, 0);
+      await _back(tester);
+      expect(screen.left, 1);
+    });
+
+    for (final way in ['Back', 'Escape', 'the back arrow']) {
+      testWidgets('$way steps out one layer at a time: the note, the gathering, the dock, the canvas', (tester) async {
+        final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+        Future<void> out() async {
+          switch (way) {
+            case 'Back':
+              await _back(tester);
+            case 'Escape':
+              await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+              await tester.pumpAndSettle();
+            default:
+              await tester.tap(find.bySemanticsLabel('Back to Home'));
+              await tester.pumpAndSettle();
+          }
+        }
+
+        tester.widget<CanvasHead>(find.byType(CanvasHead)).onWaiting!();
+        await tester.pumpAndSettle();
+        final dock = find.byType(AttentionDock);
+        bool docked() => tester.widget<AttentionDock>(dock).view != null;
+        expect(docked(), isTrue);
+        desk(tester).gather(['61']);
+        await tester.pumpAndSettle();
+        desk(tester).edit(desk(tester).aside.card('62')!, const Offset(0, 0));
+        await tester.pumpAndSettle();
+        await tester.enterText(_fieldIn('62'), 'Gift cards by email');
+
+        await out();
+        expect(desk(tester).typing, isNull);
+        expect(screen.asks.added.single.replaces, '62');
+        expect(desk(tester).gathered, ['61']);
+        await out();
+        expect(desk(tester).gathered, isEmpty);
+        expect(docked(), isTrue);
+        await out();
+        expect(docked(), isFalse);
+        expect(screen.left, 0);
+        await out();
+        expect(screen.left, 1);
+      });
+    }
+
+    testWidgets('a canvas that is swiped away keeps what was being typed', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      screen.navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('leaving the app keeps the note, and coming back raises no keyboard', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await _type(tester, '62', words: 'Gift cards by email');
+
+      for (final to in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        tester.binding.handleAppLifecycleStateChanged(to);
+      }
+      await tester.pump();
+      for (final to in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(to);
+      }
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.added.single.replaces, '62');
+      expect(desk(tester).typing, isNull);
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets("back from an agent, the list's box does not raise the keyboard again", (tester) async {
+      final listed = _state(
+        _canvas(goals: const []),
+        log: _logOf(const []),
+        fleet: _fleet.replaceFirst(',"member":{"lead":true}', ''),
+      );
+      final screen = await _pushed(tester, listed);
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(_keyboardAsked(tester), isTrue);
+      await tester.tap(find.bySemanticsLabel(RegExp(', tab 1, ')));
+      await tester.pumpAndSettle();
+
+      screen.navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets('words still being read when a goal opens are kept without a keyboard', (tester) async {
+      final voice = _Voice();
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)), voice: voice);
+      final held = desk(tester);
+      unawaited(held.listen(still: true));
+      await tester.pump();
+      unawaited(held.heard(kept: true));
+      await tester.pump(const Duration(seconds: 1));
+      tester.widget<CanvasSurface>(find.byType(CanvasSurface)).onOpenGoal('23');
+      await tester.pump(const Duration(seconds: 1));
+
+      voice.words.complete('Ask about parking');
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.added.single.text, 'Ask about parking');
+      expect(_keyboardAsked(tester), isFalse);
+      screen.navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(desk(tester).typing, isNull);
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets('an answer being typed outlasts a pan, and a tap away only closes it', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three, thoughts: [_asking])));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final card = surface.controller.layout.notes['t80.0']!;
+      surface.controller.jump(Camera.placing(card.topLeft, const Offset(60, 60), 1));
+      await tester.pumpAndSettle();
+      final answer = find.descendant(of: _tile('t80.0'), matching: find.byType(EditableText));
+      await tester.tap(answer);
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+      await tester.pumpAndSettle();
+      await tester.enterText(answer, 'The booking');
+
+      await tester.dragFrom(_bareSpot(tester), const Offset(-700, 0));
+      await tester.pumpAndSettle();
+      expect(_keyboardAsked(tester), isTrue);
+      surface.controller.jump(Camera.placing(card.topLeft, const Offset(60, 60), 1));
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(answer).controller.text, 'The booking');
+      expect(tester.widget<EditableText>(answer).focusNode.hasFocus, isTrue);
+
+      await tester.tapAt(_bareSpot(tester));
+      await tester.pumpAndSettle();
+      expect(_keyboardAsked(tester), isFalse);
+      expect(desk(tester).typing, isNull);
+      expect(screen.asks.added, isEmpty);
+    });
+
+    testWidgets('putting the keyboard away lets go of an answer', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three, thoughts: [_asking])));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      surface.controller.jump(Camera.placing(surface.controller.layout.notes['t80.0']!.topLeft, const Offset(60, 60), 1));
+      await tester.pumpAndSettle();
+      final answer = find.descendant(of: _tile('t80.0'), matching: find.byType(EditableText));
+      await tester.tap(answer);
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+      await tester.pumpAndSettle();
+
+      await _keyboardAway(tester);
+
+      expect(tester.widget<EditableText>(answer).focusNode.hasFocus, isFalse);
+    });
   });
 }
