@@ -169,6 +169,7 @@ void main() {
     voice.words?.complete('run the tests again');
     await tester.pumpAndSettle();
     expect(_boxText(tester), 'then run the tests again');
+    expect(tester.widget<TextField>(find.byType(TextField)).style?.color, AtColors.ink, reason: 'the words settle to ink');
     expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isFalse);
     expect(sent, isEmpty, reason: 'the words never send on their own');
 

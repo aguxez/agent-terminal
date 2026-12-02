@@ -858,8 +858,9 @@ class _RowTileState extends State<_RowTile>
   }
 
   void _catch() {
+    // Only a row still moving is caught: one that flew off and stayed starts over.
+    _caught = _x.isAnimating ? _travelAt(_x.value) : 0;
     _x.stop();
-    _caught = _travelAt(_x.value);
     _ticked = _allowed(_caught) && _caught.abs() >= _width * sideArmAt;
   }
 
