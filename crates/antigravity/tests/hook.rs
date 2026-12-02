@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use at_harness::{guard, Adapter};
 use at_antigravity::Antigravity;
+use at_proto::Access;
 
 const PAYLOAD: &str = include_str!("fixtures/hook-pretooluse-force-push.json");
 
@@ -30,5 +31,17 @@ fn a_refusal_is_given_in_the_form_the_harness_honours() {
     let answer = adapter.hook_deny("Refused: hard line force-push");
     assert_eq!(answer.exit, 0);
     assert!(answer.stdout.contains(r#""decision":"deny""#), "{}", answer.stdout);
-    assert_eq!(adapter.hook_allow().stdout, "{}");
+}
+
+#[test]
+fn what_is_let_go_names_the_decision_the_access_asks_for() {
+    for (access, stdout) in [
+        (Some(Access::Ask), r#"{"decision":"force_ask"}"#),
+        (Some(Access::Branch), r#"{"decision":"allow"}"#),
+        (Some(Access::Full), r#"{"decision":"allow"}"#),
+        (None, r#"{"decision":"ask"}"#),
+    ] {
+        let answer = Antigravity.hook_allow(access);
+        assert_eq!((answer.stdout.as_str(), answer.exit), (stdout, 0), "{access:?}");
+    }
 }

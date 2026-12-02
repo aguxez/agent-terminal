@@ -166,8 +166,9 @@ pub trait Adapter: Sync {
     /// How this harness's hook refuses a call, in the form the spike showed it
     /// honours under every mode (`docs/HARNESSES.md`, Access presets).
     fn hook_deny(&self, reason: &str) -> guard::HookAnswer;
-    /// How it lets one go; Antigravity wants `{}`.
-    fn hook_allow(&self) -> guard::HookAnswer {
+    /// How it lets one go, under the goal's `access` (None: on no goal).
+    /// Antigravity wants a `decision` on stdout; the rest say nothing.
+    fn hook_allow(&self, _access: Option<at_proto::Access>) -> guard::HookAnswer {
         guard::HookAnswer::allow()
     }
     /// The harness session the pane runs, so what the host remembers about a

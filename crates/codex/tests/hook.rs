@@ -30,5 +30,5 @@ fn a_refusal_is_given_in_the_form_the_harness_honours() {
     let answer = adapter.hook_deny("Refused: hard line force-push");
     assert_eq!(answer.exit, 2);
     assert!(answer.stderr.contains("Refused"));
-    assert_eq!(adapter.hook_allow(), guard::HookAnswer::allow());
+    assert_eq!(adapter.hook_allow(None), guard::HookAnswer::allow());
 }

@@ -125,11 +125,11 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
         Err(why) => return Judged::refuse(adapter.hook_deny(&format!("Refused: the guard could not read its setup ({why}). Tell the person.")), "unreadable-setup"),
     };
     let Some(ctx) = &setup.ctx else {
-        return Judged::allow(adapter.hook_allow(), Vec::new());
+        return Judged::allow(adapter.hook_allow(None), Vec::new());
     };
     let call = match adapter.hook_call(payload) {
         Hook::Shell(call) => call,
-        Hook::NotShell => return Judged::allow(adapter.hook_allow(), Vec::new()),
+        Hook::NotShell => return Judged::allow(adapter.hook_allow(Some(ctx.access)), Vec::new()),
         Hook::Unreadable => return Judged::refuse(adapter.hook_deny("Refused: the guard could not read this hook's payload. Tell the person."), "unreadable-hook"),
     };
     let dir = call.cwd.clone().unwrap_or_else(|| ctx.worktree.clone());
@@ -141,7 +141,7 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
         cwd: call.cwd,
     };
     match guard::decide(&call, ctx, &setup.policy, &setup.grants) {
-        Verdict::Allow { spent } => Judged::allow(adapter.hook_allow(), spent),
+        Verdict::Allow { spent } => Judged::allow(adapter.hook_allow(Some(ctx.access)), spent),
         Verdict::Refuse(line) => {
             let words = if setup.headless { guard::headless_refusal_words(line) } else { guard::refusal_words(line, ctx) };
             Judged::refuse(adapter.hook_deny(&words), line.kind())
@@ -264,11 +264,24 @@ mod tests {
     }
 
     #[test]
-    fn a_command_that_crosses_nothing_runs_and_antigravity_still_answers() {
+    fn a_command_that_crosses_nothing_runs() {
         let safe = CLAUDE.replace("git push --force origin work", "git push origin goal-3726");
         assert_eq!(run(&Harness::Claude, &safe, &env(&[]), &OnBranch), HookAnswer::allow());
+    }
+
+    #[test]
+    fn antigravity_names_a_decision_for_what_it_lets_go_by_access() {
         let safe = ANTIGRAVITY.replace("git push --force origin work", "git status");
-        assert_eq!(run(&Harness::Antigravity, &safe, &env(&[]), &OnBranch).stdout, "{}");
+        let not_shell = ANTIGRAVITY.replace(r#""name": "run_command""#, r#""name": "view_file""#);
+        assert_ne!(not_shell, ANTIGRAVITY);
+        for (access, decision) in [("ask", "force_ask"), ("branch", "allow"), ("full", "allow")] {
+            for payload in [&safe, &not_shell] {
+                let answer = run(&Harness::Antigravity, payload, &env(&[("AT_GUARD_ACCESS", access)]), &OnBranch);
+                assert_eq!(answer, HookAnswer::json(serde_json::json!({"decision": decision})), "{access}: {payload}");
+            }
+        }
+        let none = |_: &str| None;
+        assert_eq!(run(&Harness::Antigravity, &safe, &none, &OnBranch), HookAnswer::json(serde_json::json!({"decision": "ask"})));
     }
 
     #[test]

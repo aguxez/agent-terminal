@@ -29,8 +29,15 @@ impl Adapter for Antigravity {
         guard::HookAnswer::json(serde_json::json!({"decision": "deny", "reason": reason}))
     }
 
-    fn hook_allow(&self) -> guard::HookAnswer {
-        guard::HookAnswer::json(serde_json::json!({}))
+    /// agy denies a call whose answer names no `decision`. Under ask it is
+    /// `force_ask`, so a cached "Always Allow" does not answer for the person.
+    fn hook_allow(&self, access: Option<Access>) -> guard::HookAnswer {
+        let decision = match access {
+            Some(Access::Ask) => "force_ask",
+            Some(Access::Branch | Access::Full) => "allow",
+            None => "ask",
+        };
+        guard::HookAnswer::json(serde_json::json!({"decision": decision}))
     }
 
     fn agent(&self) -> &'static str { "agy" }
