@@ -39,6 +39,20 @@ impl Composer {
     }
 }
 
+impl Composer {
+    /// Whether `rows` show an empty composer: nothing after the glyph on its
+    /// row, or only a placeholder. Only the glyph's row counts, since a draft
+    /// starts there and some harnesses draw their footer right under it. No
+    /// glyph is not empty: a composer that cannot be found may hold anything.
+    pub fn empty(&self, rows: &[String]) -> bool {
+        let Some(after) = rows.iter().find_map(|row| row.split_once(self.glyph).map(|(_, after)| after)) else {
+            return false;
+        };
+        let held = squash(after);
+        held.is_empty() || self.placeholders.iter().any(|placeholder| held.starts_with(&squash(placeholder)))
+    }
+}
+
 fn squash(text: &str) -> String {
     text.split_whitespace().collect()
 }
@@ -60,6 +74,15 @@ mod tests {
         assert!(CODEX_LIKE.holds(&box_, "look at this picture, the colours are off and the margins too and more"));
         assert!(CODEX_LIKE.holds(&box_, ""));
         assert!(!CODEX_LIKE.holds(&box_, "margins"), "a short message must end the draft whole");
+    }
+
+    #[test]
+    fn a_composer_is_empty_with_nothing_or_a_placeholder_on_its_glyph_row() {
+        assert!(CODEX_LIKE.empty(&rows("› Ask Codex to do anything\n  GPT-6 medium · ~/src")), "the footer under it is not a draft");
+        assert!(CODEX_LIKE.empty(&rows("›\n  ? for shortcuts")));
+        assert!(!CODEX_LIKE.empty(&rows("› half a thought\n  GPT-6 medium")));
+        assert!(!CODEX_LIKE.empty(&rows("› [Image #1]")), "an attachment is held");
+        assert!(!CODEX_LIKE.empty(&rows("no composer here")), "a composer not found may hold anything");
     }
 
     #[test]

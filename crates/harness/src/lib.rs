@@ -134,6 +134,18 @@ pub trait Adapter: Sync {
     fn unsent(&self, _view: &PaneView, _text: &str) -> Option<bool> {
         None
     }
+    /// Whether the composer holds nothing the person typed or attached, so a
+    /// line the host types would not land on a draft. None when this adapter
+    /// cannot read its composer.
+    fn composer_empty(&self, _view: &PaneView) -> Option<bool> {
+        None
+    }
+    /// The first of [`screen::lines`] that belongs to the composer or the
+    /// chrome drawn with it (its rules, status bar and hint rows), so what
+    /// lies above it is the conversation. None when the composer is not found.
+    fn composer_top(&self, _view: &PaneView) -> Option<usize> {
+        None
+    }
     /// None when the host knows no safe interrupt for this harness.
     fn interrupt(&self) -> Option<Interrupt>;
 

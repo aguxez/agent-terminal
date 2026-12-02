@@ -214,6 +214,16 @@ pub fn settled(goal: &str, tasks: &[TaskThread]) -> Option<Vec<String>> {
     Some(commits)
 }
 
+/// Whether `goal` still has a task that is not finished (completed, failed or
+/// canceled), besides the goal itself: its lead is waiting on that work.
+pub fn unfinished(goal: &str, tasks: &[TaskThread]) -> bool {
+    tasks.iter().map(|thread| &thread.message).any(|message| {
+        !is_goal(message)
+            && goal_label(&message.labels).as_deref() == Some(goal)
+            && message.task.as_ref().is_some_and(|task| !finished(&task.state))
+    })
+}
+
 /// The commit ids a task's result names: words of 7 to 40 hex digits with at
 /// least one digit in them, so an all-letter word like `defaced` is not one.
 pub fn shas(text: &str) -> Vec<String> {
@@ -265,6 +275,16 @@ mod tests {
         thread(&format!(
             r#"{{"message":{{"id":"{id}","channel":"agent-terminal","text":"t","labels":{{"goal":"{goal}"}},"task":{{"state":"{state}","by":"local:user:ada+hermes","result":{result}}}}}}}"#
         ))
+    }
+
+    #[test]
+    fn a_goal_with_an_open_task_is_unfinished_and_its_own_root_does_not_count() {
+        let root = thread(r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"},"task":{"state":"claimed"}}}"#);
+        let tasks = [root.clone(), task("41", "40", "completed", Some("abc1234")), task("42", "40", "blocked", None), task("43", "50", "ready", None)];
+        assert!(unfinished("40", &tasks), "a held task is not finished");
+        let done = [root, task("41", "40", "completed", Some("abc1234")), task("42", "40", "canceled", None)];
+        assert!(!unfinished("40", &done), "completed and canceled are finished; the claimed root is the goal itself");
+        assert!(!unfinished("60", &done), "a goal with no tasks waits on nothing");
     }
 
     #[test]

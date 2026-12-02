@@ -179,6 +179,14 @@ impl Adapter for Hermes {
         composer::unsent(view.screen, text)
     }
 
+    fn composer_empty(&self, view: &PaneView) -> Option<bool> {
+        composer::empty(view.screen)
+    }
+
+    fn composer_top(&self, view: &PaneView) -> Option<usize> {
+        composer::top(view.screen)
+    }
+
     /// Not Ctrl+C: on an idle Hermes that exits the TUI, and with a draft in
     /// its composer it only clears the draft. A double Esc interrupts a running
     /// turn and does nothing when none runs.

@@ -109,6 +109,14 @@ pub enum Note {
     /// leads and how to work it.
     /// `terms` is what its terms mean in words, for a goal sent with them.
     Opened { goal: String, channel: String, terms: Option<String> },
+    /// The claimant of task `id` sat idle for [`crate::board::stuck::STUCK`]:
+    /// it is asked to finish, or to ask on the board.
+    Nudge { id: String, channel: String, actor: String, goal: Option<String> },
+    /// `worker` (as the app names it) stayed idle on task `id` after its
+    /// nudge, holding it as `holder`: `lead` hears with the end of its screen.
+    /// `thread` is `<id>/stuck`, so a lead told about the task before hears
+    /// this too.
+    Stuck { id: String, thread: String, channel: String, lead: String, worker: String, holder: String, tail: Vec<String>, goal: Option<String> },
 }
 
 impl Note {
@@ -140,7 +148,9 @@ impl Note {
     /// and for a mention, which names its actor.
     pub fn goal(&self) -> Option<&str> {
         match self {
-            Note::Ready { goal, .. } | Note::Said { goal, .. } | Note::Done { goal, .. } => goal.as_deref(),
+            Note::Ready { goal, .. } | Note::Said { goal, .. } | Note::Done { goal, .. } | Note::Nudge { goal, .. } | Note::Stuck { goal, .. } => {
+                goal.as_deref()
+            }
             Note::Opened { goal, .. } => Some(goal),
             Note::Mention { .. } => None,
         }
@@ -151,8 +161,9 @@ impl Note {
         match self {
             Note::Ready { id, .. } => id,
             Note::Mention { root, .. } => root,
-            Note::Said { thread, .. } | Note::Done { thread, .. } => thread,
+            Note::Said { thread, .. } | Note::Done { thread, .. } | Note::Stuck { thread, .. } => thread,
             Note::Opened { goal, .. } => goal,
+            Note::Nudge { id, .. } => id,
         }
     }
 
@@ -162,7 +173,9 @@ impl Note {
             | Note::Mention { channel, .. }
             | Note::Said { channel, .. }
             | Note::Done { channel, .. }
-            | Note::Opened { channel, .. } => channel,
+            | Note::Opened { channel, .. }
+            | Note::Nudge { channel, .. }
+            | Note::Stuck { channel, .. } => channel,
         }
     }
 
@@ -173,7 +186,9 @@ impl Note {
             Note::Ready { id, channel, .. } => {
                 format!(
                     "board: task #{id} is ready in channel {channel}; read it with vb read {id}, \
-                     claim it with vb tasks claim {id}, then do it and complete it with vb tasks complete {id}"
+                     claim it with vb tasks claim {id}, then do it and complete it with vb tasks complete {id}. \
+                     {}",
+                    ask(id)
                 )
             }
             Note::Mention { id, channel, .. } => {
@@ -191,15 +206,35 @@ impl Note {
                 "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
                  Read it with vb read {goal} and claim it with vb tasks claim {goal}. Plan it into tasks: every task \
                  you create belongs to this goal, and the host starts workers for them. Replies in its thread are \
-                 for you. Complete it with vb tasks complete {goal} once its work is done.{}",
-                terms.as_deref().unwrap_or_default()
+                 for you. Complete it with vb tasks complete {goal} once its work is done. {}{}",
+                ask(goal),
+                terms.as_deref().map(|terms| format!(".{terms}")).unwrap_or_default()
             ),
+            Note::Nudge { id, .. } => format!(
+                "board: you hold task #{id} and have been idle for {} min; finish and complete it, or ask with vb tasks block {id} \"<question>\"",
+                crate::board::stuck::STUCK / 60
+            ),
+            Note::Stuck { id, channel, worker, tail, .. } => {
+                let screen = if tail.is_empty() { String::from("(nothing)") } else { tail.join(" | ") };
+                format!(
+                    "board: {worker} holds task #{id} in channel {channel} and has been idle for {} min since it was asked to \
+                     finish or ask, without completing it or asking. Its screen ends: {screen}. Answer it in the thread with \
+                     vb reply {id}, or take the task over",
+                    crate::board::stuck::STUCK / 60
+                )
+            }
             Note::Done { id, channel, worker, branch, .. } => format!(
                 "board: {worker} completed task #{id} in channel {channel} on branch {branch}; \
                  review it and bring it into your branch"
             ),
         }
     }
+}
+
+/// What every ring that hands an agent work says about questions: a question
+/// typed on its own screen reaches nobody, a hold reaches the person.
+fn ask(id: &str) -> String {
+    format!("If you need an answer, put the task on hold with vb tasks block {id} \"<question>\", not on your screen")
 }
 
 /// One line to type into one terminal.
@@ -285,6 +320,7 @@ impl Doorbell {
                 }
             },
             Note::Opened { channel, goal, .. } => Some(crate::board::workers::lead_for(channel, Some(goal), terminals)?.actor.as_str()),
+            Note::Nudge { actor, .. } | Note::Stuck { lead: actor, .. } => Some(actor.as_str()),
         };
         let profile = match actor {
             // A note for an actor no terminal carries is for somebody this host
@@ -309,7 +345,12 @@ impl Doorbell {
                     // now is kept for whoever goes idle there next.
                     let channel = match &note {
                         Note::Ready { channel, .. } => channel.clone(),
-                        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } => return None,
+                        Note::Mention { .. }
+                        | Note::Said { .. }
+                        | Note::Done { .. }
+                        | Note::Opened { .. }
+                        | Note::Nudge { .. }
+                        | Note::Stuck { .. } => return None,
                     };
                     self.wait(note, To::Channel(channel));
                     return None;
@@ -469,7 +510,7 @@ fn busy(status: Status) -> bool {
 fn wanted(note: &Note) -> Option<&str> {
     match note {
         Note::Ready { wanted, .. } => wanted.as_deref(),
-        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } => None,
+        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } | Note::Nudge { .. } | Note::Stuck { .. } => None,
     }
 }
 
@@ -608,8 +649,43 @@ mod tests {
         assert_eq!(
             ring.line,
             "board: task #12 is ready in channel agent-terminal; read it with vb read 12, \
-             claim it with vb tasks claim 12, then do it and complete it with vb tasks complete 12"
+             claim it with vb tasks claim 12, then do it and complete it with vb tasks complete 12. \
+             If you need an answer, put the task on hold with vb tasks block 12 \"<question>\", not on your screen"
         );
+    }
+
+    #[test]
+    fn a_goals_opening_ring_says_to_ask_with_a_hold_too() {
+        let mut lead = terminal("t5", "hermes-2", Status::Idle, 1);
+        lead.goal = Some("40".into());
+        let opened = |terms: Option<&str>| Note::Opened { goal: "40".into(), channel: "agent-terminal".into(), terms: terms.map(str::to_owned) };
+        let ask = "If you need an answer, put the task on hold with vb tasks block 40 \"<question>\", not on your screen";
+        let ring = Doorbell::new().note(opened(None), std::slice::from_ref(&lead)).expect("a ring");
+        assert!(ring.line.ends_with(ask), "{}", ring.line);
+        let ring = Doorbell::new().note(opened(Some(" Its terms: report.")), &[lead]).expect("a ring");
+        assert!(ring.line.ends_with(&format!("{ask}. Its terms: report.")), "{}", ring.line);
+    }
+
+    #[test]
+    fn a_stuck_workers_lead_hears_once_and_a_busy_lead_hears_when_it_is_idle() {
+        let stuck = Note::Stuck {
+            id: "289".into(),
+            thread: "289/stuck".into(),
+            channel: "agent-terminal".into(),
+            lead: "local:user:ada+hermes".into(),
+            worker: "hermes 02".into(),
+            holder: "local:user:ada+hermes-3".into(),
+            tail: vec!["Should I push?".into()],
+            goal: None,
+        };
+        let mut worker = terminal("t7", "hermes-3", Status::Done, 5);
+        worker.parent = Some("t2".into());
+        let mut bell = Doorbell::new();
+        assert_eq!(bell.note(stuck.clone(), &[terminal("t2", "hermes", Status::Working, 3), worker.clone()]), None, "mid-turn");
+        let rings = bell.observe(&[terminal("t2", "hermes", Status::Idle, 4), worker.clone()]);
+        assert_eq!(rings.iter().map(|ring| ring.pane.as_str()).collect::<Vec<_>>(), ["t2"]);
+        assert!(rings[0].line.contains("Its screen ends: Should I push?."), "{}", rings[0].line);
+        assert_eq!(bell.note(stuck, &[terminal("t2", "hermes", Status::Idle, 4), worker]), None, "once");
     }
 
     #[test]

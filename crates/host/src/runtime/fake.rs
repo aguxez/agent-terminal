@@ -49,6 +49,8 @@ pub(crate) struct FakeRuntime {
     tabs: Mutex<Vec<(String, String)>>,
     /// Why `start_agent` refuses, when it should.
     start_refusal: Mutex<Option<String>>,
+    /// What `screen` reads for a pane; empty when none was given.
+    screens: Mutex<BTreeMap<String, String>>,
     /// Whether `snapshot` fails, as herdr-core does when it does not answer.
     unreadable: Mutex<bool>,
     calls: Mutex<Vec<Call>>,
@@ -61,8 +63,21 @@ impl FakeRuntime {
             worktree: Mutex::new(None),
             tabs: Mutex::new(Vec::new()),
             start_refusal: Mutex::new(None),
+            screens: Mutex::new(BTreeMap::new()),
             unreadable: Mutex::new(false),
             calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The fleet as it is now, labels included.
+    pub(crate) fn fleet_now(&self) -> RuntimeFleet {
+        self.fleet.lock().map(|fleet| fleet.clone()).unwrap_or_default()
+    }
+
+    /// Give `pane` a screen to read.
+    pub(crate) fn set_screen(&self, pane: &str, text: &str) {
+        if let Ok(mut screens) = self.screens.lock() {
+            screens.insert(pane.to_owned(), text.to_owned());
         }
     }
 
@@ -177,7 +192,7 @@ impl Runtime for FakeRuntime {
     fn screen<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             self.record(Call::Screen(pane.to_owned()));
-            Ok(String::new())
+            Ok(self.screens.lock().ok().and_then(|screens| screens.get(pane).cloned()).unwrap_or_default())
         })
     }
 

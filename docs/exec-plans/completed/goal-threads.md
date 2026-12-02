@@ -214,6 +214,18 @@ From #184/#193/#197 (configuration) and #196 (goal threads):
   a new lead's first ring, and a lost lead's workers and done lines, wait
   instead of being dropped; the goal cap counts only its own channel; the
   ended record keeps 500 per channel.
+- 2026-11-23: agent coordination, from #289 (decision 80, task #337): a
+  worker asked its question on its own screen and held its task for six
+  hours, kept alive by its own renew loop. Rings that hand out work now say
+  to ask with `vb tasks block`; a claimant idle 15 min on its pane is nudged
+  once, and 15 min after that its lead hears with the end of its screen. A
+  stuck goal lead reaching the person waits for Open Design (#350).
+- 2026-11-23: review fixes for the nudge (task #355, decision 80): a goal
+  lead waiting on its tasks or workers is not stuck; the host reads the
+  pane fresh before typing (idle, an adapter, no turn or question, an
+  empty composer); no lead means asking again; the tail stops at the
+  composer and drops credentials; marks carry the claim's epoch and clear
+  with it; the TUI runtime has no labels, so the rule is core's.
 - 2026-11-24: phase 4 host side, goals in the feed, built on branch
   `board/hermes-8` (task #379, decision 62), not merged: a goal's root is
   served as `ChannelEntry::Goal` (lead, tasks, waiting, on hold, who closed
