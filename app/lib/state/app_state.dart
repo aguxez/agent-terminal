@@ -1215,6 +1215,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
             ? ({...state.processes}..remove(msg.pane))
             : {...state.processes, msg.pane: msg.processes},
       );
+    case RefusedMsg() when refusesNotes(msg.reason):
+      return state.notesFailed(msg.reason);
     case RefusedMsg():
       final read = state.settingsRead;
       final push = state.push;

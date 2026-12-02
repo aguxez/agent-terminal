@@ -52,6 +52,10 @@ abstract base class CanvasMutation extends Mutation {
   /// The effect on the host's canvas, or the canvas itself when it has none.
   WorkspaceCanvas draw(WorkspaceCanvas canvas);
 
+  /// What it is drawn on while the host has sent no canvas; null when it
+  /// changes only what such a canvas holds.
+  WorkspaceCanvas? get bare => null;
+
   /// The same canvas in gives the same canvas out, so a screen that compares
   /// by identity redraws only for a change.
   WorkspaceCanvas? _drawnFrom;
@@ -59,7 +63,7 @@ abstract base class CanvasMutation extends Mutation {
 
   @override
   AppState apply(AppState state) {
-    final canvas = state.canvases[channel];
+    final canvas = state.canvases[channel] ?? bare;
     if (canvas == null) return state;
     if (!identical(canvas, _drawnFrom)) {
       _drawnFrom = canvas;
@@ -179,6 +183,10 @@ final class NoteAdd extends CanvasMutation {
 
   @override
   bool get appliesWhenFailed => true;
+
+  /// The words are the person's, and show whatever the host has sent.
+  @override
+  WorkspaceCanvas get bare => const WorkspaceCanvas();
 
   @override
   WorkspaceCanvas draw(WorkspaceCanvas canvas) {
@@ -544,6 +552,11 @@ final class ThoughtReply extends CanvasMutation {
   Mutation? dropped() => done || delivery == Delivery.failed ? this : copy(sent: false, delivery: Delivery.unconfirmed);
 }
 
+/// Whether [reason] is a host too old to read `add_note`, which answers with a
+/// bare `Refused` that names no request.
+bool refusesNotes(String reason) =>
+    reason.startsWith('unreadable message') && reason.contains('unknown variant `add_note`');
+
 /// What the host refused, as the canvas says it: `// #21 wasn't nudged` over
 /// the host's reason (BR's refusal).
 typedef CanvasRefusal = ({int request, String line, String reason});
@@ -577,6 +590,16 @@ extension CanvasQueue on AppState {
               _ => const <String>[],
             },
       };
+
+  /// No note on its way can go to a host that cannot read one.
+  AppState notesFailed(String reason) {
+    var next = mutations;
+    for (final add in mutations.of<NoteAdd>()) {
+      if (add.done || add.delivery == Delivery.failed) continue;
+      next = next.update(add.id, (_) => add.withDelivery(Delivery.failed, reason: reason));
+    }
+    return copyWith(mutations: next, refused: reason);
+  }
 
   /// The goal acts and note moves the host refused, oldest first.
   List<CanvasRefusal> canvasRefusals(String channel) => [

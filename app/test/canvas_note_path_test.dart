@@ -1,0 +1,319 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_terminal/app.dart';
+import 'package:agent_terminal/app_controller.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/native/fake_at_native.dart';
+import 'package:agent_terminal/pairing/pair_store.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screen_awake.dart';
+import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
+import 'package:agent_terminal/screens/canvas/canvas_note.dart';
+import 'package:agent_terminal/screens/workspace_view.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/canvas_acts.dart';
+import 'package:agent_terminal/state/canvas_aside.dart';
+import 'package:agent_terminal/state/media.dart';
+import 'package:agent_terminal/state/settings.dart';
+import 'package:agent_terminal/voice/voice_input.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_gateway.dart';
+import 'support/screen_helpers.dart';
+
+const _welcome = '{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
+
+const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[{"id":"w17:p1","tab":1,'
+    '"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":1,'
+    '"state_change_seq":1},"title":"Lead","size":{"cols":120,"rows":40},"seen":false,"member":{"lead":true}}],'
+    '"channel":{"id":"nails","on_hold":0,"in_play":0,"goals":[]}}]}';
+
+const _log = '{"type":"channel","channel":"nails","from":0,"start":true,"entries":[]}';
+
+const _empty = '{"type":"canvas","channel":"nails","canvas":{}}';
+
+/// What a host from before the canvas answers, as the deployed one did.
+final _tooOld = jsonEncode({
+  'type': 'refused',
+  'reason': 'unreadable message: unknown variant `add_note`, expected one of `hello`, `list_sessions`, `watch`, '
+      '`post`, `resume` at line 1 column 18',
+});
+
+/// The host's answers to a note it takes: its id, then the canvas holding it.
+List<String> _taken(AddNoteMsg note) => [
+      jsonEncode({'type': 'canvas_acted', 'request': note.request, 'id': '90'}),
+      jsonEncode({
+        'type': 'canvas',
+        'channel': 'nails',
+        'canvas': {
+          'notes': [
+            {'id': '90', 'by': {'kind': 'you'}, 'at': 1795340100, 'text': note.text},
+          ],
+        },
+      }),
+    ];
+
+final class _Light implements ScreenLight {
+  @override
+  Future<void> keepOn({required bool on}) async {}
+}
+
+final class _NoShade extends FlutterLocalNotificationsPlatform {}
+
+final class _Voice implements VoiceInput {
+  @override
+  Future<VoiceRefusal?> start() async => null;
+
+  @override
+  double get level => 0.4;
+
+  @override
+  Future<String> finish() async => 'ask about the gift cards';
+
+  @override
+  Future<void> cancel() async {}
+}
+
+/// The canvas's asks, bound to a real controller as the app binds them.
+final class _Asks implements CanvasAsks {
+  const _Asks(this.controller);
+
+  final AppController controller;
+
+  @override
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) =>
+      controller.addNote('nails', text, media: media, brought: brought, fileInto: fileInto, replaces: replaces);
+
+  @override
+  void forgetNote(String note) => controller.forgetNote(note);
+
+  @override
+  void retryNote(String note, {String? text}) => controller.retryNote(note, text: text);
+
+  @override
+  void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {}
+
+  @override
+  String? think(ThinkKind kind, List<String> notes) => null;
+
+  @override
+  String? retryThought(String thought, ThinkKind kind, List<String> notes) => null;
+
+  @override
+  void replyThought(String thought, String text) {}
+
+  @override
+  void goalAct(String goal, GoalAct act) {}
+
+  @override
+  void dismissRefusal(int request) {}
+}
+
+void _stubPlugins(WidgetTester tester) {
+  final messenger = tester.binding.defaultBinaryMessenger;
+  final folder = Directory.systemTemp.createTempSync('canvas-note-');
+  const channels = ['com.llfbandit.app_links/messages', 'plugins.flutter.io/path_provider'];
+  for (final channel in channels) {
+    messenger.setMockMethodCallHandler(MethodChannel(channel), (_) async => folder.path);
+  }
+  messenger.setMockMethodCallHandler(const MethodChannel('com.fluttercandies/photo_manager'), (_) async => 0);
+  const links = EventChannel('com.llfbandit.app_links/events');
+  messenger.setMockStreamHandler(links, MockStreamHandler.inline(onListen: (_, _) {}));
+  addTearDown(() {
+    messenger.setMockStreamHandler(links, null);
+    for (final channel in channels) {
+      messenger.setMockMethodCallHandler(MethodChannel(channel), null);
+    }
+    folder.deleteSync(recursive: true);
+  });
+}
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pump(const Duration(milliseconds: 120));
+  }
+  await tester.pump(const Duration(seconds: 1));
+}
+
+/// Pumps until [done], however long the real socket takes under load.
+Future<void> _wait(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 200 && !done(); i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  await _settle(tester);
+  expect(done(), isTrue);
+}
+
+Future<void> _until(WidgetTester tester, Finder finder) => _wait(tester, () => finder.evaluate().isNotEmpty);
+
+/// Whether the canvas draws [words] as the note the host named [id].
+bool _drawnAs(WidgetTester tester, String words, String id) =>
+    _note(words).evaluate().length == 1 && _card(tester, words).id == id;
+
+Finder _note(String words) => find.byWidgetPredicate((widget) => widget is NoteTile && widget.card.text == words);
+
+NoteCard _card(WidgetTester tester, String words) => tester.widget<NoteTile>(_note(words)).card;
+
+/// The whole app on a fake host, in the nails workspace.
+Future<FakeGateway> _inWorkspace(WidgetTester tester, void Function(FakeGateway gw) prepare) async {
+  phone(tester);
+  _stubPlugins(tester);
+  final gw = (await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet)))!;
+  prepare(gw);
+  final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+  addTearDown(() async {
+    native.dispose();
+    await gw.stop();
+  });
+  await tester.pumpWidget(AgentTerminalApp(
+    native: native,
+    pairStore: MemoryPairStore(pairing(gw.port)),
+    settingsStore: MemorySettingsStore(),
+    screenLight: _Light(),
+  ));
+  await _until(tester, find.text('nails'));
+  expect(tester.takeException(), anyOf(isNull, isA<SocketException>()));
+  await tester.tap(find.text('nails').first);
+  await _until(tester, find.byType(WorkspaceScreen));
+  await _until(tester, find.text('Add a note'));
+  return gw;
+}
+
+Future<void> _type(WidgetTester tester, String words) async {
+  await tester.tap(find.text('Add a note'));
+  await _settle(tester);
+  await tester.enterText(find.descendant(of: find.byType(NoteTile), matching: find.byType(EditableText)), words);
+  await tester.pump();
+  FocusManager.instance.primaryFocus!.unfocus();
+  await _settle(tester);
+}
+
+void main() {
+  setUp(() => FlutterLocalNotificationsPlatform.instance = _NoShade());
+
+  testWidgets('a typed note is asked of the host and stays drawn once the host has it', (tester) async {
+    final gw = await _inWorkspace(tester, (gw) {
+      gw.channelFor = (_) => [_log, _empty];
+      gw.noteFor = _taken;
+    });
+
+    await _type(tester, 'Waitlist');
+    await _wait(tester, () => _drawnAs(tester, 'Waitlist', '90'));
+
+    final asked = gw.received.whereType<AddNoteMsg>().single;
+    expect((asked.channel, asked.text), ('nails', 'Waitlist'));
+    expect(_card(tester, 'Waitlist').unsent, isFalse);
+  });
+
+  testWidgets('a note a host too old for it refuses stays on the canvas unsent, and a tap sends it again', (tester) async {
+    final gw = await _inWorkspace(tester, (gw) {
+      gw.channelFor = (_) => [_log];
+      gw.noteFor = (_) => [_tooOld];
+    });
+
+    await _type(tester, 'Waitlist');
+    await _until(tester, find.text('// not sent · text kept'));
+
+    expect(gw.received.whereType<AddNoteMsg>(), hasLength(1));
+    expect(_card(tester, 'Waitlist').unsent, isTrue);
+
+    gw.noteFor = _taken;
+    await tester.tap(_note('Waitlist'));
+    await _settle(tester);
+    FocusManager.instance.primaryFocus!.unfocus();
+    await _wait(tester, () => _drawnAs(tester, 'Waitlist', '90'));
+
+    expect([for (final asked in gw.received.whereType<AddNoteMsg>()) asked.text], ['Waitlist', 'Waitlist']);
+    expect(_card(tester, 'Waitlist').unsent, isFalse);
+  });
+
+  testWidgets('a spoken note opens to be checked, is asked of the host and drawn', (tester) async {
+    phone(tester);
+    _stubPlugins(tester);
+    final gw = (await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet)))!;
+    gw.channelFor = (_) => [_log, _empty];
+    gw.noteFor = _taken;
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(native: native, pairStore: MemoryPairStore(pairing(gw.port)), settingsStore: MemorySettingsStore());
+    addTearDown(() async {
+      controller.dispose();
+      native.dispose();
+      await gw.stop();
+    });
+    await tester.runAsync(() async {
+      await controller.boot();
+      await until(() => controller.state.hasFleet && controller.state.connection == Connection.live, ms: 8000);
+    });
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
+      home: Material(
+        color: AtColors.bg,
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (_, _) => WorkspaceScreen(
+            state: controller.state,
+            workspaceId: 'w17',
+            voice: _Voice(),
+            asks: (_) => _Asks(controller),
+            onDecide: (_) => true,
+            onOpenTerminal: (_) {},
+            onBack: () {},
+            onOpenGoal: (_) {},
+            onCorrect: (_, _, _) => true,
+            onOpenAgent: (_) {},
+            onWatch: controller.watchChannel,
+            onUnwatch: controller.unwatchChannel,
+            onPost: (_, _, {mentions = const [], media = const [], terms, notes = const []}) => true,
+            onRetryPost: (_) {},
+            onDeletePost: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      ),
+    ));
+    await _until(tester, find.bySemanticsLabel('Hold to say a thought'));
+
+    final hold = await tester.startGesture(tester.getCenter(find.bySemanticsLabel('Hold to say a thought')));
+    await _settle(tester);
+    await hold.up();
+    await _until(tester, find.descendant(of: find.byType(NoteTile), matching: find.text('ask about the gift cards')));
+    expect(find.byType(EditableText), findsWidgets);
+    expect(gw.received.whereType<AddNoteMsg>(), isEmpty, reason: 'the words wait to be checked');
+
+    FocusManager.instance.primaryFocus!.unfocus();
+    await _wait(tester, () => _drawnAs(tester, 'ask about the gift cards', '90'));
+
+    expect(gw.received.whereType<AddNoteMsg>().single.text, 'ask about the gift cards');
+  });
+
+  test('a note typed offline goes when devbox is back, and a host too old for it leaves it unsent', () async {
+    final gw = await FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet);
+    gw.channelFor = (_) => [_log];
+    gw.noteFor = (_) => [_tooOld];
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(native: native, pairStore: MemoryPairStore(pairing(gw.port)), settingsStore: MemorySettingsStore());
+    addTearDown(() async {
+      controller.dispose();
+      native.dispose();
+      await gw.stop();
+    });
+    await controller.boot();
+    controller.watchChannel('nails');
+
+    final note = controller.addNote('nails', 'Waitlist')!;
+    expect(controller.state.connection, isNot(Connection.live));
+    expect(controller.state.canvases['nails']?.notes.single.text, 'Waitlist');
+
+    // Long enough for one lost first attempt and its 5 s backoff.
+    await until(() => controller.state.canvasUnsent('nails').contains(note), ms: 20000);
+    expect(controller.state.canvases['nails']?.notes.single.text, 'Waitlist');
+  });
+}

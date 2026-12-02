@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -161,6 +163,45 @@ void main() {
     server = reduce(server, const ConnectionEvent(Connection.reconnecting));
 
     expect(server.mutations.of<GoalActing>(), isEmpty);
+  });
+
+  test('a note is drawn on a workspace whose host sent no canvas', () {
+    var server = const AppState();
+    for (final line in [_welcome, _fleet, _log]) {
+      server = _reduce(server, line);
+    }
+    server = reduce(server, const ConnectionEvent(Connection.live));
+
+    server = _asked(server, NoteAdd(id: 7, channel: 'nails', text: 'Waitlist', at: 600, sent: true));
+
+    final card = _aside(server).loose.single;
+    expect((card.id, card.text), ('p7', 'Waitlist'));
+    final drawn = viewOf(server).canvases['nails'];
+    expect(identical(viewOf(server.copyWith(refused: 'other')).canvases['nails'], drawn), isTrue);
+  });
+
+  test('a host too old to read add_note leaves every note on its way unsent, its words kept', () {
+    var server = _asked(_server(), NoteAdd(id: 7, channel: 'nails', text: 'Waitlist', at: 600, sent: true));
+    server = _asked(server, NoteAdd(id: 8, channel: 'nails', text: 'Gift cards', at: 601));
+
+    for (final other in ['refused', 'unreadable message: unknown variant `think`']) {
+      final kept = _reduce(server, jsonEncode({'type': 'refused', 'reason': other}));
+      expect(kept.canvasUnsent('nails'), isEmpty, reason: other);
+    }
+
+    server = _reduce(
+      server,
+      jsonEncode({
+        'type': 'refused',
+        'reason': 'unreadable message: unknown variant `add_note`, expected one of `hello`, `post` at line 1 column 18',
+      }),
+    );
+
+    expect(server.canvasUnsent('nails'), {'p7', 'p8'});
+    expect(
+      [for (final card in _aside(server).loose) if (card.unsent) (card.text, card.label)],
+      [('Waitlist', '// not sent · text kept'), ('Gift cards', '// not sent · text kept')],
+    );
   });
 
   test('the same queue is handed back until what is asked changes', () {

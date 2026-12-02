@@ -305,9 +305,13 @@ final class AppController extends ChangeNotifier {
     // Read before the reducer settles it away.
     final answered = msg is CanvasActedMsg ? _state.mutations[msg.request] : null;
     _apply(ServerEvent(msg));
-    if (msg is CanvasMsg) _flushCanvas((channel) => channel == msg.channel);
-    // A channel nobody watches sends no canvas to wait for.
-    if (msg is Welcome) _flushCanvas((channel) => !_channels.containsKey(channel));
+    if (msg is CanvasMsg) _flushCanvas((asked) => asked.channel == msg.channel);
+    // A channel nobody watches sends no canvas to wait for, and a note that
+    // never left the phone can be on none: a host too old for it sends none.
+    if (msg is Welcome) {
+      _flushCanvas((asked) =>
+          !_channels.containsKey(asked.channel) || asked is NoteAdd && asked.delivery != Delivery.unconfirmed);
+    }
     if (answered is NoteAdd) _afterNote(answered, (msg as CanvasActedMsg).id);
     // The fleet is what says which questions still wait.
     if (msg is FleetMsg) _sendWaiting();
@@ -997,10 +1001,10 @@ final class AppController extends ChangeNotifier {
 
   /// Sends what a canvas can now be checked against. A goal act that never
   /// left goes with the held answers instead.
-  void _flushCanvas(bool Function(String channel) of) {
+  void _flushCanvas(bool Function(CanvasMutation asked) of) {
     for (final asked in _state.mutations.of<CanvasMutation>().toList()) {
       if (asked is GoalActing && asked.queued) continue;
-      if (asked.unsent && of(asked.channel)) _sendCanvas(asked.id);
+      if (asked.unsent && of(asked)) _sendCanvas(asked.id);
     }
   }
 

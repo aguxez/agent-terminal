@@ -83,6 +83,11 @@ final class FakeAtNative implements AtNative {
         return;
       }
       final peer = target;
+      // devbox probes new listeners and hangs up: a write after that fails
+      // here, not in the test that is running.
+      for (final socket in [client, peer]) {
+        unawaited(socket.done.then((_) {}, onError: (Object _) {}));
+      }
       client.listen(
         peer.add,
         onError: (Object _) => peer.destroy(),
