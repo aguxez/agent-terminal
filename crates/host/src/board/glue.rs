@@ -1020,40 +1020,64 @@ impl Glue {
         }
     }
 
-    /// End the idle workers that finished a task, or whose goal is over, and
-    /// left their tree clean: close the terminal. Its tree and branch go only once the lead's
-    /// checkout has its work; until then they stay, the commits being in the
-    /// repo the lead works in. A worker with unsaved changes stays, and so
-    /// does one whose terminal would not close.
+    /// End the idle workers that finished a task, or whose goal is over: close
+    /// the terminal. Its tree and branch go only once the tree exists, is
+    /// clean, and the lead's checkout has its work; until then they stay, the
+    /// commits being in the repo the lead works in. While its goal is still
+    /// open, a worker with unsaved changes stays; once its goal is over, the
+    /// worker closes and the dirty tree stays on disk.
     async fn retire(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
         // A driver worker lives until its goal ends.
         let tuis: Vec<Terminal> = terminals.iter().filter(|terminal| !(self.drivers.is_some() && terminal.driver)).cloned().collect();
         let terminals = tuis.as_slice();
         let holding = self.holding(terminals);
+        let over = workers::of_over_goals(terminals, &|channel, goal| self.directory.finished_goal(channel, goal).is_some());
         let mut finished = self.finishers(host, terminals, &holding, owed).await;
-        finished.extend(workers::of_over_goals(terminals, &|channel, goal| self.directory.finished_goal(channel, goal).is_some()));
+        finished.extend(over.iter().cloned());
         for retire in workers::retirable(terminals, &holding, owed, &finished) {
-            match worktree::clean(&retire.tree).await {
-                Ok(true) => {
-                    lock(&self.unsaved).remove(&retire.pane);
-                }
-                Ok(false) => {
-                    if lock(&self.unsaved).insert(retire.pane.clone()) {
-                        eprintln!("board: {} finished its task but {} has unsaved changes, so it stays", retire.profile, retire.tree);
+            let goal_over = terminals
+                .iter()
+                .find(|terminal| terminal.pane == retire.pane)
+                .is_some_and(|terminal| over.contains(&terminal.actor));
+            let clean = if !std::path::Path::new(&retire.tree).exists() {
+                lock(&self.unsaved).remove(&retire.pane);
+                None
+            } else {
+                match worktree::clean(&retire.tree).await {
+                    Ok(true) => {
+                        lock(&self.unsaved).remove(&retire.pane);
+                        Some(true)
                     }
-                    continue;
+                    Ok(false) => {
+                        if !goal_over {
+                            if lock(&self.unsaved).insert(retire.pane.clone()) {
+                                eprintln!("board: {} finished its task but {} has unsaved changes, so it stays", retire.profile, retire.tree);
+                            }
+                            continue;
+                        }
+                        lock(&self.unsaved).remove(&retire.pane);
+                        Some(false)
+                    }
+                    Err(error) => {
+                        if !goal_over {
+                            eprintln!("board: checking whether {} is clean failed: {error:#}", retire.tree);
+                            continue;
+                        }
+                        eprintln!("board: checking whether {} is clean failed; retiring anyway (goal finished): {error:#}", retire.tree);
+                        Some(false)
+                    }
                 }
-                Err(error) => {
-                    eprintln!("board: checking whether {} is clean failed: {error:#}", retire.tree);
-                    continue;
+            };
+            let absorbed = if clean == Some(true) {
+                match worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
+                    Ok(absorbed) => absorbed,
+                    Err(error) => {
+                        eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
+                        false
+                    }
                 }
-            }
-            let absorbed = match worktree::absorbed(&retire.lead_cwd, &retire.tree, &retire.profile).await {
-                Ok(absorbed) => absorbed,
-                Err(error) => {
-                    eprintln!("board: checking whether {}'s work is in failed: {error:#}", retire.profile);
-                    false
-                }
+            } else {
+                false
             };
             match host.retire_worker(&retire.pane, &retire.lead, retire.since).await {
                 Ok(true) => {}
@@ -1062,6 +1086,14 @@ impl Glue {
                     eprintln!("board: closing worker {} in {} failed: {error}", retire.profile, retire.channel);
                     continue;
                 }
+            }
+            if clean.is_none() {
+                eprintln!("board: {} ended; its tree {} is already gone", retire.profile, retire.tree);
+                continue;
+            }
+            if clean == Some(false) {
+                eprintln!("board: {} ended with its goal; its tree {} stays (unsaved changes)", retire.profile, retire.tree);
+                continue;
             }
             if !absorbed {
                 eprintln!("board: {} ended; its branch stays until its work is in {}", retire.profile, retire.lead_cwd);
@@ -3492,6 +3524,87 @@ mod tests {
         assert!(Path::new(&tree.path).exists(), "a tree whose work is not in the lead's checkout stays");
         driver.abort();
         rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn tui_workers_retire_when_tree_is_deleted_or_dirty_on_finished_goal() {
+        let dir = std::env::temp_dir().join(format!("gd-{}-tui-retire", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo_dir = dir.join("repo");
+        checkout(&repo_dir);
+        let repo = repo_dir.display().to_string();
+        let vb = crate::testing::logging_vb(&dir, &dir.join("vb.log"));
+        let (url, _) = recording_board(vec![]).await;
+
+        let tree_deleted = format!("{repo}-claude-13 (deleted)");
+        let tree_dirty_over = worktree::make(&repo, "claude", &[]).await.expect("dirty over tree");
+        std::fs::write(Path::new(&tree_dirty_over.path).join("scratch.txt"), "unsaved").expect("dirty file");
+        let tree_dirty_open = worktree::make(&repo, "claude", std::slice::from_ref(&tree_dirty_over.profile)).await.expect("dirty open tree");
+        std::fs::write(Path::new(&tree_dirty_open.path).join("scratch.txt"), "unsaved").expect("dirty file");
+
+        let started = unix_now() - 60;
+        let mut lead = fake_pane("w1:p1", "w1", Some(&repo));
+        lead.labels.insert(crate::board::PROFILE_LABEL.into(), "hermes-lead".into());
+        lead.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+        lead.labels.insert(goals::GOAL_LABEL.into(), "40".into());
+
+        let worker_pane = |id: &str, profile: &str, cwd: &str, goal: &str| {
+            let mut pane = fake_pane(id, "w1", Some(cwd));
+            pane.parent = Some("w1:p1".into());
+            pane.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+            pane.labels.insert(crate::board::PROFILE_LABEL.into(), profile.into());
+            pane.labels.insert(crate::board::STARTED_LABEL.into(), started.to_string());
+            pane.labels.insert(goals::GOAL_LABEL.into(), goal.into());
+            pane
+        };
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", CHANNEL, Some((&repo, false)))],
+            vec![
+                lead,
+                worker_pane("w1:p2", "claude-13", &tree_deleted, "40"),
+                worker_pane("w1:p3", &tree_dirty_over.profile, &tree_dirty_over.path, "40"),
+                worker_pane("w1:p4", &tree_dirty_open.profile, &tree_dirty_open.path, "41"),
+            ],
+            vec![
+                agent_on("w1:p1", Status::Idle, 1),
+                agent_on("w1:p2", Status::Idle, 1),
+                agent_on("w1:p3", Status::Idle, 1),
+                agent_on("w1:p4", Status::Idle, 1),
+            ],
+        );
+        let runtime = Arc::new(crate::runtime::fake::FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime.clone(),
+            "at-gd".into(),
+            "devbox".into(),
+            crate::uploads::Uploads::new(dir.join("uploads")),
+            Arc::default(),
+            Some(Client::for_test(&url, PRINCIPAL)),
+        ));
+        host.refresh().await.expect("refresh");
+        let glue = Glue::new(Client::for_test(&url, PRINCIPAL), vb, host.directory());
+
+        let done_open: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"51","channel":"agent-terminal","text":"t","labels":{"goal":"41"},"task":{"state":"completed","epoch":1}}}"#,
+        )
+        .expect("task 51");
+        let directory = host.directory();
+        directory.remember_history(
+            "51",
+            channels::Seen::of(&done_open).expect("seen 51"),
+            channels::History { closer: Some(format!("{PRINCIPAL}+{}", tree_dirty_open.profile)), finished: Some(started + 30), ask: None },
+        );
+        directory.put(CHANNEL, vec![goal_thread("40", "completed"), goal_thread("41", "claimed"), done_open]);
+
+        let mut bell = Doorbell::default();
+        let terminals = glue.terminals(&host, PRINCIPAL, &mut bell).await.expect("terminals");
+        glue.retire(&host, &terminals, &BTreeSet::new()).await;
+        let calls = runtime.calls();
+        assert!(calls.contains(&Call::ClosePane("w1:p2".into())), "deleted worktree retires: {calls:?}");
+        assert!(calls.contains(&Call::ClosePane("w1:p3".into())), "dirty tree still retires once goal finished: {calls:?}");
+        assert!(!calls.contains(&Call::ClosePane("w1:p4".into())), "dirty tree on open goal still stays: {calls:?}");
+        assert!(Path::new(&tree_dirty_over.path).exists(), "dirty worktree stays on disk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
