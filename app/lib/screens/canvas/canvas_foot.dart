@@ -204,6 +204,9 @@ class _Bar extends StatelessWidget {
   }
 }
 
+/// How far a held finger slides off the mic to drop what it was saying.
+const _slideAway = 64.0;
+
 /// Hold it and talk. It is the only thing on the canvas that listens.
 class _Mic extends StatefulWidget {
   const _Mic({required this.desk});
@@ -217,12 +220,13 @@ class _Mic extends StatefulWidget {
 class _MicState extends State<_Mic> {
   bool _down = false;
   int? _finger;
+  Offset _from = Offset.zero;
 
   CanvasDesk get _desk => widget.desk;
 
-  void _start() {
+  void _start({bool held = false}) {
     unawaited(HapticFeedback.selectionClick());
-    unawaited(_desk.listen(still: MediaQuery.disableAnimationsOf(context)));
+    unawaited(_desk.listen(still: MediaQuery.disableAnimationsOf(context), held: held));
   }
 
   /// A screen reader or a keyboard presses to start and again to stop.
@@ -255,9 +259,13 @@ class _MicState extends State<_Mic> {
               : (event) {
                   if (_finger != null) return;
                   _finger = event.pointer;
+                  _from = event.position;
                   setState(() => _down = true);
-                  _start();
+                  _start(held: true);
                 },
+          onPointerMove: (event) {
+            if ((event.position - _from).distance > _slideAway) _end(event, kept: false);
+          },
           onPointerUp: (event) => _end(event, kept: true),
           onPointerCancel: (event) => _end(event, kept: false),
           // It keeps the touch, so a hold is never read as anything else.

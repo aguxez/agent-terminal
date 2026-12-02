@@ -546,6 +546,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     }
   }
 
+  /// Something stands open over the canvas, for Back to close before it leaves.
+  bool get _layered => _desk.typing != null || _desk.gathered.isNotEmpty || _docked;
+
   /// Closes the topmost thing open over the canvas; false when nothing is.
   bool _stepOut() {
     if (_desk.typing != null) {
@@ -920,6 +923,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             logged: read.log != null,
             controller: _canvas,
             memory: _memory,
+            closeDock: () {
+              if (!_docked) return false;
+              _closeDock();
+              return true;
+            },
             unread: _unread,
             lit: _litNow(),
             onOpenGoal: _openGoal,
@@ -966,12 +974,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
               ),
       ),
     );
-    final open = view != null || _desk.typing != null || _desk.gathered.isNotEmpty;
+    final open = _layered;
     BesideBack.maybeOf(context)?.canvasFirst = open;
     return PopScope(
       canPop: !open,
       onPopInvokedWithResult: (popped, _) {
-        // A swipe on the head leaves whatever is open: the words go with it.
+        // Popped from under whatever is open: the words go with it.
         if (popped) {
           _desk.commit();
         } else {
@@ -1002,9 +1010,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     widget.onOpenAgent(pane);
   }
 
-  /// A swipe right over [child] is Back (decision CH); a table or code block
-  /// that can still scroll back keeps its own. The zone sits over it, so its
-  /// swipe is first in the arena; every other touch goes through.
+  /// A swipe right over [child] is Back (decision CH): it carries the level
+  /// away, or closes one thing open over it. A table or code block that can
+  /// still scroll back keeps its own. The zone sits over it, so its swipe is
+  /// first in the arena; every other touch goes through.
   Widget _back(Widget child, {bool fill = true}) => Stack(
         fit: fill ? StackFit.expand : StackFit.passthrough,
         children: [
@@ -1012,7 +1021,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
           Positioned.fill(
             child: SurfaceZone(
               dir: 1,
-              begin: () => SurfaceHandle.of(context)?.swipeAway(),
+              begin: () => _layered ? _SwipeOut(_stepOut) : SurfaceHandle.of(context)?.swipeAway(),
               allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
               child: const SizedBox.expand(),
             ),
@@ -1341,4 +1350,26 @@ class _AgentRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A swipe Back with something open over the level: the level stays where it
+/// is, and landing closes the topmost thing.
+class _SwipeOut implements SurfaceGesture {
+  const _SwipeOut(this.out);
+
+  final VoidCallback out;
+
+  @override
+  double get carried => 0;
+
+  @override
+  void update(double travel) {}
+
+  @override
+  void settle({required bool lands, required double velocity}) {
+    if (lands) out();
+  }
+
+  @override
+  void cancel() {}
 }

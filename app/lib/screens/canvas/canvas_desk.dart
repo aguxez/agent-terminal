@@ -42,6 +42,9 @@ const _listeningHint = 'listening · let go to check the words';
 /// How long the bar keeps a line before the hint is back.
 const _sayFor = Duration(milliseconds: 6000);
 
+/// A finger on the mic for less than this brushed it: nothing was said.
+const _micMeant = Duration(milliseconds: 300);
+
 /// How long a goal stays outlined after something landed in it.
 const _flashFor = Duration(milliseconds: 1400);
 
@@ -134,6 +137,12 @@ class CanvasDesk extends ChangeNotifier {
   final _gathered = <String>{};
   Typing? _typing;
   Offset? _listening;
+
+  /// The mic has been pressed and its words are not in yet.
+  bool _speaking = false;
+
+  /// Runs while a finger has not been on the mic long enough to be meant.
+  Timer? _brushing;
   bool _released = false;
   DeskLine? _line;
   bool _sortOffered = false;
@@ -312,53 +321,79 @@ class CanvasDesk extends ChangeNotifier {
     if (note != null) places[note] = at;
   }
 
-  /// The mic is held: a note fills where you are looking.
-  Future<void> listen({bool still = false}) async {
-    if (asks() == null || _typing != null || _listening != null || !dictation.idle) return;
-    final at = inView(0.5, 0.4, const Offset(-84, -40));
-    _comeTo(at, still: still);
-    _listening = at;
+  /// The mic is pressed and records from now. A note fills where you are
+  /// looking at once, or under a [held] finger once that has stayed on.
+  Future<void> listen({bool still = false, bool held = false}) async {
+    if (asks() == null || _typing != null || _speaking || !dictation.idle) return;
+    _speaking = true;
     _released = false;
     _spoken.clear();
-    say(_listeningHint, stays: true);
+    if (held) {
+      _brushing = Timer(_micMeant, () => _fill(still: still));
+    } else {
+      _fill(still: still);
+    }
     await dictation.start();
     if (_disposed) return;
-    if (_listening == null) {
+    if (!_speaking) {
       unawaited(dictation.cancel());
     } else if (dictation.idle) {
-      _listening = null;
-      say(null);
+      _hush();
     } else if (_released) {
       await heard(kept: true);
     }
   }
 
+  void _fill({required bool still}) {
+    _brushing = null;
+    final at = inView(0.5, 0.4, const Offset(-84, -40));
+    _comeTo(at, still: still);
+    _listening = at;
+    say(_listeningHint, stays: true);
+  }
+
+  /// Nothing is being said any more.
+  void _hush() {
+    _speaking = false;
+    _brushing?.cancel();
+    _brushing = null;
+    if (_listening == null) return;
+    _listening = null;
+    say(null);
+  }
+
   /// The mic is let go: the words open to be checked, or are dropped.
   Future<void> heard({required bool kept}) async {
-    final at = _listening;
-    if (at == null) return;
+    if (!_speaking) return;
+    final keep = kept && _brushing == null;
     // Let go before the mic had opened: it ends as soon as it has.
     if (dictation.idle) {
-      _released = true;
-      if (!kept) _listening = null;
-      if (!kept) say(null);
+      if (keep) {
+        _released = true;
+      } else {
+        _hush();
+      }
       return;
     }
-    say(null);
-    if (kept) {
-      await dictation.finish();
-    } else {
+    if (!keep) {
+      _hush();
       await dictation.cancel();
+      return;
     }
+    final at = _listening;
+    if (at == null) return;
+    say(null);
+    await dictation.finish();
     if (_disposed) return;
+    _speaking = false;
     _listening = null;
     final words = _spoken.text.trim();
-    if (kept && words.isNotEmpty && front()) {
+    if (words.isNotEmpty && front()) {
       startNote(at, words: words, still: true);
       return;
     }
     // Something was opened while they were read: they are kept, unchecked.
-    if (kept && words.isNotEmpty) _keep(asks()?.addNote(words), at);
+    if (words.isNotEmpty) _keep(asks()?.addNote(words), at);
     notifyListeners();
   }
 
@@ -526,6 +561,7 @@ class CanvasDesk extends ChangeNotifier {
     _disposed = true;
     _lineTimer?.cancel();
     _flashTimer?.cancel();
+    _brushing?.cancel();
     dictation.dispose();
     _spoken.dispose();
     text.dispose();

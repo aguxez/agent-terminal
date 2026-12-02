@@ -49,6 +49,7 @@ class CanvasSurface extends StatefulWidget {
     required this.logged,
     required this.controller,
     required this.memory,
+    required this.closeDock,
     required this.unread,
     required this.onOpenGoal,
     required this.onAsk,
@@ -68,6 +69,9 @@ class CanvasSurface extends StatefulWidget {
   final bool logged;
   final CanvasController controller;
   final CanvasMemory memory;
+
+  /// Closes the dock; true when it was open.
+  final bool Function() closeDock;
   final int Function(String goal) unread;
 
   /// A goal just sent from this screen, while its light is on it.
@@ -91,8 +95,9 @@ typedef _Built = ({CanvasGoal goal, CanvasMetrics metrics, int unread, bool lit,
 /// The same for a note.
 typedef _Noted = ({NoteCard card, bool gathered, bool lifted, bool typing, bool saying, Widget widget});
 
-/// A finger carrying notes, from where it took them in the world.
-typedef _Carried = ({List<NoteCard> notes, Offset from});
+/// A finger holding notes: the one it came down on, those that move with it,
+/// and where it took them in the world.
+typedef _Carried = ({String held, List<NoteCard> notes, Offset from});
 
 class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateMixin {
   late final _settle = AnimationController.unbounded(vsync: this, value: 1);
@@ -139,8 +144,19 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   bool _far = false;
   bool _wasTyping = false;
 
+  /// The field other than the note being typed that had the keyboard as the
+  /// finger came down.
+  FocusNode? _field;
+
   /// The touch came down close enough to read what is typed.
   bool _wasNear = false;
+
+  /// The first finger came down where Android's own Back swipe starts: it only
+  /// pans, and the system may yet take it.
+  bool _fromEdge = false;
+
+  /// Where the canvas stood as that finger came down.
+  Camera _downCamera = const Camera();
 
   /// The fingers on the canvas: while there is one, only it moves the camera.
   final _fingers = <int>{};
@@ -500,11 +516,19 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   Camera _anchorCamera = const Camera();
   Offset _anchor = Offset.zero;
 
-  bool _touch(int pointer) {
+  bool _touch(PointerDownEvent event) {
     final caught = _controller.moving;
-    if (caught) _desk.catches(pointer);
+    if (caught) _desk.catches(event.pointer);
     _controller.stop();
+    final edges = MediaQuery.systemGestureInsetsOf(context);
+    final x = event.position.dx;
+    _fromEdge = x < edges.left || x > MediaQuery.sizeOf(context).width - edges.right;
+    final camera = _controller.camera.value;
+    _downCamera = caught ? _controller.kept(camera) : camera;
     _wasTyping = _desk.typing != null || _desk.answering != null;
+    final focused = FocusManager.instance.primaryFocus;
+    final inField = focused?.context?.findAncestorStateOfType<EditableTextState>() != null;
+    _field = _desk.typing == null && inField ? focused : null;
     _wasNear = !_controller.handover.value.isFar;
     return caught;
   }
@@ -527,9 +551,28 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final card = _cards[_noteAt(world)];
     if (card != null) {
       if (_typingIn(card) != null) return CanvasGrab.none;
-      return card.gatherable && !(card.said?.asking ?? false) ? CanvasGrab.note : CanvasGrab.canvas;
+      return !_fromEdge && card.gatherable && !(card.said?.asking ?? false) ? CanvasGrab.note : CanvasGrab.canvas;
     }
-    return _bare(world) ? CanvasGrab.ground : CanvasGrab.canvas;
+    return !_fromEdge && _bare(world) ? CanvasGrab.ground : CanvasGrab.canvas;
+  }
+
+  /// Closes what stood open over or beside the canvas; true when something
+  /// did, and the tap is spent on that.
+  bool _dismisses() {
+    final field = _field;
+    _field = null;
+    field?.unfocus();
+    final docked = widget.closeDock();
+    return docked || field != null;
+  }
+
+  static bool _takesTap(NoteCard card) =>
+      !(card.said?.asking ?? false) && (card.gatherable || card.editable || card.unsent);
+
+  bool _spends(Offset at) {
+    if (_controller.handover.value.isFar) return false;
+    final card = _cards[_noteAt(_world(at))];
+    return card != null && _takesTap(card) && (_fromEdge || _dismisses());
   }
 
   Offset? _dropAt(Offset global) {
@@ -557,7 +600,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _controller.jump(rubbered(pinched(from, fromFocal: _anchor, focal: focal), content, view));
   }
 
-  void _release(Offset focal, Offset velocity) {
+  void _release(Offset focal, Offset velocity, bool kept) {
+    // The system took it for its own swipe: the canvas was not meant to move.
+    if (!kept && _fromEdge) {
+      _controller.flyTo(_downCamera, still: _still);
+      return;
+    }
     // Pinched far out, what was being typed is part of the pile, out of sight.
     if (_wasNear && _controller.handover.value.isFar) {
       _desk.commit();
@@ -572,19 +620,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     }
   }
 
-  void _hold(Offset at) {
-    final id = _noteAt(_world(at));
-    if (id == null) return;
-    unawaited(HapticFeedback.selectionClick());
-    _desk.toggle(id);
-  }
-
   Offset _marqueeFrom = Offset.zero;
 
   void _lift(Offset from, CanvasGrab grab) {
     _provisional = false;
+    unawaited(HapticFeedback.selectionClick());
     if (grab == CanvasGrab.ground) {
-      unawaited(HapticFeedback.selectionClick());
       _marqueeFrom = from;
       _marquee.value = Rect.fromPoints(from, from);
       return;
@@ -593,7 +634,14 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     if (card == null) return;
     final notes = _desk.gathered.contains(card.id) ? _desk.picked : [card];
     _carry.value = Offset.zero;
-    setState(() => _carried = (notes: notes, from: _world(from)));
+    setState(() => _carried = (held: card.id, notes: notes, from: _world(from)));
+  }
+
+  void _gatherHeld(Offset at) {
+    final carried = _carried;
+    if (carried == null) return;
+    setState(() => _carried = null);
+    _desk.toggle(carried.held);
   }
 
   void _carryTo(Offset at) {
@@ -685,15 +733,15 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   /// A tap that landed on nothing: from far away it goes to the goal under it,
   /// else it puts the gathered down, else a thought is typed there.
   void _tapped(TapUpDetails details) {
-    // It only closed what was being typed.
-    if (_wasTyping) return;
+    // It only closed what was open.
+    if (_dismisses() || _wasTyping) return;
     final at = _world(details.localPosition);
     if (_controller.handover.value.isFar) {
       final goal = _regionAt(at);
       if (goal != null) _controller.zoomInto(goal, still: _still);
       return;
     }
-    if (!_bare(at) || _noteAt(at) != null) return;
+    if (_fromEdge || !_bare(at) || _noteAt(at) != null) return;
     if (_desk.gathered.isNotEmpty) {
       _desk.clear();
     } else {
@@ -1017,10 +1065,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                                   ..hold = AtMotion.tHold
                                   ..onTouch = _touch
                                   ..grabs = _grabs
+                                  ..spends = _spends
                                   ..onAnchor = _anchorAt
                                   ..onMove = _drag
                                   ..onRelease = _release
-                                  ..onHold = _hold
+                                  ..onGather = _gatherHeld
                                   ..onLift = _lift
                                   ..onCarry = _carryTo
                                   ..onDrop = _drop,
