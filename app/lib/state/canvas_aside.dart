@@ -68,6 +68,7 @@ final class NoteCard {
     required this.label,
     required this.text,
     required this.look,
+    this.media = const [],
     this.goal,
     this.note,
     this.said,
@@ -81,8 +82,13 @@ final class NoteCard {
   /// `t<thought>.<index>` for something an agent said in a thought.
   final String id;
   final String label;
+
+  /// Its words; empty on a note that is only what it carries.
   final String text;
   final NoteLook look;
+
+  /// The photos and files it carries, one line each under its words.
+  final List<Media> media;
 
   /// The goal it is handed to; null while loose.
   final String? goal;
@@ -105,6 +111,9 @@ final class NoteCard {
 
   bool get loose => goal == null;
 
+  /// Its words, or the names of what it carries when it has none.
+  String get summary => text.isNotEmpty ? text : media.map(mediaName).join(' · ');
+
   /// Your own typed words with nothing attached: a tap edits them.
   bool get editable {
     final note = this.note;
@@ -126,10 +135,13 @@ final class NoteCard {
       other.waiting == waiting &&
       other.unsent == unsent &&
       other.failure == failure &&
-      other.said == said;
+      other.said == said &&
+      other._carried == _carried;
+
+  String get _carried => media.map(mediaLine).join('\n');
 
   @override
-  int get hashCode => Object.hash(id, label, text, look, goal, action, waiting, unsent, failure, said);
+  int get hashCode => Object.hash(id, label, text, look, goal, action, waiting, unsent, failure, said, _carried);
 }
 
 /// One line of a thought: which thought, what it said, and for a question
@@ -254,8 +266,17 @@ String trayKind(CanvasNote note) {
 String noteWords(AppState state, CanvasNote note) {
   final text = channelText(state, note.text).trim();
   if (text.isNotEmpty) return text;
-  return [for (final media in note.media) media.file?.name ?? _mediaWord(media.kind)].join(' · ');
+  return note.media.map(mediaName).join(' · ');
 }
+
+/// A file by its name; a photo or a video by its kind, since it comes with none.
+String mediaName(Media media) => media.file?.name ?? _mediaWord(media.kind);
+
+/// `file · price-list.pdf`, `photo`: what a note carries, on its own line.
+String mediaLine(Media media) => switch (media.file) {
+      final file? => '${_mediaWord(media.kind)} · ${file.name}',
+      null => _mediaWord(media.kind),
+    };
 
 String _mediaWord(MediaKind kind) => switch (kind) {
       MediaKind.photo => 'photo',
@@ -426,8 +447,9 @@ NoteCard _card(AppState state, CanvasNote note, DateTime now, HomeGoal? goal, bo
         : waiting && state.connection != Connection.live
             ? '$label · sends when back'
             : label,
-    text: noteWords(state, note),
+    text: channelText(state, note.text).trim(),
     look: look,
+    media: note.media,
     goal: goal?.id,
     note: note,
     waiting: waiting,

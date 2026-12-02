@@ -268,20 +268,29 @@ impl Host {
         Ok(id)
     }
 
-    /// Whether the notes a new goal is gathered from can be handed to it.
-    pub(super) async fn gatherable(&self, channel: &ChannelId, ids: &[String]) -> Result<(), String> {
+    /// The notes a new goal is gathered from, when each can be handed to it.
+    pub(super) async fn gatherable(&self, channel: &ChannelId, ids: &[String]) -> Result<Vec<Message>, String> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.notes_in(self.served_board()?, channel, ids).await.map(drop)
+        self.notes_in(self.served_board()?, channel, ids).await
     }
 
-    /// Hand `ids` to the goal just posted. Its text carries their words, so
-    /// its lead counts as told.
-    pub(super) async fn gather(&self, board: &client::Client, goal: &str, ids: &[String]) -> Result<(), String> {
+    /// Hand `ids` to the goal just posted. Its lead counts as told of those
+    /// in `covered`, whose words and files the goal itself carries.
+    pub(super) async fn gather(
+        &self,
+        board: &client::Client,
+        goal: &str,
+        ids: &[String],
+        covered: &BTreeSet<&str>,
+    ) -> Result<(), String> {
         let now = unix_now().to_string();
-        let labels = BTreeMap::from([(notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned()), (notes::TOLD_LABEL.to_owned(), now)]);
         for id in ids {
+            let mut labels = BTreeMap::from([(notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned())]);
+            if covered.contains(id.as_str()) {
+                labels.insert(notes::TOLD_LABEL.to_owned(), now.clone());
+            }
             board.label(id, &labels).await.map_err(|error| format!("{goal} is posted, but handing it note #{id} failed: {error}"))?;
         }
         Ok(())
@@ -292,6 +301,7 @@ impl Host {
 mod tests {
     use super::*;
     use crate::board::glue::tests::{goal_host, recording_board};
+    use crate::serve::Posting;
     use at_proto::{ChannelEntry, ThoughtState};
 
     const GOAL: &str = r#"{"message":{"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}},"replies":[]}"#;
@@ -326,6 +336,45 @@ mod tests {
         assert_eq!(canvas.thoughts[0].state, ThoughtState::Thinking);
         let entries = host.channel_log("agent-terminal").await.expect("the log").entries;
         assert!(matches!(entries.as_slice(), [ChannelEntry::Goal(goal)] if goal.id.0 == "21"), "{entries:?}");
+    }
+
+    #[tokio::test]
+    async fn a_goal_gathered_from_notes_carries_their_files_and_leaves_what_did_not_fit_to_be_told() {
+        const PHOTOS: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"","labels":{"note":"1"},"attachments":[{"id":"a1"},{"id":"a2"}]},"replies":[]}"#;
+        const MANY: &str = r#"{"message":{"id":"62","channel":"agent-terminal","text":"the rest","labels":{"note":"1"},"attachments":[{"id":"b1"},{"id":"b2"},{"id":"b3"},{"id":"b4"},{"id":"b5"},{"id":"b6"},{"id":"b7"},{"id":"b8"},{"id":"b9"}]},"replies":[]}"#;
+        const PLAIN: &str = r#"{"message":{"id":"63","channel":"agent-terminal","text":"words","labels":{"note":"1"}},"replies":[]}"#;
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, PHOTOS),
+            ("GET", "/messages/62", 200, MANY),
+            ("GET", "/messages/63", 200, PLAIN),
+            ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let notes = ["61".to_owned(), "62".to_owned(), "63".to_owned()];
+        host.post(Posting {
+            channel: &channel(),
+            text: "New photos for the team page",
+            thread: None,
+            mentions: &[],
+            media: &[],
+            files: &[],
+            resume: false,
+            terms: None,
+            agrees: None,
+            hardline: None,
+            notes: &notes,
+        })
+        .await
+        .expect("a goal");
+        let written: Vec<String> = crate::state::lock(&seen).iter().filter(|line| line.starts_with("POST")).cloned().collect();
+        let [goal, photos, many, plain] = written.as_slice() else { panic!("{written:?}") };
+        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2"],"channel":"agent-terminal","text":"New photos for the team page"}"#);
+        for (line, note, told) in [(photos, "61", true), (many, "62", false), (plain, "63", true)] {
+            assert!(line.starts_with(&format!(r#"POST /messages/{note}/labels {{"set":{{"note.goal":"70""#)), "{line}");
+            assert_eq!(line.contains("note.told"), told, "{line}");
+        }
     }
 
     #[tokio::test]

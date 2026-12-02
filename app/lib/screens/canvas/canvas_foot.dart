@@ -22,7 +22,16 @@ import 'canvas_desk.dart';
 
 /// A control said in mono, at least 44px tall.
 class TextKey extends StatelessWidget {
-  const TextKey(this.word, {required this.onTap, this.label, this.padding = AtSpace.space3, this.ink = false, super.key});
+  const TextKey(
+    this.word, {
+    required this.onTap,
+    this.label,
+    this.padding = AtSpace.space3,
+    this.ink = false,
+    this.color,
+    this.focusNode,
+    super.key,
+  });
 
   final String word;
   final VoidCallback? onTap;
@@ -31,6 +40,10 @@ class TextKey extends StatelessWidget {
   final String? label;
   final double padding;
   final bool ink;
+
+  /// In place of [ink]'s two, where the key sits on another ground.
+  final Color? color;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -42,6 +55,7 @@ class TextKey extends StatelessWidget {
         onTap: onTap,
         child: FocusRing(
           onActivate: onTap,
+          focusNode: focusNode,
           child: Pressable(
             onTap: onTap,
             child: ConstrainedBox(
@@ -51,7 +65,7 @@ class TextKey extends StatelessWidget {
                 child: Center(
                   widthFactor: 1,
                   heightFactor: 1,
-                  child: Text(word, maxLines: 1, style: AtText.mono.copyWith(color: ink ? AtColors.ink : AtColors.mu)),
+                  child: Text(word, maxLines: 1, style: AtText.mono.copyWith(color: color ?? (ink ? AtColors.ink : AtColors.mu))),
                 ),
               ),
             ),
@@ -67,6 +81,7 @@ class CanvasFoot extends StatelessWidget {
     required this.onAddToGoal,
     required this.onSort,
     required this.onSettings,
+    this.surface = true,
     super.key,
   });
 
@@ -75,6 +90,10 @@ class CanvasFoot extends StatelessWidget {
   final VoidCallback onAddToGoal;
   final VoidCallback onSort;
   final VoidCallback? onSettings;
+
+  /// Whether it sits under a canvas: under an agent list there is nothing to
+  /// double-tap or drag, so the hint says nothing until something happens.
+  final bool surface;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -97,7 +116,7 @@ class CanvasFoot extends StatelessWidget {
               else ...[
                 BroughtTray(desk: desk),
                 const SizedBox(height: AtSpace.space1),
-                _Bar(desk: desk, onSort: onSort),
+                _Bar(desk: desk, onSort: onSort, hint: surface),
               ],
             ],
           );
@@ -138,10 +157,11 @@ class _Refused extends StatelessWidget {
 /// The hint, or what just happened, on its own row over the controls: beside
 /// them a phone left it a few letters a line.
 class _Bar extends StatelessWidget {
-  const _Bar({required this.desk, required this.onSort});
+  const _Bar({required this.desk, required this.onSort, required this.hint});
 
   final CanvasDesk desk;
   final VoidCallback onSort;
+  final bool hint;
 
   @override
   Widget build(BuildContext context) {
@@ -153,10 +173,11 @@ class _Bar extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Semantics(
-          liveRegion: true,
-          child: Text(line?.text ?? canvasHint, style: AtText.label.copyWith(color: AtColors.ink)),
-        ),
+        if (line?.text ?? (hint ? canvasHint : null) case final said?)
+          Semantics(
+            liveRegion: true,
+            child: Text(said, style: AtText.label.copyWith(color: AtColors.ink)),
+          ),
         // Large text takes a second row of controls rather than overflow.
         Wrap(
           alignment: WrapAlignment.end,

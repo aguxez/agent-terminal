@@ -93,7 +93,8 @@ final class _Asks implements CanvasAsks {
   void forgetNote(String note) => controller.forgetNote(note);
 
   @override
-  void retryNote(String note, {String? text}) => controller.retryNote(note, text: text);
+  void retryNote(String note, {String? text, List<Attachment> more = const []}) =>
+      controller.retryNote(note, text: text, more: more);
 
   @override
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {}

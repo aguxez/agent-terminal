@@ -410,7 +410,7 @@ class _BundleRow extends StatelessWidget {
           Lbl('$head · ${ids.length}', maxLines: 2),
           const SizedBox(height: AtSpace.space2),
           Text(
-            cards.map((card) => card.text).join(' · '),
+            cards.map((card) => card.summary).join(' · '),
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: AtText.small.copyWith(color: AtColors.inkSoft),

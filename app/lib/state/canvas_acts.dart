@@ -133,13 +133,13 @@ final class NoteAdd extends CanvasMutation {
   /// What the canvas calls it until the host names it.
   String get localId => 'p$id';
 
-  /// Asked again after it did not go, as [words].
-  NoteAdd again(String words) => NoteAdd(
+  /// Asked again after it did not go, as [words], with [more] to carry.
+  NoteAdd again(String words, [List<Attachment> more = const []]) => NoteAdd(
         id: id,
         channel: channel,
         text: words,
         at: at,
-        media: media,
+        media: [...media, ...more.where((item) => !media.any((held) => held.id == item.id))],
         brought: brought,
         before: before,
         fileInto: fileInto,

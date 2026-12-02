@@ -11,9 +11,8 @@ import 'support/frame.dart';
 import 'support/screen_helpers.dart';
 
 class _Held extends StatefulWidget {
-  const _Held({required this.dials, required this.picked});
+  const _Held({required this.picked});
 
-  final GlobalKey<TermDialsState> dials;
   final List<TermsChoice> picked;
 
   @override
@@ -27,7 +26,6 @@ class _HeldState extends State<_Held> {
   Widget build(BuildContext context) => Align(
         alignment: Alignment.bottomCenter,
         child: TermDials(
-          key: widget.dials,
           choice: _choice,
           remembered: dialDefaults,
           box: const SizedBox(height: 48),
@@ -39,12 +37,10 @@ class _HeldState extends State<_Held> {
       );
 }
 
-final _dials = GlobalKey<TermDialsState>();
-
 Future<List<TermsChoice>> _pump(WidgetTester tester, {bool still = false}) async {
   phone(tester);
   final picked = <TermsChoice>[];
-  await tester.pumpWidget(frame(_Held(dials: _dials, picked: picked), still: still));
+  await tester.pumpWidget(frame(_Held(picked: picked), still: still));
   return picked;
 }
 
@@ -130,12 +126,8 @@ void main() {
     expect(picked, isEmpty);
   });
 
-  testWidgets('sending closes it, and so does Back', (tester) async {
+  testWidgets('Back closes it', (tester) async {
     await _pump(tester);
-    await _hold(tester, 'done');
-    _dials.currentState!.close();
-    await tester.pumpAndSettle();
-    expect(find.text('// done means'), findsNothing);
     await _hold(tester, 'done');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

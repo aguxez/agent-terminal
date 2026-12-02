@@ -12,13 +12,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/style.dart';
 import '../../design/tokens.dart';
+import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../composer.dart' show KeyboardFocusGuard;
 import '../focus_ring.dart';
+import 'canvas_foot.dart' show TextKey;
 import 'tap_away.dart';
 
 const _padX = 12.0;
 const _padY = 10.0;
+
+/// Under `attach`, whose own height is most of the room it needs.
+const _padUnderKey = 6.0;
 const _gap = 4.0;
 const _lines = 8;
 const _codePadX = 12.0;
@@ -57,9 +62,24 @@ int _controls(NoteCard card) {
   return card.action == null ? 0 : 1;
 }
 
+TextStyle _carries(NoteCard card) => AtText.mono.copyWith(color: card.look == NoteLook.mine ? AtColors.muInv : AtColors.mu);
+
+String _lineUp(List<Media> media) => media.map(mediaLine).join('\n');
+
+/// Only a note of yours takes a photo or a file while it is typed.
+bool _takes(NoteCard card) => card.look == NoteLook.mine;
+
 /// What [card] takes at [width]. [typing] is the words in its field while it
-/// is edited; [listening] makes room for the wave.
-double noteHeight(NoteCard card, double width, TextScaler scaler, {String? typing, bool listening = false}) {
+/// is edited, and [added] what was picked for it since; [listening] makes room
+/// for the wave.
+double noteHeight(
+  NoteCard card,
+  double width,
+  TextScaler scaler, {
+  String? typing,
+  List<Media> added = const [],
+  bool listening = false,
+}) {
   final inside = width - 2 * _padX;
   var height = 2 * _padY + _textHeight(card.label, card.failure == null ? _label(card) : _failure, inside, scaler);
   if (typing != null) {
@@ -67,6 +87,9 @@ double noteHeight(NoteCard card, double width, TextScaler scaler, {String? typin
   } else if (card.text.isNotEmpty) {
     height += _gap + _textHeight(card.text, _words(card), inside, scaler, lines: _lines);
   }
+  final media = [...card.media, ...added];
+  if (media.isNotEmpty) height += _gap + _textHeight(_lineUp(media), _carries(card), inside, scaler);
+  if (typing != null && _takes(card)) height += _gap + AtSizes.hit + _padUnderKey - _padY;
   if (listening) height += _gap + _wave;
   if (card.failure case final reason?) {
     height += _gap + 2 + 2 * _codePadY + _textHeight(reason, AtText.mono, inside - 2 * _codePadX - 2, scaler);
@@ -76,8 +99,16 @@ double noteHeight(NoteCard card, double width, TextScaler scaler, {String? typin
   return height.ceilToDouble();
 }
 
-/// What a note being edited holds.
-typedef NoteField = ({TextEditingController text, FocusNode focus, VoidCallback done});
+/// What a note being edited holds: its words, what was [added] to what it
+/// carries, and the key that adds more.
+typedef NoteField = ({
+  TextEditingController text,
+  FocusNode focus,
+  VoidCallback done,
+  List<Media> added,
+  VoidCallback attach,
+  FocusNode attachFocus,
+});
 
 class NoteTile extends StatelessWidget {
   const NoteTile({
@@ -125,8 +156,10 @@ class NoteTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final mine = card.look == NoteLook.mine;
     final field = this.field;
-    final body = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: _padY),
+    final media = [...card.media, ...?field?.added];
+    final attach = field != null && _takes(card);
+    final said = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _padX),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -144,6 +177,10 @@ class NoteTile extends StatelessWidget {
           ] else if (card.text.isNotEmpty) ...[
             const SizedBox(height: _gap),
             Text(card.text, maxLines: _lines, overflow: TextOverflow.ellipsis, style: _words(card)),
+          ],
+          if (media.isNotEmpty) ...[
+            const SizedBox(height: _gap),
+            Text(_lineUp(media), style: _carries(card)),
           ],
           if (wave case final wave?) ...[
             const SizedBox(height: _gap),
@@ -170,6 +207,32 @@ class NoteTile extends StatelessWidget {
           ] else if (card.action case final action?) ...[
             const SizedBox(height: _gap * 2),
             _act(action, onAction),
+          ],
+        ],
+      ),
+    );
+    final body = Padding(
+      padding: EdgeInsets.only(top: _padY, bottom: attach ? _padUnderKey : _padY),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          said,
+          if (attach) ...[
+            const SizedBox(height: _gap),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                height: AtSizes.hit,
+                child: TextKey(
+                  'attach',
+                  label: 'Attach a photo or file',
+                  color: AtColors.muInv,
+                  focusNode: field.attachFocus,
+                  onTap: field.attach,
+                ),
+              ),
+            ),
           ],
         ],
       ),
@@ -210,7 +273,7 @@ class NoteTile extends StatelessWidget {
       excludeSemantics: alone,
       button: true,
       selected: gathered,
-      label: alone ? '${card.label}: ${card.text}' : null,
+      label: alone ? _read(card) : null,
       onTap: tap,
       onLongPress: onGather,
       child: FocusRing(
@@ -227,6 +290,13 @@ class NoteTile extends StatelessWidget {
   }
 
   static const _gatherKey = LogicalKeyboardKey.keyG;
+
+  /// `you · 22:26: New photos for the team page, with price-list.pdf`.
+  static String _read(NoteCard card) {
+    if (card.media.isEmpty) return '${card.label}: ${card.text}';
+    final carried = 'with ${card.media.map(mediaName).join(', ')}';
+    return '${card.label}: ${card.text.isEmpty ? carried : '${card.text}, $carried'}';
+  }
 
   Widget _act(String label, VoidCallback? onPressed) =>
       AtButton(label: label, onPressed: onPressed, look: ButtonLook.ghost, small: true);

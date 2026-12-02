@@ -1,7 +1,7 @@
-/// What zen's box and a goal's or a workspace's box share for carrying things
-/// (decisions AB, AY): the attached strip, the tray a left swipe slides out, the
-/// + menu and the two pickers, and the mic. All of them build from this, so a
-/// change here reaches each (decision BI).
+/// What zen's box and a goal's box share for carrying things (decisions AB,
+/// AY): the attached strip, the tray a left swipe slides out, the + menu and the
+/// two pickers, and the mic. Both build from this, so a change here reaches each
+/// (decision BI). A typed canvas note picks through the same menu and pickers.
 library;
 
 import 'dart:async';
@@ -21,6 +21,62 @@ import 'media_sheet.dart';
 /// The media sheet a box opens unless a test picks for it.
 Future<List<Attachment>?> sheetMedia(BuildContext context, List<Attachment> attached) =>
     openMediaSheet(context, attached: attached);
+
+typedef MediaPicker = Future<List<Attachment>?> Function(BuildContext context, List<Attachment> attached);
+typedef FilePicker = Future<List<PickedFile>?> Function();
+
+/// What a pick leaves something carrying, and why it left a file out.
+typedef Picks = ({List<Attachment> attached, String? note});
+
+/// Media or Files; null when the menu was closed.
+Future<AttachChoice?> chooseAttach(BuildContext context) async {
+  // A Mac has no camera plugin, and asking for its photo library without a
+  // usage string gets the app killed, so only Files is left: open it directly.
+  if (defaultTargetPlatform == TargetPlatform.macOS) return AttachChoice.files;
+  final choice = await showAttachMenu(context);
+  if (choice == null || !context.mounted) return null;
+  // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
+  if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
+  return choice;
+}
+
+/// The media sheet's picks take the place of [held]'s photos and videos, ahead
+/// of its files.
+List<Attachment> withMedia(List<Attachment> held, List<Attachment> picked) =>
+    [...picked, ...held.where((a) => a.file != null)];
+
+/// Files that fit join after what [held] has.
+List<Attachment> withFiles(List<Attachment> held, List<Attachment> picked) {
+  final ids = {for (final a in held) a.id};
+  return [...held, ...picked.where((a) => ids.add(a.id))];
+}
+
+String? _tooBigLine(PickedFile? big) => big == null ? null : tooBigNote(big);
+
+/// The + menu and its pickers, for what has no box to hold the keyboard: null
+/// when nothing was picked.
+Future<Picks?> pickCarried(
+  BuildContext context,
+  List<Attachment> held, {
+  required MediaPicker media,
+  required FilePicker files,
+}) async {
+  final choice = await chooseAttach(context);
+  if (choice == null || !context.mounted) return null;
+  if (choice == AttachChoice.media) {
+    final picked = await media(context, held);
+    return picked == null || picked.isEmpty ? null : (attached: withMedia(held, picked), note: null);
+  }
+  try {
+    final picked = await files();
+    if (picked == null || picked.isEmpty) return null;
+    final pick = await attachFiles(picked);
+    return (attached: withFiles(held, pick.attached), note: _tooBigLine(pick.tooBig));
+  } on Object catch (error) {
+    debugPrint('file pick failed: $error');
+    return (attached: held, note: unreadNote);
+  }
+}
 
 mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
   late final _attach = AnimationController(
@@ -100,19 +156,10 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
   /// The + in the box and in the tray: a short menu, Media or Files.
   Future<void> openAttach() async {
     if (!canAttach) return;
-    // A Mac has no camera plugin, and asking for its photo library without a
-    // usage string gets the app killed, so only Files is left: open it directly.
     // The keyboard comes back after a pick only if it was up before it.
     final refocus = boxFocus.hasFocus;
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
-      await _openFiles(refocus: refocus);
-      return;
-    }
-    final choice = await showAttachMenu(context);
+    final choice = await chooseAttach(context);
     if (!mounted || choice == null) return;
-    // The pop resolves as the menu starts leaving; the next sheet waits for it to go.
-    if (!MediaQuery.disableAnimationsOf(context)) await Future<void>.delayed(AtMotion.tExit);
-    if (!mounted) return;
     if (choice == AttachChoice.media) {
       await _openMedia(refocus: refocus);
     } else {
@@ -128,7 +175,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     setAttach(false);
     if (picked != null && picked.isNotEmpty) {
       setState(() {
-        attached = [...picked, ...attached.where((a) => a.file != null)];
+        attached = withMedia(attached, picked);
         fileNote = null;
       });
     }
@@ -156,10 +203,9 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     }
     if (!mounted) return;
     setAttach(false);
-    final held = {for (final a in attached) a.id};
     setState(() {
-      attached = [...attached, ...pick.attached.where((a) => held.add(a.id))];
-      fileNote = _tooBigNote(pick.tooBig);
+      attached = withFiles(attached, pick.attached);
+      fileNote = _tooBigLine(pick.tooBig);
     });
     _giveBackBox(refocus);
   }
@@ -188,11 +234,9 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
         ...attached.where((a) => a.file != null),
         ...fresh.where((a) => a.file != null),
       ];
-      fileNote = _tooBigNote(pick.tooBig);
+      fileNote = _tooBigLine(pick.tooBig);
     });
   }
-
-  String? _tooBigNote(PickedFile? big) => big == null ? null : tooBigNote(big);
 
   void unattach(Attachment item) {
     setState(() {

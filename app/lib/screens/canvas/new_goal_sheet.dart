@@ -1,6 +1,6 @@
-/// The New goal sheet: the gathered notes' words, the terms the goal goes with
-/// and the send (decision CL; Open Design `specs/canvas-handoff.md`, "Notes
-/// are the only way in").
+/// The New goal sheet: the gathered notes' words, what they carry, the terms
+/// the goal goes with and the send (decision CL; Open Design
+/// `specs/canvas-handoff.md`, "Notes are the only way in").
 library;
 
 import 'package:flutter/foundation.dart';
@@ -16,8 +16,9 @@ import '../conversation.dart' show unsentNote;
 import '../receiver_line.dart';
 import '../term_dials.dart';
 
-/// What the open sheet reads of its workspace.
-typedef NewGoalFacts = ({String workspace, bool hasLead, bool canStart, TermsChoice remembered});
+/// What the open sheet reads of its workspace. [carried] names the photos and
+/// files of the gathered notes, empty when they have none.
+typedef NewGoalFacts = ({String workspace, bool hasLead, bool canStart, TermsChoice remembered, String carried});
 
 /// Opens the sheet on [text]. [picked] is the dials as last turned, null for
 /// the remembered ones. [onStart] sends the goal; false keeps the sheet open.
@@ -120,7 +121,17 @@ class _NewGoalSheetState extends State<_NewGoalSheet> {
           remembered: facts.remembered,
           onChanged: _pick,
           gap: AtSpace.space4,
-          box: Semantics(label: receiver.words, textField: true, child: _field()),
+          box: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(label: receiver.words, textField: true, child: _field()),
+              if (facts.carried.isNotEmpty) ...[
+                const SizedBox(height: AtSpace.space2),
+                Lbl('// goes with it · ${facts.carried}', maxLines: 12),
+              ],
+            ],
+          ),
         ),
         const SizedBox(height: AtSpace.space4),
         if (_unsent) const Padding(padding: EdgeInsets.only(bottom: AtSpace.space2), child: unsentNote),

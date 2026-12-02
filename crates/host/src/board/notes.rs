@@ -204,6 +204,25 @@ pub fn untold(notes: &[TaskThread]) -> Vec<(&Message, &str)> {
         .collect()
 }
 
+/// The most files a message of the board holds.
+const MESSAGE_FILES: usize = 10;
+
+/// Puts the files of the notes a new goal is gathered from after the ones it
+/// posts (`files`, attachment ids), since its text carries only their words.
+/// Names the notes whose files are all on it; the rest are left for its lead
+/// to be told of.
+pub fn carry<'a>(notes: &'a [Message], files: &mut Vec<String>) -> BTreeSet<&'a str> {
+    let mut covered = BTreeSet::new();
+    for note in notes {
+        let more: Vec<String> = note.attachments.iter().map(|file| file.id.clone()).filter(|id| !files.contains(id)).collect();
+        if more.is_empty() || files.len() + more.len() <= MESSAGE_FILES {
+            files.extend(more);
+            covered.insert(note.id.as_str());
+        }
+    }
+    covered
+}
+
 /// What the host types to a goal's lead about the notes handed to its goal.
 pub fn told_line(goal: &str, notes: &[&Message]) -> String {
     let ids: Vec<String> = notes.iter().map(|note| format!("#{}", note.id)).collect();

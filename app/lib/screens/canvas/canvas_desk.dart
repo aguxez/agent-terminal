@@ -12,6 +12,7 @@ import '../../state/canvas_aside.dart';
 import '../../state/canvas_camera.dart';
 import '../../state/media.dart';
 import '../../voice/voice_input.dart';
+import '../box_attach.dart' show Picks;
 import '../composer.dart';
 import 'canvas_controller.dart';
 
@@ -25,8 +26,8 @@ abstract interface class CanvasAsks {
   /// Drops a note that never reached the host.
   void forgetNote(String note);
 
-  /// Sends such a note again with what it carries.
-  void retryNote(String note, {String? text});
+  /// Sends such a note again with what it carries, and [more] besides.
+  void retryNote(String note, {String? text, List<Attachment> more});
   String? think(ThinkKind kind, List<String> notes);
   String? retryThought(String thought, ThinkKind kind, List<String> notes);
   void replyThought(String thought, String text);
@@ -66,11 +67,13 @@ class CanvasDesk extends ChangeNotifier {
     required bool Function() reduceMotion,
     required this.onStall,
     required this.onMakeGoal,
+    required this.pick,
     required this.front,
   }) {
     dictation = Dictation(vsync: vsync, voice: voice, controller: _spoken, reduceMotion: reduceMotion);
     dictation.addListener(notifyListeners);
     text.addListener(_typed);
+    attachFocus.addListener(_focused);
   }
 
   final CanvasController controller;
@@ -86,6 +89,10 @@ class CanvasDesk extends ChangeNotifier {
 
   /// Opens the New goal sheet on these words.
   ValueChanged<String> onMakeGoal;
+
+  /// Asks the person for photos or files to go with a note that has [held];
+  /// null when they picked nothing.
+  Future<Picks?> Function(List<Attachment> held) pick;
 
   /// Whether nothing stands over the canvas, so a field may take the keyboard.
   bool Function() front;
@@ -134,8 +141,20 @@ class CanvasDesk extends ChangeNotifier {
   final over = ValueNotifier<String?>(null);
   final flashed = ValueNotifier<String?>(null);
 
+  /// The typed note's `attach` key: a keyboard moving to it has not left the
+  /// note.
+  final attachFocus = FocusNode(debugLabel: 'attach to note');
+
   final _gathered = <String>{};
   Typing? _typing;
+
+  /// Picked for the note being typed, to go with it.
+  List<Attachment> _added = const [];
+  String? _leftOut;
+
+  /// A picker stands over the typed note: it takes the keyboard, and Android's
+  /// own hides the app, without the note being left.
+  bool _picking = false;
   Offset? _listening;
 
   /// The mic has been pressed and its words are not in yet.
@@ -153,6 +172,10 @@ class CanvasDesk extends ChangeNotifier {
 
   Set<String> get gathered => _gathered;
   Typing? get typing => _typing;
+  List<Attachment> get added => _added;
+
+  /// Why a pick for the typed note left something out.
+  String? get leftOut => _leftOut;
 
   /// Where the note being said stands.
   Offset? get listening => _listening;
@@ -309,35 +332,67 @@ class CanvasDesk extends ChangeNotifier {
   }
 
   void _focused() {
-    if (!focus.hasFocus) commit();
+    if (!focus.hasFocus && !attachFocus.hasFocus) leave();
   }
 
-  /// Keeps what was typed; an emptied note goes.
+  /// The keyboard or the app left the typed note.
+  void leave() {
+    if (!_picking) commit();
+  }
+
+  /// The typed note's `attach`: the note stays open under the picker, and has
+  /// the keyboard again after it.
+  Future<void> attach() async {
+    final typing = _typing;
+    if (typing == null || _picking) return;
+    _picking = true;
+    focus.unfocus();
+    attachFocus.unfocus();
+    final Picks? picks;
+    try {
+      picks = await pick(_added);
+    } finally {
+      _picking = false;
+    }
+    // Something else ended the note meanwhile: what was picked has no note.
+    if (_disposed || !identical(_typing, typing)) return;
+    if (picks != null) {
+      _added = picks.attached;
+      _leftOut = picks.note;
+    }
+    _focus.requestFocus();
+    notifyListeners();
+  }
+
+  /// Keeps what was typed and picked; a note left with neither goes.
   void commit() {
     final typing = _typing;
     final asks = this.asks();
     if (typing == null || asks == null) return;
     _typing = null;
+    final added = _added;
+    _added = const [];
+    _leftOut = null;
     focus.unfocus();
+    attachFocus.unfocus();
     final words = text.text.trim();
     final card = typing.card;
     if (card == null) {
-      if (words.isNotEmpty) _keep(asks.addNote(words), typing.at);
+      if (words.isNotEmpty || added.isNotEmpty) _keep(asks.addNote(words, media: added), typing.at);
     } else if (card.unsent) {
-      final carries = card.note?.media.isNotEmpty ?? false;
-      if (words.isEmpty) {
+      if (words.isEmpty && card.media.isEmpty && added.isEmpty) {
         asks.forgetNote(card.id);
-      } else if (carries || card.note?.brought != null) {
-        // Words left as they were are its own, not the names of what it carries.
-        asks.retryNote(card.id, text: words == card.text.trim() ? null : words);
+      } else if (card.media.isNotEmpty || card.note?.brought != null) {
+        // Words left as they were are its own, as it holds them.
+        asks.retryNote(card.id, text: words == card.text ? null : words, more: added);
       } else {
         asks.forgetNote(card.id);
-        _keep(asks.addNote(words), typing.at);
+        _keep(asks.addNote(words, media: added), typing.at);
       }
-    } else if (words.isEmpty) {
+    } else if (words.isEmpty && added.isEmpty) {
       _discard([card]);
-    } else if (words != card.text.trim()) {
-      _keep(asks.addNote(words, replaces: card.id), places[card.id] ?? typing.at);
+    } else if (words != card.text || added.isNotEmpty) {
+      _keep(asks.addNote(words, media: added, replaces: card.id), places[card.id] ?? typing.at);
     }
     notifyListeners();
   }
@@ -511,12 +566,15 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The names of what the gathered notes carry, which goes with their goal.
+  List<String> get carried => [for (final card in picked) for (final media in card.media) mediaName(media)];
+
   /// The gathered notes as the start of a goal. They stay gathered until it
   /// goes.
   void makeGoal({String? title}) {
     final cards = picked;
     if (cards.isEmpty) return;
-    onMakeGoal([?title, for (final card in cards) card.text].join('\n'));
+    onMakeGoal([?title, for (final card in cards) if (card.text.isNotEmpty) card.text].join('\n'));
   }
 
   /// The thought asked for here, until the canvas has shown where it sat down.
@@ -591,6 +649,7 @@ class CanvasDesk extends ChangeNotifier {
     _spoken.dispose();
     text.dispose();
     focus.dispose();
+    attachFocus.dispose();
     over.dispose();
     flashed.dispose();
     super.dispose();

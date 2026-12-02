@@ -19,6 +19,7 @@ import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/state/canvas_acts.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
@@ -61,14 +62,34 @@ final _logged = [_logGoal('23', 'Reminder email before each booking'), _logGoal(
 
 final _log = _logOf(_logged);
 
-Map<String, Object?> _note(String id, String text, {Map<String, Object?>? brought, String? goal}) => {
+Map<String, Object?> _note(
+  String id,
+  String text, {
+  Map<String, Object?>? brought,
+  String? goal,
+  List<Map<String, Object?>>? media,
+}) =>
+    {
       'id': id,
       'by': {'kind': 'you'},
       'at': 1795340100 + int.parse(id),
       'text': text,
       'brought': ?brought,
       'goal': ?goal,
+      'media': ?media,
     };
+
+final _pdfMedia = {
+  'id': 'e0' * 32,
+  'kind': 'file',
+  'file': {'name': 'price-list.pdf', 'bytes': 3},
+};
+
+final _photoMedia = {'id': 'ab' * 32, 'kind': 'photo'};
+
+final _photo = Attachment(id: '11' * 32, ext: 'jpg', kind: MediaKind.photo, size: 1, read: () async => Uint8List(1));
+
+PickedFile _picked(String name, int size) => PickedFile(name: name, size: size, read: () async => Uint8List(3));
 
 Map<String, Object?> _standing(
   String id,
@@ -122,6 +143,9 @@ typedef _Acted = ({List<String> notes, NoteAct act});
 
 final class _Asks implements CanvasAsks {
   final added = <({String text, String? fileInto, String? replaces})>[];
+
+  /// What each of [added] carried, and what a retry added.
+  final carried = <List<Attachment>>[];
   final acted = <_Acted>[];
   final thought = <({ThinkKind kind, List<String> notes})>[];
   final retried = <String>[];
@@ -132,6 +156,7 @@ final class _Asks implements CanvasAsks {
   @override
   String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) {
     added.add((text: text, fileInto: fileInto, replaces: replaces));
+    carried.add(media);
     return 'p${++_next}';
   }
 
@@ -143,7 +168,12 @@ final class _Asks implements CanvasAsks {
   void forgetNote(String note) {}
 
   @override
-  void retryNote(String note, {String? text}) {}
+  void retryNote(String note, {String? text, List<Attachment> more = const []}) {
+    retriedNotes.add((note: note, text: text));
+    carried.add(more);
+  }
+
+  final retriedNotes = <({String note, String? text})>[];
 
   @override
   String? think(ThinkKind kind, List<String> notes) {
@@ -198,6 +228,11 @@ final class _Screen {
   final sent = <_Sent>[];
   final remembered = <TermsChoice>[];
   bool accepts = true;
+  TermsChoice? last;
+
+  /// What the media sheet and Android's file picker give back.
+  List<Attachment>? photos;
+  Future<List<PickedFile>?> Function() files = () async => null;
   final opened = <String>[];
   final navigator = GlobalKey<NavigatorState>();
   int left = 0;
@@ -231,11 +266,14 @@ final class _Screen {
           onOpenAgent: (_) => _cover(),
           onWatch: (_) {},
           onUnwatch: (_) {},
-          onPost: (_, text, {mentions = const [], media = const [], terms, notes = const []}) {
+          onPost: (_, text, {mentions = const [], terms, notes = const []}) {
             sent.add((text: text, notes: notes, mentions: mentions, terms: terms));
             return accepts;
           },
+          terms: (_) => last,
           onTerms: (_, choice) => remembered.add(choice),
+          pickMedia: (_, _) async => photos,
+          pickFiles: () => files(),
           onRetryPost: (_) {},
           onDeletePost: (_) {},
           onRetry: () {},
@@ -553,6 +591,7 @@ void main() {
       }
       expect(_startable(tester), isTrue);
       expect(screen.sent, isEmpty);
+      expect(find.textContaining('// goes with it'), findsNothing);
       expect(tester.takeException(), isNull);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-new-goal.png'));
     });
@@ -619,6 +658,35 @@ void main() {
       expect(screen.sent, isEmpty);
     });
 
+    testWidgets("it starts on the workspace's last terms", (tester) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+      screen.last = const TermsChoice(done: DoneMeans.report, access: Access.full, backMinutes: null);
+      await _toNotes(tester);
+      await _hold(tester, '61');
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(screen.sent.single.terms?.done, DoneMeans.report);
+      expect(screen.sent.single.terms?.access, Access.full);
+    });
+
+    testWidgets('what the gathered notes carry goes with the goal', (tester) async {
+      final notes = [
+        _note('61', 'New photos for the team page', media: [_photoMedia]),
+        _note('62', '', media: [_pdfMedia]),
+      ];
+      final screen = await gathered(tester, state: _state(_canvas(notes: notes)));
+
+      expect(_words(tester), 'New photos for the team page', reason: 'a note of only a file adds no words');
+      expect(find.text('// goes with it · photo · price-list.pdf'), findsOneWidget);
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(screen.sent.single.notes, unorderedEquals(['61', '62']));
+    });
+
     testWidgets('an unavailable board holds the goal back', (tester) async {
       final failed = reduce(
         _state(_canvas(notes: _three)),
@@ -659,6 +727,207 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getRect(find.text('Start the goal')).bottom, lessThanOrEqualTo(640 - 280));
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('a note takes media (goal #8619)', () {
+    Finder draft(Finder finder) => find.descendant(of: _tile(draftNote), matching: finder);
+    Finder attachKey() => find.bySemanticsLabel('Attach a photo or file');
+
+    Future<_Screen> begun(WidgetTester tester, {String words = ''}) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+      await _toNotes(tester);
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+      if (words.isNotEmpty) await tester.enterText(draft(find.byType(EditableText)), words);
+      await tester.pumpAndSettle();
+      return screen;
+    }
+
+    Future<void> attach(WidgetTester tester, String row) async {
+      await tester.tap(attachKey());
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel(row));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapAway(WidgetTester tester) async {
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('attach under a typed note adds a line, keeps the note typing and goes with it', (tester) async {
+      final screen = await begun(tester, words: 'New photos for the team page');
+      screen.files = () async => [_picked('price-list.pdf', 3)];
+
+      expect(tester.getSize(attachKey()).height, greaterThanOrEqualTo(AtSizes.hit));
+      await attach(tester, 'Files');
+
+      expect(draft(find.text('file · price-list.pdf')), findsOneWidget);
+      expect(desk(tester).typing, isNotNull);
+      expect(_keyboardAsked(tester), isTrue);
+      expect(screen.asks.added, isEmpty);
+      final box = tester.getRect(_tile(draftNote));
+      expect(box.expandToInclude(tester.getRect(attachKey())), box);
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-media.png'));
+
+      await tapAway(tester);
+      expect(screen.asks.added.single.text, 'New photos for the team page');
+      expect(screen.asks.carried.single.map((item) => item.file?.name), ['price-list.pdf']);
+    });
+
+    testWidgets('a note may be media alone; one emptied with none still goes', (tester) async {
+      final screen = await begun(tester);
+      screen.photos = [_photo];
+      await attach(tester, 'Media');
+      expect(draft(find.text('photo')), findsOneWidget);
+      await tapAway(tester);
+
+      expect(screen.asks.added.single.text, '');
+      expect(screen.asks.carried.single, [_photo]);
+
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+      await tapAway(tester);
+      expect(screen.asks.added, hasLength(1));
+    });
+
+    testWidgets('attaching to your note on the board replaces it, carrying what was picked', (tester) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+      await _toNotes(tester);
+      screen.photos = [_photo];
+      await _tapTwice(tester, '62');
+      await attach(tester, 'Media');
+      await tapAway(tester);
+
+      expect(screen.asks.added.single, (text: 'Gift cards', fileInto: null, replaces: '62'));
+      expect(screen.asks.carried.single, [_photo]);
+      expect(screen.asks.acted, isEmpty);
+    });
+
+    testWidgets("the app leaving for Android's file picker keeps the note open", (tester) async {
+      final screen = await begun(tester, words: 'Prices');
+      final picking = Completer<List<PickedFile>?>();
+      screen.files = () => picking.future;
+      await attach(tester, 'Files');
+
+      for (final to in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        tester.binding.handleAppLifecycleStateChanged(to);
+      }
+      await tester.pump();
+      for (final to in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(to);
+      }
+      await tester.pump();
+      expect(screen.asks.added, isEmpty);
+
+      picking.complete([_picked('price-list.pdf', 3)]);
+      await tester.pumpAndSettle();
+      expect(draft(find.text('file · price-list.pdf')), findsOneWidget);
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('a picker closed with nothing leaves the note as it was', (tester) async {
+      final screen = await begun(tester, words: 'Prices');
+      await attach(tester, 'Files');
+
+      expect(desk(tester).typing, isNotNull);
+      expect(_keyboardAsked(tester), isTrue);
+      expect(screen.asks.added, isEmpty);
+    });
+
+    testWidgets('a file too big is left out and said while you type', (tester) async {
+      final screen = await begun(tester, words: 'Prices');
+      screen.files = () async => [_picked('film.mp4', 61 * 1000000)];
+      await attach(tester, 'Files');
+
+      expect(find.textContaining('film.mp4 is'), findsOneWidget);
+      await tapAway(tester);
+      expect(find.textContaining('film.mp4 is'), findsNothing);
+      expect(screen.asks.carried.single, isEmpty);
+    });
+
+    testWidgets('a note on the canvas names what it carries, on screen and to a screen reader', (tester) async {
+      final notes = [_note('61', 'New photos for the team page', media: [_pdfMedia])];
+      await _mount(tester, _state(_canvas(notes: notes)));
+      await _toNotes(tester);
+
+      expect(find.descendant(of: _tile('61'), matching: find.text('file · price-list.pdf')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp(r'^you · .*: New photos for the team page, with price-list\.pdf$')), findsOneWidget);
+    });
+
+    testWidgets('a note that never left keeps what it carries when its words are emptied', (tester) async {
+      final unsent = NoteAdd(id: 1, channel: 'nails', text: 'Prices', at: 1795340400, media: [_photo]).withDelivery(Delivery.failed);
+      final state = _state(_canvas(notes: _three));
+      final screen = await _mount(tester, viewOf(state.copyWith(mutations: state.mutations.add(unsent))));
+      await _toNotes(tester);
+      final controller = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+      controller.jump(Camera.placing(controller.layout.notes['p1']!.center, const Offset(206, 300), 1));
+      await tester.pumpAndSettle();
+      await tester.tap(_tile('p1'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: _tile('p1'), matching: find.byType(EditableText)), '');
+      await tapAway(tester);
+
+      expect(screen.asks.retriedNotes.single, (note: 'p1', text: ''));
+    });
+  });
+
+  group('a workspace with no lead and nothing on it (decision CN)', () {
+    AppState listed() => _state(
+          _canvas(goals: const []),
+          log: _logOf(const []),
+          fleet: _fleet.replaceFirst(',"member":{"lead":true}', ''),
+        );
+
+    testWidgets('a note begun under its agent list is typed on the canvas, in sight', (tester) async {
+      final screen = await _mount(tester, listed());
+      expect(find.byType(CanvasSurface), findsNothing);
+
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+
+      final canvas = tester.getRect(find.byType(CanvasSurface));
+      expect(canvas.expandToInclude(tester.getRect(_tile(draftNote))), canvas);
+      expect(_keyboardAsked(tester), isTrue);
+      await tester.enterText(find.descendant(of: _tile(draftNote), matching: find.byType(EditableText)), 'First goal');
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+      expect(screen.asks.added.single.text, 'First goal');
+    });
+
+    testWidgets('an emptied one brings the list back', (tester) async {
+      await _mount(tester, listed());
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CanvasSurface), findsNothing);
+      expect(find.text('// agents · 1'), findsOneWidget);
+    });
+
+    testWidgets('the mic held there keeps its finger as the canvas comes, and its words open as a note', (tester) async {
+      final voice = _Voice();
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final screen = _Screen()..voice = voice;
+      await tester.pumpWidget(screen.app(listed()));
+      await tester.pumpAndSettle();
+
+      final finger = await tester.startGesture(tester.getCenter(find.bySemanticsLabel(RegExp('^Hold'))));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(CanvasSurface), findsOneWidget);
+      await finger.up();
+      voice.words.complete('Reviews after each visit');
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing, isNotNull);
+      expect(desk(tester).text.text, 'Reviews after each visit');
+      expect(voice.cancelled, 0);
     });
   });
 
@@ -1331,25 +1600,6 @@ void main() {
 
       expect(screen.asks.added.single.replaces, '62');
       expect(desk(tester).typing, isNull);
-      expect(_keyboardAsked(tester), isFalse);
-    });
-
-    testWidgets("back from an agent, the list's box does not raise the keyboard again", (tester) async {
-      final listed = _state(
-        _canvas(goals: const []),
-        log: _logOf(const []),
-        fleet: _fleet.replaceFirst(',"member":{"lead":true}', ''),
-      );
-      final screen = await _pushed(tester, listed);
-      await tester.tap(find.byType(TextField));
-      await tester.pumpAndSettle();
-      expect(_keyboardAsked(tester), isTrue);
-      await tester.tap(find.bySemanticsLabel(RegExp(', tab 1, ')));
-      await tester.pumpAndSettle();
-
-      screen.navigator.currentState!.pop();
-      await tester.pumpAndSettle();
-
       expect(_keyboardAsked(tester), isFalse);
     });
 

@@ -921,11 +921,12 @@ final class AppController extends ChangeNotifier {
   }
 
   /// Asks again for a note that did not go, keeping what it carries; [text]
-  /// is its words when they were typed over.
-  void retryNote(String localId, {String? text}) {
+  /// is its words when they were typed over, and [more] what was picked since.
+  void retryNote(String localId, {String? text, List<Attachment> more = const []}) {
     final add = _state.mutations.of<NoteAdd>().where((each) => each.localId == localId).firstOrNull;
     if (add == null || add.delivery != Delivery.failed) return;
-    _update(_state.copyWith(mutations: _state.mutations.update(add.id, (_) => add.again(text ?? add.text))));
+    _rememberMedia(more);
+    _update(_state.copyWith(mutations: _state.mutations.update(add.id, (_) => add.again(text ?? add.text, more))));
     _sendCanvas(add.id);
   }
 

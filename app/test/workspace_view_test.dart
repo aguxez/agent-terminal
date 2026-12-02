@@ -5,6 +5,8 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/agent_peek_of.dart';
 import 'package:agent_terminal/screens/connection_line.dart';
+import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
+import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/level_route.dart';
@@ -16,7 +18,7 @@ import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
 import 'package:agent_terminal/state/canvas_model.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
-import 'package:agent_terminal/state/term_dials.dart';
+import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/workspace_goals.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -92,8 +94,6 @@ AppState _state({
   return reduce(state, ConnectionEvent(connection));
 }
 
-typedef _Sent = ({String channel, String text, GoalTerms? terms});
-
 final class _Calls {
   final back = <bool>[];
   final goals = <String>[];
@@ -105,19 +105,48 @@ final class _Calls {
   final agents = <String>[];
   final watched = <String>[];
   final unwatched = <String>[];
-  final sent = <_Sent>[];
   final retried = <int>[];
-  final terms = <TermsChoice>[];
   final older = <String>[];
   final olderRetried = <String>[];
   bool accepts = true;
 }
 
-WorkspaceScreen _view(AppState state, _Calls calls, {TermsChoice? terms, VoidCallback? onBack, CanvasMemory? memory}) =>
+/// The foot asks nothing of a host in these tests.
+final class _Asks implements CanvasAsks {
+  @override
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) => null;
+
+  @override
+  void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {}
+
+  @override
+  void forgetNote(String note) {}
+
+  @override
+  void retryNote(String note, {String? text, List<Attachment> more = const []}) {}
+
+  @override
+  String? think(ThinkKind kind, List<String> notes) => null;
+
+  @override
+  String? retryThought(String thought, ThinkKind kind, List<String> notes) => null;
+
+  @override
+  void replyThought(String thought, String text) {}
+
+  @override
+  void goalAct(String goal, GoalAct act) {}
+
+  @override
+  void dismissRefusal(int request) {}
+}
+
+WorkspaceScreen _view(AppState state, _Calls calls, {VoidCallback? onBack, CanvasMemory? memory}) =>
     WorkspaceScreen(
       memory: memory,
       state: state,
       workspaceId: 'w17',
+      asks: (_) => _Asks(),
       onBack: onBack ?? () => calls.back.add(true),
       onOpenGoal: calls.goals.add,
       onDecide: (decision) {
@@ -134,17 +163,12 @@ WorkspaceScreen _view(AppState state, _Calls calls, {TermsChoice? terms, VoidCal
       openLink: (url) async => calls.links.add(url),
       onWatch: calls.watched.add,
       onUnwatch: calls.unwatched.add,
-      onPost: (channel, text, {mentions = const [], media = const [], terms, notes = const []}) {
-        calls.sent.add((channel: channel, text: text, terms: terms));
-        return calls.accepts;
-      },
+      onPost: (channel, text, {mentions = const [], terms, notes = const []}) => calls.accepts,
       onRetryPost: (post) => calls.retried.add(post.request),
       onDeletePost: (_) {},
       onRetry: () {},
       onReadOlder: calls.older.add,
       onRetryOlder: calls.olderRetried.add,
-      terms: (_) => terms,
-      onTerms: (_, choice) => calls.terms.add(choice),
     );
 
 Widget _app(Widget home) => MaterialApp(
@@ -153,10 +177,10 @@ Widget _app(Widget home) => MaterialApp(
       home: Material(color: AtColors.bg, child: home),
     );
 
-Future<_Calls> _mount(WidgetTester tester, AppState state, {TermsChoice? terms}) async {
+Future<_Calls> _mount(WidgetTester tester, AppState state) async {
   phone(tester);
   final calls = _Calls();
-  await tester.pumpWidget(_app(_view(state, calls, terms: terms)));
+  await tester.pumpWidget(_app(_view(state, calls)));
   await tester.pump();
   return calls;
 }
@@ -173,11 +197,6 @@ Future<void> _zoomTo(WidgetTester tester, String head) async {
 
 const _head23 = 'goal 23, Reminder email before each booking, needs you · 1';
 const _head24 = 'goal 24, Fix the footer, working';
-
-Finder get _send => find.bySemanticsLabel('Send the goal');
-
-bool _sendEnabled(WidgetTester tester) =>
-    tester.getSemantics(_send).getSemanticsData().flagsCollection.isEnabled.toBoolOrNull() ?? false;
 
 const _task9 = '{"kind":"task","id":"9","goal":"23","by":$_hermes,"at":1795340060,"title":"Write the template",'
     '"state":"working","holder":{"kind":"agent","pane":"w17:p3","profile":"claude"}}';
@@ -344,18 +363,21 @@ void main() {
       expect(find.text('// agents · 3'), findsOneWidget);
       expect(find.byType(StripTile), findsNothing);
       expect(find.text('// 1 shell\n// no lead here yet. your first goal starts one.'), findsOneWidget);
-      expect(find.textContaining('new goal for nails · starts a lead to plan it', findRichText: true), findsOneWidget);
-      expect(find.text('What do you want done?'), findsOneWidget);
+      expect(find.byType(CanvasFoot), findsOneWidget, reason: 'its first goal starts from a note');
+      expect(find.text('Add a note'), findsOneWidget);
+      expect(find.text(canvasHint), findsNothing, reason: 'nothing here to double-tap or drag');
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(TermDials), findsNothing);
       await tester.tap(find.bySemanticsLabel('claude 01, tab 3, working'));
       expect(calls.agents, ['w17:p3']);
     });
 
-    testWidgets('with no board there is no box and no lead to promise', (tester) async {
+    testWidgets('with no board there is no foot and no lead to promise', (tester) async {
       await _mount(tester, _state(board: false, led: false));
 
       expect(find.text('// agents · 3'), findsOneWidget);
       expect(find.text('// 1 shell'), findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(CanvasFoot), findsNothing);
     });
 
     testWidgets('while the log is on its way it claims nothing about a lead', (tester) async {
@@ -366,33 +388,24 @@ void main() {
       expect(find.byType(TextField), findsNothing, reason: 'it is drawn as a canvas until the log says there is no lead');
     });
 
-    testWidgets('an unavailable board says so above the box and holds the goal back', (tester) async {
+    testWidgets('an unavailable board says so over the foot', (tester) async {
       final state = reduce(_state(led: false), _event('{"type":"channel_failed","channel":"nails","reason":"connection refused"}'));
       final calls = await _mount(tester, state);
 
       expect(find.textContaining('board unavailable · connection refused', findRichText: true), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'Ship it');
-      await tester.pump();
-      expect(_sendEnabled(tester), isFalse);
 
       calls.watched.clear();
       await tester.tap(find.bySemanticsLabel('Retry'));
       expect(calls.watched, ['nails']);
     });
 
-    testWidgets('while devbox is away no tile claims a state and nothing sends', (tester) async {
+    testWidgets('while devbox is away no tile claims a state', (tester) async {
       await _mount(tester, _state(connection: Connection.reconnecting));
 
       await _zoomTo(tester, _head23);
 
       expect(find.byType(ConnectionLine), findsOneWidget);
       expect(find.bySemanticsLabel('codex 01, last seen'), findsOneWidget);
-
-      await tester.pumpWidget(const SizedBox());
-      await _mount(tester, _state(led: false, connection: Connection.reconnecting));
-      await tester.enterText(find.byType(TextField), 'Ship it');
-      await tester.pump();
-      expect(_sendEnabled(tester), isFalse);
     });
 
     testWidgets('a gone workspace says so', (tester) async {
@@ -729,58 +742,12 @@ void main() {
     });
   });
 
-  group('the first goal, from the box where there is no canvas yet (decision CL)', () {
-    testWidgets('it goes with the terms the dials hold, which are then remembered', (tester) async {
-      final calls = await _mount(tester, _state(led: false));
-
-      expect(_sendEnabled(tester), isFalse);
-      await tester.enterText(find.byType(TextField), 'Add a footer link');
-      await tester.pumpAndSettle();
-      expect(_sendEnabled(tester), isTrue);
-      await tester.tap(_send);
-      await tester.pumpAndSettle();
-
-      final sent = calls.sent.single;
-      expect(sent.channel, 'nails');
-      expect(sent.text, 'Add a footer link');
-      expect(sent.terms?.done, rememberedDials(null).done);
-      expect(sent.terms?.access, rememberedDials(null).access);
-      expect(calls.terms.single, rememberedDials(null));
-      expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, '');
-    });
-
-    testWidgets("the box starts on the workspace's last terms", (tester) async {
-      const last = TermsChoice(done: DoneMeans.report, access: Access.full, backMinutes: null);
-      final calls = await _mount(tester, _state(led: false), terms: last);
-
-      await tester.enterText(find.byType(TextField), 'Count the bookings');
-      await tester.pumpAndSettle();
-      await tester.tap(_send);
-      await tester.pumpAndSettle();
-
-      expect(calls.sent.single.terms?.done, DoneMeans.report);
-      expect(calls.sent.single.terms?.access, Access.full);
-    });
-
+  group('a new goal on its way (decision CL)', () {
     testWidgets('one on its way carries the terms it was sent with, short', (tester) async {
       final terms = const TermsChoice(access: Access.full).at(DateTime(2026, 11, 26, 10, 12));
       final state = postSent(_state(), PendingPost(request: 9, channel: 'nails', text: 'Add a footer link', terms: terms));
       await _mount(tester, state);
       expect(find.text(termsCaption(terms)), findsOneWidget);
-    });
-
-    testWidgets('one that never left keeps its words and says so', (tester) async {
-      final calls = await _mount(tester, _state(led: false));
-      calls.accepts = false;
-
-      await tester.enterText(find.byType(TextField), 'Keep me');
-      await tester.pumpAndSettle();
-      await tester.tap(_send);
-      await tester.pumpAndSettle();
-
-      expect(find.text('// not sent · text kept'), findsOneWidget);
-      expect(find.text('Keep me'), findsOneWidget);
-      expect(calls.terms, isEmpty);
     });
 
     testWidgets('one on its way reads as sent, and a failed one sends again on a tap', (tester) async {

@@ -42,10 +42,10 @@ class TermDials extends StatefulWidget {
   final double gap;
 
   @override
-  State<TermDials> createState() => TermDialsState();
+  State<TermDials> createState() => _TermDialsState();
 }
 
-class TermDialsState extends State<TermDials> with SingleTickerProviderStateMixin {
+class _TermDialsState extends State<TermDials> with SingleTickerProviderStateMixin {
   late final _rise = AnimationController(vsync: this, duration: AtMotion.tEnter, reverseDuration: AtMotion.tExit)
     ..addStatusListener((status) {
       if (status == AnimationStatus.dismissed && _open == null) setState(() => _listed = null);
@@ -92,11 +92,6 @@ class TermDialsState extends State<TermDials> with SingleTickerProviderStateMixi
     } else {
       unawaited(_rise.reverse());
     }
-  }
-
-  /// Shuts the held list, as sending a goal does.
-  void close() {
-    if (_open != null) _show(null);
   }
 
   /// Shuts the list; a keyboard that was in it lands back on its key.

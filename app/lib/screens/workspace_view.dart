@@ -1,15 +1,14 @@
 /// A workspace as a canvas (goal #8283; Open Design `specs/canvas-handoff.md`):
 /// one surface you pan and pinch and its head, where a goal starts from the
-/// notes gathered on it. A workspace with no lead yet lists its agents by name
-/// instead (decision CN), over the box that sends its first goal with its terms
-/// (decision CL).
+/// notes gathered on it. A workspace with no lead yet and nothing on it lists
+/// its agents by name instead (decision CN), over the same foot, so its first
+/// goal starts from a note too.
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -52,23 +51,20 @@ import 'conversation.dart';
 import 'focus_ring.dart';
 import 'fold_slot.dart';
 import 'insets.dart';
-import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn;
 import 'pending_post.dart';
-import 'receiver_line.dart';
 import 'strip_tile.dart';
 import 'surface.dart';
-import 'term_dials.dart';
 
 /// Sends [text] to [channel] as a new goal; false keeps the draft.
 typedef GoalPost = bool Function(
   String channel,
   String text, {
   List<String> mentions,
-  List<Attachment> media,
   GoalTerms? terms,
 
-  /// The canvas notes the goal was gathered from.
+  /// The canvas notes the goal was gathered from. The host puts what they
+  /// carry on the goal.
   List<String> notes,
 });
 
@@ -236,33 +232,23 @@ final class _Read {
   }
 }
 
-class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin, BoxAttach<WorkspaceScreen> {
-  final _composer = TextEditingController();
-  final _focus = FocusNode();
-
+class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin {
   /// Where the keys go once a note lets go of them.
   final _here = FocusNode(debugLabel: 'workspace');
   late final CanvasController _canvas;
   late final _memory = widget.memory ?? CanvasMemory();
-  final _dials = GlobalKey<TermDialsState>();
   late final CanvasDesk _desk;
+
+  /// The foot moves between the list and the canvas as a note starts there; a
+  /// finger holding its mic stays on it.
+  final _footKey = GlobalKey();
 
   /// The canvas as the open sheets read it.
   final _aside = ValueNotifier<CanvasAside>(const CanvasAside());
 
   /// The workspace as the open New goal sheet reads it.
-  final _goalFacts = ValueNotifier<NewGoalFacts>((workspace: '', hasLead: false, canStart: false, remembered: dialDefaults));
-
-  late final _dictation = Dictation(
-    vsync: this,
-    voice: () => widget.voice,
-    controller: _composer,
-    boxFocus: _focus,
-    reduceMotion: () => MediaQuery.disableAnimationsOf(context),
-    canListen: () => _live,
-  )..addListener(_repaint);
-
-  late final _mentions = MentionBox(controller: _composer, focus: _focus, changed: () => setState(() {}));
+  final _goalFacts = ValueNotifier<NewGoalFacts>(
+      (workspace: '', hasLead: false, canStart: false, remembered: dialDefaults, carried: ''));
 
   late final _beat = ConnectionBeat(() {
     if (mounted) setState(() {});
@@ -278,10 +264,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   /// The dials turned since the last goal went.
   TermsChoice? _picked;
 
-  /// The box kept a goal that never left the phone.
-  bool _unsent = false;
-
-  /// The goal that just landed from this box, while its light is on it.
+  /// The goal that just landed from here, while its light is on it.
   ({String goal, DateTime at})? _lit;
 
   /// The return from offline the foot has finished saying.
@@ -310,16 +293,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   _Read? _read;
   late final AppLifecycleListener _lifecycle;
 
-  @override
-  Dictation get dictation => _dictation;
-  @override
-  FocusNode get boxFocus => _focus;
-  @override
-  Future<List<Attachment>?> pickMedia(BuildContext context, List<Attachment> attached) =>
-      widget.pickMedia(context, attached);
-  @override
-  Future<List<PickedFile>?> pickFiles() => widget.pickFiles();
-
   Workspace? get _workspace => widget.state.workspaceById(widget.workspaceId);
   String? get _channel => widget.state.channelOf(widget.workspaceId)?.id;
 
@@ -335,8 +308,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// A new goal has a board to go to, and devbox to take it.
   bool get _canStart => _live && _channel != null && _boardFailure == null;
-
-  bool get _canSend => _canStart && _dictation.idle && (_composer.text.trim().isNotEmpty || attached.isNotEmpty);
 
   TermsChoice? get _stored {
     final channel = _channel;
@@ -358,12 +329,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       reduceMotion: () => MediaQuery.disableAnimationsOf(context),
       onStall: _showStall,
       onMakeGoal: (words) => unawaited(_newGoal(words)),
+      pick: (held) => pickCarried(context, held, media: widget.pickMedia, files: widget.pickFiles),
       front: () => ModalRoute.of(context)?.isCurrent ?? true,
     )..addListener(_deskChanged);
     _desk.dictation.addListener(_deskChanged);
     _seenBack = widget.state.sentBack?.seq;
-    _composer.addListener(_repaint);
-    _focus.onKeyEvent = (_, event) => _mentions.onKey(widget.state, _mention, event);
     _watch();
     widget.shareNotes?.addListener(_shareNoted);
     WidgetsBinding.instance.addPostFrameCallback((_) => _shareNoted());
@@ -402,7 +372,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   void didUpdateWidget(WorkspaceScreen old) {
     super.didUpdateWidget(old);
     _watch();
-    if (_dictation.voicing && widget.voice == null) _dictation.drop();
     _beat.note(old.state.connection, widget.state.connection);
     if (widget.state.sentBack case final back? when back.seq != old.state.sentBack?.seq) {
       _backTimer?.cancel();
@@ -445,18 +414,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _desk.dispose();
     _aside.dispose();
     _goalFacts.dispose();
-    _dictation.dispose();
-    _composer.dispose();
-    _focus.dispose();
     _here.dispose();
     _canvas.dispose();
     super.dispose();
-  }
-
-  void _repaint() {
-    if (!mounted) return;
-    _mentions.typed();
-    setState(() {});
   }
 
   void _shareNoted() {
@@ -506,6 +466,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         hasLead: _hasLead(model),
         canStart: _canStart,
         remembered: rememberedDials(_stored),
+        carried: _desk.carried.join(' · '),
       );
 
   Future<void> _addToGoal() async {
@@ -580,8 +541,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         },
       );
 
-  MentionMatches? get _mention => _mentions.matches(widget.state, _workspace);
-
   void _openGoal(String goal) {
     _closeDock();
     final seen = _seenUntil();
@@ -602,7 +561,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// Sends a new goal on the dials' terms, which are then the remembered ones;
   /// false when it never left the phone.
-  bool _postGoal(String typed, {List<Attachment> media = const [], List<String> notes = const []}) {
+  bool _postGoal(String typed, {List<String> notes = const []}) {
     final workspace = _workspace;
     final channel = _channel;
     if (workspace == null || channel == null) return false;
@@ -612,7 +571,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       channel,
       posted.text,
       mentions: posted.mentions,
-      media: media,
       terms: terms.at(DateTime.now()),
       notes: notes,
     );
@@ -623,22 +581,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     });
     widget.onTerms?.call(channel, terms);
     return true;
-  }
-
-  void _send() {
-    if (!_canSend) return;
-    if (!_postGoal(_composer.text.trim(), media: attached)) {
-      setState(() => _unsent = true);
-      return;
-    }
-    _dials.currentState?.close();
-    _composer.clear();
-    setState(() {
-      attached = const [];
-      fileNote = null;
-      _unsent = false;
-    });
-    _dictation.clearNote();
   }
 
   int _unread(String goal) {
@@ -886,13 +828,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       _publish(read.aside);
     }
     final aside = read.aside;
-    // Something brought in or shelved shows the canvas even before a lead does.
-    final listed = !read.model.led && !read.model.loading && aside.loose.isEmpty && aside.tray.isEmpty && aside.shelf.isEmpty;
+    // Something brought in or shelved shows the canvas even before a lead does,
+    // and so does a note being typed or said: it needs somewhere to stand.
+    final listed = !read.model.led &&
+        !read.model.loading &&
+        aside.loose.isEmpty &&
+        aside.tray.isEmpty &&
+        aside.shelf.isEmpty &&
+        _desk.typing == null &&
+        _desk.listening == null;
     final canvas = read.canvas;
     final attention = _readQueue(canvas);
     _publishFacts(workspace, read.model);
-    // The canvas has no box, so a mic left open on the list's would have nowhere to show.
-    if (!listed && _dictation.voicing) _afterFrame(_dictation.drop);
     final view = listed ? null : _dockView(attention);
     _attention = attention;
     final head = CanvasHead(
@@ -905,12 +852,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       said: attentionSaid(attention),
       onWaiting: listed ? null : _openDock,
       onFit: listed ? null : () => _canvas.fit(still: MediaQuery.disableAnimationsOf(context)),
-      onSettings: _channel == null || widget.onSettings == null
-          ? null
-          : () {
-              _focus.unfocus();
-              widget.onSettings?.call();
-            },
+      onSettings: _channel == null ? null : widget.onSettings,
     );
     final body = listed
         ? _back(_list(workspace, read))
@@ -935,7 +877,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             onSteer: _steer,
             onOpenAgent: _openAgent,
           );
-    final foot = _channel == null ? null : _foot(workspace, read, attention, canvas: !listed);
+    final foot = _channel == null ? null : KeyedSubtree(key: _footKey, child: _foot(read, attention, listed: listed));
     final column = AtColumn(
       child: SafeArea(
         bottom: false,
@@ -949,7 +891,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                 children: [
                   // The canvas takes every other swipe: it is a pan there.
                   _back(head, fill: false),
-                  // The dock lies over the canvas and the box, never the head.
+                  // The dock lies over the canvas and the foot, never the head.
                   Expanded(
                     child: Stack(
                       fit: StackFit.expand,
@@ -1069,12 +1011,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
           key: ValueKey('agent ${pane.id}'),
           agent: tileAgent(widget.state, pane),
           tab: pane.tab,
-          // The box lets go first, or it would raise the keyboard again on
-          // the way back.
-          onTap: () {
-            _focus.unfocus();
-            widget.onOpenAgent(pane);
-          },
+          onTap: () => widget.onOpenAgent(pane),
         );
       },
     );
@@ -1100,9 +1037,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         ),
       );
 
-  Widget _foot(Workspace workspace, _Read read, Attention attention, {required bool canvas}) {
+  Widget _foot(_Read read, Attention attention, {required bool listed}) {
     final channel = _channel!;
-    final mention = canvas ? null : _mention;
     final pending = _newGoals(widget.state, channel);
     // A note being typed has the keyboard.
     final typing = _desk.typing != null;
@@ -1143,7 +1079,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             grow: false,
             row: _leftRow(read, attention),
           ),
-          if (canvas && !typing && widget.asks != null)
+          if (typing)
+            if (_desk.leftOut case final note?)
+              Padding(
+                key: const ValueKey('left out'),
+                padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
+                child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
+              ),
+          if (!typing && widget.asks != null)
             Padding(
               key: const ValueKey('canvas foot'),
               padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
@@ -1153,48 +1096,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                 onAddToGoal: () => unawaited(_addToGoal()),
                 onSort: () => unawaited(_sort()),
                 onSettings: widget.onVoiceSettings,
+                surface: !listed,
               ),
             ),
-          if (!canvas) ..._box(workspace, read.model, mention),
         ],
       ),
     );
   }
-
-  /// The box under the list of a workspace with no canvas yet: its first goal
-  /// has no notes to start from.
-  List<Widget> _box(Workspace workspace, WorkspaceModel model, MentionMatches? mention) => [
-        _notes(),
-        if (mention != null)
-          RiseIn(
-            key: const ValueKey('mention'),
-            child: MentionList(
-              state: widget.state,
-              rows: mention.rows,
-              query: mention.query,
-              selected: _mentions.selected(mention),
-              onPick: (pane) => _mentions.pick(widget.state, pane),
-              stale: !_live,
-            ),
-          ),
-        Padding(
-          key: const ValueKey('box'),
-          padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ReceiverLine(NewGoalReceiver(workspace.label, hasLead: _hasLead(model))),
-              TermDials(
-                key: _dials,
-                choice: _terms,
-                remembered: rememberedDials(_stored),
-                onChanged: (choice) => setState(() => _picked = choice),
-                box: _row(),
-              ),
-            ],
-          ),
-        ),
-      ];
 
   /// What is left once you said you were done, and how what waited on the
   /// phone went when devbox came back.
@@ -1217,7 +1125,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     );
   }
 
-  /// Goals on their way, right above the box, newest at the foot.
+  /// Goals on their way, over the foot, newest lowest.
   Widget _pending(List<PendingPost> pending) => ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.3),
         child: ListView.builder(
@@ -1239,62 +1147,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
               onArrived: () => _arriving.remove(post.request),
             );
           },
-        ),
-      );
-
-  Widget _notes() => Padding(
-        key: const ValueKey('notes'),
-        padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (attached.isNotEmpty) AttachedStrip(media: attached, onRemove: unattach, onAdd: openAttach),
-            if (fileNote case final note?)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
-              ),
-            if (_dictation.note case final note?)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
-              ),
-            if (_unsent) const Padding(padding: EdgeInsets.only(bottom: 8), child: unsentNote),
-          ],
-        ),
-      );
-
-  Widget _row() => Semantics(
-        // Nothing on screen hints at the swipes; screen readers get them as actions.
-        customSemanticsActions: !_live || !_dictation.idle
-            ? null
-            : {
-                const CustomSemanticsAction(label: 'Attach media or files'): openAttach,
-                if (widget.voice != null) const CustomSemanticsAction(label: 'Dictate a message'): startVoice,
-              },
-        child: Focus(
-          focusNode: _dictation.focusNode,
-          child: ComposerRow(
-            controller: _composer,
-            focus: _focus,
-            hint: 'What do you want done?',
-            enter: EnterSlot(onSend: _canSend ? _send : null, sendName: 'Send the goal'),
-            dictation: _dictation,
-            tray: attachCurve,
-            trayOpen: attachOpen,
-            attach: true,
-            mic: widget.voice != null,
-            onAttach: openAttach,
-            onInsert: insertContent,
-            onMic: _live ? startVoice : null,
-            wrapper: (row) => Listener(
-              onPointerDown: (event) => swipeFrom = event.position,
-              onPointerUp: swipeEnd,
-              onPointerCancel: (_) => swipeFrom = null,
-              child: row,
-            ),
-          ),
         ),
       );
 }

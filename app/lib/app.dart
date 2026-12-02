@@ -527,8 +527,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             onWatch: _controller.watchChannel,
             onUnwatch: _controller.unwatchChannel,
             asks: (channel) => _ChannelAsks(_controller, channel),
-            onPost: (channel, text, {mentions = const [], media = const [], terms, notes = const []}) =>
-                _controller.post(channel, text, mentions: mentions, media: media, terms: terms, notes: notes),
+            onPost: (channel, text, {mentions = const [], terms, notes = const []}) =>
+                _controller.post(channel, text, mentions: mentions, terms: terms, notes: notes),
             onRetryPost: _controller.retryPost,
             onDeletePost: _controller.deletePost,
             onRetry: _controller.retry,
@@ -1120,7 +1120,8 @@ final class _ChannelAsks implements CanvasAsks {
   void forgetNote(String note) => controller.forgetNote(note);
 
   @override
-  void retryNote(String note, {String? text}) => controller.retryNote(note, text: text);
+  void retryNote(String note, {String? text, List<Attachment> more = const []}) =>
+      controller.retryNote(note, text: text, more: more);
 
   @override
   String? think(ThinkKind kind, List<String> notes) => controller.think(channel, kind, notes);

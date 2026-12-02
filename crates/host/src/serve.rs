@@ -1110,7 +1110,7 @@ impl Host {
         if thread.is_some() && !notes.is_empty() {
             return Err("notes are gathered into a new goal, not a reply".to_owned());
         }
-        self.gatherable(channel, notes).await?;
+        let gathered = self.gatherable(channel, notes).await?;
         let mut actors = BTreeMap::new();
         for pane in mentions {
             let profile = self.mention_profile(pane, channel).await?;
@@ -1118,7 +1118,7 @@ impl Host {
         }
         let attached = attachments::attached(&self.uploads, media, files)?;
         let mut text = log::mentions_to_board(text, &actors);
-        let attachments = if attached.is_empty() {
+        let mut attachments = if attached.is_empty() {
             Vec::new()
         } else {
             match self.upload_attachments(board, &attached).await {
@@ -1131,6 +1131,7 @@ impl Host {
                 Err(error) => return Err(format!("uploading to the board failed: {error}")),
             }
         };
+        let covered = crate::board::notes::carry(&gathered, &mut attachments);
         let id = board
             .post_message(&channel.0, &text, thread, &attachments)
             .await
@@ -1156,7 +1157,7 @@ impl Host {
             _ => {}
         }
         if !notes.is_empty() {
-            self.gather(board, &id, notes).await?;
+            self.gather(board, &id, notes, &covered).await?;
             self.directory.bump();
         }
         // A word in a thought's thread asks its agent again.

@@ -8,7 +8,6 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/composer.dart';
 import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
@@ -54,12 +53,6 @@ AppState _boardState() => _state(
       log: '{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"goal","id":"23","by":{"kind":"you"},'
           '"at":1795340040,"text":"Send the reminder","state":"working","tasks":0,'
           '"lead":{"kind":"agent","pane":"w17:p38","profile":"hermes"}}]}',
-    );
-
-/// A board with no lead yet: the workspace lists its agents over the box.
-AppState _leadlessState() => _state(
-      _boardFleet.replaceFirst(',"member":{"lead":true}', ''),
-      log: '{"type":"channel","channel":"nails","from":0,"start":true,"entries":[]}',
     );
 
 final class _Voice implements VoiceInput {
@@ -126,26 +119,6 @@ Widget _goal() => _app(GoalScreen(
       voice: _Voice(),
     ));
 
-Widget _workspace({AppState? state, VoiceInput? voice}) => _app(WorkspaceScreen(
-      state: state ?? _leadlessState(),
-      workspaceId: 'w17',
-      onBack: () {},
-      onDecide: (_) => true,
-      onOpenTerminal: (_) {},
-      onCorrect: (_, _, _) => true,
-      onOpenGoal: (_) {},
-      onOpenAgent: (_) {},
-      onWatch: (_) {},
-      onUnwatch: (_) {},
-      onPost: (_, _, {mentions = const [], media = const [], terms, notes = const []}) => true,
-      onRetryPost: (_) {},
-      onDeletePost: (_) {},
-      onRetry: () {},
-      pickFiles: () async => null,
-      pickMedia: (_, _) async => null,
-      voice: voice ?? _Voice(),
-    ));
-
 Finder get _box => find.byType(TextField).last;
 bool _focused(WidgetTester tester) => tester.widget<TextField>(_box).focusNode?.hasFocus ?? false;
 
@@ -192,7 +165,7 @@ void main() {
     expect(keyboardWentAway(before: 0, now: _keyboard), isFalse);
   });
 
-  final screens = <String, Widget Function()>{'zen': _zen, 'goal': _goal, 'workspace': _workspace};
+  final screens = <String, Widget Function()>{'zen': _zen, 'goal': _goal};
   for (final MapEntry(key: name, value: screen) in screens.entries) {
     group(name, () {
       testWidgets('opening it leaves the keyboard down, and a tap on the box brings it up', (tester) async {
@@ -249,24 +222,6 @@ void main() {
       });
     });
   }
-
-  testWidgets("workspace: a canvas arriving over the list's box stops its mic", (tester) async {
-    phone(tester);
-    final voice = _Voice();
-    await tester.pumpWidget(_workspace(voice: voice));
-    await tester.pumpAndSettle();
-    await _swipeTray(tester);
-    await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.mic));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(voice.cancelled, 0);
-
-    await tester.pumpWidget(_workspace(state: _boardState(), voice: voice));
-    await tester.pumpAndSettle();
-
-    expect(find.byType(TextField), findsNothing);
-    expect(voice.cancelled, 1);
-  });
 
   testWidgets('zen: Stop leaves the keyboard where it was', (tester) async {
     phone(tester);
