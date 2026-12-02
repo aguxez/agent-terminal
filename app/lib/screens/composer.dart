@@ -421,11 +421,11 @@ class ComposerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final dictation = this.dictation;
     final idle = dictation?.idle ?? true;
-    final tray = this.tray;
     final row = KeyboardFocusGuard(
       focus: focus,
       child: AnimatedBuilder(
-        animation: Listenable.merge([?dictation, ?tray]),
+        // The tray moves itself; the words landing are drawn by this row.
+        animation: Listenable.merge([?dictation, ?dictation?.landed]),
         builder: (context, _) => _row(context, dictation, idle),
       ),
     );

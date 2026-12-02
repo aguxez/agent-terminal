@@ -317,7 +317,7 @@ class CalmFold extends StatelessWidget {
                 const SizedBox(width: 6),
                 AnimatedRotation(
                   turns: open ? 0.5 : 0,
-                  duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tExit,
+                  duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
                   curve: AtMotion.easeOut,
                   child: Glyph(GlyphShape.chevronDown, size: 16, color: AtColors.mu),
                 ),

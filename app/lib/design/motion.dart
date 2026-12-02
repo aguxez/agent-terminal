@@ -3,7 +3,6 @@ library;
 
 import 'package:flutter/widgets.dart';
 
-import 'tokens.dart';
 
 /// Decision AE's light, in full: `sheet.html` runs `row-glow` for 1800 ms after
 /// a 160 ms wait, the selected-row surface rising, holding and settling. A row
@@ -28,9 +27,9 @@ class LightOnce extends StatefulWidget {
   /// Builds what the light falls on, from 0 (as it looks without one) to 1.
   final Widget Function(double light) builder;
 
-  /// Scrolls what it lights into view as it lights: a row the phone just made
-  /// may sit below the fold. A worker joining is already on screen and keeps
-  /// its place (decision BG).
+  /// Puts what it lights into view at once as it lights: a row the phone just
+  /// made may sit below the fold. A worker joining is already on screen and
+  /// keeps its place (decision BG).
   final bool reveal;
 
   @override
@@ -38,7 +37,9 @@ class LightOnce extends StatefulWidget {
 }
 
 class _LightOnceState extends State<LightOnce> with SingleTickerProviderStateMixin {
-  late final _light = AnimationController(vsync: this, duration: aeLight)..forward();
+  // Reduced motion would otherwise run the light at a twentieth of its length.
+  late final _light = AnimationController(vsync: this, duration: aeLight, animationBehavior: AnimationBehavior.preserve)
+    ..forward();
   late final _value = aeLightCurve.animate(_light);
 
   @override
@@ -47,13 +48,7 @@ class _LightOnceState extends State<LightOnce> with SingleTickerProviderStateMix
     if (!widget.reveal) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final reduce = MediaQuery.disableAnimationsOf(context);
-      Scrollable.ensureVisible(
-        context,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: reduce ? Duration.zero : AtMotion.tEnter,
-        curve: AtMotion.easeOut,
-      );
+      Scrollable.ensureVisible(context, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
     });
   }
 

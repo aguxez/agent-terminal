@@ -113,7 +113,7 @@ class SurfaceSwipe extends OneSequenceGestureRecognizer {
       _move();
     } else if (event is PointerUpEvent) {
       _at = event.position;
-      final velocity = _tracker.velocity * dir;
+      final velocity = _tracker.velocityAt(event.timeStamp) * dir;
       final moving = _locked ? (_moving ?? begin()) : null;
       if (moving != null) _moving = moving;
       final carried = moving == null ? 0.0 : _travel(moving);
@@ -196,8 +196,9 @@ class _Velocity {
     }
   }
 
-  double get velocity {
-    if (_samples.length < 2) return 0;
+  /// Zero once the finger has rested for the whole window before letting go.
+  double velocityAt(Duration now) {
+    if (_samples.length < 2 || now - _samples.last.$1 > const Duration(milliseconds: 100)) return 0;
     final (t0, x0) = _samples.first;
     final (t1, x1) = _samples.last;
     final ms = (t1 - t0).inMicroseconds / 1000;
@@ -303,7 +304,7 @@ class SurfaceBeside extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<double>(
     valueListenable: surfaceTravel,
-    child: child,
+    child: RepaintBoundary(child: child),
     // Always wrapped: a child that changes parent is rebuilt, and a finger's recognizer with it.
     builder: (context, travel, child) => FractionalTranslation(translation: Offset(-travel, 0), child: child),
   );
@@ -482,7 +483,8 @@ class SurfaceRoute extends PageRoute<void> with _Driven {
       atPaneDocked.value = false;
     }
     if (!still && _holder == null && controller != null && controller!.value > 0) {
-      unawaited(controller!.animateBack(0, curve: AtMotion.reverseEaseOut));
+      // animateBack eases over elapsed time, so it takes the curve unflipped.
+      unawaited(controller!.animateBack(0, curve: AtMotion.easeOut));
     }
     return popped;
   }
@@ -527,7 +529,7 @@ Widget seated(
 }) {
   Widget slide(Widget child) => AnimatedBuilder(
     animation: animation,
-    child: child,
+    child: RepaintBoundary(child: child),
     builder: (context, child) => FractionalTranslation(translation: Offset(1 - animation.value, 0), child: child),
   );
   if (!docked) {

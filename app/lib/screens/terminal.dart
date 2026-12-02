@@ -210,8 +210,32 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     duration: AtMotion.tEnter,
     reverseDuration: AtMotion.tExit,
   )..addStatusListener((status) {
-      if (status.isDismissed && mounted) setState(() {});
+      if (status.isAnimating || !mounted) return;
+      // After the last frame's layout has had its say about the grid.
+      WidgetsBinding.instance.addPostFrameCallback((_) => scheduleMicrotask(_sendHeldGrid));
+      if (status.isDismissed) setState(() {});
     });
+
+  /// The grid the raw view asked for while the key tray moved: the program
+  /// hears one resize when the tray lands, not one per row on the way.
+  ({PhoneSizedSession session, int cols, int rows})? _heldGrid;
+
+  void _resizeRaw(PhoneSizedSession session, int cols, int rows) {
+    if (_keys.isAnimating) {
+      _heldGrid = (session: session, cols: cols, rows: rows);
+      return;
+    }
+    _heldGrid = null;
+    session.resize(cols, rows);
+  }
+
+  void _sendHeldGrid() {
+    final held = _heldGrid;
+    if (held == null || !mounted || _keys.isAnimating || held.session != _session) return;
+    _heldGrid = null;
+    held.session.resize(held.cols, held.rows);
+  }
+
   late final _keysCurve = CurvedAnimation(
     parent: _keys,
     curve: AtMotion.easeOut,
@@ -549,6 +573,17 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       unawaited(_arrive.forward(from: 0));
     });
     WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// A switch with no motion: a key is not a gesture to follow.
+  void _switchAtOnce() {
+    if (_crossfading) return;
+    _slide.stop();
+    _slide.value = 0;
+    _leave.stop();
+    _arrive.value = 1;
+    _dropGhost();
+    _switchView();
   }
 
   void _ghostGone(AnimationStatus status) {
@@ -966,7 +1001,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               child: FocusableActionDetector(
                 key: TerminalScreen.viewSwitchKey,
                 focusNode: _viewSwitchFocus,
-                actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _crossfade())},
+                actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _switchAtOnce())},
                 child: const SizedBox.shrink(),
               ),
             ),
@@ -1156,7 +1191,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         session.terminal,
         onSend: session.send,
         zoom: _rawZoom,
-        onResize: session is PhoneSizedSession ? session.resize : null,
+        onResize: session is PhoneSizedSession ? (cols, rows) => _resizeRaw(session, cols, rows) : null,
       ),
     );
   }
@@ -1878,7 +1913,15 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
     vsync: this,
     duration: AtMotion.tEnter,
     reverseDuration: _fold,
-  );
+  )..addStatusListener((status) {
+      // Folded, the lines leave the tree.
+      if (status.isDismissed && mounted) setState(() {});
+    });
+
+  /// Where the run and each of its lines stood at the last tap, so a run caught
+  /// moving goes on from there.
+  double _from = 0;
+  List<double> _held = const [];
   late final _size = CurvedAnimation(
     parent: _run,
     curve: AtMotion.easeOut,
@@ -1894,6 +1937,8 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
   }
 
   void _toggle() {
+    _held = [for (var i = 0; i < widget.turns.length; i++) _settled(i)];
+    _from = _run.value;
     setState(() => _open = !_open);
     if (MediaQuery.disableAnimationsOf(context)) {
       _run.value = _open ? 1 : 0;
@@ -1906,8 +1951,14 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
 
   /// How far line [i] has settled in: 0 at its start, 1 once it is home.
   double _settled(int i) {
-    if (_run.status == AnimationStatus.reverse) return const Interval(0.45, 1).transform(_run.value);
-    return Interval(math.min(i, 5) * AtMotion.tStagger.inMilliseconds / AtMotion.tEnter.inMilliseconds, 1, curve: AtMotion.easeOut).transform(_run.value);
+    final target = _open ? 1.0 : 0.0;
+    final span = (target - _from).abs();
+    final done = span == 0 ? 1.0 : ((_run.value - _from).abs() / span).clamp(0.0, 1.0);
+    final curve = _open
+        ? Interval(math.min(i, 5) * AtMotion.tStagger.inMilliseconds / AtMotion.tEnter.inMilliseconds, 1, curve: AtMotion.easeOut)
+        : const Interval(0, 0.55);
+    final held = i < _held.length ? _held[i] : 1 - target;
+    return held + (target - held) * curve.transform(done);
   }
 
   @override
@@ -1954,7 +2005,8 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
             excluding: !_open,
             child: Column(
               children: [
-                for (var i = 0; i < widget.turns.length; i++) _lineOf(i),
+                if (_open || !_run.isDismissed)
+                  for (var i = 0; i < widget.turns.length; i++) _lineOf(i),
               ],
             ),
           ),
@@ -1993,6 +2045,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
   Widget _blurred(String word, double on, TextStyle style) => Opacity(
     opacity: on,
     child: ImageFiltered(
+      enabled: on > 0 && on < 1,
       imageFilter: ui.ImageFilter.blur(sigmaX: 2 * (1 - on), sigmaY: 2 * (1 - on)),
       child: Text(word, style: style.copyWith(color: AtColors.mu)),
     ),

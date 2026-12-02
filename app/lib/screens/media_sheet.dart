@@ -195,7 +195,8 @@ class _MediaSheetState extends State<MediaSheet> {
           maxChildSize: full,
           snap: true,
           snapSizes: [peek],
-          snapAnimationDuration: AtMotion.tEnter,
+          // The sheet takes no zero here; a millisecond lands the snap at once.
+          snapAnimationDuration: MediaQuery.disableAnimationsOf(context) ? const Duration(milliseconds: 1) : AtMotion.tEnter,
           builder: (context, scroll) => _body(scroll),
         );
       },

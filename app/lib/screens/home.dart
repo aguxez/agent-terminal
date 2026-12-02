@@ -833,7 +833,8 @@ class _HoldNameState extends State<HoldName> with TickerProviderStateMixin {
 
   /// The finger left its 10px: this hold opens nothing.
   bool _strayed = false;
-  late final _fill = AnimationController(vsync: this, duration: HoldName.hold);
+  // The ring's clock is the hold's own, so reduced motion must not shorten it.
+  late final _fill = AnimationController(vsync: this, duration: HoldName.hold, animationBehavior: AnimationBehavior.preserve);
   late final _fade = AnimationController(vsync: this, duration: AtMotion.tExit);
 
   @override
@@ -1403,7 +1404,7 @@ class HoldSpace extends StatefulWidget {
 }
 
 class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
-  late final _hold = AnimationController(vsync: this, duration: HoldName.hold);
+  late final _hold = AnimationController(vsync: this, duration: HoldName.hold, animationBehavior: AnimationBehavior.preserve);
   late final _fade = AnimationController(vsync: this, duration: AtMotion.tExit);
   Offset? _at;
 

@@ -81,7 +81,18 @@ class _TermState extends State<_Term> {
   Timer? _hold;
   OverlayEntry? _peek;
 
+  /// Whether the phrase has changed since the line first showed it.
+  bool _changed = false;
+
   bool get _peeks => widget.group == TermGroup.access;
+
+  @override
+  void didUpdateWidget(_Term old) {
+    super.didUpdateWidget(old);
+    if (termOption(old.choice, old.group, old.now).phrase != termOption(widget.choice, widget.group, widget.now).phrase) {
+      _changed = true;
+    }
+  }
 
   @override
   void dispose() {
@@ -200,6 +211,7 @@ class _TermState extends State<_Term> {
             color: lit ? AtColors.line : AtColors.line.withValues(alpha: 0),
             child: BlurInWord(
               key: ValueKey(option.phrase),
+              play: _changed,
               child: Text(
                 option.phrase,
                 style: TextStyle(
@@ -219,15 +231,18 @@ class _TermState extends State<_Term> {
 
 /// A changed word comes in out of a 2px blur, as a changed state word does.
 class BlurInWord extends StatelessWidget {
-  const BlurInWord({super.key, required this.child});
+  const BlurInWord({super.key, required this.child, this.play = true});
 
   final Widget child;
+
+  /// False for the word a line first shows, which is no change.
+  final bool play;
 
   @override
   Widget build(BuildContext context) {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 1, end: 0),
+      tween: Tween(begin: play ? 1 : 0, end: 0),
       duration: AtMotion.tFade,
       curve: AtMotion.easeOut,
       builder: (_, blur, child) => ImageFiltered(
@@ -399,11 +414,19 @@ class _CardRoute extends PopupRoute<String> {
   @override
   Duration get reverseTransitionDuration => AtMotion.tFade * 0.7;
 
+  CurvedAnimation? _grow;
+
+  @override
+  void dispose() {
+    _grow?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
     final grow = MediaQuery.disableAnimationsOf(context)
         ? const AlwaysStoppedAnimation(1.0)
-        : CurvedAnimation(parent: animation, curve: AtMotion.easeOut, reverseCurve: AtMotion.reverseEaseOut);
+        : _grow ??= CurvedAnimation(parent: animation, curve: AtMotion.easeOut, reverseCurve: AtMotion.reverseEaseOut);
     return _Placed(anchor: anchor, grow: grow, child: builder(context));
   }
 }

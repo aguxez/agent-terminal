@@ -93,12 +93,12 @@ class _FoldSlotState extends State<FoldSlot> with SingleTickerProviderStateMixin
               opacity: t,
               child: Transform.translate(
                 offset: Offset(0, blur * 2),
-                child: blur > 0.05
-                    ? ImageFiltered(
-                        imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-                        child: child,
-                      )
-                    : child,
+                // Always there: a child that changes parent is built again.
+                child: ImageFiltered(
+                  enabled: blur > 0.05,
+                  imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                  child: child,
+                ),
               ),
             );
           },

@@ -360,7 +360,10 @@ class _Shutter extends StatelessWidget {
   Widget build(BuildContext context) {
     final still = MediaQuery.disableAnimationsOf(context);
     final video = mode == MediaKind.video;
-    final side = recording ? 25.0 : 56.0;
+    // Recording draws the core at 0.45 of itself, its corners 4px as seen.
+    const side = 56.0;
+    const small = 0.45;
+    final time = still ? Duration.zero : const Duration(milliseconds: 150);
     return Container(
       width: 72,
       height: 72,
@@ -369,15 +372,20 @@ class _Shutter extends StatelessWidget {
         shape: BoxShape.circle,
         border: Border.all(color: AtColors.paper, width: 3),
       ),
-      child: AnimatedContainer(
-        duration: still ? Duration.zero : const Duration(milliseconds: 150),
+      child: AnimatedScale(
+        scale: recording ? small : 1,
+        duration: time,
         curve: AtMotion.easeOut,
-        width: side,
-        height: side,
-        decoration: BoxDecoration(
-          color: video && !recording ? AtColors.ink : AtColors.paper,
-          borderRadius: BorderRadius.circular(recording ? 4 : 28),
-          border: Border.all(color: AtColors.paper, width: video && !recording ? 18 : 0),
+        child: AnimatedContainer(
+          duration: time,
+          curve: AtMotion.easeOut,
+          width: side,
+          height: side,
+          decoration: BoxDecoration(
+            color: video && !recording ? AtColors.ink : AtColors.paper,
+            borderRadius: BorderRadius.circular(recording ? 4 / small : side / 2),
+            border: Border.all(color: AtColors.paper, width: video && !recording ? 18 : 0),
+          ),
         ),
       ),
     );

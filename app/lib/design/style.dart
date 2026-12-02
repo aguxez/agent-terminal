@@ -700,22 +700,23 @@ class AtSwitch extends StatelessWidget {
                 curve: Curves.ease,
                 width: 48,
                 height: 28,
-                decoration: BoxDecoration(
-                  color: value ? AtColors.acc : AtColors.tile,
-                  border: value ? null : Border.all(color: AtColors.line),
+                color: value ? AtColors.acc : AtColors.tile,
+                // In front, so the edge takes no room and the knob has no layout to follow.
+                foregroundDecoration: BoxDecoration(
+                  border: Border.all(color: value ? AtColors.line.withValues(alpha: 0) : AtColors.line),
                 ),
-                child: AnimatedAlign(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.only(left: 5),
+                child: AnimatedSlide(
                   duration: AtMotion.tFade,
                   curve: AtMotion.easeOut,
-                  alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: ColoredBox(
-                        color: value ? AtColors.accInk : AtColors.mu,
-                      ),
+                  // 19px of travel on a 20px knob.
+                  offset: Offset(value ? 0.95 : 0, 0),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: ColoredBox(
+                      color: value ? AtColors.accInk : AtColors.mu,
                     ),
                   ),
                 ),

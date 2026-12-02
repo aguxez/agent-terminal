@@ -132,6 +132,14 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
     );
   }
 
+  CurvedAnimation? _slide;
+
+  @override
+  void dispose() {
+    _slide?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget buildTransitions(
     BuildContext context,
@@ -141,11 +149,9 @@ final class _AtPaneRoute<T> extends PopupRoute<T> {
   ) {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return SlideTransition(
-      position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(CurvedAnimation(
-        parent: animation,
-        curve: AtMotion.easeOut,
-        reverseCurve: AtMotion.reverseEaseOut,
-      )),
+      position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(
+        _slide ??= CurvedAnimation(parent: animation, curve: AtMotion.easeOut, reverseCurve: AtMotion.reverseEaseOut),
+      ),
       child: child,
     );
   }

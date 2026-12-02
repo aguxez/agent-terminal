@@ -128,7 +128,8 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
             child: ClipRect(
               child: AnimatedBuilder(
                 animation: _x,
-                builder: (context, _) {
+                child: _knob(muted),
+                builder: (context, knob) {
                   final x = _x.value * _travel;
                   final fill = width <= 0 ? 0.0 : (x + SlideToConfirm.knob + SlideToConfirm.inset) / width;
                   final fade = widget.committed ? 1.0 : math.max(0.0, 1 - _x.value * 1.6);
@@ -163,7 +164,7 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
                       Positioned(
                         left: SlideToConfirm.inset,
                         top: SlideToConfirm.inset,
-                        child: Transform.translate(offset: Offset(x, 0), child: _knob(muted)),
+                        child: Transform.translate(offset: Offset(x, 0), child: knob),
                       ),
                     ],
                   );

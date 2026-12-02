@@ -300,8 +300,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             if (widget.models case final models?)
                               AnimatedSize(
-                                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tEnter,
-                                curve: AtMotion.easeOut,
+                                duration: MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero
+                                    : widget.settings.dictation
+                                    ? AtMotion.tEnter
+                                    : AtMotion.tClose,
+                                curve: widget.settings.dictation ? AtMotion.easeOut : AtMotion.easeInOut,
                                 alignment: Alignment.topCenter,
                                 child: widget.settings.dictation
                                     ? _VoiceModels(shelf: models)
@@ -527,7 +531,7 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
   Timer? _finishing;
   late final _check = AnimationController(vsync: this, duration: AtMotion.tEnter, value: 1);
   late final _checkIn = CurvedAnimation(parent: _check, curve: AtMotion.easeOut);
-  late final _checkScale = Tween(begin: 0.6, end: 1.0).animate(_checkIn);
+  late final _checkScale = Tween(begin: 0.94, end: 1.0).animate(_checkIn);
 
   static const _armFor = Duration(seconds: 3);
   static const _hold = Duration(milliseconds: 380);
@@ -720,14 +724,13 @@ class _ProgressLine extends StatelessWidget {
         color: AtColors.line,
         child: TweenAnimationBuilder<double>(
           tween: Tween(end: progress.clamp(0.0, 1.0)),
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 240),
-          builder: (context, value, _) => FractionallySizedBox(
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFlip,
+          builder: (context, value, fill) => Transform(
             alignment: Alignment.centerLeft,
-            widthFactor: value,
-            child: ColoredBox(color: stopped ? AtColors.mu : AtColors.ink),
+            transform: Matrix4.diagonal3Values(value, 1, 1),
+            child: fill,
           ),
+          child: ColoredBox(color: stopped ? AtColors.mu : AtColors.ink, child: const SizedBox.expand()),
         ),
       );
 }

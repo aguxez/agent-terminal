@@ -81,7 +81,7 @@ class _PageTurnState extends State<PageTurn> with SingleTickerProviderStateMixin
         child: Transform.translate(offset: Offset(_from * (1 - t), 0), child: child),
       );
     },
-    child: widget.child,
+    child: RepaintBoundary(child: widget.child),
   );
 }
 

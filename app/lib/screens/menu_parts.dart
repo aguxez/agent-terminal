@@ -218,29 +218,42 @@ class MenuBack extends StatelessWidget {
       ]);
 }
 
-/// A state change in place: the other level arrives out of a 2px blur.
-class BlurIn extends StatelessWidget {
+/// A state change in place: the other level arrives out of a 2px blur. What a
+/// screen or sheet still coming in already holds arrives with it, plain.
+class BlurIn extends StatefulWidget {
   const BlurIn({required this.child, super.key});
 
   final Widget child;
 
   @override
+  State<BlurIn> createState() => _BlurInState();
+}
+
+class _BlurInState extends State<BlurIn> {
+  bool? _opening;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _opening ??= ModalRoute.of(context)?.animation?.status == AnimationStatus.forward;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
+    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
     return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
+      tween: Tween(begin: _opening == true ? 1 : 0, end: 1),
       duration: AtMotion.tFade,
       curve: AtMotion.easeOut,
-      builder: (context, t, child) {
-        final content = t >= 1
-            ? child!
-            : ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 2 * (1 - t), sigmaY: 2 * (1 - t)),
-                child: child,
-              );
-        return Opacity(opacity: t, child: content);
-      },
-      child: child,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: ImageFiltered(
+          enabled: t < 1,
+          imageFilter: ImageFilter.blur(sigmaX: 2 * (1 - t), sigmaY: 2 * (1 - t)),
+          child: child,
+        ),
+      ),
+      child: widget.child,
     );
   }
 }

@@ -398,7 +398,20 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
 
   Widget _sheetLayer() => AnimatedBuilder(
     animation: switcherMotion,
-    builder: (context, _) {
+    // Built once per screen build, not once per frame of a pull or a spring.
+    child: RepaintBoundary(
+      child: DecoratedBox(
+        // Paper below the sheet fills the gap a pull past the top opens.
+        decoration: BoxDecoration(
+          boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
+        ),
+        child: KeyedSubtree(
+          key: _switcherKey,
+          child: Builder(builder: (_) => _switcher()),
+        ),
+      ),
+    ),
+    builder: (context, sheet) {
       final v = switcherMotion.value;
       if (v <= 0 && !switcherPulling) return const SizedBox.shrink();
       return IgnorePointer(
@@ -434,16 +447,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
                       },
                       onVerticalDragUpdate: (d) => pullTo(_dragFrom - d.globalPosition.dy),
                       onVerticalDragEnd: (d) => pullEnd(-(d.primaryVelocity ?? 0), opening: false),
-                      child: DecoratedBox(
-                        // Paper below the sheet fills the gap a pull past the top opens.
-                        decoration: BoxDecoration(
-                          boxShadow: [BoxShadow(color: AtColors.paper, offset: Offset(0, 120))],
-                        ),
-                        child: KeyedSubtree(
-                          key: _switcherKey,
-                          child: _switcher(),
-                        ),
-                      ),
+                      child: sheet,
                     ),
                   ),
                 ),

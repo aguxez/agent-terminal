@@ -86,7 +86,9 @@ class LockedDrag extends OneSequenceGestureRecognizer {
       onUpdate?.call(_along(moved));
     } else if (event is PointerUpEvent) {
       final locked = _locked;
-      final speed = _speed();
+      // A finger that rested before lifting is not flicking.
+      final rested = event.timeStamp - _samples.last.$1 > const Duration(milliseconds: 100);
+      final speed = rested ? 0.0 : _speed();
       _release(
         locked ? GestureDisposition.accepted : GestureDisposition.rejected,
       );
@@ -133,6 +135,12 @@ final class GoalDropController extends ChangeNotifier {
 
   /// 0 shut, 1 open; the finger and the spring may pass either end a little.
   final AnimationController position;
+
+  @override
+  void dispose() {
+    position.dispose();
+    super.dispose();
+  }
 
   /// Reduced motion lands every change at once; the drags still track.
   bool reduced = false;
@@ -449,7 +457,7 @@ class _GoalDropLayerState extends State<GoalDropLayer> {
                 bottom: 0,
                 child: AnimatedBuilder(
                   animation: widget.controller.position,
-                  child: sheet,
+                  child: RepaintBoundary(child: sheet),
                   builder: (context, sheet) {
                     final p = widget.controller.shown;
                     return Offstage(
@@ -630,7 +638,8 @@ class _SheetState extends State<_Sheet> {
     Animation<double> animation, {
     bool leaving = false,
   }) {
-    final eased = animation.drive(CurveTween(curve: AtMotion.easeOut));
+    // A leaving row's animation runs 1 to 0, so its ease-out is the flipped curve.
+    final eased = animation.drive(CurveTween(curve: leaving ? AtMotion.reverseEaseOut : AtMotion.easeOut));
     final child = switch (item) {
       _Head(:final group, :final count) => _HeadLine(
         '// ${group.word} · $count',
@@ -822,6 +831,9 @@ class _RowTileState extends State<_RowTile>
   bool _ticked = false;
   double _dx = 0;
 
+  /// The finger's travel the row already stood at when this drag caught it.
+  double _caught = 0;
+
   bool get _canLater => widget.row.group.later;
 
   @override
@@ -838,7 +850,21 @@ class _RowTileState extends State<_RowTile>
 
   bool _allowed(double dx) => dx > 0 || _canLater;
 
-  void _update(double dx) {
+  /// The finger travel that puts the row at [x]: [_pos] and the stiff side, undone.
+  double _travelAt(double x) {
+    if (!_allowed(x)) return x * 4;
+    final a = x.abs(), end = _width * sideArmAt;
+    return x.sign * (a <= end ? a : end + (a - end) * 4);
+  }
+
+  void _catch() {
+    _x.stop();
+    _caught = _travelAt(_x.value);
+    _ticked = _allowed(_caught) && _caught.abs() >= _width * sideArmAt;
+  }
+
+  void _update(double travel) {
+    final dx = _caught + travel;
     _dx = dx;
     _x.value = _allowed(dx) ? _pos(dx, _width) : dx.sign * dx.abs() * 0.25;
     final past = _allowed(dx) && dx.abs() >= _width * sideArmAt;
@@ -969,6 +995,7 @@ class _RowTileState extends State<_RowTile>
                 LockedDrag: GestureRecognizerFactoryWithHandlers<LockedDrag>(
                   () => LockedDrag(axis: Axis.horizontal),
                   (drag) => drag
+                    ..onStart = _catch
                     ..onUpdate = _update
                     ..onEnd = _end
                     ..onCancel = () => _back(0),

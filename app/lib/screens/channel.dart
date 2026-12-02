@@ -1083,7 +1083,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
       opacity: sideFade(_swipe.value / _swipeWidth),
       child: Transform.translate(offset: Offset(_swipe.value, 0), child: child),
     ),
-    child: child,
+    child: RepaintBoundary(child: child),
   );
 
   Widget _rail(Workspace workspace, AgentStatus dot, TaskState? task) {
@@ -1248,7 +1248,7 @@ class _ChannelScreenState extends State<ChannelScreen> with TickerProviderStateM
                   padding: EdgeInsets.only(top: _headOpen ? chevTop : 0),
                   child: AnimatedRotation(
                     turns: _headOpen ? 0.5 : 0,
-                    duration: still ? Duration.zero : AtMotion.tExit,
+                    duration: still ? Duration.zero : AtMotion.tFade,
                     curve: AtMotion.easeOut,
                     child: Glyph(GlyphShape.chevronDown, size: 16, color: AtColors.mu),
                   ),
