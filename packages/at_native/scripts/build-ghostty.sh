@@ -85,12 +85,15 @@ for abi in "${abis[@]}"; do
   # The one export we must not have is osewa_*: libosewa.so owns that
   # namespace. The remaining C++ (simdutf) exports are mangled, and libosewa
   # exports only osewa_*, so nothing looks them up.
-  if nm -D --defined-only "$dest" | grep -q ' osewa_'; then
+  # grep -q would close the pipe on the first match and pipefail would
+  # count nm's SIGPIPE as a failure, so read the symbols once.
+  syms=$(nm -D --defined-only "$dest")
+  if grep -q ' osewa_' <<<"$syms"; then
     echo "ghostty $abi: exports osewa_* symbols" >&2
     exit 1
   fi
   for sym in ghostty_terminal_new ghostty_terminal_vt_write ghostty_render_state_update; do
-    if ! nm -D --defined-only "$dest" | grep -q " T $sym$"; then
+    if ! grep -q " T $sym$" <<<"$syms"; then
       echo "ghostty $abi: missing $sym" >&2
       exit 1
     fi

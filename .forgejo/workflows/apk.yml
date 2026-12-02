@@ -240,6 +240,10 @@ jobs:
 
       - name: Publish the release
         if: github.event_name != 'pull_request'
+        # Forgejo stores release assets in R2. When R2 stops answering, the
+        # upload request never returns, so bound it rather than hold the runner
+        # for the job's whole two hours.
+        timeout-minutes: 15
         env:
           TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -255,6 +259,7 @@ jobs:
           tag="apk-$BUILD_NUMBER-$short"
           asset="redil-$version-arm64.apk"
           cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$asset"
+          curl() { command curl --connect-timeout 20 --max-time 600 "$@"; }
 
           status=$(curl -sS -o release.json -w '%{http_code}' -H "$auth" "$api/releases/tags/$tag")
           if [ "$status" = 404 ]; then
