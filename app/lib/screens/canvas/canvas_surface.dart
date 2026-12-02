@@ -151,6 +151,14 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   /// The touch came down close enough to read what is typed.
   bool _wasNear = false;
 
+  /// Where a tap landed on bare canvas, for as long as a second one would make
+  /// a double tap of it.
+  Offset? _tappedBare;
+  Timer? _tapLapse;
+
+  /// That first tap, where this finger came down soon enough to be the second.
+  Offset? _firstTap;
+
   /// The first finger came down where Android's own Back swipe starts: it only
   /// pans, and the system may yet take it.
   bool _fromEdge = false;
@@ -209,6 +217,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _desk.removeListener(_deskChanged);
     if (_desk.dropAt == _dropAt) _desk.dropAt = null;
     _lifecycle.dispose();
+    _tapLapse?.cancel();
     _settle.dispose();
     _carry.dispose();
     _marquee.dispose();
@@ -530,7 +539,19 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final inField = focused?.context?.findAncestorStateOfType<EditableTextState>() != null;
     _field = _desk.typing == null && inField ? focused : null;
     _wasNear = !_controller.handover.value.isFar;
+    _firstTap = _tappedBare;
+    _forgetTap();
     return caught;
+  }
+
+  void _awaitSecondTap(Offset at) {
+    _tappedBare = at;
+    _tapLapse = Timer(kDoubleTapTimeout, _forgetTap);
+  }
+
+  void _forgetTap() {
+    _tapLapse?.cancel();
+    _tappedBare = null;
   }
 
   Offset _world(Offset screen) => _controller.camera.value.toWorld(screen);
@@ -731,7 +752,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   /// A tap that landed on nothing: from far away it goes to the goal under it,
-  /// else it puts the gathered down, else a thought is typed there.
+  /// else it only puts things down. A second one on the same spot types a
+  /// thought there; it is counted here, since a double tap recognizer would
+  /// hold back every tap under it.
   void _tapped(TapUpDetails details) {
     // It only closed what was open.
     if (_dismisses() || _wasTyping) return;
@@ -742,10 +765,16 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       return;
     }
     if (_fromEdge || !_bare(at) || _noteAt(at) != null) return;
-    if (_desk.gathered.isNotEmpty) {
-      _desk.clear();
-    } else {
+    final first = _firstTap;
+    if (_desk.gathered.length > 1) {
+      _desk.putDown();
+    } else if (first != null && (details.localPosition - first).distance <= kDoubleTapSlop) {
       _desk.startNote(at - const Offset(24, 24), still: _still);
+    } else {
+      // One note picked by a tap is put down by the next, which may be the
+      // first of a double tap.
+      _desk.clear();
+      _awaitSecondTap(details.localPosition);
     }
   }
 
@@ -871,12 +900,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   void _tapNote(String id) {
     final card = _cards[id];
     final rect = _layout.notes[id];
-    if (card == null || rect == null) return;
-    if (_desk.gathered.isNotEmpty && card.gatherable) {
-      _desk.toggle(id);
-    } else {
-      _desk.edit(card, rect.topLeft);
-    }
+    if (card != null && rect != null) _desk.tap(card, rect.topLeft);
   }
 
   Widget _thoughtTile(ThoughtCluster thought) {

@@ -25,6 +25,7 @@ import 'package:agent_terminal/state/goal_terms.dart';
 import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/term_dials.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -314,10 +315,17 @@ Finder _fieldIn(String id) => find.descendant(of: _tile(id), matching: find.byTy
 
 bool _keyboardAsked(WidgetTester tester) => tester.testTextInput.isVisible;
 
-/// What a tap on a note does on a phone: the field, then the keyboard rises.
-Future<void> _type(WidgetTester tester, String id, {String? words}) async {
+/// A tap picks your note up and the next writes in it.
+Future<void> _tapTwice(WidgetTester tester, String id) async {
   await tester.tap(_tile(id));
   await tester.pumpAndSettle();
+  await tester.tap(_tile(id));
+  await tester.pumpAndSettle();
+}
+
+/// What writing in a note does on a phone: the field, then the keyboard rises.
+Future<void> _type(WidgetTester tester, String id, {String? words}) async {
+  await _tapTwice(tester, id);
   tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
   await tester.pumpAndSettle();
   if (words != null) await tester.enterText(_fieldIn(id), words);
@@ -344,6 +352,14 @@ Offset _bareSpot(WidgetTester tester, {double? over}) {
     }
   }
   throw StateError('no bare canvas');
+}
+
+/// Two taps on one spot, as quick as a double tap.
+Future<void> _doubleTap(WidgetTester tester, Offset at) async {
+  await tester.tapAt(at);
+  await tester.pump(const Duration(milliseconds: 80));
+  await tester.tapAt(at);
+  await tester.pumpAndSettle();
 }
 
 Future<void> _back(WidgetTester tester) async {
@@ -439,12 +455,11 @@ void main() {
     }
   });
 
-  testWidgets('a tap on your note edits it and the new words replace it', (tester) async {
+  testWidgets('a second tap on your note edits it and the new words replace it', (tester) async {
     final screen = await _mount(tester, _state(_canvas(notes: _three)));
     await _toNotes(tester);
 
-    await tester.tap(_tile('62'));
-    await tester.pumpAndSettle();
+    await _tapTwice(tester, '62');
     await tester.enterText(find.descendant(of: _tile('62'), matching: find.byType(EditableText)), 'Gift cards by email');
     FocusManager.instance.primaryFocus!.unfocus();
     await tester.pumpAndSettle();
@@ -1144,7 +1159,7 @@ void main() {
       expect(_keyboardAsked(tester), isTrue);
     });
 
-    testWidgets('a tap on another note moves the keyboard to it', (tester) async {
+    testWidgets('a tap on another note ends the one typed and picks it up', (tester) async {
       final screen = await _pushed(tester, _state(_canvas(notes: _three)));
       await _type(tester, '62', words: 'Gift cards by email');
 
@@ -1152,7 +1167,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(screen.asks.added.single.replaces, '62');
-      expect(desk(tester).typing?.card?.id, '61');
+      expect(desk(tester).typing, isNull);
+      expect(desk(tester).gathered, ['61']);
+      expect(_keyboardAsked(tester), isFalse);
+
+      await tester.tap(_tile('61'));
+      await tester.pumpAndSettle();
       expect(tester.widget<EditableText>(_fieldIn('61')).focusNode.hasFocus, isTrue);
       expect(_keyboardAsked(tester), isTrue);
     });
@@ -1400,6 +1420,213 @@ void main() {
     });
   });
 
+  group('tapping a note', () {
+    testWidgets('the first tap picks it up and opens no keyboard', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+
+      await tester.tap(_tile('62'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, ['62']);
+      expect(tester.widget<NoteTile>(_tile('62')).gathered, isTrue);
+      expect(find.text('1 gathered'), findsOneWidget);
+      expect(desk(tester).typing, isNull);
+      expect(_keyboardAsked(tester), isFalse);
+    });
+
+    testWidgets('a tap on the only one picked writes in it', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+
+      await _tapTwice(tester, '62');
+
+      expect(desk(tester).typing?.card?.id, '62');
+      expect(desk(tester).gathered, isEmpty);
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('more notes join it, and with two or more a tap puts one down', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+
+      for (final id in ['62', '61']) {
+        await tester.tap(_tile(id));
+        await tester.pumpAndSettle();
+      }
+      expect(desk(tester).gathered, ['62', '61']);
+      await tester.tap(_tile('62'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, ['61']);
+      expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets("an agent's note, which can't be written in, is put down by the second tap", (tester) async {
+      final found = {..._note('64', 'The footer links to nothing'), 'by': _hermes};
+      await _pushed(tester, _state(_canvas(notes: [found])));
+
+      await tester.tap(_tile('64'));
+      await tester.pumpAndSettle();
+      expect(desk(tester).gathered, ['64']);
+      await tester.tap(_tile('64'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, isEmpty);
+      expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets('one tap writes in a note that did not go', (tester) async {
+      var state = _state(_canvas(notes: _three));
+      state = state.copyWith(
+        mutations: state.mutations.add(NoteAdd(id: 7, channel: 'nails', text: 'Waitlist', at: 1795340200)),
+      );
+      state = reduce(state, _event('{"type":"canvas_act_failed","request":7,"reason":"no board here"}'));
+      await _pushed(tester, viewOf(state));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      surface.controller.jump(Camera.placing(surface.controller.layout.notes['p7']!.topLeft, const Offset(60, 60), 1));
+      await tester.pumpAndSettle();
+
+      await tester.tap(_tile('p7'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing?.card?.id, 'p7');
+      expect(desk(tester).gathered, isEmpty);
+    });
+
+    testWidgets('a double tap on bare canvas puts a picked note down and writes', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      await tester.tap(_tile('62'));
+      await tester.pumpAndSettle();
+
+      await _doubleTap(tester, _bareSpot(tester));
+
+      expect(desk(tester).gathered, isEmpty);
+      expect(desk(tester).typing?.card, isNull);
+      expect(desk(tester).typing, isNotNull);
+      expect(screen.asks.added, isEmpty);
+    });
+  });
+
+  group('putting several down', () {
+    testWidgets('a tap on bare canvas says so, and undo picks them up again', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _hold(tester, '62');
+      await _hold(tester, '61');
+
+      await tester.tapAt(_bareSpot(tester));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(desk(tester).gathered, isEmpty);
+      expect(find.text('cleared'), findsOneWidget);
+      expect(desk(tester).typing, isNull);
+      await tester.tap(find.text('undo'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, ['62', '61']);
+      expect(find.text('2 gathered'), findsOneWidget);
+      expect(desk(tester).line, isNull);
+    });
+
+    testWidgets('a double tap puts them down, offers the way back and writes nothing', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _hold(tester, '62');
+      await _hold(tester, '61');
+
+      await _doubleTap(tester, _bareSpot(tester));
+
+      expect(desk(tester).typing, isNull);
+      expect(desk(tester).line?.undo, isNotNull);
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets('one picked note goes without a word, as does the clear key', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _hold(tester, '62');
+      await tester.tapAt(_bareSpot(tester));
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+      expect(desk(tester).gathered, isEmpty);
+      expect(desk(tester).line, isNull);
+
+      await _hold(tester, '62');
+      await _hold(tester, '61');
+      await tester.tap(find.text('clear'));
+      await tester.pumpAndSettle();
+      expect(desk(tester).line, isNull);
+    });
+  });
+
+  group('writing on bare canvas', () {
+    testWidgets('a single tap writes nothing, and the foot says to double-tap', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      final before = _camera(tester);
+      expect(find.text('double-tap to type a thought · hold and drag to gather'), findsOneWidget);
+
+      await tester.tapAt(_bareSpot(tester));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing, isNull);
+      expect(_keyboardAsked(tester), isFalse);
+      expect(_camera(tester), before);
+      expect(screen.asks.added, isEmpty);
+    });
+
+    testWidgets('a double tap types a note on the spot', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final spot = _bareSpot(tester);
+      final world = _camera(tester).toWorld(spot - tester.getTopLeft(find.byType(CanvasSurface)));
+
+      await _doubleTap(tester, spot);
+
+      expect(desk(tester).typing?.at, world - const Offset(24, 24));
+      expect(_keyboardAsked(tester), isTrue);
+    });
+
+    testWidgets('taps too far apart in time or place are two single taps', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final spot = _bareSpot(tester);
+
+      await tester.tapAt(spot);
+      await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 20));
+      await tester.tapAt(spot);
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+      expect(desk(tester).typing, isNull);
+
+      await tester.tapAt(spot);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(spot - const Offset(0, kDoubleTapSlop + 20));
+      await tester.pumpAndSettle();
+      expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets('a pan between two taps keeps them apart', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final spot = _bareSpot(tester);
+
+      await tester.tapAt(spot);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.dragFrom(spot, const Offset(0, -30));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tapAt(spot);
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets('the tap that closes the dock is no half of a double tap', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      tester.widget<CanvasHead>(find.byType(CanvasHead)).onWaiting!();
+      await tester.pumpAndSettle();
+      final spot = _bareSpot(tester, over: tester.getTopLeft(find.byType(DockGrab)).dy);
+
+      await tester.tapAt(spot);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(spot);
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<AttentionDock>(find.byType(AttentionDock)).view, isNull);
+      expect(desk(tester).typing, isNull);
+    });
+  });
+
   group('gestures', () {
     bool docked(WidgetTester tester) => tester.widget<AttentionDock>(find.byType(AttentionDock)).view != null;
 
@@ -1433,12 +1660,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(docked(tester), isFalse);
+      expect(desk(tester).gathered, isEmpty);
       expect(desk(tester).typing, isNull);
       expect(_keyboardAsked(tester), isFalse);
 
       await tester.tap(_tile('62'));
       await tester.pumpAndSettle();
-      expect(desk(tester).typing?.card?.id, '62');
+      expect(desk(tester).gathered, ['62']);
     });
 
     testWidgets('a tap on a note while an answer has the keyboard only lets the answer go', (tester) async {
@@ -1638,16 +1866,16 @@ void main() {
       );
 
       for (final at in [note, right]) {
-        await tester.tapAt(at);
-        await tester.pumpAndSettle();
+        await _doubleTap(tester, at);
         expect(desk(tester).typing, isNull, reason: '$at');
         expect(_keyboardAsked(tester), isFalse, reason: '$at');
       }
       expect(screen.asks.added, isEmpty);
 
+      expect(desk(tester).gathered, isEmpty);
       await tester.tapAt(note + const Offset(edge, 0));
       await tester.pumpAndSettle();
-      expect(desk(tester).typing?.card?.id, '62');
+      expect(desk(tester).gathered, ['62']);
     });
 
     testWidgets('a finger resting at the screen edge takes hold of nothing and pans', (tester) async {

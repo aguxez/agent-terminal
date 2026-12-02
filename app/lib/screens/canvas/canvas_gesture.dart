@@ -42,8 +42,9 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   void Function(Offset focal) onAnchor = _none;
   void Function(Offset focal, double spread) onMove = _nowhere;
 
-  /// The last finger left going [velocity] px/s; [focal] is where it let go,
-  /// and [kept] is false when the touch was taken away.
+  /// The last finger left a canvas it had taken, going [velocity] px/s;
+  /// [focal] is where it let go, and [kept] is false when the touch was taken
+  /// away.
   void Function(Offset focal, Offset velocity, bool kept) onRelease = _released;
 
   /// A finger rested at [from] and takes hold: of the note under it, or of the
@@ -190,8 +191,9 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
           if (_claimed) {
             onRelease(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
           } else {
+            // The canvas never moved, so there is nothing to let go of: settling
+            // it would slide it from under a second tap.
             resolve(kept && spends(focal) ? GestureDisposition.accepted : GestureDisposition.rejected);
-            onRelease(focal, Offset.zero, kept);
           }
       }
     }

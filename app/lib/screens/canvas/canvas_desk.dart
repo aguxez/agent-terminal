@@ -35,7 +35,7 @@ abstract interface class CanvasAsks {
 }
 
 /// What the hint bar says while there is nothing else to say.
-const canvasHint = 'tap to type a thought · hold and drag to gather';
+const canvasHint = 'double-tap to type a thought · hold and drag to gather';
 
 const _listeningHint = 'listening · let go to check the words';
 
@@ -198,6 +198,23 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A tap on a note picks it up or puts it down, and a tap on the only one
+  /// picked writes in it where it can be written in. One that can't be picked
+  /// up, as one that did not go, is written in at once.
+  void tap(NoteCard card, Offset at) {
+    if (asks() == null) return;
+    if (!card.gatherable) {
+      edit(card, at);
+    } else if (card.editable && _gathered.length == 1 && _gathered.contains(card.id)) {
+      commit();
+      _gathered.clear();
+      edit(card, at);
+    } else if (_gathered.isNotEmpty || !(card.said?.asking ?? false)) {
+      // A question is answered on its card: a tap there starts no gathering.
+      toggle(card.id);
+    }
+  }
+
   void gather(Iterable<String> ids) {
     final taken = [for (final id in ids) if (aside.card(id)?.gatherable ?? false) id];
     if (taken.isNotEmpty) commit();
@@ -209,6 +226,14 @@ class CanvasDesk extends ChangeNotifier {
     if (_gathered.isEmpty) return;
     _gathered.clear();
     notifyListeners();
+  }
+
+  /// A tap on bare canvas puts several gathered notes down at once: one near
+  /// miss must not lose them.
+  void putDown() {
+    final were = [..._gathered];
+    clear();
+    say('cleared', undo: () => gather(were));
   }
 
   void say(String? words, {VoidCallback? undo, bool stays = false}) {
