@@ -1034,7 +1034,7 @@ void main() {
     );
   });
 
-  testWidgets('connect, scan', (tester) async {
+  testWidgets('connect, scan without a camera', (tester) async {
     await _screenshot(
       tester,
       ConnectScreen(
@@ -1043,7 +1043,7 @@ void main() {
       ),
       '../docs/screens/connect-scan.png',
     );
-  });
+  }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
   testWidgets('terminal, pane switcher', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
@@ -1490,7 +1490,7 @@ void main() {
     expect(agents, ['w2:p1'], reason: 'a shell has no agent menu');
   });
 
-  testWidgets('connect, expired', (tester) async {
+  testWidgets('connect, expired without a camera', (tester) async {
     await _screenshot(
       tester,
       ConnectScreen(
@@ -1499,7 +1499,7 @@ void main() {
       ),
       '../docs/screens/connect-expired.png',
     );
-  });
+  }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
   testWidgets('settings', (tester) async {
     await _screenshot(
@@ -1571,7 +1571,7 @@ void main() {
       );
     });
 
-    testWidgets('connect, scan', (tester) async {
+    testWidgets('connect, scan without a camera', (tester) async {
       await _darkWhileOpen(
         tester,
         ConnectScreen(
@@ -1580,7 +1580,7 @@ void main() {
         ),
         '../docs/screens/connect-scan-dark.png',
       );
-    });
+    }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
     testWidgets('settings', (tester) async {
       await _darkWhileOpen(

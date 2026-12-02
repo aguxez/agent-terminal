@@ -40,11 +40,13 @@ impl CoreRuntime {
     async fn derive(&self, terminals: &[hc::Terminal]) -> BTreeMap<String, Derived> {
         let scope = self.client.socket().display().to_string();
         let mut words = Vec::new();
+        let mut unread = Vec::new();
         for terminal in terminals.iter().filter(|terminal| screen_derived(terminal)) {
             let Some(adapter) = hc::agent_of(terminal).and_then(|agent| adapters::by_agent(&agent)) else {
                 continue;
             };
             let Ok(screen) = self.client.screen(&terminal.address).await else {
+                unread.push(terminal.address.clone());
                 continue;
             };
             let cwd = terminal.foreground.as_ref().map_or(terminal.cwd.as_str(), |foreground| foreground.cwd.as_str());
@@ -66,15 +68,10 @@ impl CoreRuntime {
             };
             words.push((terminal.address.clone(), seen));
         }
-        let now = now_ms();
         let Ok(mut derived) = self.derived.lock() else {
             return BTreeMap::new();
         };
-        derived.retain(|address, _| words.iter().any(|(seen, _)| seen == address));
-        for (address, seen) in words {
-            let next = advance(derived.get(&address).copied(), seen, now);
-            derived.insert(address, next);
-        }
+        *derived = updated(&derived, words, &unread, now_ms());
         derived.clone()
     }
 
@@ -117,6 +114,20 @@ fn screen_derived(terminal: &hc::Terminal) -> bool {
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The derived words after one pass: a screen that was read moves its word on,
+/// one whose read failed keeps the last word it had (a failed read says
+/// nothing, and dropping the word would report the agent idle), and a
+/// terminal not looked at is forgotten.
+fn updated(derived: &BTreeMap<String, Derived>, words: Vec<(String, Option<Status>)>, unread: &[String], now: u64) -> BTreeMap<String, Derived> {
+    let mut next: BTreeMap<String, Derived> =
+        derived.iter().filter(|(address, _)| unread.contains(address)).map(|(address, last)| (address.clone(), *last)).collect();
+    for (address, seen) in words {
+        let moved = advance(derived.get(&address).copied(), seen, now);
+        next.insert(address, moved);
+    }
+    next
 }
 
 /// What the host reports for a pane whose program says nothing itself, one
@@ -335,6 +346,16 @@ mod tests {
 
         assert_eq!(advance(Some(finished), None, now + 3), finished, "done holds until the agent works again");
         assert_eq!(advance(Some(finished), Some(Status::Working), now + 4).word, Status::Working);
+    }
+
+    #[test]
+    fn a_screen_that_could_not_be_read_keeps_its_last_word() {
+        let working = Derived { word: Status::Working, since_ms: 5, turn: 2 };
+        let before: BTreeMap<String, Derived> = [("t3".to_owned(), working), ("t4".to_owned(), working), ("t9".to_owned(), working)].into();
+        let after = updated(&before, vec![("t4".to_owned(), None)], &["t3".to_owned()], 10);
+        assert_eq!(after.get("t3"), Some(&working), "its read failed: still working, not idle");
+        assert_eq!(after.get("t4").map(|derived| derived.word), Some(Status::Done), "read, and it stopped");
+        assert_eq!(after.get("t9"), None, "gone from the list");
     }
 
     #[test]

@@ -106,6 +106,8 @@ impl Adapter for Antigravity {
     }
 
     fn unsent(&self, view: &PaneView, text: &str) -> Option<bool> { composer::unsent(view.screen, text) }
+    fn composer_empty(&self, view: &PaneView) -> Option<bool> { composer::empty(view.screen) }
+    fn composer_top(&self, view: &PaneView) -> Option<usize> { composer::top(view.screen) }
 
     fn interrupt(&self) -> Option<Interrupt> {
         Some(Interrupt { keys: vec![KeyAction::Keys(vec!["esc".into()])], label: "Esc" })

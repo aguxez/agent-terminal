@@ -28,6 +28,7 @@ pub mod receipt;
 pub mod terms;
 #[cfg(test)]
 pub mod served;
+pub mod stuck;
 pub mod workers;
 pub mod worktree;
 

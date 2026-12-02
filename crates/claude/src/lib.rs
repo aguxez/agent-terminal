@@ -115,6 +115,14 @@ impl Adapter for Claude {
         composer::unsent(view.screen, text)
     }
 
+    fn composer_empty(&self, view: &PaneView) -> Option<bool> {
+        composer::empty(view.screen)
+    }
+
+    fn composer_top(&self, view: &PaneView) -> Option<usize> {
+        composer::top(view.screen)
+    }
+
     /// One Esc stops a running turn. Not two: a double Esc on an idle Claude
     /// opens its rewind menu.
     fn interrupt(&self) -> Option<Interrupt> {

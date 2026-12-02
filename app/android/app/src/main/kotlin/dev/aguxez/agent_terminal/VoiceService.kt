@@ -39,8 +39,12 @@ private const val BYTES_PER_SAMPLE = 2
 private const val TRACK_BUFFER_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE / 2
 private const val FULL_BUFFER_PAUSE_MS = 10L
 
-// AudioDeviceInfo.TYPE_BLE_HEADSET, API 31; the value is stable below it too.
+// AudioDeviceInfo types newer than minSdk 26, by value so they compile there;
+// Android never renumbers them.
+private const val HEARING_AID = 23
 private const val BLE_HEADSET = 26
+private const val BLE_SPEAKER = 27
+private const val BLE_BROADCAST = 30
 
 // Microphone keeps the process and the mic alive; mediaPlayback covers the
 // conductor's voice. Both are API 30 constants, inlined at compile time.
@@ -48,35 +52,54 @@ private val FOREGROUND_TYPES =
     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
 
 /// Where voice's audio goes, from the devices the phone has.
-internal enum class AudioRoute {
-    /// A headset is in: the answer belongs in it, not in the loudspeaker.
-    Keep,
+internal sealed interface AudioRoute {
+    /// Call audio through [device], an AudioDeviceInfo type: the phone's echo
+    /// canceller is in the loop, and a headset's own mic is the one that
+    /// listens.
+    data class Call(val device: Int) : AudioRoute
 
-    /// Nothing two-way: the phone is in a hand or a pocket, so the answer goes
-    /// through the loudspeaker.
-    Speaker,
+    /// Headphones that only play, such as Bluetooth A2DP: call audio cannot
+    /// reach them, so the answer plays as media and the mic stays the phone's.
+    data object Media : AudioRoute
 }
 
-/// Devices that can carry a conversation: they have a microphone and an
-/// earpiece, so voice keeps whatever route Android gave them.
-private val TWO_WAY = setOf(
-    AudioDeviceInfo.TYPE_WIRED_HEADSET,
-    AudioDeviceInfo.TYPE_USB_HEADSET,
-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+/// Call devices in the order voice takes them: a headset with a mic first, so
+/// Miguel is heard through it, then anything else on his ears.
+private val CALL_ORDER = listOf(
     BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    HEARING_AID,
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_USB_DEVICE,
 )
 
-/// The route for a set of output device types.
-///
-/// Bluetooth A2DP and plain wired headphones play but cannot listen, so they
-/// are not a two-way route; a wired pair still means the answer should not
-/// blast out of the phone, so it keeps the route too. With only A2DP, voice
-/// asks for the loudspeaker rather than sending speech down a link that is one
-/// way and a second behind.
-internal fun routeFor(deviceTypes: Collection<Int>): AudioRoute = when {
-    deviceTypes.any { it in TWO_WAY } -> AudioRoute.Keep
-    AudioDeviceInfo.TYPE_WIRED_HEADPHONES in deviceTypes -> AudioRoute.Keep
-    else -> AudioRoute.Speaker
+/// Outputs that play but that call audio does not go to.
+private val PLAY_ONLY = setOf(
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    BLE_SPEAKER,
+    BLE_BROADCAST,
+    AudioDeviceInfo.TYPE_USB_DEVICE,
+)
+
+/// The route for the phone's outputs and the subset of them it offers for
+/// call audio. The loudspeaker is only for a phone with nothing else plugged
+/// in or paired: whatever Miguel wears gets the answer.
+internal fun routeFor(outputs: Collection<Int>, callDevices: Collection<Int>): AudioRoute {
+    CALL_ORDER.firstOrNull { it in callDevices }?.let { return AudioRoute.Call(it) }
+    if (outputs.any { it in PLAY_ONLY }) return AudioRoute.Media
+    return AudioRoute.Call(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+}
+
+/// What Android before 12 can steer call audio to: no device picker, only the
+/// speakerphone switch, the Bluetooth SCO link, and wired routes it takes on
+/// its own.
+internal fun legacyCallDevices(outputs: Collection<Int>): List<Int> = outputs.filter {
+    it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        it == AudioDeviceInfo.TYPE_USB_HEADSET ||
+        it == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
 }
 
 /// Milliseconds of audio the speaker still owes: what the track has taken but
@@ -151,7 +174,7 @@ class VoiceService : Service() {
             shutDown()
             return
         }
-        if (!VoicePlayback.open()) {
+        if (!VoicePlayback.open(VoiceRoute.route)) {
             VoiceEvents.noSpeaker()
             shutDown()
             return
@@ -197,7 +220,9 @@ class VoiceService : Service() {
         if (!VoiceRoute.refresh(this)) {
             VoiceEvents.refused("call")
             shutDown()
+            return
         }
+        if (!VoicePlayback.follow(VoiceRoute.route)) playbackLost()
     }
 
     private fun playbackLost() {
@@ -274,13 +299,19 @@ class VoiceService : Service() {
     }
 }
 
-// Voice-communication audio goes to the earpiece unless told otherwise, and the
-// phone is in a hand or on a table, not at an ear: while voice is on it plays
-// through the loudspeaker unless a headset is in. The mode and the device
-// choice before voice are remembered and put back when it ends.
+// Voice owns the phone's call audio while it is on: the mode, the device and
+// on Android 11 and older the Bluetooth link. The `record` mic is told to leave
+// them alone (`manageBluetooth: false`), so only this object picks the route.
+// What the phone had before voice is put back when it ends.
 internal object VoiceRoute {
     private var modeBefore: Int? = null
     private var focus: AudioFocusRequest? = null
+    private var scoStarted = false
+
+    /// Where voice plays now; read after [take] or [refresh].
+    @Volatile
+    var route: AudioRoute = AudioRoute.Call(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        private set
 
     /// Takes the phone's audio for voice. False when a call already holds it.
     @Synchronized
@@ -290,9 +321,7 @@ internal object VoiceRoute {
         val mode = audio.mode
         if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) return false
         modeBefore = mode
-        // The echo canceller and the communication route both key off this mode.
-        audio.mode = AudioManager.MODE_IN_COMMUNICATION
-        chooseDevice(audio)
+        choose(audio, mode)
         return true
     }
 
@@ -300,10 +329,10 @@ internal object VoiceRoute {
     /// took the audio while voice held it.
     @Synchronized
     fun refresh(context: Context): Boolean {
-        if (modeBefore == null) return true
+        val before = modeBefore ?: return true
         val audio = context.getSystemService(AudioManager::class.java) ?: return true
         if (audio.mode == AudioManager.MODE_IN_CALL) return false
-        chooseDevice(audio)
+        choose(audio, before)
         return true
     }
 
@@ -314,13 +343,9 @@ internal object VoiceRoute {
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audio.clearCommunicationDevice()
-        } else {
-            @Suppress("DEPRECATION")
-            audio.isSpeakerphoneOn = false
-        }
+        letGo(audio)
         audio.mode = before
+        route = AudioRoute.Call(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
     }
 
     @Synchronized
@@ -328,7 +353,7 @@ internal object VoiceRoute {
         if (focus != null) return
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(voiceAttributes())
+            .setAudioAttributes(attributesFor(route))
             .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(listener)
             .build()
@@ -336,30 +361,88 @@ internal object VoiceRoute {
         focus = request
     }
 
-    private fun chooseDevice(audio: AudioManager) {
-        val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
-        val toSpeaker = routeFor(types) == AudioRoute.Speaker
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (toSpeaker) {
-                val speaker = audio.availableCommunicationDevices
-                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (speaker == null || !audio.setCommunicationDevice(speaker)) {
-                    Log.w(TAG, "the loudspeaker was not taken")
-                }
-            } else {
-                audio.clearCommunicationDevice()
-            }
+    private fun choose(audio: AudioManager, modeBefore: Int) {
+        val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        val callDevices = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audio.availableCommunicationDevices.map { it.type }
         } else {
-            @Suppress("DEPRECATION")
-            audio.isSpeakerphoneOn = toSpeaker
+            legacyCallDevices(outputs)
         }
+        val next = routeFor(outputs, callDevices)
+        when (next) {
+            is AudioRoute.Call -> {
+                // The echo canceller and the call device both key off this mode.
+                audio.mode = AudioManager.MODE_IN_COMMUNICATION
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val device = audio.availableCommunicationDevices.firstOrNull { it.type == next.device }
+                    if (device == null || !audio.setCommunicationDevice(device)) {
+                        Log.w(TAG, "call audio did not move to device type ${next.device}")
+                    }
+                } else {
+                    legacyPick(audio, next.device)
+                }
+            }
+            AudioRoute.Media -> {
+                // Call mode would hold the A2DP link suspended.
+                letGo(audio)
+                audio.mode = modeBefore
+            }
+        }
+        route = next
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyPick(audio: AudioManager, device: Int) {
+        when (device) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> {
+                audio.isSpeakerphoneOn = false
+                if (!scoStarted) {
+                    audio.startBluetoothSco()
+                    audio.isBluetoothScoOn = true
+                    scoStarted = true
+                }
+            }
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
+                stopSco(audio)
+                audio.isSpeakerphoneOn = true
+            }
+            else -> {
+                stopSco(audio)
+                audio.isSpeakerphoneOn = false
+            }
+        }
+    }
+
+    private fun letGo(audio: AudioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audio.clearCommunicationDevice()
+        } else {
+            stopSco(audio)
+            @Suppress("DEPRECATION")
+            audio.isSpeakerphoneOn = false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopSco(audio: AudioManager) {
+        if (!scoStarted) return
+        scoStarted = false
+        audio.isBluetoothScoOn = false
+        audio.stopBluetoothSco()
     }
 }
 
-internal fun voiceAttributes(): AudioAttributes = AudioAttributes.Builder()
+/// The audio usage voice plays with on a route.
+internal fun playbackUsage(route: AudioRoute): Int = when (route) {
     // Voice communication is the stream the echo canceller references, so what
     // plays here is subtracted from the mic.
-    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    is AudioRoute.Call -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+    // On headphones there is no echo to cancel, and only media reaches A2DP.
+    AudioRoute.Media -> AudioAttributes.USAGE_MEDIA
+}
+
+internal fun attributesFor(route: AudioRoute): AudioAttributes = AudioAttributes.Builder()
+    .setUsage(playbackUsage(route))
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
 
@@ -381,6 +464,10 @@ internal object VoicePlayback {
     @Volatile
     private var writer: Thread? = null
 
+    // The usage [track] plays with; a route that needs another one gets a new
+    // track, since attributes are fixed when a track is built.
+    private var usage = 0
+
     // Bumped by flush(): the rest of a chunk half-written when a barge-in
     // arrives belongs to the answer that was cut off.
     @Volatile
@@ -390,10 +477,41 @@ internal object VoicePlayback {
     @Volatile
     var onLost: (() -> Unit)? = null
 
-    /// Opens the speaker; false when the phone has no usable audio output.
+    /// Opens the speaker for [route]; false when the phone has no usable audio
+    /// output.
     @Synchronized
-    fun open(): Boolean {
-        if (track != null) return true
+    fun open(route: AudioRoute): Boolean {
+        if (track != null) return follow(route)
+        val opened = build(route) ?: return false
+        opened.play()
+        usage = playbackUsage(route)
+        track = opened
+        writer = Thread({ drain() }, "voice-playback").also { it.start() }
+        return true
+    }
+
+    /// Moves playback onto [route]'s kind of audio. What the old track still
+    /// held is dropped: a route changes when a headset comes or goes, and the
+    /// rest of the answer follows it. False when no new track would open.
+    @Synchronized
+    fun follow(route: AudioRoute): Boolean {
+        val current = track ?: return true
+        val wanted = playbackUsage(route)
+        if (wanted == usage) return true
+        val next = build(route) ?: return false
+        next.play()
+        synchronized(account) {
+            track = next
+            usage = wanted
+            framesWritten.set(0)
+        }
+        current.pause()
+        current.flush()
+        current.release()
+        return true
+    }
+
+    private fun build(route: AudioRoute): AudioTrack? {
         val buffer = maxOf(
             AudioTrack.getMinBufferSize(
                 SAMPLE_RATE,
@@ -402,9 +520,9 @@ internal object VoicePlayback {
             ),
             TRACK_BUFFER_BYTES,
         )
-        val opened = try {
+        val built = try {
             AudioTrack.Builder()
-                .setAudioAttributes(voiceAttributes())
+                .setAudioAttributes(attributesFor(route))
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -417,16 +535,13 @@ internal object VoicePlayback {
                 .build()
         } catch (e: RuntimeException) {
             Log.w(TAG, "no speaker to open", e)
-            return false
+            return null
         }
-        if (opened.state != AudioTrack.STATE_INITIALIZED) {
-            opened.release()
-            return false
+        if (built.state != AudioTrack.STATE_INITIALIZED) {
+            built.release()
+            return null
         }
-        opened.play()
-        track = opened
-        writer = Thread({ drain(opened) }, "voice-playback").also { it.start() }
-        return true
+        return built
     }
 
     @Synchronized
@@ -495,17 +610,25 @@ internal object VoicePlayback {
             .put("underruns", track.underrunCount)
     }
 
-    private fun drain(track: AudioTrack) {
+    private fun drain() {
+        val self = Thread.currentThread()
         try {
             while (true) {
                 val chunk = queue.take()
                 val from = generation
                 var offset = 0
                 while (offset < chunk.size) {
-                    val wrote = track.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-                    // A released track takes nothing more, but one that fails
-                    // while voice is on is a speaker Miguel no longer has.
+                    // close() interrupts; a writer it ended must not reach the
+                    // track a later open() builds.
+                    if (self.isInterrupted) return
+                    val target = track ?: return
+                    val wrote = target.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_NON_BLOCKING)
                     if (wrote < 0) {
+                        // A track follow() swapped out takes nothing more; the
+                        // rest of the chunk goes to the new one.
+                        if (target !== track) continue
+                        // One that fails while voice is on is a speaker Miguel
+                        // no longer has.
                         lost()
                         return
                     }
@@ -516,7 +639,7 @@ internal object VoicePlayback {
                         continue
                     }
                     offset += wrote
-                    if (!took(wrote, from)) break
+                    if (!took(wrote, from, target)) break
                 }
                 dropRemainder(chunk.size - offset, from)
             }
@@ -532,11 +655,12 @@ internal object VoicePlayback {
     }
 
     /** Counts bytes the track took, or says the flush got there first. */
-    private fun took(written: Int, from: Int): Boolean = synchronized(account) {
+    private fun took(written: Int, from: Int, target: AudioTrack): Boolean = synchronized(account) {
         if (from != generation) {
             false
         } else {
-            framesWritten.addAndGet((written / BYTES_PER_SAMPLE).toLong())
+            // Frames that went to a track since swapped out will never play.
+            if (target === track) framesWritten.addAndGet((written / BYTES_PER_SAMPLE).toLong())
             queuedBytes.addAndGet(-written)
             true
         }

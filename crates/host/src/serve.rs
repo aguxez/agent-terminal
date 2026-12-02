@@ -587,6 +587,46 @@ impl Host {
         self.send(&PaneId(pane.to_owned()), line, &[], &[]).await
     }
 
+    /// Keep a board mark on a terminal as a label, so it outlives the host.
+    pub(crate) async fn mark(&self, pane: &str, key: &str, value: &str) -> Result<()> {
+        self.runtime.label(pane, &[(key, value)]).await
+    }
+
+    /// The end of a pane's screen above its composer, as a stuck worker's lead
+    /// is shown it (`board::stuck::tail`).
+    pub(crate) async fn screen_tail(&self, pane: &str, lines: usize) -> Result<Vec<String>> {
+        let screen = self.screen(pane).await?;
+        let kind = self.live_kind(&PaneId(pane.to_owned())).await.map_err(|reason| anyhow!(reason))?;
+        let top = adapters::for_pane(&kind).and_then(|adapter| adapter.composer_top(&screen.view()));
+        Ok(crate::board::stuck::tail(&screen.text, top, lines))
+    }
+
+    /// Why a line the host types on its own must not go into `pane` now, read
+    /// fresh rather than from the pass that decided to type it: the agent is
+    /// not idle or done, it runs no harness the host has an adapter for, its
+    /// screen cannot be read, the screen shows a question or a running turn,
+    /// or its composer holds something the person typed. `Ok` when it may.
+    pub(crate) async fn quiet(&self, pane: &str) -> Result<(), String> {
+        let id = PaneId(pane.to_owned());
+        let kind = self.live_kind(&id).await?;
+        let PaneKind::Agent { status: AgentStatus::Idle | AgentStatus::Done, .. } = kind else {
+            return Err(format!("{pane} is not idle"));
+        };
+        let adapter = adapters::for_pane(&kind).ok_or_else(|| format!("{pane} runs no harness the host can read"))?;
+        let screen = self.screen(pane).await.map_err(|error| format!("could not read {pane}: {error:#}"))?;
+        let view = screen.view();
+        if adapter.question(&view, 0).is_some() {
+            return Err(format!("{pane} shows a question"));
+        }
+        if adapter.working(&view).is_some() {
+            return Err(format!("{pane} shows a running turn"));
+        }
+        if adapter.composer_empty(&view) == Some(false) {
+            return Err(format!("{pane}'s composer holds a draft"));
+        }
+        Ok(())
+    }
+
     fn next_revision(&self) -> Revision {
         Revision(self.revision.fetch_add(1, Ordering::SeqCst) + 1)
     }
@@ -930,7 +970,7 @@ impl Host {
 
     /// The names the phone draws the board's actors with: the person's handle,
     /// and each bound profile's pane.
-    fn faces(&self, board: &client::Client) -> log::Faces {
+    pub(crate) fn faces(&self, board: &client::Client) -> log::Faces {
         let state = self.state.try_read();
         let panes = match state {
             Ok(state) => channels::bound(&state.snapshot, board.url())

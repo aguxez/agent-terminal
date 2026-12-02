@@ -32,6 +32,8 @@ const IDLE_TICK: Duration = Duration::from_secs(5);
 /// A lease is minutes long, so a claim's `until` is read once a minute: nothing
 /// else moves it, and a renewal is followed by the read after it.
 const LEASE_TICK: Duration = Duration::from_secs(60);
+/// How many lines of a stuck worker's screen its lead is shown.
+const STUCK_TAIL: usize = 10;
 /// A board that stopped answering is retried, not fatal: the host keeps serving
 /// the phone while it is down.
 const RETRY: Duration = Duration::from_secs(5);
@@ -85,8 +87,9 @@ pub struct Glue {
     /// Finished workers whose unsaved tree was already said on stderr, until
     /// it is clean again.
     unsaved: Mutex<BTreeSet<String>>,
-    /// When each resting terminal began resting, for stalled (decision BY).
-    rests: Mutex<crate::board::terms::Rests>,
+    /// The rests and turns the host saw, for stalled (decision BY) and for the
+    /// nudge of a quiet claimant.
+    watch: Mutex<crate::board::stuck::Watch>,
     /// When leftover worker trees were last looked for.
     swept: Mutex<Option<Instant>>,
     /// Why each leftover tree stays, said once per reason.
@@ -122,7 +125,7 @@ impl Glue {
             orphaned: Mutex::new(BTreeSet::new()),
             canceled: Mutex::new(BTreeSet::new()),
             unsaved: Mutex::new(BTreeSet::new()),
-            rests: Mutex::new(BTreeMap::new()),
+            watch: Mutex::new(crate::board::stuck::Watch::new()),
             swept: Mutex::new(None),
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
@@ -304,6 +307,7 @@ impl Glue {
                     self.retire(&host, &terminals, &bell.owed()).await;
                     self.sweep(&terminals).await;
                     self.end_goals(&host, &terminals, &bell.owed()).await;
+                    self.watch_claimants(&host, &principal, &mut bell).await;
                 }
                 Some(fed) = feed.recv() => match fed {
                     Fed::Page(cursor) => self.keep_cursor(&cursor),
@@ -843,19 +847,15 @@ impl Glue {
         lock(&self.goals).opened.extend(kept);
     }
 
-    /// A goal is done by itself once every task of it completed naming a
-    /// commit that is in its checkout's `main` (open question 3). Its lead's
-    /// claim is then let run out, and an unclaimed goal is completed as the
-    /// person; its lead ends after that as any finished goal's does.
     /// Which goals of each channel read stalled now (decision BY).
     fn mark_stalled(&self, terminals: &[Terminal]) {
-        let now = u64::try_from(unix_now()).unwrap_or_default().saturating_mul(1000);
-        let mut rests = lock(&self.rests);
-        crate::board::terms::note_rests(&mut rests, terminals, now);
+        let now = unix_now();
+        let mut watch = lock(&self.watch);
+        watch.observe(terminals, now);
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         for channel in channels {
             let goals = goals::goals_in(&self.directory.tasks(channel));
-            self.directory.set_stalled(channel, crate::board::terms::stalled(&goals, terminals, &rests, now));
+            self.directory.set_stalled(channel, crate::board::terms::stalled(&goals, terminals, watch.rests(), crate::board::stuck::millis(now)));
         }
     }
 
@@ -1275,7 +1275,18 @@ impl Glue {
                     true
                 }
             },
-            Note::Done { .. } | Note::Opened { .. } => true,
+            Note::Done { .. } | Note::Opened { .. } | Note::Nudge { .. } => true,
+            // The lead hears about a stuck worker only while the worker still
+            // holds the task.
+            Note::Stuck { id, holder, .. } => {
+                match self.client.tasks("claimed", None).await {
+                    Ok(tasks) => tasks.iter().filter_map(claimed_of).any(|claim| &claim.task == id && &claim.actor == holder),
+                    Err(error) => {
+                        eprintln!("board: checking whether task #{id} is still held failed: {error:#}");
+                        true
+                    }
+                }
+            }
             Note::Said { id, root, .. } => {
                 let lead = format!("{}+{}", self.client.principal(), ring.profile);
                 match self.client.thread(root).await {
@@ -1318,6 +1329,142 @@ impl Glue {
                 eprintln!("board: renewing task #{} as {} failed: {error:#}", renew.task, renew.profile);
             }
         }
+    }
+
+    /// Ask a claimant that sat idle on its task to finish or ask, and tell its
+    /// lead when it stays quiet after that (`board::stuck`). The mark goes on
+    /// the claimant's terminal before the ring, so a restart in between never
+    /// says it twice; a nudge that could not be typed takes its mark back.
+    async fn watch_claimants(&self, host: &Host, principal: &str, bell: &mut Doorbell) {
+        self.watch_claimants_at(host, principal, bell, unix_now()).await;
+    }
+
+    async fn watch_claimants_at(&self, host: &Host, principal: &str, bell: &mut Doorbell, now: i64) {
+        use crate::board::stuck::{self, Act, Mark, Said};
+
+        let fleet = match host.runtime_fleet().await {
+            Ok(fleet) => fleet,
+            Err(error) => {
+                eprintln!("board: reading the fleet to watch claimants failed: {error:#}");
+                return;
+            }
+        };
+        let terminals = bound(&fleet, self.client.url(), principal);
+        lock(&self.watch).observe(&terminals, now);
+        let claimed = match self.client.tasks("claimed", None).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("board: reading the claimed tasks failed: {error:#}");
+                return;
+            }
+        };
+        let claims: Vec<Claimed> = claimed.iter().filter_map(claimed_of).collect();
+        let marks: BTreeMap<String, BTreeMap<String, Mark>> =
+            fleet.panes.iter().map(|pane| (pane.id.clone(), stuck::marks_of(&pane.labels))).filter(|(_, marks)| !marks.is_empty()).collect();
+        for (pane, task) in stuck::stale(&terminals, &claims, &marks) {
+            if let Err(error) = host.mark(&pane, &stuck::mark_key(&task), "").await {
+                eprintln!("board: clearing the stuck mark of task #{task} on {pane} failed: {error:#}");
+            }
+        }
+        let waiting = self.waiting_goals(host, &terminals, &claims).await;
+        let acts = stuck::due(&terminals, &claims, &marks, &waiting, &lock(&self.watch), now);
+        for act in acts {
+            match act {
+                Act::Nudge { pane, profile, task, epoch, channel, unled } => {
+                    if let Err(reason) = host.quiet(&pane).await {
+                        eprintln!("board: not nudging {profile} on task #{task}: {reason}");
+                        continue;
+                    }
+                    if unled {
+                        eprintln!("board: {profile} is still idle on task #{task} and no lead is there to hear it; asking it again");
+                    }
+                    let key = stuck::mark_key(&task);
+                    let before = marks.get(&pane).and_then(|marks| marks.get(&task)).map(|mark| mark.value()).unwrap_or_default();
+                    if let Err(error) = host.mark(&pane, &key, &Mark { said: Said::Nudged, epoch, at: now }.value()).await {
+                        eprintln!("board: marking {profile}'s nudge on task #{task} failed: {error:#}");
+                        continue;
+                    }
+                    let actor = format!("{principal}+{profile}");
+                    let goal = terminals.iter().find(|terminal| terminal.pane == pane).and_then(|terminal| terminal.goal.clone());
+                    let note = Note::Nudge { id: task.clone(), channel, actor, goal };
+                    if let Err(error) = host.ring(&pane, &note.line()).await {
+                        eprintln!("board: nudging {profile} on task #{task} failed: {error:#}");
+                        if let Err(error) = host.mark(&pane, &key, &before).await {
+                            eprintln!("board: taking back {profile}'s nudge on task #{task} failed: {error:#}");
+                        }
+                    }
+                }
+                Act::Escalate { pane, profile, task, epoch, channel, lead, goal } => {
+                    let tail = host.screen_tail(&pane, STUCK_TAIL).await.unwrap_or_else(|error| {
+                        eprintln!("board: reading {profile}'s screen failed: {error:#}");
+                        Vec::new()
+                    });
+                    if let Err(error) = host.mark(&pane, &stuck::mark_key(&task), &Mark { said: Said::Escalated, epoch, at: now }.value()).await {
+                        eprintln!("board: marking {profile}'s escalation on task #{task} failed: {error:#}");
+                        continue;
+                    }
+                    let holder = format!("{principal}+{profile}");
+                    let worker = crate::fleet::agent_name(&host.fleet().await, &at_proto::PaneId(pane.clone())).unwrap_or(profile);
+                    let note = Note::Stuck { thread: format!("{task}/stuck"), id: task, channel, lead, worker, holder, tail, goal };
+                    if let Some(ring) = bell.note(note, &terminals) {
+                        self.deliver(host, bell, ring).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The goals whose leads are waiting rather than stuck: on their tasks, on
+    /// the host to complete a goal that settled, or on the person's Looks right
+    /// to a read-back, which only the goal's thread says.
+    async fn waiting_goals(&self, host: &Host, terminals: &[Terminal], claims: &[Claimed]) -> BTreeSet<String> {
+        let mut waiting = self.unfinished_goals(terminals);
+        waiting.extend(lock(&self.goals).settling.iter().cloned());
+        for claim in claims {
+            let leads = terminals.iter().any(|terminal| {
+                terminal.actor == claim.actor && terminal.goal.as_deref() == Some(claim.task.as_str()) && crate::board::terms::resting(terminal.status)
+            });
+            if !leads || waiting.contains(&claim.task) {
+                continue;
+            }
+            match self.client.thread(&claim.task).await {
+                Ok(detail) => {
+                    if crate::board::log::waiting_readback(&detail.message, &detail.replies, &host.faces(&self.client)).is_some() {
+                        waiting.insert(claim.task.clone());
+                    }
+                }
+                // Nothing says the person is not being waited for.
+                Err(error) => {
+                    eprintln!("board: reading goal #{}'s thread for its read-back failed: {error:#}", claim.task);
+                    waiting.insert(claim.task.clone());
+                }
+            }
+        }
+        waiting
+    }
+
+    /// The goals whose leads are waiting on work: a goal with a task not yet
+    /// finished, and a goal a lead here leads that the channel cache has not
+    /// read yet, since nothing says its work is done.
+    fn unfinished_goals(&self, terminals: &[Terminal]) -> BTreeSet<String> {
+        let mut unfinished = BTreeSet::new();
+        let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
+        for channel in channels {
+            let tasks = self.directory.tasks(channel);
+            let goals = crate::board::goals::goals_in(&tasks);
+            for goal in &goals {
+                if crate::board::goals::unfinished(&goal.id, &tasks) {
+                    unfinished.insert(goal.id.clone());
+                }
+            }
+            let led = terminals.iter().filter(|terminal| terminal.channel == channel && terminal.parent.is_none()).filter_map(|terminal| terminal.goal.as_ref());
+            for goal in led {
+                if !goals.iter().any(|known| &known.id == goal) {
+                    unfinished.insert(goal.clone());
+                }
+            }
+        }
+        unfinished
     }
 
     /// The notes one event carries. A goal's own task rings nobody: it is its
@@ -3052,6 +3199,242 @@ mod tests {
         glue.keep_cursor("301");
         assert_eq!(kept.load().as_deref(), Some("301"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const HELD_289: &str = r#"{"tasks":[{"message":{"id":"289","channel":"agent-terminal","text":"fixes","task":{"state":"claimed","epoch":1,"claim":{"actor":"local:user:ada+hermes-3","until":"2026-11-23T12:00:00.000Z"}}},"replies":0}]}"#;
+
+    /// A channel's lead in w1:p1 and its worker hermes-3 in w1:p2, which holds
+    /// task #289, on a board at `url`.
+    async fn stuck_team(url: &str, worker: Status) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
+        let mut lead = fake_pane("w1:p1", "w1", Some(CHECKOUT));
+        lead.labels = [(crate::board::PROFILE_LABEL.to_owned(), "hermes".to_owned()), (crate::board::CHANNEL_LABEL.to_owned(), "agent-terminal".to_owned())].into();
+        let mut worker_pane = fake_pane("w1:p2", "w1", Some(CHECKOUT));
+        worker_pane.parent = Some("w1:p1".into());
+        worker_pane.labels = [(crate::board::PROFILE_LABEL.to_owned(), "hermes-3".to_owned()), (crate::board::CHANNEL_LABEL.to_owned(), "agent-terminal".to_owned())].into();
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", "agent-terminal", Some((CHECKOUT, false)))],
+            vec![lead, worker_pane],
+            vec![agent_on("w1:p1", Status::Idle, 1), agent_on("w1:p2", worker, 4)],
+        );
+        let runtime = Arc::new(crate::runtime::fake::FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime.clone(),
+            "at-hh".into(),
+            "devbox".into(),
+            crate::uploads::Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            Some(Client::for_test(url, "local:user:ada")),
+        ));
+        host.refresh().await.expect("the fleet");
+        (host, runtime)
+    }
+
+    fn typed_into(runtime: &crate::runtime::fake::FakeRuntime, into: &str) -> Vec<String> {
+        runtime
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Prompt { pane, text } | Call::TypeRaw { pane, text } if pane == into => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn mark_on(runtime: &crate::runtime::fake::FakeRuntime, pane: &str) -> Option<String> {
+        let fleet = runtime.fleet_now();
+        fleet.panes.iter().find(|candidate| candidate.id == pane)?.labels.get(&crate::board::stuck::mark_key("289")).cloned()
+    }
+
+    #[tokio::test]
+    async fn an_idle_claimant_is_nudged_once_and_its_lead_hears_with_its_screen_when_it_stays_quiet() {
+        use crate::board::stuck::STUCK;
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, HELD_289)]).await;
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        runtime.set_screen(
+            "w1:p2",
+            "● Fixes are done.\nexport GH_TOKEN=abc123\n\n\u{1b}[2mShould I go ahead with the commit and the push?\n ─ ready │ opus 5.5 │ 41.3k/1M │ 9m 59s\n atmedia ❯\n",
+        );
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        let start = 1_795_400_000;
+
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, start).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, start + STUCK - 60).await;
+        assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "not before {STUCK} s");
+
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, start + STUCK).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, start + STUCK + 60).await;
+        let nudges = typed_into(&runtime, "w1:p2");
+        assert_eq!(nudges.len(), 1, "exactly one: {nudges:?}");
+        assert_eq!(
+            nudges[0],
+            "board: you hold task #289 and have been idle for 15 min; finish and complete it, or ask with vb tasks block 289 \"<question>\""
+        );
+        assert_eq!(mark_on(&runtime, "w1:p2"), Some(format!("nudged 1 {}", start + STUCK)));
+
+        // The host restarts: a new glue and watch over the same terminals.
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        let restarted = start + STUCK + 120;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, restarted).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, restarted + STUCK - 1).await;
+        assert_eq!(typed_into(&runtime, "w1:p2").len(), 1, "a restart does not nudge twice");
+        assert_eq!(typed_into(&runtime, "w1:p1"), Vec::<String>::new());
+
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, restarted + STUCK).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, restarted + 3 * STUCK).await;
+        let lead = typed_into(&runtime, "w1:p1");
+        assert_eq!(lead.len(), 1, "the lead hears once: {lead:?}");
+        assert!(lead[0].starts_with("board: hermes 02 holds task #289 in channel agent-terminal and has been idle for 15 min"), "named as the app numbers it: {}", lead[0]);
+        assert!(
+            lead[0].contains("Its screen ends: ● Fixes are done. | Should I go ahead with the commit and the push?. Answer it in the thread with vb reply 289"),
+            "{}",
+            lead[0]
+        );
+        assert_eq!(mark_on(&runtime, "w1:p2"), Some(format!("escalated 1 {}", restarted + STUCK)));
+        assert_eq!(typed_into(&runtime, "w1:p2").len(), 1, "the worker is not nudged again while its lead has it");
+    }
+
+    async fn nudged_after_a_stretch(url: &str, host: &Arc<Host>) {
+        use crate::board::stuck::STUCK;
+        let glue = Glue::new(Client::for_test(url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        glue.watch_claimants_at(host, "local:user:ada", &mut bell, 0).await;
+        glue.watch_claimants_at(host, "local:user:ada", &mut bell, STUCK).await;
+    }
+
+    #[tokio::test]
+    async fn no_nudge_lands_on_a_running_turn_a_draft_or_a_pane_the_host_cannot_read() {
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, HELD_289)]).await;
+        for (name, screen) in [
+            ("a running turn the last read missed", include_str!("../../../hermes/tests/fixtures/tui/composer-working.txt")),
+            ("the person typing", include_str!("../../../hermes/tests/fixtures/tui/composer-held.txt")),
+        ] {
+            let (host, runtime) = stuck_team(&url, Status::Done).await;
+            runtime.set_screen("w1:p2", screen);
+            nudged_after_a_stretch(&url, &host).await;
+            assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "{name}");
+            assert_eq!(mark_on(&runtime, "w1:p2"), None, "{name}: nothing said, nothing marked");
+        }
+
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        runtime.set_screen("w1:p2", include_str!("../../../hermes/tests/fixtures/tui/composer-empty.txt"));
+        nudged_after_a_stretch(&url, &host).await;
+        assert_eq!(typed_into(&runtime, "w1:p2").len(), 1, "an empty Hermes composer at rest takes the nudge");
+
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        let mut unknown = agent_on("w1:p2", Status::Idle, 4);
+        unknown.kind = Some("aider".into());
+        runtime.set_agent(unknown);
+        host.refresh().await.expect("the fleet");
+        nudged_after_a_stretch(&url, &host).await;
+        assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "no adapter: its status was never read");
+    }
+
+    #[tokio::test]
+    async fn a_mark_whose_claim_is_gone_is_cleared_on_the_next_pass() {
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, r#"{"tasks":[]}"#)]).await;
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        let old = crate::board::stuck::Mark { said: crate::board::stuck::Said::Escalated, epoch: 1, at: 5 }.value();
+        runtime.label("w1:p2", &[(crate::board::stuck::mark_key("289").as_str(), old.as_str())]).await.expect("marked");
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        glue.watch_claimants_at(&host, "local:user:ada", &mut Doorbell::new(), 100).await;
+        assert_eq!(mark_on(&runtime, "w1:p2").as_deref(), Some(""), "completed or held: the next claim starts clean");
+    }
+
+    const HELD_40: &str = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"g","task":{"state":"claimed","epoch":1,"claim":{"actor":"local:user:ada+hermes","until":"2026-11-23T12:00:00.000Z"}}},"replies":1}]}"#;
+    const READ_BACK_WAITS: &str = r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","terms.done":"pr","terms.access":"branch"},"task":{"state":"claimed"}},"replies":[{"id":"55","channel":"agent-terminal","text":"I will","re":"40","labels":{"goal.readback":"1"},"by":{"actor":"local:user:ada+hermes","principal":"local:user:ada","profile":"hermes"}}]}"#;
+    const AGREED: &str = r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","terms.done":"pr","terms.access":"branch","goal.agreed":"55@1795400000"},"task":{"state":"claimed"}},"replies":[{"id":"55","channel":"agent-terminal","text":"I will","re":"40","labels":{"goal.readback":"1"},"by":{"actor":"local:user:ada+hermes","principal":"local:user:ada","profile":"hermes"}}]}"#;
+
+    /// The lines typed into goal #40's lead over two idle stretches, with its
+    /// thread as `detail` and the goal `settling` or not.
+    async fn nudges_of_a_goals_lead(detail: &'static str, settling: bool) -> Vec<String> {
+        use crate::board::stuck::STUCK;
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, HELD_40), ("GET", "/messages/40", 200, detail)]).await;
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        runtime.label("w1:p1", &[(goals::GOAL_LABEL, "40")]).await.expect("labelled");
+        runtime.label("w1:p2", &[(goals::GOAL_LABEL, "40")]).await.expect("labelled");
+        host.refresh().await.expect("the fleet");
+        let directory = host.directory();
+        directory.put("agent-terminal", vec![goal_thread("40", "claimed")]);
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), directory);
+        if settling {
+            lock(&glue.goals).settling.insert("40".into());
+        }
+        let mut bell = Doorbell::new();
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, 0).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, STUCK).await;
+        typed_into(&runtime, "w1:p1")
+    }
+
+    #[tokio::test]
+    async fn a_goals_lead_waiting_on_looks_right_or_on_the_host_is_not_nudged() {
+        assert_eq!(nudges_of_a_goals_lead(READ_BACK_WAITS, false).await, Vec::<String>::new(), "the person has not said Looks right");
+        assert_eq!(nudges_of_a_goals_lead(AGREED, true).await, Vec::<String>::new(), "the goal settled: the host completes it");
+        let nudged = nudges_of_a_goals_lead(AGREED, false).await;
+        assert!(matches!(nudged.as_slice(), [line] if line.starts_with("board: you hold task #40")), "{nudged:?}");
+    }
+
+    #[test]
+    fn a_goal_waits_on_its_open_tasks_and_on_a_cache_that_has_not_read_it() {
+        let directory = crate::board::channels::Shared::new();
+        let open: crate::board::client::TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"41","channel":"agent-terminal","text":"t","labels":{"goal":"40"},"task":{"state":"claimed"}}}"#,
+        )
+        .expect("a task");
+        directory.put("agent-terminal", vec![goal_thread("40", "claimed"), open, goal_thread("42", "claimed")]);
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9", "local:user:ada"), PathBuf::from("vb"), directory);
+        let mut terminals = goal_terminals();
+        terminals[2].goal = Some("44".into());
+        let unfinished = glue.unfinished_goals(&terminals);
+        assert!(unfinished.contains("40"), "task #41 is still open");
+        assert!(!unfinished.contains("42"), "nothing open in goal 42");
+        assert!(unfinished.contains("44"), "a goal the cache has not read is not known to be done");
+    }
+
+    #[tokio::test]
+    async fn a_working_claimant_and_a_claimant_with_no_claim_are_never_nudged() {
+        use crate::board::stuck::STUCK;
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, HELD_289)]).await;
+        let (host, runtime) = stuck_team(&url, Status::Working).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        for minute in 0..=40 {
+            glue.watch_claimants_at(&host, "local:user:ada", &mut bell, minute * 60).await;
+        }
+        assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "working, its own renewals or not");
+
+        let (url, _) = recording_board(vec![("GET", "/tasks", 200, r#"{"tasks":[]}"#)]).await;
+        let (host, runtime) = stuck_team(&url, Status::Done).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, 0).await;
+        glue.watch_claimants_at(&host, "local:user:ada", &mut bell, 3 * STUCK).await;
+        assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "completed or on hold: the board shows no claim");
+    }
+
+    #[test]
+    fn a_hermes_worker_that_reports_no_status_is_still_read_idle_from_its_screen() {
+        use crate::runtime::core::hc;
+        // As herdr-core lists a Hermes terminal on devbox (`hc get t16`,
+        // 2026-11-23): no 7501 status, `reported: false`, an `agent` label.
+        let hermes: hc::Terminal = serde_json::from_value(serde_json::json!({
+            "address": "t16", "cwd": CHECKOUT, "state": "live", "argv": ["/bin/bash"], "cols": 200, "rows": 50,
+            "created_ms": 1_795_390_014_725_u64, "reported": false, "turn": 0,
+            "foreground": { "name": "python3", "argv": ["python3"], "cwd": CHECKOUT },
+            "labels": { "agent": "hermes", "board": "hermes-3", "channel": "agent-terminal" }
+        }))
+        .expect("a core terminal");
+        let derived: BTreeMap<String, hc::Derived> =
+            [("t16".to_owned(), hc::Derived { word: Status::Done, since_ms: 1_795_400_000_000, turn: 1 })].into();
+        let terminals = bound(&hc::fleet_of(&[hermes], &derived), "http://127.0.0.1:4291/api/board", "local:user:ada");
+        assert_eq!(terminals.len(), 1);
+        assert_eq!((terminals[0].status, terminals[0].ready), (Status::Done, true), "the host's screen read, not 7501");
+        let mut watch = crate::board::stuck::Watch::new();
+        watch.observe(&terminals, 0);
+        let claims = [Claimed { task: "289".into(), epoch: 1, actor: "local:user:ada+hermes-3".into(), until: 0 }];
+        let acts = crate::board::stuck::due(&terminals, &claims, &BTreeMap::new(), &BTreeSet::new(), &watch, crate::board::stuck::STUCK);
+        assert!(matches!(acts.as_slice(), [crate::board::stuck::Act::Nudge { pane, .. }] if pane == "t16"), "{acts:?}");
     }
 
     #[tokio::test]

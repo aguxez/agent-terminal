@@ -72,6 +72,25 @@ fn composer_confirmation_distinguishes_drafts_from_sent_messages_and_placeholder
 }
 
 #[test]
+fn an_empty_composer_is_told_from_a_draft_and_from_a_photo_waiting_above_it() {
+    for (name, empty) in [("completed", true), ("photo-sent", true), ("composer-held-strict", false), ("composer-working-held", false), ("photo-held", false), ("interrupted", false)] {
+        let screen = fixture(name);
+        assert_eq!(Antigravity.composer_empty(&view(&screen)), Some(empty), "{name}");
+    }
+    let screen = fixture("approval");
+    assert_eq!(Antigravity.composer_empty(&view(&screen)), None, "a picker is not the composer");
+}
+
+#[test]
+fn the_composer_and_its_chrome_start_at_the_rule_above_it() {
+    let screen = fixture("completed");
+    let lines = at_harness::screen::lines(&screen);
+    let top = Antigravity.composer_top(&view(&screen)).expect("a composer");
+    assert!(lines[top].starts_with('─') && lines[top + 1].starts_with('>'), "{:?}", &lines[top..]);
+    assert!(lines[..top].iter().any(|line| line.contains("ANTIGRAVITY_ADAPTER_OK")), "the reply is above it");
+}
+
+#[test]
 fn queued_turns_stay_working_and_escape_returns_the_queue_to_the_composer() {
     let screen = fixture("queued");
     assert_eq!(Antigravity.queued(&view(&screen)), 1);

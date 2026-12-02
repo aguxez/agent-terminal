@@ -12,6 +12,7 @@ on:
       - "packages/at_native/src/**"
       - "packages/at_native/android/**"
       - "app/android/**"
+  workflow_dispatch:
 
 # Every push to main (a merged PR) builds a release APK for arm64-v8a only and
 # publishes it as a prerelease. A pull request builds the same APK without the
@@ -158,7 +159,7 @@ jobs:
       # update the one before. Releases therefore sign with a key kept in a secret; a pull
       # request has no use for one.
       - name: Restore the signing key
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -171,7 +172,7 @@ jobs:
 
       - name: Build the release APK
         env:
-          PUSH: ${{ github.event_name == 'push' }}
+          PUSH: ${{ github.event_name != 'pull_request' }}
           BUILD_NUMBER: ${{ github.run_number }}
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
@@ -196,8 +197,24 @@ jobs:
           else
             defines+=(--dart-define=REDIL_ALLOW_NO_FIREBASE=true)
           fi
-          flutter build apk --release --target-platform android-arm64 \
-            --build-number="$BUILD_NUMBER" "${defines[@]}"
+          # Maven downloads from the runner drop now and then (a socket error once failed
+          # a build that passes locally), so Gradle retries each request and the build is
+          # tried again; a second attempt reuses what the first downloaded.
+          mkdir -p "$GRADLE_USER_HOME"
+          printf '%s\n' \
+            systemProp.org.gradle.internal.http.connectionTimeout=120000 \
+            systemProp.org.gradle.internal.http.socketTimeout=120000 \
+            systemProp.org.gradle.internal.repository.max.retries=6 \
+            systemProp.org.gradle.internal.repository.initial.backoff=2000 \
+            > "$GRADLE_USER_HOME/gradle.properties"
+          for attempt in 1 2 3; do
+            if flutter build apk --release --target-platform android-arm64 \
+              --build-number="$BUILD_NUMBER" "${defines[@]}"; then
+              exit 0
+            fi
+            echo "Build attempt $attempt failed."
+          done
+          exit 1
 
       - name: Check the APK
         run: |
@@ -213,7 +230,7 @@ jobs:
           ls -l "$apk"
 
       - name: Publish the release
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

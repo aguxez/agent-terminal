@@ -23,9 +23,24 @@ const COMPOSER: Composer = Composer {
 /// [`Composer::holds`]). None when no status rule is on screen
 /// (the classic CLI, or a pane too narrow to draw one).
 pub(crate) fn unsent(screen_text: &str, text: &str) -> Option<bool> {
+    Some(COMPOSER.holds(&rows(screen_text)?, text))
+}
+
+/// Whether the composer is empty (see [`Composer::empty`]). None when no
+/// status rule is on screen.
+pub(crate) fn empty(screen_text: &str) -> Option<bool> {
+    Some(COMPOSER.empty(&rows(screen_text)?))
+}
+
+fn rows(screen_text: &str) -> Option<Vec<String>> {
     let lines = screen::lines(screen_text);
-    let rule = lines.iter().rposition(|line| line.trim_start().starts_with("─ ") && line.contains(" │ "))?;
-    Some(COMPOSER.holds(&lines[rule + 1..], text))
+    let rule = top(screen_text)?;
+    Some(lines[rule + 1..].to_vec())
+}
+
+/// The status rule, the first line of the chrome the composer sits under.
+pub(crate) fn top(screen_text: &str) -> Option<usize> {
+    screen::lines(screen_text).iter().rposition(|line| line.trim_start().starts_with("─ ") && line.contains(" │ "))
 }
 
 #[cfg(test)]
@@ -38,6 +53,25 @@ mod tests {
     }
 
     const CAPTION: &str = "These three pictures are random noise tests from the app. Reply with only the word ok and nothing else, no tools please. This caption is deliberately long so it wraps.";
+
+    #[test]
+    fn the_composer_and_its_chrome_start_where_the_conversation_ends() {
+        let screen = fixture("composer-empty.txt");
+        let lines = screen::lines(&screen);
+        let at = top(&screen).expect("a composer");
+        assert!(lines[at].trim_start().starts_with("─ ready"), "{:?}", &lines[at..]);
+        assert!(lines[..at].iter().any(|line| line.contains("ok")), "the reply is above it");
+        assert_eq!(top("no composer on this screen"), None);
+    }
+
+    #[test]
+    fn an_empty_composer_is_told_from_one_that_holds_a_draft_or_photos() {
+        assert_eq!(empty(&fixture("composer-empty.txt")), Some(true));
+        for name in ["composer-held.txt", "composer-draft-working.txt"] {
+            assert_eq!(empty(&fixture(name)), Some(false), "{name}");
+        }
+        assert_eq!(empty("no status rule on this screen"), None, "the classic CLI");
+    }
 
     #[test]
     fn a_wrapped_caption_left_in_the_composer_is_unsent() {

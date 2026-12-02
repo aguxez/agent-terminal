@@ -1,7 +1,13 @@
-/// Pair: one scan, or a pasted link while there is no camera in this build.
+/// Pair from the viewfinder, a deep link, or a pasted link.
 library;
 
+import 'dart:async';
+
+import 'package:app_settings/app_settings.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
@@ -40,34 +46,109 @@ class ConnectScreen extends StatefulWidget {
   State<ConnectScreen> createState() => _ConnectScreenState();
 }
 
-class _ConnectScreenState extends State<ConnectScreen> {
+class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserver {
   late ConnectState _view = widget.initial;
   final _link = TextEditingController();
   bool _busy = false;
+  late final _camera = !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)
+      ? MobileScannerController(autoStart: false, formats: const [BarcodeFormat.qrCode])
+      : null;
+  bool _front = false;
+  bool _openingSettings = false;
+  Future<void> _cameraUpdate = Future.value();
+  final _scanGap = Stopwatch();
+  String? _lastScan;
 
   @override
   void initState() {
     super.initState();
+    if (_camera != null) WidgetsBinding.instance.addObserver(this);
     final link = widget.autoLink;
     if (link != null) {
       _link.text = link;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _submit());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_submit());
+      });
     }
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _front = ModalRoute.isCurrentOf(context) ?? true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncCamera();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final retry = state == AppLifecycleState.resumed && _openingSettings;
+    if (retry) _openingSettings = false;
+    _syncCamera(retry: retry);
+  }
+
+  void _syncCamera({bool retry = false}) {
+    final camera = _camera;
+    if (camera == null) return;
+    _cameraUpdate = _cameraUpdate.then((_) async {
+      if (!mounted) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (!_front || _view == ConnectState.pairing ||
+          (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
+        await camera.stop();
+      } else if (!camera.value.isRunning && (camera.value.error == null || retry)) {
+        await camera.start();
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    final camera = _camera;
+    if (camera != null) unawaited(camera.dispose());
     _link.dispose();
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    final link = _link.text.trim();
+  Future<void> _allowCamera() async {
+    _openingSettings = true;
+    await AppSettings.openAppSettings();
+  }
+
+  void _onScan(BarcodeCapture capture) {
+    if (!mounted || !_front || _camera?.value.isRunning != true ||
+        _view == ConnectState.pairing) {
+      return;
+    }
+    for (final barcode in capture.barcodes) {
+      final link = barcode.rawValue?.trim();
+      if (link == null || link.isEmpty) continue;
+      final repeated = link == _lastScan &&
+          _scanGap.elapsed < const Duration(seconds: 1);
+      _lastScan = link;
+      _scanGap
+        ..reset()
+        ..start();
+      // A code still in view after a failure must not keep submitting itself.
+      if (repeated) return;
+      unawaited(_pair(link));
+      return;
+    }
+  }
+
+  Future<void> _submit() => _pair(_link.text.trim());
+
+  Future<void> _pair(String link) async {
     if (link.isEmpty || _busy) return;
     setState(() {
       _busy = true;
       _view = ConnectState.pairing;
     });
+    _syncCamera();
     final outcome = await widget.pair(link);
     if (!mounted) return;
     // A pushed Connect (pair again, or a link while paired) leaves once Home has the new host.
@@ -76,6 +157,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       onPaired();
       return;
     }
+    if (outcome is PairFailed && _lastScan == link) _scanGap.reset();
     setState(() {
       _busy = false;
       _view = switch (outcome) {
@@ -89,10 +171,22 @@ class _ConnectScreenState extends State<ConnectScreen> {
         },
       };
     });
+    _syncCamera();
   }
 
   @override
   Widget build(BuildContext context) {
+    final camera = _camera;
+    return camera == null
+        ? _content()
+        : ValueListenableBuilder(
+            valueListenable: camera,
+            builder: (context, state, _) => _content(camera: state),
+          );
+  }
+
+  Widget _content({MobileScannerState? camera}) {
+    final cameraOff = _view != ConnectState.pairing && camera?.error != null;
     return ColoredBox(
       color: AtColors.bg,
       child: SafeArea(
@@ -100,11 +194,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _head(),
-              ?_note(),
-              _viewfinder(),
+              _head(cameraOff: cameraOff),
+              if (cameraOff)
+                const _Note(
+                  head: '// camera is off',
+                  body: 'Only used to scan the pairing code.',
+                )
+              else
+                ?_note(),
+              _viewfinder(camera),
               _how(),
               _pasteField(),
+              if (cameraOff)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AtSpace.edgeSheet, 0, AtSpace.edgeSheet, 24,
+                  ),
+                  child: AtButton(
+                    label: 'Allow camera',
+                    look: ButtonLook.ghost,
+                    onPressed: _allowCamera,
+                  ),
+                ),
               if (_view != ConnectState.pairing && widget.onBack != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -126,7 +237,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     );
   }
 
-  Widget _head() {
+  Widget _head({required bool cameraOff}) {
     final lost = _view == ConnectState.lost;
     final pairing = _view == ConnectState.pairing;
     final title = lost
@@ -138,8 +249,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
         ? widget.fromSettings
               ? 'Scan a new code.'
               : "Can't reach ${widget.lastHost ?? 'your machine'}. Scan a new code."
-        : pairing
+        : pairing || cameraOff
         ? ''
+        : _camera != null
+        ? 'Point the camera at the code your machine shows.'
         : "Scan your machine's code with the camera app.";
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -196,7 +309,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _ => null,
   };
 
-  Widget _viewfinder() {
+  Widget _viewfinder(MobileScannerState? camera) {
     final pairing = _view == ConnectState.pairing;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet),
@@ -221,13 +334,24 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             const _Pulse(child: StatusDot(hollow: true)),
                             const SizedBox(height: 12),
                           ],
-                          Text(
-                            pairing ? '// pairing' : '// looking for a code',
-                            textAlign: TextAlign.center,
-                            style: AtText.label.copyWith(
-                              color: pairing ? AtColors.ink : AtColors.mu,
+                          if (!pairing && camera?.error != null)
+                            SvgPicture.string(
+                              '<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5">'
+                              '<path d="M3 7h3l2-3h8l2 3h3v12H3z"/><circle cx="12" cy="13" r="3.5"/>'
+                              '<path d="M2 2l20 20"/></svg>',
+                              width: 28,
+                              height: 28,
+                              colorFilter: ColorFilter.mode(AtColors.ink, BlendMode.srcIn),
+                              semanticsLabel: 'Camera off',
+                            )
+                          else
+                            Text(
+                              pairing ? '// pairing' : '// looking for a code',
+                              textAlign: TextAlign.center,
+                              style: AtText.label.copyWith(
+                                color: pairing ? AtColors.ink : AtColors.mu,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
@@ -235,6 +359,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 ),
               ),
             ),
+            if (_camera case final controller?)
+              Positioned.fill(
+                child: Offstage(
+                  offstage: pairing || camera?.isRunning != true,
+                  child: MobileScanner(
+                    controller: controller,
+                    onDetect: _onScan,
+                    placeholderBuilder: (_) => const SizedBox.shrink(),
+                    errorBuilder: (_, _) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
             for (final corner in _corners)
               Positioned(
                 top: corner.$1 ? 16 : null,

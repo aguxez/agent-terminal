@@ -989,6 +989,10 @@ final class RecordMic implements VoiceMic {
   /// What the recorder is told to do when Android moves the audio under it:
   /// the defaults pause on an interruption and never resume, which is how a
   /// voice session went deaf after a notification or a headset change.
+  ///
+  /// The voice service picks the call device (a headset's mic when one is
+  /// in); left on, `manageBluetooth` set and cleared that same device on its
+  /// own, and the two undid each other.
   static const _config = RecordConfig(
     encoder: AudioEncoder.pcm16bits,
     sampleRate: micRate,
@@ -997,7 +1001,10 @@ final class RecordMic implements VoiceMic {
     noiseSuppress: true,
     audioInterruption: AudioInterruptionMode.pauseResume,
     audioRouteChange: AudioRouteChangeMode.follow,
-    androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
+    androidConfig: AndroidRecordConfig(
+      audioSource: AndroidAudioSource.voiceCommunication,
+      manageBluetooth: false,
+    ),
   );
 
   @override

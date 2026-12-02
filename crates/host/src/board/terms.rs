@@ -147,7 +147,8 @@ pub fn lead_words(goal: &str, terms: &GoalTerms, now: i64) -> String {
 /// rather than time, so the time a rest began is the host's own.
 pub type Rests = BTreeMap<String, (u64, u64)>;
 
-fn resting(status: Status) -> bool {
+/// At its prompt: not mid-turn and on no question.
+pub fn resting(status: Status) -> bool {
     matches!(status, Status::Idle | Status::Done)
 }
 
