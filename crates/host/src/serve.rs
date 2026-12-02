@@ -1,5 +1,7 @@
 //! `serve`: herdr client, gateway server and pairing server.
 
+mod canvas;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -8,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use at_harness::{with_hints, Adapter, AnswerError, Failure, KeyAction, PaneView};
-use at_proto::{
+use at_proto::{Canvas, 
     Author, TaskState, UPLOAD_CHUNK,
     encode_line, AgentStatus, Answer, Busy, ChannelEntry, ChannelId, ClientMsg, Fleet, Harness, NotifyKind, Pane, PaneId,
     PaneKind, Processes, PushNote, Question, Revision, SentFile, ServerMsg, SlashCommand, Subagents, TaskId, Turn, WorkspaceId, PROTO_VERSION,
@@ -297,6 +299,8 @@ pub(crate) struct Posting<'a> {
     pub agrees: Option<&'a str>,
     /// With `thread` a task held on a hard line: the person's answer to it.
     pub hardline: Option<at_proto::HardLineAnswer>,
+    /// At the top level: the notes this goal is gathered from.
+    pub notes: &'a [String],
 }
 
 impl Host {
@@ -886,16 +890,24 @@ impl Host {
 
     /// The page of a channel's log before message `before` (decision BN): up
     /// to [`CHANNEL_PAGE`] board messages, by the same rules as the newest
-    /// page. The host's own lines ride on the newest page only.
+    /// page. The host's own lines ride on the newest page only. A page of
+    /// nothing but notes and thoughts is read past, since the phone asks from
+    /// the oldest entry it holds.
     pub(crate) async fn channel_older(&self, channel: &str, before: &str) -> Result<LogPage, String> {
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
-        let older = board
-            .messages_before(channel, before, CHANNEL_PAGE as usize)
-            .await
-            .map_err(|error| format!("the board did not answer: {error}"))?
-            .ok_or_else(|| format!("message {before} is not in {channel}"))?;
-        let entries = self.log_entries(board, channel, &older.messages, &[]).await?;
-        Ok(LogPage { entries, start: older.start })
+        let mut before = before.to_owned();
+        loop {
+            let older = board
+                .messages_before(channel, &before, CHANNEL_PAGE as usize)
+                .await
+                .map_err(|error| format!("the board did not answer: {error}"))?
+                .ok_or_else(|| format!("message {before} is not in {channel}"))?;
+            let entries = self.log_entries(board, channel, &older.messages, &[]).await?;
+            match older.messages.first() {
+                Some(first) if entries.is_empty() && !older.start => before.clone_from(&first.id),
+                _ => return Ok(LogPage { entries, start: older.start }),
+            }
+        }
     }
 
     /// `messages` as log entries: the channel's tasks with what their
@@ -907,6 +919,7 @@ impl Host {
         messages: &[client::Message],
         host: &[ChannelEntry],
     ) -> Result<Vec<ChannelEntry>, String> {
+        let messages: Vec<client::Message> = self.talk(board, channel, messages).await.into_iter().cloned().collect();
         let tasks = self.channel_tasks(board, channel).await?;
         let faces = self.faces(board);
         let mut goals = self.goal_facts(board, channel).await;
@@ -930,7 +943,7 @@ impl Host {
                 files.insert(file.id.clone(), media);
             }
         }
-        let entries = log::entries(messages, &tasks, &asked, &finished, &files, &faces, &goals, host);
+        let entries = log::entries(&messages, &tasks, &asked, &finished, &files, &faces, &goals, host);
         Ok(self.with_agent_media(entries).await)
     }
 
@@ -1027,7 +1040,7 @@ impl Host {
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
         // The glue sees the hold's own event first; the history can lag it.
         if let (Some(text), Some(hold)) = (&held, self.directory.hold_of(id)) {
-            return History { ask: Some(log::Ask { actor: hold.actor, text: text.clone(), at: hold.at }), finished: None, closer: None };
+            return History { ask: Some(log::Ask { actor: hold.actor, text: text.clone(), at: hold.at }), ..History::default() };
         }
         if task.epoch == 0 && held.is_none() && !channels::finished(&task.state) {
             return History::default();
@@ -1052,7 +1065,7 @@ impl Host {
             (Some(read), Some(text)) => Some(log::Ask { text, ..read }),
             (ask, _) => ask,
         };
-        History { ask, finished: read.finished, closer: read.closer }
+        History { ask, ..read }
     }
 
     /// The tasks of one channel: the glue's read when it is fresh, else one
@@ -1089,11 +1102,15 @@ impl Host {
 
     /// Post to a channel as the person, or answer a hold and resume it.
     pub(crate) async fn post(&self, posting: Posting<'_>) -> Result<String, String> {
-        let Posting { channel, text, thread, mentions, media, files, resume, terms, agrees, hardline } = posting;
+        let Posting { channel, text, thread, mentions, media, files, resume, terms, agrees, hardline, notes } = posting;
         let board = self.board.as_ref().ok_or_else(|| "this host serves no board, so it has no channels".to_owned())?;
         if let Some(answer) = hardline {
             return self.answer_hardline(board, channel, thread, text, answer).await;
         }
+        if thread.is_some() && !notes.is_empty() {
+            return Err("notes are gathered into a new goal, not a reply".to_owned());
+        }
+        self.gatherable(channel, notes).await?;
         let mut actors = BTreeMap::new();
         for pane in mentions {
             let profile = self.mention_profile(pane, channel).await?;
@@ -1137,6 +1154,14 @@ impl Host {
             }
             (Some(goal), _, Some(readback)) => agree(board, &id, goal, readback).await?,
             _ => {}
+        }
+        if !notes.is_empty() {
+            self.gather(board, &id, notes).await?;
+            self.directory.bump();
+        }
+        // A word in a thought's thread asks its agent again.
+        if thread.is_some_and(|thread| self.directory.asides(&channel.0).is_some_and(|roots| roots.contains(thread))) {
+            self.directory.wake();
         }
         Ok(id)
     }
@@ -3803,6 +3828,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
     let mut last_background: HashMap<PaneId, Background> = HashMap::new();
     let mut watched_channels: Vec<ChannelId> = Vec::new();
     let mut last_channels: HashMap<ChannelId, Vec<ChannelEntry>> = HashMap::new();
+    let mut last_canvases: HashMap<ChannelId, Canvas> = HashMap::new();
     // A host with no board still needs a receiver for the select; keeping its
     // sender alive here makes `changed` wait forever instead of returning.
     let (_feed_keep, mut board_feed) = match host.board_feed() {
@@ -3858,17 +3884,23 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                             write_message(&mut write, &ServerMsg::Refused { reason }).await?;
                             continue;
                         }
+                        // The canvas first: reading it names the notes the log leaves out.
+                        let canvas = read_canvas(&host, &channel).await;
                         let result = host.channel_log(&channel.0).await;
                         match result {
                             Ok(LogPage { entries, start }) => {
                                 last_channels.insert(channel.clone(), entries.clone());
                                 write_message(&mut write, &ServerMsg::Channel {
-                                    channel,
+                                    channel: channel.clone(),
                                     from: 0,
                                     entries,
                                     start,
                                 })
                                 .await?;
+                                if let Some(canvas) = canvas {
+                                    last_canvases.insert(channel.clone(), canvas.clone());
+                                    write_message(&mut write, &ServerMsg::Canvas { channel, canvas }).await?;
+                                }
                             }
                             Err(reason) => {
                                 write_message(&mut write, &ServerMsg::ChannelFailed { channel, reason }).await?;
@@ -3878,6 +3910,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                     ClientMsg::UnwatchChannel { channel } => {
                         watched_channels.retain(|watched| watched != &channel);
                         last_channels.remove(&channel);
+                        last_canvases.remove(&channel);
                     }
                     ClientMsg::ReadOlder { channel, before } => {
                         let message = match host.channel_older(&channel.0, &before).await {
@@ -3886,7 +3919,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         };
                         write_message(&mut write, &message).await?;
                     }
-                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume, terms, agrees, hardline } => {
+                    ClientMsg::Post { request, channel, text, thread, mentions, media, files, resume, terms, agrees, hardline, notes } => {
                         let posting = Posting {
                             channel: &channel,
                             text: &text,
@@ -3898,11 +3931,28 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                             terms: terms.as_ref(),
                             agrees: agrees.as_deref(),
                             hardline,
+                            notes: &notes,
                         };
                         match host.post(posting).await {
                             Ok(id) => write_message(&mut write, &ServerMsg::Posted { request, id }).await?,
                             Err(reason) => write_message(&mut write, &ServerMsg::PostFailed { request, reason }).await?,
                         }
+                    }
+                    ClientMsg::GoalAct { request, channel, goal, act } => {
+                        let done = host.goal_act(&channel, &goal, act).await.map(|()| None);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
+                    }
+                    ClientMsg::AddNote { request, channel, text, media, files, brought } => {
+                        let done = host.add_note(&channel, &text, &media, &files, brought.as_ref()).await.map(Some);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
+                    }
+                    ClientMsg::NoteAct { request, channel, notes, act } => {
+                        let done = host.note_act(&channel, &notes, &act).await.map(|()| None);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
+                    }
+                    ClientMsg::Think { request, channel, kind, notes } => {
+                        let done = host.think(&channel, kind, &notes).await.map(Some);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
                     }
                     ClientMsg::TellLead { notice } => {
                         if let Err(reason) = host.tell_again(&notice) {
@@ -4097,6 +4147,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                 }
             }, if !watched_channels.is_empty() => {
                 for channel in watched_channels.clone() {
+                    let canvas = read_canvas(&host, &channel).await;
                     let result = host.channel_log(&channel.0).await;
                     match result {
                         Ok(LogPage { entries, start }) => {
@@ -4110,12 +4161,17 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                                     start: start && from == 0,
                                 })
                                 .await?;
-                                last_channels.insert(channel, entries);
+                                last_channels.insert(channel.clone(), entries);
                             }
                         }
                         Err(reason) => {
                             write_message(&mut write, &ServerMsg::ChannelFailed { channel, reason }).await?;
+                            continue;
                         }
+                    }
+                    if let Some(canvas) = canvas.filter(|canvas| last_canvases.get(&channel) != Some(canvas)) {
+                        last_canvases.insert(channel.clone(), canvas.clone());
+                        write_message(&mut write, &ServerMsg::Canvas { channel, canvas }).await?;
                     }
                 }
             }
@@ -4145,6 +4201,25 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                 }
             }
         }
+    }
+}
+
+/// A watched channel's canvas; one the board did not give leaves the phone
+/// with the last it holds.
+async fn read_canvas(host: &Host, channel: &ChannelId) -> Option<Canvas> {
+    match host.canvas(&channel.0).await {
+        Ok(canvas) => Some(canvas),
+        Err(reason) => {
+            eprintln!("board: reading {}'s canvas failed: {reason}", channel.0);
+            None
+        }
+    }
+}
+
+fn canvas_answer(request: u32, done: Result<Option<String>, String>) -> ServerMsg {
+    match done {
+        Ok(id) => ServerMsg::CanvasActed { request, id },
+        Err(reason) => ServerMsg::CanvasActFailed { request, reason },
     }
 }
 
@@ -5149,6 +5224,7 @@ mod tests {
             terms: None,
             agrees: None,
             hardline: None,
+            notes: &[],
         })
         .await
     }
@@ -5610,6 +5686,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: Vec::new(),
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
@@ -5645,6 +5722,7 @@ mod tests {
             terms,
             agrees: agrees.map(str::to_owned),
             hardline: None,
+            notes: Vec::new(),
         };
         let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Pr, access: at_proto::Access::Branch, back: Some(1_795_344_720), ask: at_proto::AskWhen::AtBack };
         phone.say(&post(1, None, Some(terms), None)).await;
@@ -5676,6 +5754,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: Vec::new(),
             })
             .await;
         phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await;
@@ -5701,6 +5780,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: Vec::new(),
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::PostFailed { .. })).await {
@@ -5734,6 +5814,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: Vec::new(),
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. })).await {
@@ -5801,6 +5882,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: Vec::new(),
             })
             .await;
         match phone.until(|message| matches!(message, ServerMsg::Posted { .. } | ServerMsg::PostFailed { .. })).await {
@@ -5827,6 +5909,7 @@ mod tests {
             terms: None,
             agrees: None,
             hardline: Some(answer),
+            notes: Vec::new(),
         }
     }
 

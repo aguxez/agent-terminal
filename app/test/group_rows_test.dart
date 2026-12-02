@@ -1,6 +1,6 @@
 import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/goal_row.dart';
 import 'package:agent_terminal/screens/home_row.dart';
+import 'package:agent_terminal/state/workspace_goals.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,22 +36,6 @@ void main() {
       goalRowLine(const GoalRowData(id: '8', title: 't', state: GoalRowState.failed, note: "its lead didn't start")),
       "its lead didn't start",
     );
-  });
-
-  testWidgets('a goal row opens its goal and dims once finished', (tester) async {
-    final handle = tester.ensureSemantics();
-    var taps = 0;
-    await tester.pumpWidget(frame(GoalRow(
-      goal: const GoalRowData(id: '19', title: 'Fix the timezone bug', state: GoalRowState.finished, unread: 2),
-      onTap: () => taps++,
-    )));
-    expect(find.text('#19'), findsOneWidget);
-    expect(find.text('2 new'), findsOneWidget);
-    expect(tester.widget<Text>(find.text('Fix the timezone bug')).style?.color, AtColors.mu);
-    expect(find.bySemanticsLabel('goal 19, Fix the timezone bug, finished, done, 2 new'), findsOneWidget);
-    await tester.tap(find.byType(GoalRow));
-    expect(taps, 1);
-    handle.dispose();
   });
 
   test("a workspace's line", () {

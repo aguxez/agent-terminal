@@ -59,6 +59,8 @@ pub struct AgentOptions {
     pub task_file: Option<PathBuf>,
     /// Goal access when started under a goal's terms (`--access <ask|branch|full>`).
     pub access: Option<at_proto::Access>,
+    /// Hold the harness to reading (`--read-only`): it answers and changes nothing.
+    pub read_only: bool,
 }
 
 struct Host {
@@ -345,6 +347,7 @@ mod tests {
             harness_args: harness_args.iter().map(|word| (*word).to_owned()).collect(),
             task_file: None,
             access: None,
+            read_only: false,
         }
     }
 

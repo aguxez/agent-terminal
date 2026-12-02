@@ -1,8 +1,10 @@
 package dev.aguxez.agent_terminal
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -13,6 +15,22 @@ class MainActivity : FlutterActivity() {
     /// The notification permission is asked once per process, at the first
     /// voice turn-on: before that there is no notification to show.
     private var askedNotifications = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // A recreated activity keeps its old intent: that share was taken.
+        if (savedInstanceState == null) ShareIntake.take(this, intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        ShareIntake.take(this, intent)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ShareIntake.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -33,6 +51,7 @@ class MainActivity : FlutterActivity() {
             voice.handle(call, result)
         }
         EventChannel(messenger, "redil/voice/events").setStreamHandler(VoiceEvents)
+        ShareIntake.attach(this, messenger)
     }
 
     /// Android 13 hides the ongoing notification, and with it the only way to

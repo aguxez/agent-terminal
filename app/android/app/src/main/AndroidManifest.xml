@@ -49,6 +49,13 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="agentterminal" android:host="pair"/>
             </intent-filter>
+            <!-- What other apps share waits in a workspace's tray (goal #8283). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
         </activity>
         <!-- Voice mode (decision AS): runs while the phone is in a pocket, with
              the screen off. Its Stop action ends it. -->

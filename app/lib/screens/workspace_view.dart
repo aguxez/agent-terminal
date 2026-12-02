@@ -1,14 +1,17 @@
-/// A workspace (decisions CH, CL, CM, CN): its agents in one strip, its goals
-/// grouped by what they ask of you, and the box that sends a new one with its
-/// terms. A workspace with no lead yet lists its agents by name instead.
+/// A workspace as a canvas (goal #8283; Open Design `specs/canvas-handoff.md`):
+/// one surface you pan and pinch, its head, and the box that sends a new goal
+/// with its terms. A workspace with no lead yet lists its agents by name
+/// instead (decision CN).
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../design/layout.dart';
 import '../design/motion.dart';
@@ -18,6 +21,11 @@ import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/attach_files.dart';
+import '../state/attention.dart';
+import '../state/canvas_acts.dart';
+import '../state/canvas_aside.dart';
+import '../state/canvas_camera.dart';
+import '../state/canvas_model.dart';
 import '../state/derive.dart';
 import '../state/goal_terms.dart';
 import '../state/media.dart';
@@ -27,12 +35,20 @@ import '../voice/voice_input.dart';
 import 'agent_peek_of.dart';
 import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
+import 'canvas/attention_dock.dart';
+import 'canvas/canvas_controller.dart';
+import 'canvas/canvas_desk.dart';
+import 'canvas/canvas_foot.dart';
+import 'canvas/canvas_head.dart';
+import 'canvas/canvas_sheets.dart';
+import 'canvas/canvas_surface.dart';
+import 'canvas/goal_beside.dart' show BesideBack;
+import 'canvas/steer_sheet.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
 import 'focus_ring.dart';
 import 'fold_slot.dart';
-import 'goal_row.dart';
 import 'insets.dart';
 import 'mention_list.dart';
 import 'menu_parts.dart' show BlurIn;
@@ -49,10 +65,10 @@ typedef GoalPost = bool Function(
   List<String> mentions,
   List<Attachment> media,
   GoalTerms? terms,
-});
 
-/// How near the end of the list asks for the page before the log's oldest.
-const _olderReach = 400.0;
+  /// The canvas notes the goal was gathered from.
+  List<String> notes,
+});
 
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({
@@ -60,13 +76,21 @@ class WorkspaceScreen extends StatefulWidget {
     required this.workspaceId,
     required this.onBack,
     required this.onOpenGoal,
+    required this.onDecide,
+    required this.onCorrect,
     required this.onOpenAgent,
+    required this.onOpenTerminal,
     required this.onWatch,
     required this.onUnwatch,
     required this.onPost,
     required this.onRetryPost,
     required this.onDeletePost,
     required this.onRetry,
+    this.onSettings,
+    this.openLink = openInBrowser,
+    this.memory,
+    this.asks,
+    this.shareNotes,
     this.terms,
     this.onTerms,
     this.pickMedia = sheetMedia,
@@ -84,11 +108,36 @@ class WorkspaceScreen extends StatefulWidget {
   final String workspaceId;
   final VoidCallback onBack;
 
-  /// A goal's row: its number, without `#`.
+  /// A goal's head: its number, without `#`.
   final ValueChanged<String> onOpenGoal;
+
+  /// What the dock's cards decide: sent, or held until devbox is back. False
+  /// when it did neither.
+  final bool Function(Decision decision) onDecide;
+
+  /// A review's pull request.
+  final Future<void> Function(Uri url) openLink;
+
+  /// A correction for one task, posted into its goal; false keeps the draft.
+  final bool Function(String channel, String goal, String text) onCorrect;
+
+  /// The channel's settings (decision BU).
+  final VoidCallback? onSettings;
+
+  /// Where the canvas was left, kept by the app between visits.
+  final CanvasMemory? memory;
+
+  /// What the canvas asks of the host for a channel's notes and goals.
+  final CanvasAsks Function(String channel)? asks;
+
+  /// A line about something shared into the app, said under the canvas once.
+  final ValueNotifier<String?>? shareNotes;
 
   /// An agent's tile or row: its peek (decision CJ).
   final ValueChanged<Pane> onOpenAgent;
+
+  /// A prompt only the terminal answers (decision Y).
+  final ValueChanged<Pane> onOpenTerminal;
 
   /// The host streams a channel's log only while it is watched.
   final ValueChanged<String> onWatch;
@@ -119,46 +168,14 @@ class WorkspaceScreen extends StatefulWidget {
   State<WorkspaceScreen> createState() => _WorkspaceScreenState();
 }
 
-/// One row of the list under the head.
-sealed class _Row {
-  const _Row();
-}
+/// What the canvas's notes are read from, beside the fleet and the log.
+typedef _Noted = ({WorkspaceCanvas? canvas, List<CanvasMutation> queue, Map<int, PendingPost> posts, Connection connection});
 
-final class _Strip extends _Row {
-  const _Strip();
-}
+/// How long the foot says how a return from offline went.
+const backSaidFor = Duration(seconds: 6);
 
-final class _Section extends _Row {
-  const _Section(this.word, this.count, {this.first = false});
-
-  final String word;
-  final int count;
-  final bool first;
-}
-
-final class _Goal extends _Row {
-  const _Goal(this.goal);
-
-  final WorkspaceGoal goal;
-}
-
-final class _Agent extends _Row {
-  const _Agent(this.pane);
-
-  final Pane pane;
-}
-
-final class _NoLead extends _Row {
-  const _NoLead(this.shells, {required this.board});
-
-  final int shells;
-
-  /// A board runs here, so a first goal can start a lead.
-  final bool board;
-}
-
-final class _OlderFailed extends _Row {
-  const _OlderFailed();
+Future<void> openInBrowser(Uri url) async {
+  await launchUrl(url, mode: LaunchMode.externalApplication);
 }
 
 /// The workspace read once per change of the fleet or the log, so typing and
@@ -166,58 +183,70 @@ final class _OlderFailed extends _Row {
 final class _Read {
   _Read(AppState state, String workspaceId)
       : workspaces = state.workspaces,
-        board = state.channelOf(workspaceId) != null,
         log = _logOf(state, workspaceId),
-        model = workspaceModel(state, workspaceId);
+        held = _heldOf(state),
+        board = state.channelOf(workspaceId) != null,
+        _noted = _notesOf(state, workspaceId),
+        model = workspaceModel(state, workspaceId) {
+    canvas = canvasModel(state, workspaceId, model);
+    aside = canvasAside(state, workspaceId, model);
+  }
 
   final List<Workspace> workspaces;
+  final ChannelLog? log;
+  /// Answers that wait on the phone: the canvas says so where each was given.
+  final List<Held> held;
 
   /// A board runs here: the workspace has a channel.
   final bool board;
-  final ChannelLog? log;
   final WorkspaceModel model;
+  late final CanvasModel canvas;
+  late final CanvasAside aside;
+  final _Noted _noted;
 
-  late final rows = _rowsOf(model, board: board, olderFailed: log?.olderFailure != null);
+  static _Noted _notesOf(AppState state, String workspaceId) {
+    final channel = state.channelOf(workspaceId)?.id;
+    return (
+      canvas: channel == null ? null : state.canvases[channel],
+      queue: state.canvasQueue,
+      posts: state.posts,
+      connection: state.connection,
+    );
+  }
 
   static ChannelLog? _logOf(AppState state, String workspaceId) {
     final channel = state.channelOf(workspaceId)?.id;
     return channel == null ? null : state.channelById(channel);
   }
 
-  bool holds(AppState state, String workspaceId) =>
-      identical(workspaces, state.workspaces) && identical(log, _logOf(state, workspaceId));
-}
+  static List<Held> _heldOf(AppState state) => state.mutations.of<Held>().toList();
 
-List<_Row> _rowsOf(WorkspaceModel model, {required bool board, required bool olderFailed}) {
-  if (!model.led) {
-    if (model.loading) return const [];
-    return [
-      _Section('agents', model.agents.length, first: true),
-      for (final pane in model.agents) _Agent(pane),
-      _NoLead(model.shells, board: board),
-    ];
+  bool holds(AppState state, String workspaceId) =>
+      identical(workspaces, state.workspaces) &&
+      identical(log, _logOf(state, workspaceId)) &&
+      _noted == _notesOf(state, workspaceId) &&
+      listEquals(held, _heldOf(state));
+
+  /// An open goal has tasks the pages read so far do not reach.
+  bool get short {
+    final log = this.log;
+    return log != null && !log.start && canvas.goals.any((goal) => goal.source.tasks.length < goal.source.row.tasks);
   }
-  final groups = [
-    ('needs you', model.needsYou),
-    ('working', model.working),
-    ('finished', model.finished),
-  ].where((group) => group.$2.isNotEmpty);
-  return [
-    const _Strip(),
-    for (final (i, (word, goals)) in groups.indexed) ...[
-      _Section(word, goals.length, first: i == 0),
-      for (final goal in goals) _Goal(goal),
-    ],
-    if (olderFailed) const _OlderFailed(),
-  ];
 }
 
 class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin, BoxAttach<WorkspaceScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
-  final _scroll = ScrollController();
-  final _strip = GlobalKey();
+  late final CanvasController _canvas;
+  late final _memory = widget.memory ?? CanvasMemory();
   final _dials = GlobalKey<TermDialsState>();
+  late final CanvasDesk _desk;
+
+  /// The canvas as the open sheets read it.
+  final _aside = ValueNotifier<CanvasAside>(const CanvasAside());
+
+  /// The notes the box's words were gathered from.
+  List<String> _goalNotes = const [];
 
   late final _dictation = Dictation(
     vsync: this,
@@ -249,6 +278,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// The goal that just landed from this box, while its light is on it.
   ({String goal, DateTime at})? _lit;
+
+  /// The return from offline the foot has finished saying.
+  int? _seenBack;
+  Timer? _backTimer;
+
+  /// The card the dock shows, by key.
+  String? _card;
+
+  /// What the dock offers after an answer.
+  DockOffer? _offer;
+
+  /// The queue as last read.
+  Attention? _attention;
+
+  AttentionMemory get _queue => _memory.attention;
+
+  bool get _docked => _card != null || _offer != null;
 
   /// The channel whose log is watched.
   String? _watched;
@@ -299,9 +345,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   @override
   void initState() {
     super.initState();
+    _canvas = CanvasController(this);
+    _desk = CanvasDesk(
+      vsync: this,
+      controller: _canvas,
+      places: _memory.places,
+      asks: _asks,
+      voice: () => widget.voice,
+      reduceMotion: () => MediaQuery.disableAnimationsOf(context),
+      onStall: _showStall,
+      onMakeGoal: _gatheredGoal,
+    )..addListener(_deskChanged);
+    _desk.dictation.addListener(_deskChanged);
+    _focus.addListener(_deskChanged);
+    _seenBack = widget.state.sentBack?.seq;
     _composer.addListener(_repaint);
     _focus.onKeyEvent = (_, event) => _mentions.onKey(widget.state, _mention, event);
     _watch();
+    widget.shareNotes?.addListener(_shareNoted);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _shareNoted());
     _lifecycle = AppLifecycleListener(
       onPause: () {
         if (ModalRoute.of(context)?.isCurrent ?? true) _markRead();
@@ -339,6 +401,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _watch();
     if (_dictation.voicing && widget.voice == null) _dictation.drop();
     _beat.note(old.state.connection, widget.state.connection);
+    if (widget.state.sentBack case final back? when back.seq != old.state.sentBack?.seq) {
+      _backTimer?.cancel();
+      _backTimer = Timer(backSaidFor, () {
+        if (mounted) setState(() => _seenBack = back.seq);
+      });
+    }
     final channel = _channel;
     if (channel == null || identical(old.state, widget.state)) return;
     final before = _newGoals(old.state, channel);
@@ -365,26 +433,113 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   @override
   void dispose() {
     _markRead();
+    widget.shareNotes?.removeListener(_shareNoted);
     if (_watched case final channel?) widget.onUnwatch(channel);
     _lifecycle.dispose();
     _beat.dispose();
+    _backTimer?.cancel();
     _slow.dispose();
+    _desk.dispose();
+    _aside.dispose();
     _dictation.dispose();
     _composer.dispose();
     _focus.dispose();
-    _scroll.dispose();
+    _canvas.dispose();
     super.dispose();
   }
 
   void _repaint() {
     if (!mounted) return;
+    if (_composer.text.trim().isEmpty) _goalNotes = const [];
     _mentions.typed();
     setState(() {});
   }
 
+  void _shareNoted() {
+    final line = widget.shareNotes?.value;
+    if (!mounted || line == null) return;
+    widget.shareNotes?.value = null;
+    _desk.say(line);
+  }
+
+  void _deskChanged() {
+    if (mounted) setState(() {});
+  }
+
+  CanvasAsks? _asks() {
+    final channel = _channel;
+    return channel == null ? null : widget.asks?.call(channel);
+  }
+
+  /// Gathered notes start a goal in the box, with its dials, after whatever
+  /// it held.
+  void _gatheredGoal(String text, List<String> notes) {
+    final draft = _composer.text.trim();
+    final words = draft.isEmpty ? text : '$draft\n$text';
+    _goalNotes = [..._goalNotes, ...notes];
+    _composer.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
+    _focus.requestFocus();
+  }
+
+  Future<void> _addToGoal() async {
+    final home = await showPickSheet(context: context, homes: _desk.aside.homes, count: _desk.gathered.length);
+    if (mounted && home != null) _desk.file(_desk.picked, home.id);
+  }
+
+  Future<void> _sort() async {
+    _desk.offerSort(false);
+    final notes = _desk.sortable;
+    var asked = _asks()?.think(ThinkKind.sort, notes);
+    if (asked == null) return;
+    final choice = await showSortSheet(
+      context: context,
+      aside: _aside,
+      notes: notes.length,
+      name: (by) => authorName(widget.state, by),
+      find: (now) {
+        final named = widget.state.canvasNames[asked];
+        return now.sorts.where((thought) => thought.id == asked || thought.id == named).firstOrNull;
+      },
+      onRetry: (thought) => asked = _asks()?.retryThought(thought.id, ThinkKind.sort, thought.notes),
+    );
+    if (!mounted || choice == null) return;
+    final cards = [for (final id in choice.notes) ?_desk.aside.card(id)];
+    switch (choice) {
+      case AddBundle(:final goal):
+        _desk.file(cards, goal);
+      case GatherBundle():
+        _desk
+          ..clear()
+          ..gather(choice.notes);
+      case GoalFromBundle(:final title):
+        _desk
+          ..clear()
+          ..gather(choice.notes)
+          ..makeGoal(title: title);
+    }
+  }
+
+  Future<void> _shelf() => showShelfSheet(
+        context: context,
+        aside: _aside,
+        onOpen: (goal) => _openGoal(goal.id),
+        onReview: (goal) => _showReview(goal.id),
+        onBringBack: (goal) {
+          _asks()?.goalAct(goal.id, GoalAct.unpark);
+          if (!_live) _desk.say('#${goal.id} brought back · sends when back');
+        },
+        onPutAway: (news) {
+          for (final goal in news) {
+            _asks()?.goalAct(goal.id, GoalAct.putAway);
+          }
+          _desk.say('${news.length} put away · ${_live ? 'the shelf keeps them' : 'sends when back'}');
+        },
+      );
+
   MentionMatches? get _mention => _mentions.matches(widget.state, _workspace);
 
   void _openGoal(String goal) {
+    _closeDock();
     final seen = _seenUntil();
     if (seen != null) setState(() => _opened[goal] = seen);
     widget.onOpenGoal(goal);
@@ -414,6 +569,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       mentions: posted.mentions,
       media: attached,
       terms: terms.at(DateTime.now()),
+      notes: _goalNotes,
     );
     if (!sent) {
       setState(() => _unsent = true);
@@ -422,6 +578,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _dials.currentState?.close();
     _composer.clear();
     setState(() {
+      _queue.done = false;
       attached = const [];
       fileNote = null;
       _unsent = false;
@@ -429,38 +586,237 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     });
     widget.onTerms?.call(channel, terms);
     _dictation.clearNote();
-    _toTop();
+    _goalNotes = const [];
   }
 
-  /// A new goal heads its group, so the list goes back to where it lands.
-  void _toTop() {
-    if (!_scroll.hasClients || _scroll.offset <= 0) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _scroll.jumpTo(0);
-    } else {
-      unawaited(_scroll.animateTo(0, duration: AtMotion.tEnter, curve: AtMotion.easeOut));
-    }
+  int _unread(String goal) {
+    final source = _read?.canvas.goal(goal)?.source;
+    return source == null ? 0 : source.rowSince(_since(goal)).unread;
   }
 
-  bool _onScroll(ScrollNotification notification) {
+  void _steer(CanvasGoal goal, CanvasTask task) {
     final channel = _channel;
-    if (channel != null &&
-        notification.depth == 0 &&
-        notification.metrics.axis == Axis.vertical &&
-        notification.metrics.extentAfter < _olderReach) {
-      widget.onReadOlder?.call(channel);
-    }
-    return false;
+    if (channel == null) return;
+    _closeDock();
+    unawaited(showSteerSheet(
+      context: context,
+      goal: goal,
+      task: task,
+      onSend: (text) => widget.onCorrect(channel, goal.id, text),
+    ));
   }
 
-  /// A swipe right on the strip scrolls it, and a table or code block that can
-  /// still scroll back keeps its own (decision CH).
-  bool _backAllowed(Offset at) {
-    final strip = _strip.currentContext?.findRenderObject();
-    if (strip is RenderBox && strip.hasSize && (strip.localToGlobal(Offset.zero) & strip.size).contains(at)) {
-      return false;
+  Attention _readQueue(CanvasModel canvas) => attentionOf(widget.state, _channel, canvas, _queue, since: _since);
+
+  /// A card of what moved counts as been to once you leave it.
+  void _leaveCard() {
+    final key = _card;
+    if (key == null) return;
+    if (_attention?.byKey(key) case final MovedWaiting item) _queue.saw(item.goal.id, item.movedAt);
+  }
+
+  void _show(Waiting item) {
+    // The box and the notes let go of the foot: the card takes its place.
+    _focus.unfocus();
+    _desk
+      ..commit()
+      ..clear();
+    setState(() {
+      _leaveCard();
+      _card = item.key;
+      _offer = null;
+      _queue.done = false;
+    });
+    _aim(item);
+  }
+
+  void _openDock() {
+    final next = _attention?.next(after: _card);
+    if (next != null) _show(next);
+  }
+
+  void _closeDock({bool done = false}) {
+    if (!_docked && !done) return;
+    setState(() {
+      _leaveCard();
+      _card = null;
+      _offer = null;
+      if (done) _queue.done = true;
+    });
+  }
+
+  /// The camera goes to what the card is about, above the dock.
+  void _aim(Waiting item) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    switch (item) {
+      case AskWaiting(ask: Ask(:final goal?, :final task)):
+        final row = _read?.canvas.goal(goal)?.tasks.indexWhere((each) => each.id == task?.id) ?? -1;
+        _canvas.reveal(goal, row: row < 0 ? null : row, down: row < 0 ? 0.14 : 0.22, still: still);
+      case AskWaiting(ask: Ask(:final pane?)):
+        _canvas.revealAgent(pane.id, down: 0.22, still: still);
+      case StallWaiting(:final goal):
+        _canvas.reveal(goal.id, down: 0.14, still: still);
+      case MovedWaiting(:final goal):
+        _canvas.zoomInto(goal.id, still: still);
+      case AskWaiting() || ReviewWaiting():
+        break;
     }
-    return !scrollsBack(at, viewId: View.of(context).viewId);
+  }
+
+  /// Opens the dock on the first card [test] picks; false where none does.
+  bool _showWhere(bool Function(Waiting item) test) {
+    final item = _attention?.walk.where(test).firstOrNull;
+    if (item == null) return false;
+    _show(item);
+    return true;
+  }
+
+  /// A stalled goal's card; the goal itself once it waits on nothing.
+  void _showStall(String goal) {
+    if (!_showWhere((item) => item is StallWaiting && item.goal.id == goal)) _openGoal(goal);
+  }
+
+  void _showReview(String goal) {
+    if (!_showWhere((item) => item is ReviewWaiting && item.standing.id == goal)) _openGoal(goal);
+  }
+
+  /// A task with a question on it opens the dock on that question.
+  void _askOn(String goal, String task) {
+    if (!_showWhere((item) => item is AskWaiting && item.ask.goal == goal && item.ask.task?.id == task)) {
+      _openGoal(goal);
+    }
+  }
+
+  void _act(Waiting item, DockAct act) {
+    switch (act) {
+      case LaterAct():
+        _queue.putOff(item.key);
+        _settle(item, 'later · it waits at the back of the queue');
+      case OpenAct():
+        _openFrom(item);
+      case AnswerAct() || WidenAct() || ResumeAct() || SteerAct() || DoToGoal():
+        final decided = _decision(item, act);
+        if (decided == null || !widget.onDecide(decided.$1)) return;
+        _settle(item, _live ? decided.$2 : '${decided.$3} · sends when back');
+    }
+  }
+
+  /// What [act] on [item]'s card asks for, what the dock says once it went, and
+  /// the verb of it while it waits for devbox.
+  (Decision, String, String)? _decision(Waiting item, DockAct act) {
+    final channel = _channel;
+    switch (item) {
+      case AskWaiting(:final ask):
+        final task = ask.task;
+        final carries = '${ask.agent} carries on';
+        switch (ask.kind) {
+          case LineAsk(:final listed):
+            if (channel == null || task == null) return null;
+            HardLineDecision to(HardLineAnswer answer, [String words = '']) => HardLineDecision(
+                  channel: channel,
+                  goal: ask.goal,
+                  task: task.id,
+                  answer: answer,
+                  words: words,
+                  asked: _asked(ask, listed),
+                );
+            return switch (act) {
+              AnswerAct(answer: AllowAnswer()) => (to(HardLineAnswer.allowOnce), 'allowed · $carries', 'allowed'),
+              AnswerAct(answer: DenyAnswer()) => (to(HardLineAnswer.deny), 'denied · ${ask.agent} is told', 'denied'),
+              WidenAct() => (to(HardLineAnswer.widen), 'allowed · $carries', 'allowed'),
+              SteerAct(:final words) => (to(HardLineAnswer.deny, words), 'steered · ${ask.agent} has your words', 'steered'),
+              _ => null,
+            };
+          case HeldAsk(:final words):
+            if (channel == null || task == null) return null;
+            LiftDecision to([String? reply]) => LiftDecision(
+                  channel: channel,
+                  goal: ask.goal,
+                  task: task.id,
+                  words: reply,
+                  asked: _asked(ask, words),
+                );
+            return switch (act) {
+              ResumeAct() => (to(), 'resumed · $carries', 'resumed'),
+              SteerAct(:final words) => (to(words), 'steered · ${ask.agent} has your words', 'steered'),
+              _ => null,
+            };
+          case PromptAsk(:final question?):
+            if (act case AnswerAct(:final answer)) {
+              final said = switch (answer) {
+                AllowAnswer() => ('allowed · $carries', 'allowed'),
+                DenyAnswer() => ('denied · ${ask.agent} is told', 'denied'),
+                PickAnswer() || ReplyAnswer() => ('answered · $carries', 'answered'),
+              };
+              return (PaneDecision(pane: question.pane, episode: question.episode, answer: answer), said.$1, said.$2);
+            }
+            return null;
+          case PromptAsk():
+            return null;
+        }
+      case StallWaiting(:final goal):
+        if (channel == null || act is! DoToGoal) return null;
+        final decision = GoalDecision(channel: channel, goal: goal.id, act: act.act);
+        final lead = goal.leadName ?? 'its lead';
+        return switch (act.act) {
+          GoalAct.nudge => (decision, 'nudged · $lead picks up where it stopped', 'nudged'),
+          GoalAct.restart => (decision, 'restarted · $lead reads the plan and goes on', 'restarted'),
+          GoalAct.park => (decision, 'parked · #${goal.id} is on the shelf, nothing lost', 'parked'),
+          GoalAct.unpark || GoalAct.reviewed || GoalAct.putAway => null,
+        };
+      case ReviewWaiting(:final standing, :final title):
+        if (channel == null || act is! DoToGoal || act.act != GoalAct.reviewed) return null;
+        final decision = GoalDecision(channel: channel, goal: standing.id, act: act.act);
+        return standing.waits == Waits.read
+            ? (decision, 'read · #${standing.id} $title is off your list', 'read')
+            : (decision, 'reviewed · #${standing.id} $title moves to the shelf', 'reviewed');
+      case MovedWaiting():
+        return null;
+    }
+  }
+
+  static AskedMark _asked(Ask ask, String words) => (words: words, at: ask.at);
+
+  /// After an answer: what happened and what comes next, or the end of the queue.
+  void _settle(Waiting item, String said) {
+    if (_attention?.next(after: item.key) == null) {
+      _closeDock(done: true);
+      return;
+    }
+    setState(() {
+      _card = null;
+      _offer = DockOffer(said: said, after: item.key);
+    });
+  }
+
+  void _openFrom(Waiting item) {
+    switch (item) {
+      case AskWaiting(ask: Ask(:final pane?)):
+        _closeDock();
+        widget.onOpenTerminal(pane);
+      case ReviewWaiting(:final standing):
+        final url = standing.waits == Waits.review ? Uri.tryParse(standing.pr?.url ?? '') : null;
+        if (url != null && url.hasScheme) {
+          unawaited(widget.openLink(url));
+        } else if (standing.waits == Waits.read) {
+          _openGoal(standing.id);
+        }
+      case AskWaiting() || StallWaiting() || MovedWaiting():
+        break;
+    }
+  }
+
+  /// What the dock shows now: its card as the queue has it, or the offer.
+  DockView? _dockView(Attention attention) {
+    if (_offer case final offer?) return offer;
+    final key = _card;
+    if (key == null) return null;
+    final item = attention.byKey(key);
+    if (item != null) return DockCard(item, attention.place(item));
+    // Answered elsewhere, or no longer waiting: on to what is left.
+    if (attention.next(after: key) != null) return DockOffer(after: key);
+    _card = null;
+    return null;
   }
 
   @override
@@ -474,171 +830,168 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     var read = _read;
     if (read == null || !read.holds(widget.state, widget.workspaceId)) {
       read = _read = _Read(widget.state, widget.workspaceId);
+      _readBack(read);
+      _desk.read(read.aside);
+      _publish(read.aside);
     }
+    final aside = read.aside;
+    // Something brought in or shelved shows the canvas even before a lead does.
+    final listed = !read.model.led && !read.model.loading && aside.loose.isEmpty && aside.tray.isEmpty && aside.shelf.isEmpty;
+    final canvas = read.canvas;
+    final attention = _readQueue(canvas);
+    final view = listed ? null : _dockView(attention);
+    _attention = attention;
+    final head = CanvasHead(
+      where: '// ${widget.state.host} [ ${widget.state.session} ]',
+      name: workspace.label,
+      onBack: widget.onBack,
+      questions: attention.asks.length,
+      waiting: attention.waiting,
+      moved: attention.moved.length,
+      said: attentionSaid(attention),
+      onWaiting: listed ? null : _openDock,
+      onFit: listed ? null : () => _canvas.fit(still: MediaQuery.disableAnimationsOf(context)),
+      onSettings: _channel == null ? null : widget.onSettings,
+    );
+    final body = listed
+        ? _back(_list(workspace, read))
+        : CanvasSurface(
+            state: widget.state,
+            model: canvas,
+            aside: aside,
+            desk: _desk,
+            corner: aside.shelf.isEmpty ? null : ShelfButton(shelf: aside.shelf, onTap: () => unawaited(_shelf())),
+            logged: read.log != null,
+            controller: _canvas,
+            memory: _memory,
+            unread: _unread,
+            lit: _litNow(),
+            onOpenGoal: _openGoal,
+            onAsk: _askOn,
+            onSteer: _steer,
+            onOpenAgent: _openAgent,
+          );
+    final foot = _channel == null ? null : _foot(workspace, read, attention, canvas: !listed);
     final column = AtColumn(
       child: SafeArea(
         bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Stack(
+        child: listed
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [head, Expanded(child: body), ?foot],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Positioned.fill(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                  // The canvas takes every other swipe: it is a pan there.
+                  _back(head, fill: false),
+                  // The dock lies over the canvas and the box, never the head.
+                  Expanded(
+                    child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        _rail(workspace),
-                        Expanded(child: _list(workspace, read)),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [Expanded(child: body), ?foot],
+                        ),
+                        AttentionDock(
+                          state: widget.state,
+                          attention: attention,
+                          view: view,
+                          onAct: _act,
+                          onNext: _show,
+                          onDone: () => _closeDock(done: true),
+                          onDismiss: _closeDock,
+                        ),
                       ],
-                    ),
-                  ),
-                  // Over the list, so its swipe is first in the arena; every
-                  // other touch goes through.
-                  Positioned.fill(
-                    child: SurfaceZone(
-                      dir: 1,
-                      begin: () => SurfaceHandle.of(context)?.swipeAway(),
-                      allow: _backAllowed,
-                      child: const SizedBox.expand(),
                     ),
                   ),
                 ],
               ),
-            ),
-            if (_channel != null) _foot(workspace, read.model),
-          ],
-        ),
       ),
     );
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.onBack},
-      child: Focus(
-        autofocus: true,
-        child: ColoredBox(color: AtColors.bg, child: AtPaneSeat(child: column)),
+    BesideBack.maybeOf(context)?.canvasFirst = view != null;
+    return PopScope(
+      canPop: view == null,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _closeDock();
+      },
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _docked ? _closeDock() : widget.onBack()},
+        child: Focus(
+          autofocus: true,
+          child: ColoredBox(color: AtColors.bg, child: AtPaneSeat(child: column)),
+        ),
       ),
     );
   }
 
-  Widget _rail(Workspace workspace) {
-    final path = workspace.path;
-    final host = widget.state.host;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AtSpace.space1, AtSpace.space2, AtSpace.edgeSheet, AtSpace.space2),
-      child: Row(
+  void _openAgent(Pane pane) {
+    _closeDock();
+    widget.onOpenAgent(pane);
+  }
+
+  /// A swipe right over [child] is Back (decision CH); a table or code block
+  /// that can still scroll back keeps its own. The zone sits over it, so its
+  /// swipe is first in the arena; every other touch goes through.
+  Widget _back(Widget child, {bool fill = true}) => Stack(
+        fit: fill ? StackFit.expand : StackFit.passthrough,
         children: [
-          Semantics(
-            container: true,
-            button: true,
-            label: 'Back to Home',
-            excludeSemantics: true,
-            onTap: widget.onBack,
-            child: FocusRing(
-              onActivate: widget.onBack,
-              child: Pressable(
-                onTap: widget.onBack,
-                child: const SizedBox.square(dimension: AtSizes.hit, child: Center(child: Glyph(GlyphShape.back))),
-              ),
-            ),
-          ),
-          const SizedBox(width: AtSpace.space1),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(workspace.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.display),
-                ),
-                const SizedBox(height: AtSpace.spaceHalf),
-                Lbl(path == null ? host : '$host › ${shortFolder(path)}'),
-              ],
+          child,
+          Positioned.fill(
+            child: SurfaceZone(
+              dir: 1,
+              begin: () => SurfaceHandle.of(context)?.swipeAway(),
+              allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
+              child: const SizedBox.expand(),
             ),
           ),
         ],
-      ),
-    );
+      );
+
+  /// A sheet that is open redraws after this frame.
+  void _publish(CanvasAside aside) => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _aside.value = aside;
+      });
+
+  /// Reads older pages while an open goal's tasks lie before the oldest read.
+  void _readBack(_Read read) {
+    final channel = _channel;
+    if (channel == null || !read.short) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onReadOlder?.call(channel);
+    });
+  }
+
+  String? _litNow() {
+    final lit = _lit;
+    return lit != null && _lights(lit.goal) ? lit.goal : null;
   }
 
   Widget _list(Workspace workspace, _Read read) {
-    final rows = read.rows;
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: ListView.builder(
-        controller: _scroll,
-        padding: EdgeInsets.zero,
-        physics: const AlwaysScrollableScrollPhysics(),
-        itemCount: rows.length,
-        itemBuilder: (context, i) => switch (rows[i]) {
-          _Strip() => _agentStrip(workspace, read.model),
-          _Section(:final word, :final count, :final first) => _section(word, count, first: first),
-          _Goal(:final goal) => GoalRow(
-              key: ValueKey('goal ${goal.id}'),
-              goal: goal.rowSince(_since(goal.id)),
-              lit: _lights(goal.id),
-              onTap: () => _openGoal(goal.id),
-            ),
-          _Agent(:final pane) => _AgentRow(
-              key: ValueKey('agent ${pane.id}'),
-              agent: tileAgent(widget.state, pane),
-              tab: pane.tab,
-              onTap: () => widget.onOpenAgent(pane),
-            ),
-          _NoLead(:final shells, :final board) => _note(shells, board: board),
-          _OlderFailed() => Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet),
-              child: OlderFailedLine(
-                onRetry: switch (_channel) {
-                  final channel? => () => widget.onRetryOlder?.call(channel),
-                  null => null,
-                },
-              ),
-            ),
-        },
-      ),
+    final agents = read.model.agents;
+    return ListView.builder(
+      padding: EdgeInsets.zero,
+      physics: const AlwaysScrollableScrollPhysics(),
+      itemCount: agents.length + 2,
+      itemBuilder: (context, i) {
+        if (i == 0) return _section('agents', agents.length);
+        if (i > agents.length) return _note(read.model.shells, board: read.board);
+        final pane = agents[i - 1];
+        return _AgentRow(
+          key: ValueKey('agent ${pane.id}'),
+          agent: tileAgent(widget.state, pane),
+          tab: pane.tab,
+          onTap: () => widget.onOpenAgent(pane),
+        );
+      },
     );
   }
 
-  Widget _agentStrip(Workspace workspace, WorkspaceModel model) {
-    final count = model.agents.length;
-    return Semantics(
-      key: const ValueKey('strip'),
-      container: true,
-      explicitChildNodes: true,
-      label: 'Agents in ${workspace.label}',
-      child: SingleChildScrollView(
-        key: _strip,
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 0, AtSpace.edgeSheet, AtSpace.space3),
-        child: Row(
-          children: [
-            for (final pane in model.agents)
-              Padding(
-                key: ValueKey(pane.id),
-                padding: const EdgeInsets.only(right: AtSpace.space1),
-                child: StripTile(
-                  agent: tileAgent(widget.state, pane, leads: model.leads[pane.id]),
-                  onTap: () => widget.onOpenAgent(pane),
-                ),
-              ),
-            const SizedBox(width: AtSpace.space2),
-            Lbl(count == 1 ? '1 agent' : '$count agents'),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _section(String word, int count, {required bool first}) => Semantics(
+  Widget _section(String word, int count) => Semantics(
         header: true,
         child: Container(
-          padding: EdgeInsets.fromLTRB(
-            AtSpace.edgeSheet,
-            first ? AtSpace.space2 : AtSpace.space5,
-            AtSpace.edgeSheet,
-            AtSpace.space2,
-          ),
+          padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space4, AtSpace.edgeSheet, AtSpace.space2),
           decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
           child: Lbl('// $word · $count'),
         ),
@@ -655,11 +1008,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         ),
       );
 
-  Widget _foot(Workspace workspace, WorkspaceModel model) {
+  Widget _foot(Workspace workspace, _Read read, Attention attention, {required bool canvas}) {
+    final model = read.model;
     final channel = _channel!;
     final mention = _mention;
     final pending = _newGoals(widget.state, channel);
     final hasLead = model.leads.isNotEmpty || model.agents.any((pane) => pane.member?.lead ?? false);
+    // A note being typed has the keyboard; gathered notes have the foot.
+    final typing = _desk.typing != null;
+    final boxed = !typing && _desk.gathered.isEmpty;
     return Container(
       decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
       padding: EdgeInsets.only(bottom: bottomGap(context)),
@@ -682,6 +1039,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
               _ => null,
             },
           ),
+          FoldSlot(
+            key: const ValueKey('older'),
+            grow: false,
+            row: read.log?.olderFailure == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
+                    child: OlderFailedLine(onRetry: () => widget.onRetryOlder?.call(channel)),
+                  ),
+          ),
+          FoldSlot(
+            key: const ValueKey('left'),
+            grow: false,
+            row: _leftRow(read, attention),
+          ),
+          if (canvas && !typing && widget.asks != null)
+            Padding(
+              key: const ValueKey('canvas foot'),
+              padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
+              child: CanvasFoot(
+                desk: _desk,
+                refusals: widget.state.canvasRefusals(channel),
+                tray: !_focus.hasFocus,
+                onAddToGoal: () => unawaited(_addToGoal()),
+                onSort: () => unawaited(_sort()),
+                onSettings: widget.onVoiceSettings,
+              ),
+            ),
           _notes(),
           if (mention != null)
             RiseIn(
@@ -695,8 +1080,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                 stale: !_live,
               ),
             ),
-          Padding(
+          // Kept while folded, so the draft's dials and dictation stay.
+          Visibility(
             key: const ValueKey('box'),
+            visible: boxed || !canvas,
+            maintainState: true,
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -712,8 +1101,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
               ],
             ),
           ),
+          ),
         ],
       ),
+    );
+  }
+
+  /// What is left once you said you were done, and how what waited on the
+  /// phone went when devbox came back.
+  Widget? _leftRow(_Read read, Attention attention) {
+    final back = widget.state.sentBack;
+    final returned = back != null && back.seq != _seenBack;
+    final said = returned
+        ? [
+            'back online',
+            if (back.sent > 0) '${back.sent} sent',
+            if (back.stale > 0) '${back.stale} no longer asked',
+          ].join(' · ')
+        : _queue.done && !_docked
+            ? leftLine(widget.state, _channel, read.canvas, attention)
+            : null;
+    if (said == null) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space2, AtSpace.edgeSheet, 0),
+      child: Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 2)),
     );
   }
 

@@ -101,6 +101,16 @@ AppState readBackAgreed(Object owner, AppState state, String channel, String goa
           _ => null,
         });
 
+/// [goal] drawn going again in the log, kept per [owner]: a nudge, a restart
+/// or a park ends what the row says of its stall.
+AppState goalNotStalled(Object owner, AppState state, String channel, String goal) => _onEntry(
+      owner,
+      state,
+      channel,
+      goal,
+      (entry) => entry is ChannelGoal && entry.stalled ? entry.copyWith(stalled: false) : null,
+    );
+
 /// The open hold of [task] in [channel] drawn answered, kept per [owner].
 AppState holdLifted(Object owner, AppState state, String channel, String task) =>
     _onEntry(owner, state, channel, task, _liftHold);

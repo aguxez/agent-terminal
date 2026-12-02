@@ -55,6 +55,10 @@
 {"type":"models","harness":"hermes","models":[{"provider":"anthropic","id":"claude-opus-5-5"}],"efforts":{"levels":["none","minimal","low","medium","high","xhigh","max","ultra"]},"failed":"provider_models_cache.json: no such file"}
 {"type":"models","harness":"codex","models":[{"id":"gpt-6.2-sol"},{"id":"gpt-6-luna"}],"efforts":{"levels":["low","medium","high","xhigh","max","ultra"],"by_model":[{"model":{"id":"gpt-6.2-sol"},"levels":["low","medium","high","xhigh","max","ultra"]},{"model":{"id":"gpt-6-luna"},"levels":["low","medium","high","xhigh","max"]}]}}
 {"type":"models","harness":"agy","models":[{"id":"claude-opus-5-5-high"}]}
+{"type":"canvas","channel":"nails","canvas":{"goals":[{"id":"21","title":"Add Spanish to the booking page","state":"working","at":100,"stalled":true,"moved_at":200,"moves":[{"at":150,"what":"started","task":"99"},{"at":170,"what":"asked","task":"98"},{"at":180,"what":"failed","task":"97"},{"at":200,"what":"done","task":"96"}]},{"id":"50","title":"Add a no-show counter","state":"done","at":90,"waits":"review","finished_at":300,"result":"PR #61 open for your review","pr":{"number":61,"url":"https://forge.example/a/b/pulls/61","state":"open"},"moved_at":190,"moves":[{"at":300,"what":"finished"}]},{"id":"53","title":"Translate the reminder email","state":"done","at":91,"waits":"read","finished_at":310,"moved_at":191},{"id":"48","title":"Fix the double booking","state":"done","at":80,"fresh":true,"finished_at":250,"moved_at":180},{"id":"45","title":"Move images","state":"ready","at":70,"parked":400,"moved_at":170},{"id":"52","title":"Archive old appointments","state":"done","at":60,"reviewed":410,"finished_at":220,"moved_at":160}],"notes":[{"id":"61","by":{"kind":"you"},"at":500,"text":"Staff photos on the team page"},{"id":"62","by":{"kind":"you"},"at":501,"text":"stripe.com · Apple Pay on the web","brought":{"kind":"link","from":"Chrome","waiting":true,"suggested":"21"}},{"id":"63","by":{"kind":"agent","profile":"hermes-9"},"at":502,"text":"Thumbnails are 2 MB each","goal":"21","told":true,"brought":{"kind":"file"}}],"thoughts":[{"id":"70","at":600,"kind":"think","notes":["61"],"state":{"is":"answered"},"by":{"kind":"agent","profile":"codex-think-70"},"said":[{"at":601,"by":{"kind":"agent","profile":"codex-think-70"},"kind":"option","text":"SMS only without email","goal":"21"},{"at":601,"by":{"kind":"agent","profile":"codex-think-70"},"kind":"risk","text":"It touches what #21 is changing."},{"at":601,"by":{"kind":"agent","profile":"codex-think-70"},"kind":"asks","text":"Out soon or every case?","choices":["Out soon","Every case"]},{"at":602,"by":{"kind":"you"},"kind":"you","text":"Out soon"},{"at":603,"by":{"kind":"agent","profile":"codex-think-70"},"kind":"then","text":"One goal for the smallest version."},{"at":603,"by":{"kind":"agent","profile":"codex-think-70"},"kind":"plain","text":"That is all."}]},{"id":"71","at":600,"kind":"sort","notes":["61"],"state":{"is":"answered"},"bundles":[{"notes":["61"],"into":{"is":"goal","goal":"21"}},{"notes":["62"],"into":{"is":"new","title":"Tidy the public site"}},{"notes":["63"],"into":{"is":"keep"}}]},{"id":"72","at":600,"kind":"think","notes":["61"],"state":{"is":"failed","reason":"codex did not start"}},{"id":"73","at":600,"kind":"sort","notes":["61"],"state":{"is":"thinking"}}]}}
+{"type":"canvas_acted","request":41,"id":"61"}
+{"type":"canvas_acted","request":42}
+{"type":"canvas_act_failed","request":43,"reason":"goal #21 has no lead to nudge"}
 {"type":"lead_notice","id":"18c2-0","pane":"t4","at":1795340950,"text":"Send it at 09:00,\nnot 24 h before.","goal":"23","task":"25","lead_name":"hermes 01","state":{"kind":"telling"}}
 {"type":"lead_notice","id":"18c2-0","pane":"t4","at":1795340950,"text":"Send it at 09:00,\nnot 24 h before.","goal":"23","task":"25","lead":"t2","lead_name":"hermes 01","state":{"kind":"told"}}
 {"type":"lead_notice","id":"18c2-0","pane":"t4","at":1795340950,"text":"Send it at 09:00,\nnot 24 h before.","goal":"23","task":"25","lead":"t2","lead_name":"hermes 01","state":{"kind":"failed","reason":"goal #23 has no lead: it did not start"}}
@@ -86,6 +90,7 @@
 {"type":"read_older","channel":"nails","before":"2"}
 {"type":"unwatch_channel","channel":"nails"}
 {"type":"post","request":20,"channel":"nails","text":"@[t2] plan it","mentions":["t2"]}
+{"type":"post","request":48,"channel":"nails","text":"Tidy the public site","terms":{"done":"pr","access":"branch","ask":"at_back"},"notes":["61","62"]}
 {"type":"post","request":27,"channel":"nails","text":"Let customers cancel a booking from the reminder email.","terms":{"done":"pr","access":"branch","back":1795344720,"ask":"at_back"}}
 {"type":"post","request":29,"channel":"nails","text":"","thread":"36","hardline":"allow_once"}
 {"type":"post","request":28,"channel":"nails","text":"Looks right","thread":"30","agrees":"31"}
@@ -99,6 +104,13 @@
 {"type":"read_models","harness":"hermes"}
 {"type":"register_push","request":14,"push":{"platform":"android","token":"fcm-token","key":"AAAA","device":"BBBB","kinds":["approvals","questions","secrets","failed","holds"]}}
 {"type":"unregister_push","request":15,"key":"AAAA"}
+{"type":"goal_act","request":41,"channel":"nails","goal":"21","act":"nudge"}
+{"type":"goal_act","request":42,"channel":"nails","goal":"48","act":"put_away"}
+{"type":"add_note","request":43,"channel":"nails","text":"Dark mode for the staff view"}
+{"type":"add_note","request":44,"channel":"nails","text":"FAIL reminders.test.ts","brought":{"kind":"text","from":"Termux"}}
+{"type":"note_act","request":45,"channel":"nails","notes":["61","62"],"act":{"do":"file","goal":"21"}}
+{"type":"note_act","request":46,"channel":"nails","notes":["61"],"act":{"do":"discard"}}
+{"type":"think","request":47,"channel":"nails","kind":"sort","notes":["61","62"]}
 {"v":1,"host":"devbox","addr":"100.89.161.105:7322","server_key":"k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=","session":"pi","token":"t0k3n","expires":1762880120,"pair_url":"https://devbox.tail5b0feb.ts.net:8455/pair","gateway_port":7461}
 {"token":"t0k3n","device_name":"Pixel","key":"AAAA"}
 {"result":"paired","server_key":"k4q...","port":7322}

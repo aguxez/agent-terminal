@@ -55,6 +55,9 @@ final class FakeGateway {
   /// The lines to answer a FetchPreview with; null leaves it unanswered.
   List<String> Function(FetchPreview fetch)? previewFor;
 
+  /// The lines to answer an AddNote with; null leaves it unanswered.
+  List<String> Function(AddNoteMsg note)? noteFor;
+
   /// The lines to answer a ReadOlder with; null leaves it unanswered.
   List<String> Function(ReadOlder read)? olderFor;
 
@@ -121,6 +124,8 @@ final class FakeGateway {
             lines = postFor?.call(msg);
           } else if (msg is WatchChannel) {
             lines = channelFor?.call(msg);
+          } else if (msg is AddNoteMsg) {
+            lines = noteFor?.call(msg);
           } else if (msg is FetchPreview) {
             lines = previewFor?.call(msg);
           } else if (msg is ReadOlder) {

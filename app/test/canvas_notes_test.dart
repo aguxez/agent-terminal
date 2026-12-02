@@ -1,0 +1,807 @@
+import 'dart:convert';
+
+import 'package:agent_terminal/design/style.dart';
+import 'package:agent_terminal/design/tokens.dart';
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
+import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
+import 'package:agent_terminal/screens/canvas/canvas_note.dart';
+import 'package:agent_terminal/screens/canvas/canvas_sheets.dart';
+import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
+import 'package:agent_terminal/screens/composer.dart';
+import 'package:agent_terminal/screens/menu_parts.dart';
+import 'package:agent_terminal/screens/workspace_view.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/canvas_acts.dart';
+import 'package:agent_terminal/state/canvas_camera.dart';
+import 'package:agent_terminal/state/media.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
+
+const _hermes = {'kind': 'agent', 'pane': 'w17:p1', 'profile': 'hermes'};
+
+const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[{"id":"w17:p1","tab":1,'
+    '"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":1,'
+    '"state_change_seq":1},"title":"Lead","size":{"cols":120,"rows":40},"seen":false,"member":{"lead":true}}],'
+    '"channel":{"id":"nails","on_hold":0,"in_play":2,"goals":[]}}]}';
+
+Map<String, Object?> _logGoal(String id, String title, {String state = 'working', bool stalled = false}) => {
+      'kind': 'goal',
+      'id': id,
+      'by': {'kind': 'you'},
+      'at': 1795340000 + int.parse(id),
+      'text': title,
+      'state': state,
+      'tasks': 0,
+      'lead': _hermes,
+      if (stalled) 'stalled': true,
+    };
+
+String _logOf(List<Map<String, Object?>> entries) =>
+    jsonEncode({'type': 'channel', 'channel': 'nails', 'from': 0, 'start': true, 'entries': entries});
+
+final _logged = [_logGoal('23', 'Reminder email before each booking'), _logGoal('24', 'Fix the footer', stalled: true)];
+
+final _log = _logOf(_logged);
+
+Map<String, Object?> _note(String id, String text, {Map<String, Object?>? brought, String? goal}) => {
+      'id': id,
+      'by': {'kind': 'you'},
+      'at': 1795340100 + int.parse(id),
+      'text': text,
+      'brought': ?brought,
+      'goal': ?goal,
+    };
+
+Map<String, Object?> _standing(
+  String id,
+  String title, {
+  String state = 'working',
+  int? finished,
+  bool fresh = false,
+  String? waits,
+  bool stalled = false,
+  int? parked,
+}) =>
+    {
+      'id': id,
+      'title': title,
+      'state': state,
+      'at': 1795340000,
+      'moved_at': finished ?? 1795340000,
+      'parked': ?parked,
+      'finished_at': ?finished,
+      if (fresh) 'fresh': true,
+      'waits': ?waits,
+      if (stalled) 'stalled': true,
+    };
+
+final _goals = [_standing('23', 'Reminder email before each booking'), _standing('24', 'Fix the footer', stalled: true)];
+
+String _canvas({
+  List<Map<String, Object?>> notes = const [],
+  List<Map<String, Object?>>? goals,
+  List<Map<String, Object?>> thoughts = const [],
+}) =>
+    jsonEncode({
+      'type': 'canvas',
+      'channel': 'nails',
+      'canvas': {'goals': goals ?? _goals, 'notes': notes, 'thoughts': thoughts},
+    });
+
+ServerEvent _event(String line) => ServerEvent(ServerMsg.fromJson(jsonObject(line)));
+
+AppState _state(String canvas, {String? log}) {
+  var state = reduce(const AppState(), _event(_welcome));
+  for (final line in [_fleet, log ?? _log, canvas]) {
+    state = reduce(state, _event(line));
+  }
+  return reduce(state, const ConnectionEvent(Connection.live));
+}
+
+final _three = [_note('61', 'Staff photos on the team page'), _note('62', 'Gift cards'), _note('63', 'A no-show fee')];
+
+typedef _Acted = ({List<String> notes, NoteAct act});
+
+final class _Asks implements CanvasAsks {
+  final added = <({String text, String? fileInto, String? replaces})>[];
+  final acted = <_Acted>[];
+  final thought = <({ThinkKind kind, List<String> notes})>[];
+  final retried = <String>[];
+  final goals = <({String goal, GoalAct act})>[];
+  final replies = <({String thought, String text})>[];
+  int _next = 0;
+
+  @override
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) {
+    added.add((text: text, fileInto: fileInto, replaces: replaces));
+    return 'p${++_next}';
+  }
+
+  @override
+  void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) =>
+      acted.add((notes: notes, act: act));
+
+  @override
+  void forgetNote(String note) {}
+
+  @override
+  void retryNote(String note, {String? text}) {}
+
+  @override
+  String? think(ThinkKind kind, List<String> notes) {
+    thought.add((kind: kind, notes: notes));
+    return 'p${++_next}';
+  }
+
+  @override
+  String? retryThought(String thought, ThinkKind kind, List<String> notes) {
+    retried.add(thought);
+    return 'p${++_next}';
+  }
+
+  @override
+  void replyThought(String thought, String text) => replies.add((thought: thought, text: text));
+
+  @override
+  void goalAct(String goal, GoalAct act) => goals.add((goal: goal, act: act));
+
+  @override
+  void dismissRefusal(int request) {}
+}
+
+final class _Screen {
+  final asks = _Asks();
+  final memory = CanvasMemory();
+  final sent = <({String text, List<String> notes})>[];
+  final opened = <String>[];
+
+  Widget app(AppState state) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
+        home: Material(
+          color: AtColors.bg,
+          child: WorkspaceScreen(
+            state: state,
+            workspaceId: 'w17',
+            memory: memory,
+            asks: (_) => asks,
+            onDecide: (_) => true,
+            onOpenTerminal: (_) {},
+            onBack: () {},
+            onOpenGoal: opened.add,
+            onCorrect: (_, _, _) => true,
+            onOpenAgent: (_) {},
+            onWatch: (_) {},
+            onUnwatch: (_) {},
+            onPost: (_, text, {mentions = const [], media = const [], terms, notes = const []}) {
+              sent.add((text: text, notes: notes));
+              return true;
+            },
+            onRetryPost: (_) {},
+            onDeletePost: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+}
+
+Future<_Screen> _mount(WidgetTester tester, AppState state, {Size size = const Size(412, 915)}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final screen = _Screen();
+  await tester.pumpWidget(screen.app(state));
+  await tester.pumpAndSettle();
+  return screen;
+}
+
+Camera _camera(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.camera.value;
+
+Finder _tile(String id) => find.byWidgetPredicate((widget) => widget is NoteTile && widget.card.id == id);
+
+/// From a far view the pile flies to the loose notes, where they can be held.
+Future<void> _toNotes(WidgetTester tester) async {
+  if (find.text('// loose').evaluate().isNotEmpty) {
+    await tester.tap(find.text('// loose'));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _hold(WidgetTester tester, String id) async {
+  await tester.longPress(_tile(id));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('from far the loose notes are one pile; a tap flies to them and offers a sort', (tester) async {
+    final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
+    final screen = await _mount(tester, _state(_canvas(notes: notes)));
+
+    expect(find.text('// loose'), findsOneWidget);
+    expect(find.text('15 notes'), findsOneWidget);
+    expect(find.text('sort these 15'), findsNothing);
+    final far = _camera(tester).scale;
+    expect(far, lessThan(0.85));
+
+    await tester.tap(find.text('// loose'));
+    await tester.pumpAndSettle();
+
+    expect(_camera(tester).scale, 1);
+    expect(find.text('sort these 15'), findsOneWidget);
+    expect(screen.asks.added, isEmpty);
+  });
+
+  testWidgets('of 400 notes only those near the screen build, and a pan builds none of them again', (tester) async {
+    final notes = [for (var i = 100; i < 500; i++) _note('$i', 'Idea number $i about the booking page')];
+    await _mount(tester, _state(_canvas(notes: notes)));
+    await _toNotes(tester);
+
+    expect(find.byType(NoteTile).evaluate().length, lessThan(60));
+    final before = tester.widget<NoteTile>(_tile('100'));
+
+    final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+    // Far enough that others come into reach and the visible set changes.
+    surface.controller.jump(surface.controller.camera.value.translated(const Offset(0, -220)));
+    await tester.pump();
+
+    expect(identical(tester.widget<NoteTile>(_tile('100')), before), isTrue);
+    expect(find.byType(NoteTile).evaluate().length, lessThan(60));
+  });
+
+  testWidgets('a tap on bare canvas starts a note, kept when you tap away', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+
+    await tester.tap(find.text('Add a note'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.descendant(of: _tile(draftNote), matching: find.byType(EditableText)), 'Waitlist');
+    await tester.pump();
+    expect(find.byType(ComposerRow), findsNothing, reason: 'the goal box folds while a note is typed');
+    FocusManager.instance.primaryFocus!.unfocus();
+    await tester.pumpAndSettle();
+
+    expect(screen.asks.added.single.text, 'Waitlist');
+    expect(find.byType(ComposerRow), findsOneWidget);
+  });
+
+  testWidgets('a note started over a goal is typed in sight, clear of the shelf button', (tester) async {
+    final more = [for (var i = 30; i < 40; i++) '$i'];
+    final goals = [
+      ..._goals,
+      for (final id in more) _standing(id, 'Goal $id'),
+      _standing('19', 'Fix the double booking', state: 'done', finished: 1795340210),
+    ];
+    final log = _logOf([..._logged, for (final id in more) _logGoal(id, 'Goal $id')]);
+    for (final far in [true, false]) {
+      await _mount(tester, _state(_canvas(goals: goals), log: log));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      surface.controller.jump(far ? const Camera(scale: 0.5) : const Camera(offset: Offset(150, 0)));
+      await tester.pump();
+
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+
+      final canvas = tester.getRect(find.byType(CanvasSurface));
+      final note = tester.getRect(_tile(draftNote));
+      expect(canvas.expandToInclude(note), canvas, reason: 'far $far: $note in $canvas');
+      expect(note.overlaps(tester.getRect(find.byType(ShelfButton))), isFalse, reason: 'far $far: $note');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a tap on your note edits it and the new words replace it', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+
+    await tester.tap(_tile('62'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.descendant(of: _tile('62'), matching: find.byType(EditableText)), 'Gift cards by email');
+    FocusManager.instance.primaryFocus!.unfocus();
+    await tester.pumpAndSettle();
+
+    expect(screen.asks.added.single, (text: 'Gift cards by email', fileInto: null, replaces: '62'));
+  });
+
+  for (final width in [360.0, 412.0]) {
+    testWidgets('at ${width.toInt()} wide the foot says its hint in at most two lines beside sort and undo', (tester) async {
+      final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
+      await _mount(tester, _state(_canvas(notes: notes)), size: Size(width, 780));
+
+      void reads(String line) {
+        final said = find.text(line);
+        final paragraph = tester.renderObject<RenderParagraph>(said);
+        final tall = paragraph.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: line.length));
+        expect({for (final box in tall) box.top}.length, lessThanOrEqualTo(2), reason: line);
+        final words = tester.getRect(said);
+        for (final key in [find.byType(CanvasFoot), find.text('Add a note'), find.bySemanticsLabel('Hold to say a thought')]) {
+          final at = tester.getRect(key);
+          expect(at.left, greaterThanOrEqualTo(0));
+          expect(at.right, lessThanOrEqualTo(width));
+        }
+        expect(words.width, greaterThan(width * 0.8), reason: 'the line has the foot to itself');
+        expect(words.bottom, lessThanOrEqualTo(tester.getRect(find.text('Add a note')).top));
+        expect(tester.takeException(), isNull);
+      }
+
+      await _toNotes(tester);
+      expect(find.text('sort these 15'), findsOneWidget);
+      reads(canvasHint);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-foot-${width.toInt()}.png'));
+
+      await _hold(tester, '40');
+      await tester.tap(find.text('discard'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('undo'), findsOneWidget);
+      final desk = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk;
+      desk.offerSort(true);
+      await tester.pump();
+      expect(find.textContaining('sort these'), findsOneWidget);
+      reads(desk.line!.text);
+      await tester.pump(const Duration(seconds: 10));
+    });
+  }
+
+  testWidgets('holding notes gathers them; the bar fits a 360px phone', (tester) async {
+    await _mount(tester, _state(_canvas(notes: _three)), size: const Size(360, 740));
+    await _toNotes(tester);
+
+    await _hold(tester, '61');
+    await _hold(tester, '62');
+
+    expect(find.text('2 gathered'), findsOneWidget);
+    final count = tester.getRect(find.text('2 gathered'));
+    for (final word in ['add to goal…', 'discard', 'clear']) {
+      final at = tester.getRect(find.text(word));
+      expect(at.right, lessThanOrEqualTo(360), reason: word);
+      expect(at.center.dy, closeTo(count.center.dy, 4), reason: word);
+    }
+    expect(tester.renderObject<RenderBox>(find.text('2 gathered')).size.width, greaterThan(60));
+    expect(find.text('Think it through'), findsOneWidget);
+    expect(find.text('Make a goal'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('clear'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 gathered'), findsNothing);
+  });
+
+  testWidgets('Make a goal puts the gathered words in the box, and the goal carries the notes', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+    await _hold(tester, '61');
+    await _hold(tester, '62');
+
+    await tester.tap(find.text('Make a goal'));
+    await tester.pumpAndSettle();
+    final box = tester.widget<ComposerRow>(find.byType(ComposerRow)).controller;
+    expect(box.text, contains('Staff photos on the team page'));
+    expect(box.text, contains('Gift cards'));
+
+    await tester.tap(find.bySemanticsLabel('Send the goal'));
+    await tester.pumpAndSettle();
+
+    expect(screen.sent.single.notes, unorderedEquals(['61', '62']));
+  });
+
+  testWidgets('add to goal… files the gathered by name, and undo takes them back', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+    await _hold(tester, '61');
+
+    await tester.tap(find.text('add to goal…'));
+    await tester.pumpAndSettle();
+    expect(find.text('// add 1 note to'), findsOneWidget);
+    await tester.tap(find.text('Reminder email before'));
+    await tester.pumpAndSettle();
+
+    expect(screen.asks.acted.single.notes, ['61']);
+    expect(screen.asks.acted.single.act, isA<FileNotes>().having((act) => act.goal, 'goal', '23'));
+    expect(find.textContaining('1 added to #23 Reminder email before each booking'), findsOneWidget);
+
+    await tester.tap(find.text('undo'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.last.act, isA<UnfileNotes>());
+  });
+
+  testWidgets('what stays loose stays where it was while the goal grows', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+    // Under the goal that will not grow.
+    final stood = tester.getRect(_tile('62'));
+    await _hold(tester, '61');
+    await tester.tap(find.text('add to goal…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reminder email before'));
+    await tester.pumpAndSettle();
+
+    final filed = [
+      for (final note in _three) {...note, if (note['id'] == '61') 'goal': '23'},
+    ];
+    await tester.pumpWidget(screen.app(_state(_canvas(notes: filed))));
+    await tester.pumpAndSettle();
+
+    expect(tester.getRect(_tile('62')), stood);
+  });
+
+  testWidgets('discard takes the gathered off, with undo', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)));
+    await _toNotes(tester);
+    await _hold(tester, '62');
+
+    await tester.tap(find.text('discard'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.single.act, isA<DiscardNotes>());
+    expect(find.text('discarded 1'), findsOneWidget);
+
+    await tester.tap(find.text('undo'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.last.act, isA<RestoreNotes>());
+    expect(screen.asks.acted.last.notes, ['62']);
+  });
+
+  testWidgets('dragging a note onto a goal adds it there', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: _three)), size: const Size(800, 1200));
+    final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+    surface.controller.jump(const Camera(scale: 0.9, offset: Offset(20, 20)));
+    await tester.pumpAndSettle();
+    final note = tester.getCenter(_tile('61'));
+    final region = surface.controller.camera.value.rectToScreen(surface.controller.layout.regions['23']!);
+    final origin = tester.getTopLeft(find.byType(CanvasSurface));
+
+    final finger = await tester.startGesture(note);
+    await finger.moveBy(const Offset(0, -20));
+    await finger.moveTo(origin + region.center);
+    await tester.pump();
+    await finger.up();
+    await tester.pumpAndSettle();
+
+    expect(screen.asks.acted.single.act, isA<FileNotes>().having((act) => act.goal, 'goal', '23'));
+  });
+
+  testWidgets('a brought-in thing files where it was suggested, and a stalled suggestion opens the stall', (tester) async {
+    final screen = await _mount(
+      tester,
+      _state(_canvas(notes: [
+        _note('70', 'stripe.com · Apple Pay', brought: {'kind': 'link', 'waiting': true, 'suggested': '23'}),
+        _note('71', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true, 'suggested': '24'}),
+      ])),
+    );
+
+    expect(find.text('// brought in · 2'), findsOneWidget);
+    final first = find.bySemanticsLabel('File it in Reminder email before each booking, goal 23');
+    await tester.ensureVisible(first);
+    await tester.pumpAndSettle();
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.single.notes, ['70']);
+    expect(screen.asks.acted.single.act, isA<FileNotes>());
+    expect(find.textContaining('filed in #23 Reminder email before each booking'), findsOneWidget);
+
+    final second = find.bySemanticsLabel('Fix the footer, goal 24, is stalled. Open it first.');
+    await tester.scrollUntilVisible(second, 200, scrollable: find.descendant(of: find.byType(BroughtTray), matching: find.byType(Scrollable)));
+    await tester.pumpAndSettle();
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(find.text('hermes 01 stopped without finishing or asking.'), findsOneWidget);
+    expect(screen.opened, isEmpty);
+    expect(screen.asks.acted, hasLength(1));
+  });
+
+  testWidgets('a brought-in thing let go outside the canvas can be caught on its way home', (tester) async {
+    final screen = await _mount(tester, _state(_canvas(notes: [_note('71', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true})])));
+    final chip = find.text('Footer screenshot');
+    final stood = tester.getCenter(chip);
+
+    final first = await tester.startGesture(stood);
+    await first.moveBy(const Offset(0, -30));
+    await tester.pump();
+    expect(DefaultTextStyle.of(tester.element(chip.last)).style.decoration, isNot(TextDecoration.underline));
+    final lifted = tester.getTopLeft(chip.last);
+    await first.moveBy(const Offset(60, 50));
+    await tester.pump();
+    expect(tester.getTopLeft(chip.last), lifted + const Offset(60, 50), reason: 'the ghost goes wherever the finger does');
+    await first.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(chip, findsNWidgets(2), reason: 'the ghost is still on its way');
+
+    final second = await tester.startGesture(stood);
+    await second.moveBy(const Offset(0, -30));
+    await tester.pump();
+    final caught = tester.getTopLeft(chip.last);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.getTopLeft(chip.last), caught, reason: 'it stays under the finger');
+
+    await second.moveTo(tester.getCenter(find.byType(CanvasSurface)));
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.single.act, isA<PlaceNotes>());
+  });
+
+  testWidgets('words that change under you never lie over the ones they replace', (tester) async {
+    Widget says(String words) =>
+        Directionality(textDirection: TextDirection.ltr, child: BlurSwap(child: Text(words, key: ValueKey(words))));
+    double seen(String words) =>
+        tester.widget<Opacity>(find.ancestor(of: find.text(words), matching: find.byType(Opacity)).first).opacity;
+    await tester.pumpWidget(says('queued'));
+    expect(seen('queued'), 1);
+
+    await tester.pumpWidget(says('working'));
+    await tester.pump(AtMotion.tFade * 0.25);
+    expect(seen('queued'), greaterThan(0));
+    expect(seen('working'), 0);
+
+    await tester.pump(AtMotion.tFade * 0.5);
+    expect(find.text('queued').evaluate().isEmpty || seen('queued') == 0, isTrue);
+    expect(seen('working'), greaterThan(0));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('an empty tray says how to fill it', (tester) async {
+    await _mount(tester, _state(_canvas()));
+
+    expect(find.text('// share to Redil from any app and it waits here'), findsOneWidget);
+  });
+
+  testWidgets('the shelf lists what waits on you first; putting away takes only the news', (tester) async {
+    final goals = [
+      ..._goals,
+      _standing('18', 'Add a no-show counter', state: 'done', finished: 1795340200, waits: 'review'),
+      _standing('19', 'Fix the double booking', state: 'done', finished: 1795340210, fresh: true),
+    ];
+    final screen = await _mount(tester, _state(_canvas(goals: goals)));
+
+    expect(find.text('finished · 2'), findsOneWidget);
+    expect(find.text('1 new'), findsOneWidget);
+    await tester.tap(find.text('finished · 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('// waiting on you · 1'), findsOneWidget);
+    expect(find.text('// finished · 1 new'), findsOneWidget);
+
+    await tester.tap(find.text('Put away the 1 shipped'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.goals, [(goal: '19', act: GoalAct.putAway)]);
+    expect(find.text('1 put away · the shelf keeps them'), findsOneWidget);
+
+    await tester.tap(find.text('finished · 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('#18 Add a no-show counter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mark reviewed'), findsOneWidget);
+    expect(screen.opened, isEmpty);
+  });
+
+  final parkedLog = _logOf([..._logged, _logGoal('21', 'Gift cards by email')]);
+  List<Map<String, Object?>> parkedGoals({bool parked = true}) => [
+        ..._goals,
+        _standing('21', 'Gift cards by email', parked: parked ? 1795347200 : null),
+        _standing('18', 'Add a no-show counter', state: 'done', finished: 1795340200, waits: 'review'),
+        _standing('19', 'Fix the double booking', state: 'done', finished: 1795340210, fresh: true),
+      ];
+
+  Future<void> openShelf(WidgetTester tester, [String button = 'finished · 3']) async {
+    await tester.tap(find.text(button));
+    await tester.pumpAndSettle();
+  }
+
+  AtButton bringBack(WidgetTester tester) => tester.widget<AtButton>(find.widgetWithText(AtButton, 'Bring back'));
+
+  for (final width in [360.0, 412.0]) {
+    testWidgets('at ${width.toInt()} wide the shelf lists parked goals between what waits on you and the news', (tester) async {
+      await _mount(tester, _state(_canvas(goals: parkedGoals()), log: parkedLog), size: Size(width, 780));
+      await openShelf(tester);
+
+      final heads = ['// waiting on you · 1', '// parked', '// finished · 1 new'];
+      final tops = [for (final head in heads) tester.getTopLeft(find.text(head)).dy];
+      expect(tops, [...tops]..sort());
+      final parked = tester.getRect(find.text('#21 Gift cards by email'));
+      expect(parked.top, inExclusiveRange(tops[1], tops[2]));
+      expect(find.text('parked · was quiet 2 h · nothing lost'), findsOneWidget);
+      expect(find.text('Bring back'), findsOneWidget);
+      expect(find.bySemanticsLabel('Bring back #21 Gift cards by email'), findsOneWidget);
+      final button = tester.getRect(find.widgetWithText(AtButton, 'Bring back'));
+      expect(button.right, lessThanOrEqualTo(width));
+      expect(button.height, greaterThanOrEqualTo(44));
+      expect(button.left, greaterThanOrEqualTo(parked.right));
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-shelf-${width.toInt()}.png'));
+    });
+  }
+
+  testWidgets("a parked goal's row opens it, and Bring back asks the host to unpark it", (tester) async {
+    final screen = await _mount(tester, _state(_canvas(goals: parkedGoals()), log: parkedLog));
+    await openShelf(tester);
+    await tester.tap(find.text('#21 Gift cards by email'));
+    await tester.pumpAndSettle();
+    expect(screen.opened, ['21']);
+    expect(screen.asks.goals, isEmpty);
+
+    await openShelf(tester);
+    await tester.tap(find.text('Bring back'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.goals, [(goal: '21', act: GoalAct.unpark)]);
+    expect(find.text('// parked'), findsNothing);
+    expect(find.textContaining('sends when back'), findsNothing);
+  });
+
+  testWidgets('a goal brought back stands where it was on the canvas', (tester) async {
+    // The stalled goal is placed first, so it tops a column with another under
+    // it: placed anew it would land somewhere else.
+    List<Map<String, Object?>> goals({bool parked = false}) => [
+          _standing('21', 'Gift cards by email'),
+          _standing('23', 'Reminder email before each booking'),
+          _standing('24', 'Fix the footer', stalled: !parked, parked: parked ? 1795347200 : null),
+        ];
+    AppState shown({bool parked = false}) => _state(_canvas(goals: goals(parked: parked)), log: parkedLog);
+    final screen = await _mount(tester, shown());
+    Map<String, Rect> regions() => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.layout.regions;
+    final before = regions();
+    expect(before.keys, unorderedEquals(['21', '23', '24']));
+
+    await tester.pumpWidget(screen.app(shown(parked: true)));
+    await tester.pumpAndSettle();
+    expect(regions().keys, unorderedEquals(['21', '23']));
+
+    await tester.pumpWidget(screen.app(shown()));
+    await tester.pumpAndSettle();
+    expect(regions(), before);
+
+    // And across visits: parked, left, and brought back on the way in again.
+    await tester.pumpWidget(screen.app(shown(parked: true)));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(screen.app(shown(parked: true)));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(screen.app(shown()));
+    await tester.pumpAndSettle();
+    expect(regions(), before);
+  });
+
+  testWidgets("a goal the host would not bring back says so with the host's reason, and stays parked", (tester) async {
+    var state = _state(_canvas(goals: parkedGoals()), log: parkedLog);
+    state = state.copyWith(
+      mutations: state.mutations.add(GoalActing(id: 5, channel: 'nails', goal: '21', act: GoalAct.unpark, at: 1795347300, sent: true)),
+    );
+    state = reduce(state, const ServerEvent(CanvasActFailedMsg(request: 5, reason: 'goal #21 is not parked')));
+    await _mount(tester, viewOf(state));
+
+    expect(find.text("// #21 wasn't brought back"), findsOneWidget);
+    expect(find.text('goal #21 is not parked'), findsOneWidget);
+    await openShelf(tester);
+    expect(find.text('// parked'), findsOneWidget);
+    expect(bringBack(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('a goal brought back while devbox is away stays on the shelf and says it sends when back', (tester) async {
+    var state = _state(_canvas(goals: parkedGoals()), log: parkedLog);
+    state = reduce(state, const ConnectionEvent(Connection.reconnecting));
+    final screen = await _mount(tester, state);
+    await openShelf(tester);
+    await tester.tap(find.text('Bring back'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.goals, [(goal: '21', act: GoalAct.unpark)]);
+    expect(find.text('#21 brought back · sends when back'), findsOneWidget);
+
+    state = state.copyWith(
+      mutations: state.mutations.add(GoalActing(id: 5, channel: 'nails', goal: '21', act: GoalAct.unpark, at: 1795347300)),
+    );
+    await tester.pumpWidget(screen.app(viewOf(state)));
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    await openShelf(tester);
+    expect(find.text('parked · was quiet 2 h · nothing lost · sends when back'), findsOneWidget);
+    expect(bringBack(tester).onPressed, isNull);
+  });
+
+  testWidgets('news put away while devbox is away goes at once and says it still has to be sent', (tester) async {
+    final goals = [..._goals, _standing('19', 'Fix the double booking', state: 'done', finished: 1795340210, fresh: true)];
+    var state = _state(_canvas(goals: goals));
+    state = reduce(state, const ConnectionEvent(Connection.reconnecting));
+    state = state.copyWith(
+      mutations: state.mutations.add(GoalActing(id: 5, channel: 'nails', goal: '19', act: GoalAct.putAway, at: 1795340300)),
+    );
+    await _mount(tester, viewOf(state));
+
+    expect(find.text('1 new'), findsNothing);
+    await tester.tap(find.text('finished · 1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('· sends when back'), findsOneWidget);
+  });
+
+  testWidgets('a thinker that sits down out of view is flown to', (tester) async {
+    final notes = [for (var i = 40; i < 44; i++) _note('$i', 'Idea number $i about the booking page')];
+    final screen = await _mount(tester, _state(_canvas(notes: notes)));
+    await _toNotes(tester);
+    await _hold(tester, '40');
+    for (final id in ['41', '42', '43']) {
+      tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk.toggle(id);
+    }
+    await tester.pumpAndSettle();
+    final before = _camera(tester);
+
+    await tester.tap(find.text('Think it through'));
+    await tester.pumpWidget(screen.app(_state(_canvas(notes: notes, thoughts: [
+      {'id': 'p1', 'at': 1795340400, 'kind': 'think', 'notes': ['40', '41', '42', '43'], 'state': {'is': 'thinking'}},
+    ]))));
+    await tester.pumpAndSettle();
+
+    expect(_camera(tester), isNot(before));
+    final canvas = tester.getRect(find.byType(CanvasSurface));
+    final waiting = tester.getRect(_tile('tp1.wait'));
+    expect(canvas.expandToInclude(waiting), canvas);
+  });
+
+  testWidgets("sort these shows the agent's bundles, and nothing moves until a tap", (tester) async {
+    final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
+    final screen = await _mount(tester, _state(_canvas(notes: notes)));
+    await _toNotes(tester);
+
+    await tester.tap(find.text('sort these 15'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(screen.asks.thought.single.kind, ThinkKind.sort);
+    expect(find.text('// reading 15 notes…'), findsOneWidget);
+
+    final sorted = {
+      'id': 'p1',
+      'at': 1795340300,
+      'kind': 'sort',
+      'notes': [for (var i = 40; i < 55; i++) '$i'],
+      'state': {'is': 'answered'},
+      'bundles': [
+        {
+          'notes': ['40', '41'],
+          'into': {'is': 'goal', 'goal': '23'},
+        },
+        {
+          'notes': ['42'],
+          'into': {'is': 'new', 'title': 'Tidy the public site'},
+        },
+        {
+          'notes': ['43'],
+          'into': {'is': 'keep'},
+        },
+      ],
+    };
+    await tester.pumpWidget(screen.app(_state(_canvas(notes: notes, thoughts: [sorted]))));
+    await tester.pumpAndSettle();
+
+    expect(find.text('belongs to #23 Reminder email before · 2'), findsOneWidget);
+    expect(find.text('could be one goal · Tidy the public site · 1'), findsOneWidget);
+    expect(find.text('ideas to keep as notes · 1'), findsOneWidget);
+    expect(find.text('Gather'), findsNWidgets(3));
+    expect(screen.asks.acted, isEmpty);
+
+    await tester.tap(find.text('Add 2 to Reminder email before'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.acted.single.notes, ['40', '41']);
+    expect(screen.asks.acted.single.act, isA<FileNotes>());
+  });
+
+  testWidgets('a thought that failed keeps its card and offers another try', (tester) async {
+    final failed = {
+      'id': '80',
+      'at': 1795340300,
+      'kind': 'think',
+      'notes': ['61'],
+      'state': {'is': 'failed', 'reason': 'codex did not start'},
+    };
+    final screen = await _mount(tester, _state(_canvas(notes: _three, thoughts: [failed])), size: const Size(800, 1200));
+    tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.jump(const Camera(offset: Offset(20, -200)));
+    await tester.pumpAndSettle();
+
+    expect(find.text("// it didn't think it through"), findsOneWidget);
+    expect(find.text('codex did not start'), findsOneWidget);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(screen.asks.retried, ['80']);
+  });
+}

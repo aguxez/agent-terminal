@@ -257,6 +257,19 @@ Every preset rests on the guard's hook alone, so the mode is only the prompt beh
   | Antigravity | `agy acp`, no flags; its TUI asks before an edit, so the driver leaves every `session/request_permission` (edits too) to the event stream, as a question | same | same |
 - **Not covered**: the guard's `AT_GUARD_POLICY` is only set when the host keeps a `guard/policy.toml`; the goal's terms are read when the agent starts, so a goal whose terms label has not landed yet launches as a goal without terms; a worker is judged against the branch and tree the host made for it, so a task that tells it to work in another worktree is off the branch under *stay on the branch* until the guard is told otherwise.
 
+## Reading only (a canvas thought, goal #8283)
+
+"Think it through" and "sort these" ask one headless agent that may change nothing (`board::drivers::think`). It starts with `redil agent <kind> --read-only` in a throwaway detached worktree of the workspace's `HEAD` (so it reads committed work), with no board binding and no pane, and the host refuses everything it asks to do. What holds each harness to reading (`drivers::read_only_args`):
+
+| Harness | Read only | What it does not cover |
+| --- | --- | --- |
+| Codex | thread `sandbox: read-only`, `approvalPolicy: never` | MCP servers the person configured run outside the sandbox |
+| Claude Code | `--tools=Read,Glob,Grep --strict-mcp-config`: no other tool, subagents and MCP included | hooks the person configured still run |
+| Antigravity | `agy acp` asks before it writes or runs, and each ask is refused | allow rules the person set in `agy` answer before the host is asked |
+| Hermes | **none**: a thought never goes to Hermes | `hermes acp` runs ordinary commands without asking and has no read-only mode, so nothing could hold it |
+
+A thought goes to the workspace's workers' harness when it is in `--driver-kinds` and can be held to reading, else to the first of codex, claude, agy that is; with none it fails and says so. Codex and Claude Code were checked on 2 Dec 2026 (Claude Code 2.1.334) by asking each to write a file: both read the workspace and wrote nothing. Antigravity was not run.
+
 ## Starting an agent
 
 A harness can open on a question before it takes input (a folder trust or update prompt). The host's Start waits until herdr says the agent is ready for input **or** blocked, answers `started`, and the question reaches the phone as an ordinary `Asked`.

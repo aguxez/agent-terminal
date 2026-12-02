@@ -232,6 +232,26 @@ impl Client {
         Ok(tasks)
     }
 
+    /// The threads of `channel` whose root carries `label`, oldest first: the
+    /// newest [`LABELLED_PAGES`] pages of them.
+    pub async fn labelled_threads(&self, channel: &str, label: &str) -> Result<Vec<TaskThread>> {
+        let mut threads: Vec<TaskThread> = Vec::new();
+        let mut before: Option<String> = None;
+        for _ in 0..LABELLED_PAGES {
+            let mut query = vec![("channel", channel.to_owned()), ("label", label.to_owned()), ("limit", LABELLED_PAGE.to_string())];
+            if let Some(before) = &before {
+                query.push(("before", before.clone()));
+            }
+            let page: ThreadPage = self.get("/threads", &query).await?;
+            threads.splice(0..0, page.threads);
+            match page.older {
+                Some(older) if before.as_deref() != Some(older.as_str()) => before = Some(older),
+                _ => break,
+            }
+        }
+        Ok(threads)
+    }
+
     /// One thread: its root and every reply.
     pub async fn thread(&self, id: &str) -> Result<Detail> {
         self.get(&path_of("messages", id, None)?, &[]).await
@@ -331,7 +351,23 @@ impl Client {
         thread: Option<&str>,
         attachments: &[String],
     ) -> Result<String> {
+        self.post_labelled(channel, text, thread, attachments, &BTreeMap::new()).await
+    }
+
+    /// [`Client::post_message`] with labels on the message from the start, so
+    /// nothing that reads the board ever sees it without them.
+    pub async fn post_labelled(
+        &self,
+        channel: &str,
+        text: &str,
+        thread: Option<&str>,
+        attachments: &[String],
+        labels: &BTreeMap<String, String>,
+    ) -> Result<String> {
         let mut body = post_body(channel, text, thread);
+        if !labels.is_empty() {
+            body["labels"] = json!(labels);
+        }
         if !attachments.is_empty() {
             body["attachments"] = json!(attachments);
         }
@@ -776,6 +812,9 @@ const TASK_PAGE: u32 = 500;
 /// How far a task read goes: 100,000 tasks.
 const TASK_PAGES: usize = 200;
 
+const LABELLED_PAGE: u32 = 100;
+const LABELLED_PAGES: usize = 5;
+
 /// A task as its channel's list shows it: its root, its reply count, and the
 /// latest reply.
 #[derive(Debug, Clone, Deserialize)]
@@ -793,6 +832,15 @@ struct MessagePage {
     messages: Vec<Message>,
     #[serde(default)]
     cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ThreadPage {
+    #[serde(default)]
+    threads: Vec<TaskThread>,
+    /// What to read `before` for the threads older than these.
+    #[serde(default)]
+    older: Option<String>,
 }
 
 /// A post's answer.

@@ -45,6 +45,13 @@ Future<FilePick> attachFiles(List<PickedFile> picked) async {
   return FilePick(attached: attached, tooBig: tooBig);
 }
 
+/// The line for a file over [fileMax] (decision AY).
+String tooBigNote(PickedFile big) =>
+    '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · limit ${fileMax ~/ 1000000}\u00a0MB';
+
+/// The line for a file the phone could not read.
+const unreadNote = '// that file could not be read · try again';
+
 /// The attachment a picked file becomes: content-addressed like a photo, with
 /// the name it was picked with kept for the box and the chat. With [read], the
 /// bytes are read again on send instead of held while the message is written.

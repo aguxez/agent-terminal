@@ -74,6 +74,8 @@ pub struct Goal {
     pub claim: Option<String>,
     /// The actor it is kept for, when the host assigned it to its lead.
     pub assigned: Option<String>,
+    /// The person put it on the shelf: no agent runs for it.
+    pub parked: bool,
 }
 
 impl Goal {
@@ -94,6 +96,7 @@ pub fn goals_in(tasks: &[TaskThread]) -> Vec<Goal> {
                 state: task.state.clone(),
                 claim: task.claim.as_ref().map(|claim| claim.actor.clone()),
                 assigned: task.assigned.clone(),
+                parked: crate::board::standing::parked(&thread.message).is_some(),
             })
         })
         .collect();
@@ -107,7 +110,7 @@ pub(crate) fn id_rank(id: &str) -> (u64, &str) {
 }
 
 /// The open goals of `channel` to start a lead for, oldest first: every one
-/// that has none running, none booting, and did not fail to start this run
+/// that is not parked and has none running, none booting, and did not fail to start this run
 /// (`gave_up`, left alone until the host restarts). There is no cap and so no
 /// waiting list (goal #4251). `booting` may name other channels' goals, which
 /// are no goal here.
@@ -115,7 +118,7 @@ pub fn plan(channel: &str, goals: &[Goal], terminals: &[Terminal], booting: &BTr
     let led: BTreeSet<&str> = leads_in(channel, terminals).filter_map(|lead| lead.goal.as_deref()).collect();
     goals
         .iter()
-        .filter(|goal| goal.open())
+        .filter(|goal| goal.open() && !goal.parked)
         .filter(|goal| !led.contains(goal.id.as_str()) && !booting.contains(&goal.id) && !gave_up.contains(&goal.id))
         .map(|goal| goal.id.clone())
         .collect()
@@ -267,7 +270,7 @@ mod tests {
     }
 
     fn goal(id: &str, state: &str) -> Goal {
-        Goal { id: id.into(), state: state.into(), claim: None, assigned: None }
+        Goal { id: id.into(), state: state.into(), claim: None, assigned: None, parked: false }
     }
 
     fn task(id: &str, goal: &str, state: &str, result: Option<&str>) -> TaskThread {

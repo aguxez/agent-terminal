@@ -2,14 +2,18 @@ import 'package:agent_terminal/design/motion.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/agent_peek_of.dart';
 import 'package:agent_terminal/screens/connection_line.dart';
-import 'package:agent_terminal/screens/goal_row.dart';
+import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
+import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/level_route.dart';
 import 'package:agent_terminal/screens/question_block.dart';
 import 'package:agent_terminal/screens/strip_tile.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/canvas_camera.dart';
+import 'package:agent_terminal/state/canvas_model.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
 import 'package:agent_terminal/state/term_dials.dart';
 import 'package:agent_terminal/state/workspace_goals.dart';
@@ -18,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/screen_helpers.dart';
+import 'support/theme_switch.dart';
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
@@ -65,7 +70,7 @@ String _log({bool answered = false, List<String> more = const []}) {
     _goal('24', 'Fix the footer'),
     ...more,
   ].join(',');
-  return '{"type":"channel","channel":"nails","from":0,"entries":[$entries]}';
+  return '{"type":"channel","channel":"nails","from":0,"start":true,"entries":[$entries]}';
 }
 
 ServerEvent _event(String line) => ServerEvent(ServerMsg.fromJson(jsonObject(line)));
@@ -91,6 +96,11 @@ typedef _Sent = ({String channel, String text, GoalTerms? terms});
 final class _Calls {
   final back = <bool>[];
   final goals = <String>[];
+  final decisions = <Decision>[];
+  final terminals = <String>[];
+  final links = <Uri>[];
+  final corrections = <({String channel, String goal, String text})>[];
+  int settings = 0;
   final agents = <String>[];
   final watched = <String>[];
   final unwatched = <String>[];
@@ -102,15 +112,28 @@ final class _Calls {
   bool accepts = true;
 }
 
-WorkspaceScreen _view(AppState state, _Calls calls, {TermsChoice? terms, VoidCallback? onBack}) => WorkspaceScreen(
+WorkspaceScreen _view(AppState state, _Calls calls, {TermsChoice? terms, VoidCallback? onBack, CanvasMemory? memory}) =>
+    WorkspaceScreen(
+      memory: memory,
       state: state,
       workspaceId: 'w17',
       onBack: onBack ?? () => calls.back.add(true),
       onOpenGoal: calls.goals.add,
+      onDecide: (decision) {
+        calls.decisions.add(decision);
+        return calls.accepts;
+      },
+      onCorrect: (channel, goal, text) {
+        calls.corrections.add((channel: channel, goal: goal, text: text));
+        return calls.accepts;
+      },
+      onSettings: () => calls.settings++,
       onOpenAgent: (pane) => calls.agents.add(pane.id),
+      onOpenTerminal: (pane) => calls.terminals.add(pane.id),
+      openLink: (url) async => calls.links.add(url),
       onWatch: calls.watched.add,
       onUnwatch: calls.unwatched.add,
-      onPost: (channel, text, {mentions = const [], media = const [], terms}) {
+      onPost: (channel, text, {mentions = const [], media = const [], terms, notes = const []}) {
         calls.sent.add((channel: channel, text: text, terms: terms));
         return calls.accepts;
       },
@@ -139,10 +162,52 @@ Future<_Calls> _mount(WidgetTester tester, AppState state, {TermsChoice? terms})
 
 List<String> _ids(Iterable<WorkspaceGoal> goals) => [for (final goal in goals) goal.id];
 
+/// From the fitted view a goal's head flies to it, so its inside can be read
+/// and tapped.
+Future<void> _zoomTo(WidgetTester tester, String head) async {
+  await tester.pumpAndSettle();
+  await tester.tap(find.bySemanticsLabel(head));
+  await tester.pumpAndSettle();
+}
+
+const _head23 = 'goal 23, Reminder email before each booking, needs you · 1';
+const _head24 = 'goal 24, Fix the footer, working';
+
 Finder get _send => find.bySemanticsLabel('Send the goal');
 
 bool _sendEnabled(WidgetTester tester) =>
     tester.getSemantics(_send).getSemanticsData().flagsCollection.isEnabled.toBoolOrNull() ?? false;
+
+const _task9 = '{"kind":"task","id":"9","goal":"23","by":$_hermes,"at":1795340060,"title":"Write the template",'
+    '"state":"working","holder":{"kind":"agent","pane":"w17:p3","profile":"claude"}}';
+
+Camera _camera(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.camera.value;
+
+Finder _region(String goal) => find.byWidgetPredicate((widget) => widget is GoalRegion && widget.goal.id == goal);
+
+/// How opaque a goal's inside is drawn.
+double _inside(WidgetTester tester) => tester
+    .widget<Opacity>(find
+        .ancestor(
+          of: find.ancestor(of: find.textContaining('#9 · working'), matching: find.byType(BlurSwap)),
+          matching: find.byType(Opacity),
+        )
+        .first)
+    .opacity;
+
+/// Two fingers about [focal], [from] px apart each side, ending [to] apart;
+/// they stay down.
+Future<(TestGesture, TestGesture)> _pinch(WidgetTester tester, Offset focal, double from, double to) async {
+  final one = await tester.startGesture(focal - Offset(from, 0), pointer: 1);
+  final two = await tester.startGesture(focal + Offset(from, 0), pointer: 2);
+  await one.moveTo(focal - Offset(to, 0));
+  await two.moveTo(focal + Offset(to, 0));
+  await tester.pump();
+  return (one, two);
+}
+
+/// Empty canvas under the fitted view.
+const _empty = Offset(200, 600);
 
 void main() {
   group('what a workspace shows (decisions CH, CN)', () {
@@ -216,17 +281,13 @@ void main() {
   });
 
   group('the workspace screen', () {
-    testWidgets('heads with its name and folder, then the strip and the groups', (tester) async {
+    testWidgets('heads with where it is, then the canvas and the box', (tester) async {
       final calls = await _mount(tester, _state());
 
       expect(find.text('nails'), findsWidgets);
-      expect(find.text('devbox › ~/workspace/nails'), findsOneWidget);
-      expect(find.bySemanticsLabel('Agents in nails'), findsOneWidget);
-      expect(find.text('3 agents'), findsOneWidget);
-      expect(find.text('// needs you · 1'), findsOneWidget);
-      expect(find.text('// working · 1'), findsOneWidget);
-      expect(find.text('// finished · 1'), findsOneWidget);
-      expect(find.byType(GoalRow), findsNWidgets(3));
+      expect(find.text('// devbox [ pi ]'), findsOneWidget);
+      expect(find.byType(CanvasSurface), findsOneWidget);
+      expect(find.byType(GoalRegion), findsNWidgets(2), reason: 'a finished goal is off the canvas');
       expect(find.textContaining('new goal for nails · a lead plans it and starts the agents', findRichText: true),
           findsOneWidget);
       expect(find.text('What do you want done?'), findsOneWidget);
@@ -247,20 +308,33 @@ void main() {
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/workspace-no-lead.png'));
     });
 
-    testWidgets('the strip puts who needs you first, and a tap asks for the peek', (tester) async {
+    testWidgets("a lead's tile asks for its peek", (tester) async {
       final calls = await _mount(tester, _state());
+      await _zoomTo(tester, _head23);
 
-      final tiles = tester.widgetList<StripTile>(find.byType(StripTile)).map((tile) => tile.agent.id);
-      expect(tiles.first, 'w17:p2');
       await tester.tap(find.bySemanticsLabel('hermes 01, working, leads goal 23'));
       expect(calls.agents, ['w17:p1']);
     });
 
-    testWidgets('a goal row opens its goal', (tester) async {
+    testWidgets("from far a goal's head flies to it, and up close it opens the goal", (tester) async {
       final calls = await _mount(tester, _state());
+      await _zoomTo(tester, _head24);
+      expect(calls.goals, isEmpty);
 
-      await tester.tap(find.text('Fix the footer'));
+      await tester.tap(find.bySemanticsLabel(_head24));
       expect(calls.goals, ['24']);
+    });
+
+    testWidgets('Channel settings sits at the head, and its slot stays when the host cannot read them', (tester) async {
+      final calls = await _mount(tester, _state());
+      await tester.tap(find.bySemanticsLabel('Channel settings'));
+      expect(calls.settings, 1);
+      final fit = tester.getRect(find.bySemanticsLabel('Show the whole workspace'));
+
+      await tester.pumpWidget(const SizedBox());
+      await _mount(tester, _state(board: false, led: true));
+      expect(find.bySemanticsLabel('Channel settings'), findsNothing);
+      expect(tester.getRect(find.bySemanticsLabel('Show the whole workspace')), fit);
     });
 
     testWidgets('with no lead it lists agents by name and says the first goal starts one', (tester) async {
@@ -307,6 +381,8 @@ void main() {
     testWidgets('while devbox is away no tile claims a state and nothing sends', (tester) async {
       await _mount(tester, _state(connection: Connection.reconnecting));
 
+      await _zoomTo(tester, _head23);
+
       expect(find.byType(ConnectionLine), findsOneWidget);
       expect(find.bySemanticsLabel('codex 01, last seen'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'Ship it');
@@ -321,34 +397,320 @@ void main() {
       expect(find.text('This workspace is gone.'), findsOneWidget);
     });
 
-    testWidgets('a long history builds only the rows near the screen (docs/PERFORMANCE.md)', (tester) async {
+    testWidgets('a long history builds no region off the screen (docs/PERFORMANCE.md)', (tester) async {
       final many = [
-        for (var i = 100; i < 600; i++)
-          '{"kind":"goal","id":"$i","by":{"kind":"you"},"at":1795340$i,"text":"Old goal $i","state":"done",'
-              '"tasks":1,"finished_at":1795340$i}',
+        for (var i = 100; i < 600; i++) _goal('$i', 'Open goal $i'),
       ];
-      await _mount(tester, _state(log: _log(more: many)));
+      await _mount(tester, _state(log: _log(more: many), goals: ''));
+      await tester.pumpAndSettle();
 
-      expect(find.text('// finished · 501'), findsOneWidget);
-      expect(find.byType(GoalRow).evaluate().length, lessThan(30));
+      expect(find.byType(GoalRegion).evaluate().length, inInclusiveRange(1, 40));
     });
   });
 
-  group('older goals (decision BN)', () {
-    final many = [
-      for (var i = 100; i < 140; i++)
-        '{"kind":"goal","id":"$i","by":{"kind":"you"},"at":1795340$i,"text":"Old goal $i","state":"done",'
-            '"tasks":1,"finished_at":1795340$i}',
-    ];
+  group('the canvas (goal #8283)', () {
+    AppState busy() => _state(log: _log(more: [_task9]));
 
-    testWidgets('reading toward the end of the list asks for the page before', (tester) async {
-      final calls = await _mount(tester, _state(log: _log(more: many)));
+    test('a question sits on its task, with its holder, and the count walks to it', () {
+      final state = busy();
+      final canvas = canvasModel(state, 'w17', workspaceModel(state, 'w17'));
+
+      expect(canvas.goals.map((goal) => goal.id), ['23', '24']);
+      final asked = canvas.goals.first.tasks.firstWhere((task) => task.id == '6');
+      expect(asked.label, 'codex 01 asks · #6');
+      expect(asked.words, 'Can I commit the migration?');
+      expect(asked.agent?.id, 'w17:p2');
+      expect(canvas.goals.first.tasks.firstWhere((task) => task.id == '9').label, '#9 · working · claude 01');
+      expect(canvas.goals.first.lead?.id, 'w17:p1');
+      expect(canvas.loose, isEmpty, reason: 'every agent is drawn in a goal');
+      expect(canvas.finished.map((goal) => goal.id), ['20']);
+      expect(canvas.asks.map((ask) => '${ask.goal}/${ask.task?.id}'), ['23/6']);
+      expect(canvas.goals.where((goal) => goal.state == CanvasGoalState.stalled), isEmpty);
+    });
+
+    testWidgets('a drag moves it exactly as far as the finger', (tester) async {
+      await _mount(tester, busy());
       await tester.pumpAndSettle();
-      expect(calls.older, isEmpty, reason: 'the list opens at its top, far from its end');
+      final start = tester.getTopLeft(_region('23'));
 
-      await tester.flingFrom(const Offset(200, 500), const Offset(0, -8000), 6000);
+      final finger = await tester.startGesture(_empty);
+      await finger.moveBy(const Offset(30, 40));
+      await tester.pump();
+      expect(tester.getTopLeft(_region('23')) - start, const Offset(30, 40));
+      await finger.moveBy(const Offset(-10, 5), timeStamp: const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(tester.getTopLeft(_region('23')) - start, const Offset(20, 45));
+      await finger.up(timeStamp: const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(_region('23')) - start, const Offset(20, 45), reason: 'it had come to rest');
+    });
+
+    testWidgets('dragged or flung off the workspace, it resists and comes back to its edge', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      final canvas = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+      final start = _camera(tester).offset;
+
+      final finger = await tester.startGesture(_empty);
+      await finger.moveBy(const Offset(0, -20));
+      await finger.moveBy(const Offset(0, -1980), timeStamp: const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(start.dy - _camera(tester).offset.dy, lessThan(1200), reason: 'past the edge a drag gives way');
+      expect(canvas.kept(_camera(tester)), isNot(_camera(tester)));
+      await finger.up(timeStamp: const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(canvas.kept(_camera(tester)), _camera(tester));
+
+      for (var i = 0; i < 3; i++) {
+        await tester.flingFrom(_empty, const Offset(300, 0), 5000);
+        await tester.pumpAndSettle();
+      }
+      expect(canvas.kept(_camera(tester)), _camera(tester));
+      expect(find.byType(GoalRegion), findsWidgets);
+    });
+
+    testWidgets('from far away fit frames the goals under the lens', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+
+      expect(_camera(tester).scale, lessThan(0.85));
+      final lens = tester.getRect(find.text('needs you')).bottom;
+      for (final goal in ['23', '24']) {
+        expect(tester.getRect(_region(goal)).top, greaterThan(lens));
+      }
+    });
+
+    testWidgets('a flick carries on, and a finger catches it where it is', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      final start = _camera(tester).offset;
+
+      await tester.flingFrom(_empty, const Offset(0, -100), 1200);
+      final released = _camera(tester).offset;
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_camera(tester).offset.dy, lessThan(released.dy));
+      expect(released.dy, lessThan(start.dy));
+
+      final finger = await tester.startGesture(_empty);
+      final caught = _camera(tester).offset;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_camera(tester).offset, caught);
+      await finger.up(timeStamp: const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(_camera(tester).offset, caught);
+    });
+
+    testWidgets('two fingers zoom about the point between them', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      final before = _camera(tester);
+      const focal = Offset(206, 400);
+
+      final (one, two) = await _pinch(tester, focal, 50, 75);
+      final now = _camera(tester);
+      expect(now.scale, closeTo(before.scale * 1.5, 1e-6));
+      final surface = tester.getTopLeft(find.byType(CanvasSurface));
+      expect(
+        (now.toScreen(before.toWorld(focal - surface)) - (focal - surface)).distance,
+        lessThan(0.01),
+      );
+      await one.up();
+      await two.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('the detail hands over to the summary with the pinch itself, no time passing', (tester) async {
+      await _mount(tester, busy());
+      await _zoomTo(tester, _head23);
+      expect(_camera(tester).scale, 1);
+      expect(_inside(tester), 1);
+
+      final (one, two) = await _pinch(tester, const Offset(206, 400), 100, 80);
+      expect(_inside(tester), closeTo(0.6, 1e-6));
+      await two.moveTo(const Offset(206 + 65, 400));
+      await one.moveTo(const Offset(206 - 65, 400));
+      await tester.pump();
+      expect(_inside(tester), 0);
+      await two.moveTo(const Offset(206 + 100, 400));
+      await one.moveTo(const Offset(206 - 100, 400));
+      await tester.pump();
+      expect(_inside(tester), 1, reason: 'spreading back brings the detail back');
+      await one.up();
+      await two.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('the lens is only there from far, and dims what it is not looking for', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      double dimmed(String goal) => tester
+          .widget<Opacity>(find.descendant(
+            of: find.ancestor(of: _region(goal), matching: find.byType(LensDim)),
+            matching: find.byType(Opacity),
+          ).first)
+          .opacity;
+
+      await tester.tap(find.text('needs you'));
+      await tester.pump();
+      expect(dimmed('23'), 1);
+      expect(dimmed('24'), lensDim);
+
+      await _zoomTo(tester, _head23);
+      final lens = find.ancestor(of: find.text('needs you'), matching: find.byType(Opacity)).first;
+      expect(tester.widget<Opacity>(lens).opacity, 0);
+      expect(dimmed('24'), 1, reason: 'up close nothing is dimmed');
+    });
+
+    testWidgets('from far a tap anywhere in a goal goes to it', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(tester.getRect(_region('24')).bottomCenter - const Offset(0, 6));
+      await tester.pumpAndSettle();
+
+      expect(_camera(tester).scale, 1);
+      expect(tester.getCenter(_region('24')).dx, closeTo(206, 1));
+    });
+
+    testWidgets('fit frames the workspace again, and a finger catches the flight', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      final fitted = _camera(tester);
+      await _zoomTo(tester, _head23);
+
+      await tester.tap(find.bySemanticsLabel('Show the whole workspace'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final flying = _camera(tester);
+      expect(flying.scale, inExclusiveRange(fitted.scale, 1));
+      final finger = await tester.startGesture(_empty);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_camera(tester), flying);
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.bySemanticsLabel('Show the whole workspace'));
+      await tester.pumpAndSettle();
+      expect(_camera(tester), fitted);
+    });
+
+    testWidgets('the count in the head takes you to the question and docks it', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.bySemanticsLabel('1 question. Go through them, questions first.'));
+      await tester.pumpAndSettle();
+
+      expect(_camera(tester).scale, 1);
+      final task = find.bySemanticsLabel('codex 01 asks about task 6: Can I commit the migration?. Open the question.');
+      expect(tester.getCenter(task).dx, closeTo(206, 1));
+      expect(find.byType(QuestionBlock), findsOneWidget);
+    });
+
+    testWidgets('a task with a question docks it; any other opens steer, which posts into its goal', (tester) async {
+      final calls = await _mount(tester, busy());
+      await _zoomTo(tester, _head23);
+
+      await tester.tap(find.text('Can I commit the migration?'));
+      await tester.pumpAndSettle();
+      expect(find.byType(QuestionBlock), findsOneWidget);
+      expect(calls.goals, isEmpty);
+
+      await tester.tap(find.bySemanticsLabel('task 9, Write the template, working. Steer it.'));
+      await tester.pumpAndSettle();
+      expect(find.text('#9 · working · claude 01 · in #23'), findsOneWidget);
+      expect(find.textContaining("hermes 01, #23's lead, reads it", findRichText: true), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Use the new copy');
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Send the correction'));
+      await tester.pumpAndSettle();
+
+      expect(calls.corrections, [(channel: 'nails', goal: '23', text: '#9: Use the new copy')]);
+      expect(find.text('#9 · working · claude 01 · in #23'), findsNothing);
+    });
+
+    testWidgets('with reduced motion drags still track, and nothing carries on or flies', (tester) async {
+      phone(tester);
+      await tester.pumpWidget(_app(Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: _view(busy(), _Calls()),
+        ),
+      )));
+      await tester.pump();
+      final fitted = _camera(tester);
+
+      await tester.flingFrom(_empty, const Offset(0, -100), 1500);
+      final released = _camera(tester);
+      expect(released.offset.dy, lessThan(fitted.offset.dy));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(_camera(tester), released);
+
+      await tester.tap(find.bySemanticsLabel('Show the whole workspace'));
+      expect(_camera(tester), fitted);
+    });
+
+    testWidgets('coming back soon puts you where you were', (tester) async {
+      phone(tester);
+      final memory = CanvasMemory();
+      await tester.pumpWidget(_app(_view(busy(), _Calls(), memory: memory)));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(_empty, const Offset(50, 30));
+      await tester.pumpAndSettle();
+      final left = _camera(tester);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(_app(_view(busy(), _Calls(), memory: memory)));
+      await tester.pump();
+
+      expect(_camera(tester), left);
+    });
+
+    testWidgets('a theme switched while it is open leaves no colour behind', (tester) async {
+      await switchesWhileOpen(tester, () => _app(_view(busy(), _Calls())), darkPath: '../docs/screens/workspace-dark.png');
+    });
+
+    testWidgets('moving the camera builds no region again', (tester) async {
+      await _mount(tester, busy());
+      await tester.pumpAndSettle();
+      final built = tester.widget(_region('23'));
+
+      await tester.dragFrom(_empty, const Offset(40, 20));
+      await tester.pumpAndSettle();
+
+      expect(identical(tester.widget(_region('23')), built), isTrue);
+    });
+
+    testWidgets('fits a 360px phone and large text with nothing overflowing', (tester) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(_app(_view(busy(), _Calls())));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.bySemanticsLabel(_head23));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('older tasks (decision BN)', () {
+    String short() => _log().replaceFirst('"from":0,"start":true', '"from":3,"start":false');
+
+    testWidgets('an open goal whose tasks lie before the pages read asks for the page before', (tester) async {
+      final calls = await _mount(tester, _state(log: short()));
       await tester.pumpAndSettle();
       expect(calls.older, contains('nails'), reason: 'the controller asks once per oldest message');
+    });
+
+    testWidgets('with the whole log read nothing is asked for', (tester) async {
+      final calls = await _mount(tester, _state());
+      await tester.pumpAndSettle();
+      expect(calls.older, isEmpty);
     });
 
     testWidgets('a page that did not load says so, and retry asks again', (tester) async {
@@ -425,7 +787,7 @@ void main() {
       expect(calls.retried, [41]);
     });
 
-    testWidgets('a goal that lands lights its row once', (tester) async {
+    testWidgets('a goal that lands lights its region once', (tester) async {
       phone(tester);
       final calls = _Calls();
       const post = PendingPost(request: 41, channel: 'nails', text: 'Ship it.');
@@ -438,11 +800,13 @@ void main() {
       );
       await tester.pumpWidget(_app(_view(landed, calls)));
       await tester.pump();
+      await tester.pump();
 
-      final row = find.widgetWithText(GoalRow, 'Ship it.');
-      expect(tester.widget<GoalRow>(row).lit, isTrue);
-      expect(find.descendant(of: row, matching: find.byType(LightOnce)), findsOneWidget);
+      final region = find.byWidgetPredicate((widget) => widget is GoalRegion && widget.goal.id == '30');
+      expect(tester.widget<GoalRegion>(region).lit, isTrue);
+      expect(find.descendant(of: region, matching: find.byType(LightOnce)), findsOneWidget);
       await tester.pump(aeLight);
+      await tester.pumpAndSettle();
     });
   });
 
@@ -513,7 +877,7 @@ void main() {
 
     testWidgets('follows the finger 1:1 and lands past 40% of the width', (tester) async {
       await push(tester);
-      final finger = await tester.startGesture(const Offset(40, 500));
+      final finger = await tester.startGesture(const Offset(100, 28));
       await finger.moveBy(const Offset(20, 0));
       await finger.moveBy(const Offset(80, 0), timeStamp: const Duration(milliseconds: 400));
       await tester.pump();
@@ -531,7 +895,7 @@ void main() {
 
     testWidgets('a short slow swipe goes back to rest', (tester) async {
       await push(tester);
-      await tester.timedDragFrom(const Offset(40, 500), const Offset(90, 0), const Duration(seconds: 1));
+      await tester.timedDragFrom(const Offset(100, 28), const Offset(90, 0), const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
       expect(view, findsOneWidget);
@@ -540,18 +904,19 @@ void main() {
 
     testWidgets('a short flick lands', (tester) async {
       await push(tester);
-      await tester.flingFrom(const Offset(40, 500), const Offset(90, 0), 1500);
+      await tester.flingFrom(const Offset(100, 28), const Offset(90, 0), 1500);
       await tester.pumpAndSettle();
 
       expect(view, findsNothing);
     });
 
-    testWidgets('a swipe that starts on the strip scrolls it instead', (tester) async {
+    testWidgets('a swipe on the canvas pans it instead', (tester) async {
       await push(tester);
-      await tester.flingFrom(tester.getCenter(find.byType(StripTile).first), const Offset(200, 0), 1500);
+      await tester.flingFrom(const Offset(200, 400), const Offset(200, 0), 1500);
       await tester.pumpAndSettle();
 
       expect(view, findsOneWidget);
+      expect(tester.getTopLeft(view).dx, 0);
     });
 
     testWidgets('Back brings the level underneath in from the left', (tester) async {

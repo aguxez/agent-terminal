@@ -261,6 +261,15 @@ pub struct Ask {
     pub at: Option<i64>,
 }
 
+/// When `task` was last claimed.
+pub fn started_at(events: &[Event], task: &str) -> Option<i64> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| event.kind == "task.claimed" && event.payload.id.as_deref() == Some(task))
+        .find_map(|event| event.created_at.as_deref().and_then(at_seconds))
+}
+
 /// When the board recorded `task` finishing: its newest `task.completed`,
 /// `task.failed` or `task.canceled` in a thread's events. A failed task that
 /// was reopened and finished again takes the later one.

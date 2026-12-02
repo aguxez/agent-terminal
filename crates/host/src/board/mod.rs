@@ -25,10 +25,12 @@ pub mod goals;
 pub mod hardline;
 pub mod leases;
 pub mod log;
+pub mod notes;
 pub mod receipt;
 pub mod terms;
 #[cfg(test)]
 pub mod served;
+pub mod standing;
 pub mod stuck;
 pub mod summary;
 pub mod workers;

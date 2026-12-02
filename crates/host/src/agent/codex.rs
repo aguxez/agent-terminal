@@ -110,6 +110,14 @@ struct FileApprovalParams {
     grant_root: Option<String>,
 }
 
+/// What a thread may write.
+#[derive(Debug, Clone, Copy)]
+enum Sandbox {
+    Full,
+    Workspace,
+    ReadOnly,
+}
+
 impl Codex {
     pub async fn start<R, W>(
         reader: R,
@@ -125,6 +133,21 @@ impl Codex {
         Self::start_with(reader, writer, cwd, resume, model, None).await
     }
 
+    /// [`Codex::start`] in Codex's read-only sandbox, where nothing is asked
+    /// and nothing can be written.
+    pub async fn start_reading<R, W>(
+        reader: R,
+        writer: W,
+        cwd: &Path,
+        model: Option<&str>,
+    ) -> anyhow::Result<(Codex, String, mpsc::Receiver<Event>)>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::open(reader, writer, cwd, None, model, Sandbox::ReadOnly).await
+    }
+
     pub async fn start_with<R, W>(
         reader: R,
         writer: W,
@@ -132,6 +155,25 @@ impl Codex {
         resume: Option<&str>,
         model: Option<&str>,
         access: Option<at_proto::Access>,
+    ) -> anyhow::Result<(Codex, String, mpsc::Receiver<Event>)>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let sandbox = match access {
+            Some(at_proto::Access::Full) => Sandbox::Full,
+            _ => Sandbox::Workspace,
+        };
+        Self::open(reader, writer, cwd, resume, model, sandbox).await
+    }
+
+    async fn open<R, W>(
+        reader: R,
+        writer: W,
+        cwd: &Path,
+        resume: Option<&str>,
+        model: Option<&str>,
+        sandbox: Sandbox,
     ) -> anyhow::Result<(Codex, String, mpsc::Receiver<Event>)>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -158,15 +200,19 @@ impl Codex {
 
         let mut params = Map::new();
         params.insert("cwd".into(), json!(cwd.to_string_lossy()));
-        match access {
-            Some(at_proto::Access::Full) => {
+        match sandbox {
+            Sandbox::Full => {
                 params.insert("approvalPolicy".into(), json!("never"));
                 params.insert("sandbox".into(), json!("danger-full-access"));
             }
-            _ => {
+            Sandbox::Workspace => {
                 params.insert("approvalPolicy".into(), json!("on-request"));
                 params.insert("approvalsReviewer".into(), json!("auto_review"));
                 params.insert("sandbox".into(), json!("workspace-write"));
+            }
+            Sandbox::ReadOnly => {
+                params.insert("approvalPolicy".into(), json!("never"));
+                params.insert("sandbox".into(), json!("read-only"));
             }
         }
         if let Some(model) = model {
@@ -866,6 +912,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reading_thread_opens_read_only_and_asks_nothing() {
+        let ((read, write), mut fake) = pair();
+        let (started, (_, _, open)) = timeout(WAIT, async {
+            tokio::join!(Codex::start_reading(read, write, Path::new("/work"), None), fake.handshake("thr-1"))
+        })
+        .await
+        .expect("start timed out");
+        started.expect("start");
+        assert_eq!((open["params"]["sandbox"].as_str(), open["params"]["approvalPolicy"].as_str()), (Some("read-only"), Some("never")));
+    }
+
+    #[tokio::test]
     async fn the_thread_params_per_access() {
         use at_proto::Access::{Ask, Branch, Full};
         for (access, policy, sandbox, reviewer) in [
@@ -903,6 +961,7 @@ mod tests {
             harness_args: vec!["-c".into(), "features.hooks=true".into()],
             task_file: None,
             access: Some(at_proto::Access::Full),
+            read_only: false,
         };
         assert_eq!(
             crate::agent::binding::command_line(&opts),

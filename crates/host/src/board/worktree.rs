@@ -249,6 +249,24 @@ pub async fn remove(lead_cwd: &str, tree: &str, profile: &str) -> Result<()> {
     Ok(())
 }
 
+/// A throwaway tree of `checkout`'s HEAD at `path`, on no branch, for an agent
+/// that only reads; one left at `path` by an earlier run goes first.
+pub async fn detached(checkout: &str, path: &Path) -> Result<()> {
+    let _one_at_a_time = MAKING.lock().await;
+    if path.exists() {
+        discard(checkout, path).await?;
+    }
+    let _ = git(checkout, &["worktree", "prune"]).await;
+    git(checkout, &["worktree", "add", "--detach", &path.to_string_lossy(), "HEAD"]).await?;
+    Ok(())
+}
+
+/// Remove a [`detached`] tree and whatever was left in it.
+pub async fn discard(checkout: &str, path: &Path) -> Result<()> {
+    git(checkout, &["worktree", "remove", "--force", &path.to_string_lossy()]).await?;
+    Ok(())
+}
+
 pub(crate) fn branch_of(profile: &str) -> String {
     format!("board/{profile}")
 }

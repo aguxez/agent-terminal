@@ -249,7 +249,7 @@ mod tests {
     }
 
     fn goal(id: &str, state: &str) -> Goal {
-        Goal { id: id.into(), state: state.into(), claim: None, assigned: None }
+        Goal { id: id.into(), state: state.into(), claim: None, assigned: None, parked: false }
     }
 
     #[test]

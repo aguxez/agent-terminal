@@ -50,6 +50,23 @@ final class GoalReplyReceiver extends Receiver {
   List<ReceiverRun> get runs => [_plain('reply to '), _name('#$goal'), if (lead case final lead?) _plain(' · $lead leads it')];
 }
 
+/// A correction for one task, posted into its goal (the canvas's steer sheet).
+final class CorrectionReceiver extends Receiver {
+  const CorrectionReceiver({required this.task, required this.goal, required this.lead});
+
+  /// Numbers without `#`.
+  final String task;
+  final String goal;
+  final String? lead;
+
+  @override
+  List<ReceiverRun> get runs => [
+        _plain('a correction for '),
+        _name('#$task'),
+        if (lead case final lead?) _plain(" · $lead, #$goal's lead, reads it") else _plain(' · it goes into #$goal'),
+      ];
+}
+
 /// The goal's lead who hears of a message typed to one of its workers.
 typedef ToldLead = ({String lead, String goal});
 

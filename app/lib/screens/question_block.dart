@@ -58,8 +58,8 @@ typedef AskTask = ({String id, String title});
 
 /// `1 of 2 · codex-2 asks · #6 Run the migration on staging`. The count is
 /// there only while more than one waits in the goal.
-String askHeader({required String agent, AskTask? task, int waiting = 1}) => [
-      if (waiting > 1) '1 of $waiting',
+String askHeader({required String agent, AskTask? task, int waiting = 1, int place = 1}) => [
+      if (waiting > 1) '$place of $waiting',
       '$agent asks',
       if (task != null) '#${task.id} ${task.title}',
     ].join(' · ');
@@ -71,11 +71,14 @@ class QuestionBlock extends StatelessWidget {
     required this.onAnswer,
     this.task,
     this.waiting = 1,
+    this.place = 1,
     this.live = true,
     this.typeSecret = false,
     this.surface,
     this.trailing,
     this.onResume,
+    this.ground,
+    this.framed = true,
     super.key,
   });
 
@@ -86,6 +89,15 @@ class QuestionBlock extends StatelessWidget {
 
   /// How many questions wait in the goal; this one is shown first of them (decision CK).
   final int waiting;
+
+  /// Which of [waiting] this one is, where a queue walks past the first.
+  final int place;
+
+  /// What makes the question answerable cold, between its header and it.
+  final Widget? ground;
+
+  /// False where what holds the block is its edge already: the canvas's dock.
+  final bool framed;
 
   /// False while devbox is away or an answer is on its way.
   final bool live;
@@ -126,23 +138,23 @@ class QuestionBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final header = askHeader(agent: agent, task: task, waiting: waiting);
+    final header = askHeader(agent: agent, task: task, waiting: waiting, place: place);
     return Semantics(
       container: true,
       label: header,
       explicitChildNodes: true,
       child: Container(
-        padding: const EdgeInsets.all(AtSpace.space4),
-        decoration: BoxDecoration(
-          color: surface ?? AtColors.paper,
-          border: Border.all(color: AtColors.line),
-        ),
+        padding: framed ? const EdgeInsets.all(AtSpace.space4) : EdgeInsets.zero,
+        decoration: framed
+            ? BoxDecoration(color: surface ?? AtColors.paper, border: Border.all(color: AtColors.line))
+            : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ExcludeSemantics(child: Lbl(header, maxLines: 3)),
             const SizedBox(height: AtSpace.space3),
+            if (ground case final ground?) ...[ground, const SizedBox(height: AtSpace.space3)],
             Flexible(
               child: switch (ask) {
                 PaneAsk(:final question) => _controls(question),

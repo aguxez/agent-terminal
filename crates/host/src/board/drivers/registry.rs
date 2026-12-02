@@ -427,6 +427,15 @@ impl Registry {
         self.end_worker(profile, &format!("the driver exited: {reason}"))
     }
 
+    /// Forget `profile`; the task it was busy with goes back to the board,
+    /// failed by nobody.
+    pub fn give_back(&mut self, profile: &str) -> Vec<Action> {
+        let busy = self.workers.get(profile).and_then(|worker| worker.busy.clone());
+        let actions = busy.map(|task| self.refused(profile, task)).unwrap_or_default();
+        self.remove(profile);
+        actions
+    }
+
     /// Forget `profile`; the task it was busy with fails with `reason`.
     pub fn end_worker(&mut self, profile: &str, reason: &str) -> Vec<Action> {
         let Some(worker) = self.remove(profile) else { return Vec::new() };
@@ -503,6 +512,20 @@ mod tests {
             FromDriver::TurnEnded { reply, .. } => reply,
             _ => unreachable!("turn_ended makes a TurnEnded"),
         }
+    }
+
+    #[test]
+    fn a_worker_given_back_releases_its_task_and_fails_none() {
+        let mut registry = Registry::default();
+        registry.add(worker("hermes-2", "greet", Some("40"), "hermes"));
+        let task = TaskId("812".into());
+        registry.sent("hermes-2", &task);
+        assert_eq!(
+            registry.give_back("hermes-2"),
+            vec![Action::Release { profile: "hermes-2".into(), task: task.clone() }, Action::Woke(task.clone())]
+        );
+        assert!(!registry.knows("hermes-2") && !registry.owes(&task));
+        assert_eq!(registry.view(&task).map(|view| view.state), Some(TaskState::Submitted));
     }
 
     #[test]

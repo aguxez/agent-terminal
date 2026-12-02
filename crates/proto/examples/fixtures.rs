@@ -8,6 +8,56 @@ fn pane(id: &str, kind: PaneKind) -> Pane {
     Pane { id: PaneId(id.into()), tab: 1, kind, title: "Fix the build".into(), size: Some(GridSize { cols: 120, rows: 40 }), seen: false, subagents: 0, member: None }
 }
 
+fn standing(id: &str, title: &str, state: TaskState, at: i64) -> GoalStanding {
+    GoalStanding { id: TaskId(id.into()), title: title.into(), state, at, stalled: false, parked: None, waits: None, reviewed: None, fresh: false, finished_at: None, result: None, pr: None, moved_at: at + 100, moves: Vec::new() }
+}
+
+fn canvas() -> Canvas {
+    let thinker = Author::Agent { pane: None, profile: "codex-think-70".into() };
+    let note = |id: &str, at, text: &str| CanvasNote { id: id.into(), by: Author::You, at, text: text.into(), media: Vec::new(), goal: None, told: false, brought: None };
+    let said = |at, by: &Author, kind, text: &str| Said { at, by: by.clone(), kind, text: text.into(), goal: None, choices: Vec::new() };
+    let thought = |id: &str, kind, state| Thought { id: id.into(), at: 600, kind, notes: vec!["61".into()], state, by: None, said: Vec::new(), bundles: Vec::new() };
+    Canvas {
+        goals: vec![
+            GoalStanding { stalled: true, moves: vec![Move { at: 150, what: Moved::Started, task: Some(TaskId("99".into())) }, Move { at: 170, what: Moved::Asked, task: Some(TaskId("98".into())) }, Move { at: 180, what: Moved::Failed, task: Some(TaskId("97".into())) }, Move { at: 200, what: Moved::Done, task: Some(TaskId("96".into())) }], ..standing("21", "Add Spanish to the booking page", TaskState::Working, 100) },
+            GoalStanding { waits: Some(Waits::Review), finished_at: Some(300), result: Some("PR #61 open for your review".into()), pr: Some(PullRequest { number: 61, url: "https://forge.example/a/b/pulls/61".into(), state: PullState::Open }), moves: vec![Move { at: 300, what: Moved::Finished, task: None }], ..standing("50", "Add a no-show counter", TaskState::Done, 90) },
+            GoalStanding { waits: Some(Waits::Read), finished_at: Some(310), ..standing("53", "Translate the reminder email", TaskState::Done, 91) },
+            GoalStanding { fresh: true, finished_at: Some(250), ..standing("48", "Fix the double booking", TaskState::Done, 80) },
+            GoalStanding { parked: Some(400), ..standing("45", "Move images", TaskState::Ready, 70) },
+            GoalStanding { reviewed: Some(410), finished_at: Some(220), ..standing("52", "Archive old appointments", TaskState::Done, 60) },
+        ],
+        notes: vec![
+            note("61", 500, "Staff photos on the team page"),
+            CanvasNote { brought: Some(Brought { what: BroughtIn { kind: BroughtKind::Link, from: Some("Chrome".into()) }, waiting: true, suggested: Some(TaskId("21".into())) }), ..note("62", 501, "stripe.com · Apple Pay on the web") },
+            CanvasNote { by: Author::Agent { pane: None, profile: "hermes-9".into() }, goal: Some(TaskId("21".into())), told: true, brought: Some(Brought { what: BroughtIn { kind: BroughtKind::File, from: None }, waiting: false, suggested: None }), ..note("63", 502, "Thumbnails are 2 MB each") },
+        ],
+        thoughts: vec![
+            Thought {
+                by: Some(thinker.clone()),
+                said: vec![
+                    Said { goal: Some(TaskId("21".into())), ..said(601, &thinker, SaidKind::Option, "SMS only without email") },
+                    said(601, &thinker, SaidKind::Risk, "It touches what #21 is changing."),
+                    Said { choices: vec!["Out soon".into(), "Every case".into()], ..said(601, &thinker, SaidKind::Asks, "Out soon or every case?") },
+                    said(602, &Author::You, SaidKind::You, "Out soon"),
+                    said(603, &thinker, SaidKind::Then, "One goal for the smallest version."),
+                    said(603, &thinker, SaidKind::Plain, "That is all."),
+                ],
+                ..thought("70", ThinkKind::Think, ThoughtState::Answered)
+            },
+            Thought {
+                bundles: vec![
+                    Bundle { notes: vec!["61".into()], into: BundleInto::Goal { goal: TaskId("21".into()) } },
+                    Bundle { notes: vec!["62".into()], into: BundleInto::New { title: "Tidy the public site".into() } },
+                    Bundle { notes: vec!["63".into()], into: BundleInto::Keep },
+                ],
+                ..thought("71", ThinkKind::Sort, ThoughtState::Answered)
+            },
+            thought("72", ThinkKind::Think, ThoughtState::Failed { reason: "codex did not start".into() }),
+            thought("73", ThinkKind::Sort, ThoughtState::Thinking),
+        ],
+    }
+}
+
 fn main() -> serde_json::Result<()> {
     let agent = |status| PaneKind::Agent { harness: Harness::Hermes, status, completion_seq: 12, state_change_seq: 40 };
     let fleet = Fleet {
@@ -304,6 +354,10 @@ fn main() -> serde_json::Result<()> {
             efforts: None,
             failed: None,
         },
+        ServerMsg::Canvas { channel: ChannelId("nails".into()), canvas: canvas() },
+        ServerMsg::CanvasActed { request: 41, id: Some("61".into()) },
+        ServerMsg::CanvasActed { request: 42, id: None },
+        ServerMsg::CanvasActFailed { request: 43, reason: "goal #21 has no lead to nudge".into() },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
     for state in [NoticeState::Telling, NoticeState::Told, NoticeState::Failed { reason: "goal #23 has no lead: it did not start".into() }] {
@@ -347,7 +401,8 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::WatchChannel { channel: ChannelId("nails".into()) },
         ClientMsg::ReadOlder { channel: ChannelId("nails".into()), before: "2".into() },
         ClientMsg::UnwatchChannel { channel: ChannelId("nails".into()) },
-        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false, terms: None, agrees: None, hardline: None },
+        ClientMsg::Post { request: 20, channel: ChannelId("nails".into()), text: "@[t2] plan it".into(), thread: None, mentions: vec![PaneId("t2".into())], media: Vec::new(), files: Vec::new(), resume: false, terms: None, agrees: None, hardline: None, notes: Vec::new() },
+        ClientMsg::Post { request: 48, channel: ChannelId("nails".into()), text: "Tidy the public site".into(), thread: None, mentions: Vec::new(), media: Vec::new(), files: Vec::new(), resume: false, terms: Some(GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: None, ask: AskWhen::AtBack }), agrees: None, hardline: None, notes: vec!["61".into(), "62".into()] },
         ClientMsg::Post {
             request: 27,
             channel: ChannelId("nails".into()),
@@ -360,6 +415,7 @@ fn main() -> serde_json::Result<()> {
             terms: Some(GoalTerms { done: DoneMeans::Pr, access: Access::Branch, back: Some(1_795_344_720), ask: AskWhen::AtBack }),
             agrees: None,
             hardline: None,
+            notes: Vec::new(),
         },
         ClientMsg::Post {
             request: 29,
@@ -373,6 +429,7 @@ fn main() -> serde_json::Result<()> {
             terms: None,
             agrees: None,
             hardline: Some(HardLineAnswer::AllowOnce),
+            notes: Vec::new(),
         },
         ClientMsg::Post {
             request: 28,
@@ -386,6 +443,7 @@ fn main() -> serde_json::Result<()> {
             terms: None,
             agrees: Some("31".into()),
             hardline: None,
+            notes: Vec::new(),
         },
         ClientMsg::Post {
             request: 21,
@@ -399,6 +457,7 @@ fn main() -> serde_json::Result<()> {
             terms: None,
             agrees: None,
             hardline: None,
+            notes: Vec::new(),
         },
         ClientMsg::Resume { request: 22, channel: ChannelId("nails".into()), task: TaskId("6".into()) },
         ClientMsg::CloseGoal { request: 24, channel: ChannelId("nails".into()), goal: TaskId("20".into()) },
@@ -423,6 +482,13 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::ReadModels { harness: "hermes".into() },
         ClientMsg::RegisterPush { request: 14, push: PushRegistration { platform: PushPlatform::Android, token: "fcm-token".into(), key: "AAAA".into(), device: "BBBB".into(), kinds: vec![NotifyKind::Approvals, NotifyKind::Questions, NotifyKind::Secrets, NotifyKind::Failed, NotifyKind::Holds] } },
         ClientMsg::UnregisterPush { request: 15, key: "AAAA".into() },
+        ClientMsg::GoalAct { request: 41, channel: ChannelId("nails".into()), goal: TaskId("21".into()), act: GoalAct::Nudge },
+        ClientMsg::GoalAct { request: 42, channel: ChannelId("nails".into()), goal: TaskId("48".into()), act: GoalAct::PutAway },
+        ClientMsg::AddNote { request: 43, channel: ChannelId("nails".into()), text: "Dark mode for the staff view".into(), media: Vec::new(), files: Vec::new(), brought: None },
+        ClientMsg::AddNote { request: 44, channel: ChannelId("nails".into()), text: "FAIL reminders.test.ts".into(), media: Vec::new(), files: Vec::new(), brought: Some(BroughtIn { kind: BroughtKind::Text, from: Some("Termux".into()) }) },
+        ClientMsg::NoteAct { request: 45, channel: ChannelId("nails".into()), notes: vec!["61".into(), "62".into()], act: NoteAct::File { goal: TaskId("21".into()) } },
+        ClientMsg::NoteAct { request: 46, channel: ChannelId("nails".into()), notes: vec!["61".into()], act: NoteAct::Discard },
+        ClientMsg::Think { request: 47, channel: ChannelId("nails".into()), kind: ThinkKind::Sort, notes: vec!["61".into(), "62".into()] },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
     let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };

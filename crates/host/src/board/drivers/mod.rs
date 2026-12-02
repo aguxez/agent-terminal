@@ -3,6 +3,7 @@
 
 pub mod conn;
 pub mod registry;
+pub mod think;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -61,6 +62,19 @@ pub fn headless_args(kind: &str, access: at_proto::Access, launcher_args: &[Stri
         ("codex", _) => vec!["-c".to_owned(), "features.hooks=true".to_owned()],
         ("claude", _) => launcher_args.to_vec(),
         _ => Vec::new(),
+    }
+}
+
+/// What holds a headless `kind` to reading, beside `--read-only`; None for a
+/// harness that cannot be held to it. Codex takes its read-only sandbox from
+/// `--read-only`. Claude is given only its tools that read, and no MCP server.
+/// agy asks before it writes or runs, and every ask is refused. Hermes runs
+/// ordinary commands without asking, so it is never asked to think.
+pub fn read_only_args(kind: &str) -> Option<Vec<String>> {
+    match kind {
+        "codex" | "agy" => Some(Vec::new()),
+        "claude" => Some(["--tools=Read,Glob,Grep", "--strict-mcp-config"].map(str::to_owned).into()),
+        _ => None,
     }
 }
 
@@ -597,6 +611,15 @@ impl Drivers {
     /// Fail the task it is busy with, close a driver's pane, remove its
     /// socket and forget it. Its reader stops at the EOF the closed pane
     /// gives it, acting on nothing: the worker is no longer current.
+    /// Let go of `profile` without ending its work: a task it was on goes back
+    /// to the board. Its terminal is the caller's to close.
+    pub async fn give_back(&self, profile: &str) {
+        let actions = self.registry().give_back(profile);
+        lock(&self.shared.writers).remove(profile);
+        self.shared.remove_socket(profile, None);
+        run(&self.shared, profile, actions).await;
+    }
+
     pub async fn end(&self, host: &Host, profile: &str) -> Result<()> {
         let (pane, actions) = {
             let mut registry = self.registry();
@@ -917,6 +940,7 @@ mod tests {
                 harness_args: Vec::new(),
                 task_file: None,
                 access: None,
+                read_only: false,
             }))
         }
 

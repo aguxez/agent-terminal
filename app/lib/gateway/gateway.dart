@@ -57,6 +57,8 @@ final class Attempting extends GatewayStatus {
   final bool first;
 }
 
+/// The host answered: a socket alone says nothing, since the phone's local
+/// forward accepts one with no network behind it.
 final class GatewayLive extends GatewayStatus {
   const GatewayLive();
 }
@@ -114,6 +116,8 @@ final class GatewayClient {
   final List<ClientMsg> Function() resume;
 
   final List<Duration> backoff;
+
+  /// How long the socket may take, and then the host's first line.
   final Duration attemptTimeout;
 
   final _messages = StreamController<ServerMsg>.broadcast();
@@ -123,6 +127,8 @@ final class GatewayClient {
   StreamSubscription<String>? _lines;
   Timer? _countdown;
   Timer? _waitTimer;
+  // Set while a socket is open and the host has not said anything on it.
+  Timer? _unanswered;
   int _failures = 0;
   // Bumped by every attempt and every drop, so an attempt that was overtaken
   // (Retry now while connecting) closes its own socket instead of orphaning it.
@@ -155,7 +161,7 @@ final class GatewayClient {
   /// False when there is no connection to write to: the message is dropped.
   bool send(ClientMsg msg) {
     final channel = _channel;
-    if (channel == null) return false;
+    if (channel == null || _unanswered != null) return false;
     channel.send(encodeLine(msg.toJson()));
     return true;
   }
@@ -170,6 +176,8 @@ final class GatewayClient {
 
   void _dropChannel() {
     _generation += 1;
+    _unanswered?.cancel();
+    _unanswered = null;
     _lines?.cancel();
     _lines = null;
     final channel = _channel;
@@ -194,9 +202,6 @@ final class GatewayClient {
       return;
     }
     _channel = channel;
-    _failures = 0;
-    _everLive = true;
-    _statuses.add(const GatewayLive());
     channel.send(encodeLine(hello.toJson()));
     for (final msg in resume()) {
       channel.send(encodeLine(msg.toJson()));
@@ -205,6 +210,7 @@ final class GatewayClient {
       if (generation == _generation) _fail();
     }
 
+    _unanswered = Timer(attemptTimeout, lost);
     _lines = channel.lines.listen(
       _onLine,
       onError: (Object _) => lost(),
@@ -215,7 +221,17 @@ final class GatewayClient {
 
   void _onLine(String line) {
     final msg = decodeServerLine(line);
-    if (msg != null) _messages.add(msg);
+    if (msg == null) return;
+    if (_unanswered != null) _answered();
+    _messages.add(msg);
+  }
+
+  void _answered() {
+    _unanswered?.cancel();
+    _unanswered = null;
+    _failures = 0;
+    _everLive = true;
+    _statuses.add(const GatewayLive());
   }
 
   void _stopWaiting() {

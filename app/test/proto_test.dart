@@ -35,6 +35,7 @@ void main() {
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
       'close_goal', 'read_channel_settings', 'set_channel_settings', 'read_models',
       'lead_notice', 'tell_lead',
+      'canvas', 'canvas_acted', 'canvas_act_failed', 'goal_act', 'add_note', 'note_act', 'think',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -310,6 +311,17 @@ void main() {
     expect(workspace.path, isNull);
   });
 
+  test('a canvas reads typed, with a filed note, a suggested home and a failed thought', () {
+    final msg = ServerMsg.fromJson(lines.firstWhere((l) => l['type'] == 'canvas')) as CanvasMsg;
+    final canvas = msg.canvas;
+    expect(canvas.goals.where((g) => g.waits != null).map((g) => g.waits), [Waits.review, Waits.read]);
+    expect(canvas.goals.singleWhere((g) => g.fresh).id, '48');
+    expect(canvas.notes[1].brought?.suggested, '21');
+    expect(canvas.notes[2].goal, '21');
+    expect(canvas.thoughts[1].bundles.map((b) => b.into), [isA<IntoGoal>(), isA<IntoNewGoal>(), isA<IntoKeep>()]);
+    expect(canvas.thoughts[2].state, isA<ThoughtFailed>().having((s) => s.reason, 'reason', 'codex did not start'));
+  });
+
   test('an unknown message type is refused, not guessed', () {
     expect(() => ServerMsg.fromJson({'type': 'shrug'}), throwsFormatException);
     expect(() => ClientMsg.fromJson({'type': 'shrug'}), throwsFormatException);
@@ -351,7 +363,7 @@ const _serverTypes = {
   'worktree_created', 'create_worktree_failed', 'sessions',
   'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
   'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
-  'lead_notice', 'push_registered', 'push_failed',
+  'lead_notice', 'push_registered', 'push_failed', 'canvas', 'canvas_acted', 'canvas_act_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

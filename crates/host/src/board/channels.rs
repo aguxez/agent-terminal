@@ -97,6 +97,8 @@ pub struct Directory {
     /// Per channel, the tasks whose hard-line question is parked until the
     /// check-back (decision BY): on hold, but nothing asks the person yet.
     parked: BTreeMap<String, BTreeSet<String>>,
+    /// Per channel, the roots of its notes and thoughts, once read.
+    asides: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What a task's history says that no view of it does: the newest question
@@ -104,6 +106,8 @@ pub struct Directory {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
     pub ask: Option<crate::board::log::Ask>,
+    /// When somebody last claimed it.
+    pub started: Option<i64>,
     pub finished: Option<i64>,
     /// The actor that finished it, which says who closed a goal.
     pub closer: Option<String>,
@@ -113,6 +117,7 @@ impl History {
     pub fn of(events: &[crate::board::client::Event], task: &str) -> Self {
         Self {
             ask: crate::board::log::last_ask(events, task),
+            started: crate::board::log::started_at(events, task),
             finished: crate::board::log::finished_at(events, task),
             closer: crate::board::log::closer(events, task),
         }
@@ -173,6 +178,7 @@ impl Directory {
 pub struct Shared {
     inner: Arc<RwLock<Directory>>,
     feed: Arc<watch::Sender<u64>>,
+    due: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Shared {
@@ -184,7 +190,7 @@ impl Default for Shared {
 impl Shared {
     pub fn new() -> Self {
         let (feed, _) = watch::channel(0_u64);
-        Self { inner: Arc::new(RwLock::new(Directory::default())), feed: Arc::new(feed) }
+        Self { inner: Arc::new(RwLock::new(Directory::default())), feed: Arc::new(feed), due: Arc::default() }
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Directory> {
@@ -224,6 +230,13 @@ impl Shared {
 
     pub fn finished_goal(&self, channel: &str, goal: &str) -> Option<String> {
         self.read().finished_goal(channel, goal)
+    }
+
+    /// Whether the cache holds `goal` parked.
+    pub fn parked_goal(&self, channel: &str, goal: &str) -> bool {
+        self.read().channels.get(channel).is_some_and(|cached| {
+            cached.tasks.iter().any(|thread| thread.message.id == goal && crate::board::standing::parked(&thread.message).is_some())
+        })
     }
 
     /// One channel's tasks as the board listed them, now.
@@ -331,6 +344,32 @@ impl Shared {
         changed
     }
 
+    /// The roots of `channel`'s notes and thoughts, once somebody read them.
+    pub fn asides(&self, channel: &str) -> Option<BTreeSet<String>> {
+        self.read().asides.get(channel).cloned()
+    }
+
+    pub fn set_asides(&self, channel: &str, roots: BTreeSet<String>) {
+        self.write().asides.insert(channel.to_owned(), roots);
+    }
+
+    /// A note or thought the host just posted, before the next read.
+    pub fn add_aside(&self, channel: &str, root: &str) {
+        if let Some(roots) = self.write().asides.get_mut(channel) {
+            roots.insert(root.to_owned());
+        }
+    }
+
+    /// Something the person did waits on the glue: a note to tell a lead of, a
+    /// thought to answer, a goal to park.
+    pub fn wake(&self) {
+        self.due.notify_one();
+    }
+
+    pub async fn woken(&self) {
+        self.due.notified().await;
+    }
+
     pub fn bump(&self) {
         self.feed.send_modify(|generation| *generation = generation.wrapping_add(1));
     }
@@ -416,9 +455,13 @@ pub fn view(directory: &Directory, principal: &str, handle: &str, bound: &[Bound
         .collect();
     for (channel, cached) in &directory.channels {
         let parked = directory.parked.get(channel).cloned().unwrap_or_default();
-        view.counts.insert(channel.clone(), Counts::of(&cached.tasks, &parked));
+        let resting = crate::board::standing::resting(&cached.tasks, |message| {
+            crate::board::goals::goal_by_maker(message, |actor| makers.get(actor).cloned())
+        });
+        let awake: Vec<TaskThread> = cached.tasks.iter().filter(|thread| !resting.contains(&thread.message.id)).cloned().collect();
+        view.counts.insert(channel.clone(), Counts::of(&awake, &parked));
         let facts = summary::Facts { holds: &directory.blocks, unstarted: &directory.unstarted, parked: &parked, faces: &faces, makers: &makers };
-        view.goals.insert(channel.clone(), summary::goals(&cached.tasks, &facts));
+        view.goals.insert(channel.clone(), summary::goals(&awake, &facts));
     }
     for terminal in bound {
         view.counts.entry(terminal.channel.clone()).or_default();

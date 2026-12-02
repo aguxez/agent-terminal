@@ -1137,7 +1137,7 @@ final class ChannelGoal extends ChannelEntry {
 
   /// This goal as the phone draws it before the host says so; every field it
   /// is not given is kept.
-  ChannelGoal copyWith({TaskState? state, Hold? hold, GoalCloser? closed, ReadBack? readback}) => ChannelGoal(
+  ChannelGoal copyWith({TaskState? state, Hold? hold, GoalCloser? closed, ReadBack? readback, bool? stalled}) => ChannelGoal(
         id: id,
         by: by,
         at: at,
@@ -1153,7 +1153,7 @@ final class ChannelGoal extends ChannelEntry {
         finishedAt: finishedAt,
         terms: terms,
         readback: readback ?? this.readback,
-        stalled: stalled,
+        stalled: stalled ?? this.stalled,
         hardline: hardline,
         receipt: receipt,
       );
@@ -1940,6 +1940,526 @@ final class CompactedTurn extends Turn {
   Map<String, Object?> toJson() => {'kind': 'compacted', 'at': at};
 }
 
+/// What a workspace's canvas draws that its log does not say, built from the
+/// whole channel. Sent after a watched channel's log and again when it
+/// changes; each one replaces the last.
+final class WorkspaceCanvas {
+  const WorkspaceCanvas({this.goals = const [], this.notes = const [], this.thoughts = const []});
+
+  factory WorkspaceCanvas.fromJson(Map<String, Object?> m) => WorkspaceCanvas(
+        goals: jsonOptObjectList(m, 'goals').map(GoalStanding.fromJson).toList(growable: false),
+        notes: jsonOptObjectList(m, 'notes').map(CanvasNote.fromJson).toList(growable: false),
+        thoughts: jsonOptObjectList(m, 'thoughts').map(Thought.fromJson).toList(growable: false),
+      );
+
+  /// Every open goal and every finished one still on the shelf, oldest first.
+  final List<GoalStanding> goals;
+
+  /// The notes not discarded, oldest first.
+  final List<CanvasNote> notes;
+
+  /// What headless agents were asked about the notes, oldest first.
+  final List<Thought> thoughts;
+
+  Map<String, Object?> toJson() => {
+        if (goals.isNotEmpty) 'goals': [for (final g in goals) g.toJson()],
+        if (notes.isNotEmpty) 'notes': [for (final n in notes) n.toJson()],
+        if (thoughts.isNotEmpty) 'thoughts': [for (final t in thoughts) t.toJson()],
+      };
+}
+
+/// Where a goal stands with the person.
+final class GoalStanding {
+  const GoalStanding({
+    required this.id,
+    required this.title,
+    required this.state,
+    required this.at,
+    this.stalled = false,
+    this.parked,
+    this.waits,
+    this.reviewed,
+    this.fresh = false,
+    this.finishedAt,
+    this.result,
+    this.pr,
+    required this.movedAt,
+    this.moves = const [],
+  });
+
+  factory GoalStanding.fromJson(Map<String, Object?> m) => GoalStanding(
+        id: jsonStr(m, 'id'),
+        title: jsonStr(m, 'title'),
+        state: TaskState.fromJson(jsonStr(m, 'state')),
+        at: jsonInt(m, 'at'),
+        stalled: m['stalled'] == true,
+        parked: jsonOptInt(m, 'parked'),
+        waits: jsonOptStr(m, 'waits') == null ? null : Waits.fromJson(jsonStr(m, 'waits')),
+        reviewed: jsonOptInt(m, 'reviewed'),
+        fresh: m['fresh'] == true,
+        finishedAt: jsonOptInt(m, 'finished_at'),
+        result: jsonOptStr(m, 'result'),
+        pr: jsonOptMap(m, 'pr') == null ? null : PullRequest.fromJson(jsonMap(m, 'pr')),
+        movedAt: jsonInt(m, 'moved_at'),
+        moves: jsonOptObjectList(m, 'moves').map(Move.fromJson).toList(growable: false),
+      );
+
+  final String id;
+  final String title;
+  final TaskState state;
+  final int at;
+
+  /// Its lead went idle without finishing it.
+  final bool stalled;
+
+  /// When the person parked it.
+  final int? parked;
+
+  /// Done by its agents, not yet by the person.
+  final Waits? waits;
+  final int? reviewed;
+
+  /// Finished news the person has not put away.
+  final bool fresh;
+  final int? finishedAt;
+  final String? result;
+  final PullRequest? pr;
+
+  /// When anything last happened in it, Unix seconds.
+  final int movedAt;
+
+  /// What happened in it, oldest first, the newest few.
+  final List<Move> moves;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'title': title,
+        'state': state.json,
+        'at': at,
+        if (stalled) 'stalled': true,
+        'parked': ?parked,
+        if (waits case final waits?) 'waits': waits.json,
+        'reviewed': ?reviewed,
+        if (fresh) 'fresh': true,
+        'finished_at': ?finishedAt,
+        'result': ?result,
+        if (pr case final pr?) 'pr': pr.toJson(),
+        'moved_at': movedAt,
+        if (moves.isNotEmpty) 'moves': [for (final m in moves) m.toJson()],
+      };
+}
+
+/// What a finished goal still asks of the person.
+enum Waits {
+  /// A pull request to review.
+  review,
+
+  /// Drafts to read.
+  read;
+
+  static Waits fromJson(String raw) => _named(values, raw, 'waits');
+  String get json => _snake(name);
+}
+
+final class Move {
+  const Move({required this.at, required this.what, this.task});
+
+  factory Move.fromJson(Map<String, Object?> m) =>
+      Move(at: jsonInt(m, 'at'), what: Moved.fromJson(jsonStr(m, 'what')), task: jsonOptStr(m, 'task'));
+
+  final int at;
+  final Moved what;
+
+  /// Null when it happened to the goal itself.
+  final String? task;
+
+  Map<String, Object?> toJson() => {'at': at, 'what': what.json, 'task': ?task};
+}
+
+enum Moved {
+  started,
+  done,
+  failed,
+
+  /// A question waits since then.
+  asked,
+  finished;
+
+  static Moved fromJson(String raw) => _named(values, raw, 'move');
+  String get json => _snake(name);
+}
+
+/// What the person does to a goal from its card or the shelf.
+enum GoalAct {
+  nudge,
+  restart,
+  park,
+  unpark,
+  reviewed,
+  putAway;
+
+  static GoalAct fromJson(String raw) => _named(values, raw, 'goal act');
+  String get json => _snake(name);
+}
+
+/// A note of a workspace: typed or said, brought in from another app, or an
+/// agent's finding.
+final class CanvasNote {
+  const CanvasNote({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.text,
+    this.media = const [],
+    this.goal,
+    this.told = false,
+    this.brought,
+  });
+
+  factory CanvasNote.fromJson(Map<String, Object?> m) => CanvasNote(
+        id: jsonStr(m, 'id'),
+        by: Author.fromJson(jsonMap(m, 'by')),
+        at: jsonInt(m, 'at'),
+        text: jsonStr(m, 'text'),
+        media: jsonOptObjectList(m, 'media').map(Media.fromJson).toList(growable: false),
+        goal: jsonOptStr(m, 'goal'),
+        told: m['told'] == true,
+        brought: jsonOptMap(m, 'brought') == null ? null : Brought.fromJson(jsonMap(m, 'brought')),
+      );
+
+  final String id;
+  final Author by;
+  final int at;
+  final String text;
+  final List<Media> media;
+
+  /// The goal it was handed to; null while loose.
+  final String? goal;
+
+  /// That goal's lead has heard of it.
+  final bool told;
+
+  /// Set for a note shared in from another app.
+  final Brought? brought;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'by': by.toJson(),
+        'at': at,
+        'text': text,
+        if (media.isNotEmpty) 'media': [for (final m in media) m.toJson()],
+        'goal': ?goal,
+        if (told) 'told': true,
+        if (brought case final brought?) 'brought': brought.toJson(),
+      };
+}
+
+enum BroughtKind {
+  text,
+  link,
+  file;
+
+  static BroughtKind fromJson(String raw) => _named(values, raw, 'brought kind');
+  String get json => name;
+}
+
+/// What this phone shares into Redil from another app.
+final class BroughtIn {
+  const BroughtIn({required this.kind, this.from});
+
+  factory BroughtIn.fromJson(Map<String, Object?> m) =>
+      BroughtIn(kind: BroughtKind.fromJson(jsonStr(m, 'kind')), from: jsonOptStr(m, 'from'));
+
+  final BroughtKind kind;
+
+  /// The app it came from, by its label.
+  final String? from;
+
+  Map<String, Object?> toJson() => {'kind': kind.json, 'from': ?from};
+}
+
+final class Brought {
+  const Brought({required this.what, this.waiting = false, this.suggested});
+
+  factory Brought.fromJson(Map<String, Object?> m) => Brought(
+        what: BroughtIn.fromJson(m),
+        waiting: m['waiting'] == true,
+        suggested: jsonOptStr(m, 'suggested'),
+      );
+
+  final BroughtIn what;
+
+  /// Still waiting in the tray.
+  final bool waiting;
+
+  /// The open goal whose title it reads closest to, while it waits.
+  final String? suggested;
+
+  Map<String, Object?> toJson() =>
+      {...what.toJson(), if (waiting) 'waiting': true, 'suggested': ?suggested};
+}
+
+/// What the person does with notes. Nothing is deleted.
+sealed class NoteAct {
+  const NoteAct();
+
+  factory NoteAct.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'do')) {
+        'discard' => const DiscardNotes(),
+        'restore' => const RestoreNotes(),
+        'file' => FileNotes(jsonStr(m, 'goal')),
+        'unfile' => const UnfileNotes(),
+        'place' => const PlaceNotes(),
+        final other => throw FormatException('unknown note act: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+/// Off the canvas, until [RestoreNotes]. Also dismisses a thought, by its id.
+final class DiscardNotes extends NoteAct {
+  const DiscardNotes();
+
+  @override
+  Map<String, Object?> toJson() => {'do': 'discard'};
+}
+
+final class RestoreNotes extends NoteAct {
+  const RestoreNotes();
+
+  @override
+  Map<String, Object?> toJson() => {'do': 'restore'};
+}
+
+/// Hand them to an open goal, whose lead is told.
+final class FileNotes extends NoteAct {
+  const FileNotes(this.goal);
+
+  final String goal;
+
+  @override
+  Map<String, Object?> toJson() => {'do': 'file', 'goal': goal};
+}
+
+final class UnfileNotes extends NoteAct {
+  const UnfileNotes();
+
+  @override
+  Map<String, Object?> toJson() => {'do': 'unfile'};
+}
+
+/// Move something brought in from the tray to the canvas.
+final class PlaceNotes extends NoteAct {
+  const PlaceNotes();
+
+  @override
+  Map<String, Object?> toJson() => {'do': 'place'};
+}
+
+enum ThinkKind {
+  /// Think the notes through and say what it makes of them.
+  think,
+
+  /// Propose bundles of them.
+  sort;
+
+  static ThinkKind fromJson(String raw) => _named(values, raw, 'think kind');
+  String get json => name;
+}
+
+/// One request to a headless agent that reads the notes and the workspace and
+/// changes nothing. A follow-up is a post in the thread [id].
+final class Thought {
+  const Thought({
+    required this.id,
+    required this.at,
+    required this.kind,
+    required this.notes,
+    required this.state,
+    this.by,
+    this.said = const [],
+    this.bundles = const [],
+  });
+
+  factory Thought.fromJson(Map<String, Object?> m) => Thought(
+        id: jsonStr(m, 'id'),
+        at: jsonInt(m, 'at'),
+        kind: ThinkKind.fromJson(jsonStr(m, 'kind')),
+        notes: jsonStrList(m, 'notes'),
+        state: ThoughtState.fromJson(jsonMap(m, 'state')),
+        by: jsonOptMap(m, 'by') == null ? null : Author.fromJson(jsonMap(m, 'by')),
+        said: jsonOptObjectList(m, 'said').map(Said.fromJson).toList(growable: false),
+        bundles: jsonOptObjectList(m, 'bundles').map(Bundle.fromJson).toList(growable: false),
+      );
+
+  final String id;
+  final int at;
+  final ThinkKind kind;
+
+  /// The notes it was asked about.
+  final List<String> notes;
+  final ThoughtState state;
+
+  /// The agent that answered last.
+  final Author? by;
+
+  /// For [ThinkKind.think]: what was said, oldest first.
+  final List<Said> said;
+
+  /// For [ThinkKind.sort]: the newest proposal.
+  final List<Bundle> bundles;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'at': at,
+        'kind': kind.json,
+        'notes': notes,
+        'state': state.toJson(),
+        if (by case final by?) 'by': by.toJson(),
+        if (said.isNotEmpty) 'said': [for (final s in said) s.toJson()],
+        if (bundles.isNotEmpty) 'bundles': [for (final b in bundles) b.toJson()],
+      };
+}
+
+sealed class ThoughtState {
+  const ThoughtState();
+
+  factory ThoughtState.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'is')) {
+        'thinking' => const ThoughtThinking(),
+        'answered' => const ThoughtAnswered(),
+        'failed' => ThoughtFailed(jsonStr(m, 'reason')),
+        final other => throw FormatException('unknown thought state: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class ThoughtThinking extends ThoughtState {
+  const ThoughtThinking();
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'thinking'};
+}
+
+final class ThoughtAnswered extends ThoughtState {
+  const ThoughtAnswered();
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'answered'};
+}
+
+/// It could not answer; a follow-up tries again.
+final class ThoughtFailed extends ThoughtState {
+  const ThoughtFailed(this.reason);
+
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'failed', 'reason': reason};
+}
+
+enum SaidKind {
+  you,
+  option,
+  risk,
+  asks,
+  then,
+  plain;
+
+  static SaidKind fromJson(String raw) => _named(values, raw, 'said kind');
+  String get json => name;
+}
+
+final class Said {
+  const Said({
+    required this.at,
+    required this.by,
+    required this.kind,
+    required this.text,
+    this.goal,
+    this.choices = const [],
+  });
+
+  factory Said.fromJson(Map<String, Object?> m) => Said(
+        at: jsonInt(m, 'at'),
+        by: Author.fromJson(jsonMap(m, 'by')),
+        kind: SaidKind.fromJson(jsonStr(m, 'kind')),
+        text: jsonStr(m, 'text'),
+        goal: jsonOptStr(m, 'goal'),
+        choices: jsonOptStrList(m, 'choices'),
+      );
+
+  final int at;
+  final Author by;
+  final SaidKind kind;
+  final String text;
+
+  /// The open goal this belongs to, which the app offers to add the notes to.
+  final String? goal;
+
+  /// The answers an [SaidKind.asks] offers.
+  final List<String> choices;
+
+  Map<String, Object?> toJson() => {
+        'at': at,
+        'by': by.toJson(),
+        'kind': kind.json,
+        'text': text,
+        'goal': ?goal,
+        if (choices.isNotEmpty) 'choices': choices,
+      };
+}
+
+/// A proposal of a sort: nothing moves until the person acts on it.
+final class Bundle {
+  const Bundle({required this.notes, required this.into});
+
+  factory Bundle.fromJson(Map<String, Object?> m) =>
+      Bundle(notes: jsonStrList(m, 'notes'), into: BundleInto.fromJson(jsonMap(m, 'into')));
+
+  final List<String> notes;
+  final BundleInto into;
+
+  Map<String, Object?> toJson() => {'notes': notes, 'into': into.toJson()};
+}
+
+sealed class BundleInto {
+  const BundleInto();
+
+  factory BundleInto.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'is')) {
+        'goal' => IntoGoal(jsonStr(m, 'goal')),
+        'new' => IntoNewGoal(jsonStr(m, 'title')),
+        'keep' => const IntoKeep(),
+        final other => throw FormatException('unknown bundle: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+final class IntoGoal extends BundleInto {
+  const IntoGoal(this.goal);
+
+  final String goal;
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'goal', 'goal': goal};
+}
+
+final class IntoNewGoal extends BundleInto {
+  const IntoNewGoal(this.title);
+
+  final String title;
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'new', 'title': title};
+}
+
+final class IntoKeep extends BundleInto {
+  const IntoKeep();
+
+  @override
+  Map<String, Object?> toJson() => {'is': 'keep'};
+}
+
 sealed class ClientMsg {
   const ClientMsg();
 
@@ -2034,6 +2554,40 @@ sealed class ClientMsg {
           terms: jsonOptMap(m, 'terms') == null ? null : GoalTerms.fromJson(jsonMap(m, 'terms')),
           agrees: jsonOptStr(m, 'agrees'),
           hardline: jsonOptStr(m, 'hardline') == null ? null : HardLineAnswer.fromJson(jsonStr(m, 'hardline')),
+          notes: jsonOptStrList(m, 'notes'),
+        );
+      case 'goal_act':
+        return GoalActMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          goal: jsonStr(m, 'goal'),
+          act: GoalAct.fromJson(jsonStr(m, 'act')),
+        );
+      case 'add_note':
+        return AddNoteMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          text: jsonStr(m, 'text'),
+          media: jsonOptStrList(m, 'media'),
+          files: [
+            for (final f in jsonOptObjectList(m, 'files'))
+              SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name')),
+          ],
+          brought: jsonOptMap(m, 'brought') == null ? null : BroughtIn.fromJson(jsonMap(m, 'brought')),
+        );
+      case 'note_act':
+        return NoteActMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          notes: jsonStrList(m, 'notes'),
+          act: NoteAct.fromJson(jsonMap(m, 'act')),
+        );
+      case 'think':
+        return ThinkMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          kind: ThinkKind.fromJson(jsonStr(m, 'kind')),
+          notes: jsonStrList(m, 'notes'),
         );
       case 'resume':
         return ResumeMsg(
@@ -2233,6 +2787,7 @@ final class PostMsg extends ClientMsg {
     this.terms,
     this.agrees,
     this.hardline,
+    this.notes = const [],
   });
 
   /// Comes back in a `PostFailed` when the board does not take it.
@@ -2257,6 +2812,9 @@ final class PostMsg extends ClientMsg {
   /// [HardLineAnswer.deny] carries its words in [text].
   final HardLineAnswer? hardline;
 
+  /// At the top level: the notes this goal was gathered from.
+  final List<String> notes;
+
   @override
   Map<String, Object?> toJson() => {
         'type': 'post',
@@ -2271,7 +2829,83 @@ final class PostMsg extends ClientMsg {
         if (terms case final terms?) 'terms': terms.toJson(),
         'agrees': ?agrees,
         if (hardline case final hardline?) 'hardline': hardline.json,
+        if (notes.isNotEmpty) 'notes': notes,
       };
+}
+
+/// Do something to a goal. Answered by [CanvasActedMsg] or [CanvasActFailedMsg].
+final class GoalActMsg extends ClientMsg {
+  const GoalActMsg({required this.request, required this.channel, required this.goal, required this.act});
+
+  final int request;
+  final String channel;
+  final String goal;
+  final GoalAct act;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'goal_act', 'request': request, 'channel': channel, 'goal': goal, 'act': act.json};
+}
+
+/// Keep a note in the workspace; with [brought] it waits in the tray.
+/// Answered by [CanvasActedMsg] with its id, or [CanvasActFailedMsg].
+final class AddNoteMsg extends ClientMsg {
+  const AddNoteMsg({
+    required this.request,
+    required this.channel,
+    required this.text,
+    this.media = const [],
+    this.files = const [],
+    this.brought,
+  });
+
+  final int request;
+  final String channel;
+  final String text;
+
+  /// Upload names that finished before this message.
+  final List<String> media;
+  final List<SentFile> files;
+  final BroughtIn? brought;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'add_note',
+        'request': request,
+        'channel': channel,
+        'text': text,
+        if (media.isNotEmpty) 'media': media,
+        if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
+        if (brought case final brought?) 'brought': brought.toJson(),
+      };
+}
+
+final class NoteActMsg extends ClientMsg {
+  const NoteActMsg({required this.request, required this.channel, required this.notes, required this.act});
+
+  final int request;
+  final String channel;
+  final List<String> notes;
+  final NoteAct act;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'note_act', 'request': request, 'channel': channel, 'notes': notes, 'act': act.toJson()};
+}
+
+/// Ask a headless agent to think [notes] through, or to sort them. Answered by
+/// [CanvasActedMsg] with the thought's id, or [CanvasActFailedMsg].
+final class ThinkMsg extends ClientMsg {
+  const ThinkMsg({required this.request, required this.channel, required this.kind, required this.notes});
+
+  final int request;
+  final String channel;
+  final ThinkKind kind;
+  final List<String> notes;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'think', 'request': request, 'channel': channel, 'kind': kind.json, 'notes': notes};
 }
 
 /// Tell the lead again about a [LeadNotice] that failed. Nothing is sent to
@@ -2609,6 +3243,12 @@ sealed class ServerMsg {
         );
       case 'lead_notice':
         return LeadNoticeMsg(LeadNotice.fromJson(m));
+      case 'canvas':
+        return CanvasMsg(channel: jsonStr(m, 'channel'), canvas: WorkspaceCanvas.fromJson(jsonMap(m, 'canvas')));
+      case 'canvas_acted':
+        return CanvasActedMsg(request: jsonInt(m, 'request'), id: jsonOptStr(m, 'id'));
+      case 'canvas_act_failed':
+        return CanvasActFailedMsg(request: jsonInt(m, 'request'), reason: jsonStr(m, 'reason'));
       case 'push_registered':
         return PushRegisteredMsg(jsonInt(m, 'request'));
       case 'push_failed':
@@ -3324,6 +3964,38 @@ final class UnregisterPushMsg extends ClientMsg {
 
   @override
   Map<String, Object?> toJson() => {'type': 'unregister_push', 'request': request, 'key': key};
+}
+
+/// A watched channel's canvas, whole.
+final class CanvasMsg extends ServerMsg {
+  const CanvasMsg({required this.channel, required this.canvas});
+
+  final String channel;
+  final WorkspaceCanvas canvas;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'canvas', 'channel': channel, 'canvas': canvas.toJson()};
+}
+
+/// A canvas request is on the board; [id] is the note or thought it made.
+final class CanvasActedMsg extends ServerMsg {
+  const CanvasActedMsg({required this.request, this.id});
+
+  final int request;
+  final String? id;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'canvas_acted', 'request': request, 'id': ?id};
+}
+
+final class CanvasActFailedMsg extends ServerMsg {
+  const CanvasActFailedMsg({required this.request, required this.reason});
+
+  final int request;
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'canvas_act_failed', 'request': request, 'reason': reason};
 }
 
 final class PushRegisteredMsg extends ServerMsg {

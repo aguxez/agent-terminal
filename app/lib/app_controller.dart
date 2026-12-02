@@ -19,6 +19,7 @@ import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
 import 'state/app_state.dart';
+import 'state/canvas_acts.dart';
 import 'state/channel_reads.dart';
 import 'state/goal_terms.dart';
 import 'state/media.dart';
@@ -38,6 +39,7 @@ final class AppController extends ChangeNotifier {
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
     this.answerPatience = const Duration(seconds: 10),
+    this.actPatience = const Duration(minutes: 2),
     this.postPatience = const Duration(seconds: 60),
     this.voiceEngine,
     this.captureRoot,
@@ -122,6 +124,10 @@ final class AppController extends ChangeNotifier {
   /// How long an answer's question stays hidden with no `resolved`: then the
   /// question shows again, to be answered again.
   final Duration answerPatience;
+
+  /// How long a nudge or a restart draws the goal going again before the goal
+  /// reads as the host has it.
+  final Duration actPatience;
 
   /// How long a post may wait for the board's answer before it reads unconfirmed.
   /// The host gives each board call 30 s, and a hard-line answer or a resume makes two.
@@ -296,7 +302,15 @@ final class AppController extends ChangeNotifier {
       _previews.remove(msg.id);
       mediaPreviews.failed(msg.id);
     }
+    // Read before the reducer settles it away.
+    final answered = msg is CanvasActedMsg ? _state.mutations[msg.request] : null;
     _apply(ServerEvent(msg));
+    if (msg is CanvasMsg) _flushCanvas((channel) => channel == msg.channel);
+    // A channel nobody watches sends no canvas to wait for.
+    if (msg is Welcome) _flushCanvas((channel) => !_channels.containsKey(channel));
+    if (answered is NoteAdd) _afterNote(answered, (msg as CanvasActedMsg).id);
+    // The fleet is what says which questions still wait.
+    if (msg is FleetMsg) _sendWaiting();
   }
 
   /// Previews arriving, by media id, until their last chunk.
@@ -735,6 +749,7 @@ final class AppController extends ChangeNotifier {
     GoalTerms? terms,
     String? agrees,
     HardLineAnswer? hardline,
+    List<String> notes = const [],
   }) {
     if (_gateway == null || _state.connection != Connection.live) return false;
     if (text.trim().isEmpty && media.isEmpty && hardline == null) return false;
@@ -750,6 +765,7 @@ final class AppController extends ChangeNotifier {
       at: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       terms: thread == null ? terms : null,
       hardline: thread == null ? null : hardline,
+      notes: thread == null ? notes : const [],
       agrees: switch (agrees) {
         final id? when thread != null => ReadBack(id: id, agreed: DateTime.now().millisecondsSinceEpoch ~/ 1000),
         _ => null,
@@ -768,6 +784,7 @@ final class AppController extends ChangeNotifier {
             terms: post.terms,
             agrees: post.agrees?.id,
             hardline: post.hardline,
+            notes: post.notes,
           )) ??
           false;
       if (!sent) {
@@ -813,6 +830,7 @@ final class AppController extends ChangeNotifier {
             terms: post.terms,
             agrees: post.agrees?.id,
             hardline: post.hardline,
+            notes: post.notes,
           )) ??
           false;
       if (!sent) throw UploadError('the link to ${_state.host} dropped');
@@ -853,12 +871,197 @@ final class AppController extends ChangeNotifier {
       terms: failed.terms,
       agrees: failed.agrees?.id,
       hardline: failed.hardline,
+      notes: failed.notes,
     );
   }
 
   /// Deletes a stuck post from this phone only (decision CF): the board keeps
   /// it if it already has it.
   void deletePost(PendingPost stuck) => _update(dropPost(_state, stuck.request));
+
+  /// Keeps a note in [channel]; with [brought] it waits in the tray, with
+  /// [fileInto] it goes on that goal once the host has it, and [replaces] is
+  /// the note it was typed over. Offline it waits for the link. Returns the
+  /// name the canvas knows it by until the host's own, or null with nothing
+  /// to keep.
+  String? addNote(
+    String channel,
+    String text, {
+    List<Attachment> media = const [],
+    BroughtIn? brought,
+    String? fileInto,
+    String? replaces,
+  }) {
+    if (_gateway == null || text.trim().isEmpty && media.isEmpty) return null;
+    _rememberMedia(media);
+    final add = NoteAdd(
+      id: ++_mutationId,
+      channel: channel,
+      text: text,
+      at: _now(),
+      media: media,
+      brought: brought,
+      before: {for (final note in _state.canvases[channel]?.notes ?? const <CanvasNote>[]) note.id},
+      fileInto: fileInto,
+      replaces: replaces,
+    );
+    _ask(add);
+    return add.localId;
+  }
+
+  /// Moves or discards [notes] of [channel]; [kept] are the notes as they
+  /// were, for putting them back.
+  void noteAct(String channel, List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {
+    if (_gateway == null || notes.isEmpty) return;
+    _ask(NoteActing(id: ++_mutationId, channel: channel, notes: notes, act: act, kept: kept));
+  }
+
+  /// Asks again for a note that did not go, keeping what it carries; [text]
+  /// is its words when they were typed over.
+  void retryNote(String localId, {String? text}) {
+    final add = _state.mutations.of<NoteAdd>().where((each) => each.localId == localId).firstOrNull;
+    if (add == null || add.delivery != Delivery.failed) return;
+    _update(_state.copyWith(mutations: _state.mutations.update(add.id, (_) => add.again(text ?? add.text))));
+    _sendCanvas(add.id);
+  }
+
+  /// A note that never reached the host leaves with nothing to tell it.
+  void forgetNote(String localId) {
+    final add = _state.mutations.of<NoteAdd>().where((each) => each.localId == localId).firstOrNull;
+    if (add != null) _update(_state.copyWith(mutations: _state.mutations.drop(add.id)));
+  }
+
+  /// False when there is no host to ever send it to.
+  bool goalAct(String channel, String goal, GoalAct act) {
+    if (_gateway == null) return false;
+    // A new act on a goal replaces what an earlier one that left said of it;
+    // those still waiting all go.
+    _state = _state.copyWith(
+      mutations: _state.mutations
+          .where((each) => each is! GoalActing || each.channel != channel || each.goal != goal || each.queued),
+    );
+    _ask(GoalActing(id: ++_mutationId, channel: channel, goal: goal, act: act, at: _now()));
+    return true;
+  }
+
+  /// Asks a headless agent to think [notes] through, or to sort them. Returns
+  /// the name the canvas knows the thought by until the host's own.
+  String? think(String channel, ThinkKind kind, List<String> notes) {
+    if (_gateway == null || notes.isEmpty) return null;
+    final asking = ThinkAsking(id: ++_mutationId, channel: channel, kind: kind, notes: notes, at: _now());
+    _ask(asking);
+    return asking.thoughtId;
+  }
+
+  /// Asks again for [thought], which failed: the old card goes, whether the
+  /// board holds it or the host never took it on.
+  String? retryThought(String channel, String thought, ThinkKind kind, List<String> notes) {
+    final refused = _state.mutations.of<ThinkAsking>().where((each) => each.thoughtId == thought).firstOrNull;
+    if (refused != null) {
+      _dropCanvas(refused.id);
+    } else {
+      noteAct(channel, [thought], const DiscardNotes());
+    }
+    return think(channel, kind, notes);
+  }
+
+  /// Answers a thought, or says more to it.
+  void replyThought(String channel, String thought, String text) {
+    if (_gateway == null || text.trim().isEmpty) return;
+    final said = _state.canvases[channel]?.thoughts.where((each) => each.id == thought).firstOrNull?.said;
+    _ask(ThoughtReply(
+      id: ++_mutationId,
+      channel: channel,
+      thought: thought,
+      text: text.trim(),
+      at: _now(),
+      after: said?.where((each) => each.kind == SaidKind.you).length ?? 0,
+    ));
+  }
+
+  /// A refusal read and put away.
+  void dismissRefusal(int request) => _dropCanvas(request);
+
+  void _dropCanvas(int request) => _update(_state.copyWith(mutations: _state.mutations.drop(request)));
+
+  int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// A new ask puts away the refusals before it; a note's words stay.
+  void _ask(CanvasMutation asked) {
+    final cleared = _state.mutations.where((each) =>
+        each is! CanvasMutation || each is NoteAdd || each.channel != asked.channel || each.delivery != Delivery.failed);
+    _state = _state.copyWith(mutations: cleared.add(asked));
+    _notify();
+    _sendCanvas(asked.id);
+  }
+
+  /// Sends what a canvas can now be checked against. A goal act that never
+  /// left goes with the held answers instead.
+  void _flushCanvas(bool Function(String channel) of) {
+    for (final asked in _state.mutations.of<CanvasMutation>().toList()) {
+      if (asked is GoalActing && asked.queued) continue;
+      if (asked.unsent && of(asked.channel)) _sendCanvas(asked.id);
+    }
+  }
+
+  void _sendCanvas(int request) {
+    final asked = _state.mutations[request];
+    final gateway = _gateway;
+    if (asked is! CanvasMutation || !asked.unsent) return;
+    if (gateway == null || _state.connection != Connection.live) return;
+    _markCanvas(request, (now) => now.copy(sent: true, delivery: Delivery.sending));
+    if (asked is NoteAdd && asked.media.isNotEmpty) {
+      unawaited(_deliverNote(asked));
+    } else if (!gateway.send(asked.message())) {
+      _markCanvas(request, (now) => now.copy(sent: false));
+    } else if (asked is GoalActing) {
+      _awaitGoal(request);
+    }
+  }
+
+  /// A lead that never got going again: the goal reads as the host has it.
+  void _awaitGoal(int request) {
+    late final Timer timer;
+    timer = Timer(actPatience, () {
+      _answerTimers.remove(timer);
+      final now = _state.mutations[request];
+      if (now is GoalActing && now.sent && now.failure == null) {
+        _update(_state.copyWith(mutations: _state.mutations.drop(request)));
+      }
+    });
+    _answerTimers.add(timer);
+  }
+
+  void _markCanvas(int request, CanvasMutation Function(CanvasMutation) change) {
+    _update(_state.copyWith(
+      mutations: _state.mutations.update(request, (now) => now is CanvasMutation ? change(now) : now),
+    ));
+  }
+
+  Future<void> _deliverNote(NoteAdd note) async {
+    final gateway = _gateway;
+    try {
+      for (final item in note.media) {
+        final bytes = await item.read();
+        if (!identical(gateway, _gateway)) return;
+        await _upload(item.name, bytes, (_) {}, file: item.kind == MediaKind.file);
+      }
+      if (!identical(gateway, _gateway) || _state.mutations[note.id] == null) return;
+      if (!(_gateway?.send(note.message()) ?? false)) throw UploadError('the link to ${_state.host} dropped');
+    } on Object catch (error) {
+      if (!identical(gateway, _gateway)) return;
+      final reason = error is UploadError ? error.reason : '$error';
+      debugPrint('upload for a note in ${note.channel} failed: $reason');
+      _markCanvas(note.id, (now) => now.copy(delivery: Delivery.failed, reason: reason));
+    }
+  }
+
+  /// What a note asked for once the host has it.
+  void _afterNote(NoteAdd note, String? id) {
+    if (id == null) return;
+    if (note.fileInto case final goal?) noteAct(note.channel, [id], FileNotes(goal));
+    if (note.replaces case final old?) noteAct(note.channel, [old], const DiscardNotes());
+  }
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
   bool resumeHold(String channel, String task) {
@@ -928,7 +1131,11 @@ final class AppController extends ChangeNotifier {
 
   void answer(String paneId, Answer answer) {
     final msg = answerMessage(_state, paneId, answer);
-    if (msg == null || !(_gateway?.send(msg) ?? false)) return;
+    if (msg != null) _sendAnswer(msg);
+  }
+
+  bool _sendAnswer(AnswerMsg msg) {
+    if (!(_gateway?.send(msg) ?? false)) return false;
     final id = ++_mutationId;
     _update(answerSent(_state, msg, id: id));
     late final Timer timer;
@@ -937,6 +1144,61 @@ final class AppController extends ChangeNotifier {
       _update(answerLapsed(_state, id));
     });
     _answerTimers.add(timer);
+    return true;
+  }
+
+  /// A decision from the canvas: sent now, or held while devbox is away and
+  /// sent in order when it is back. False when it did neither.
+  bool decide(Decision decision) {
+    switch (decision) {
+      case GoalDecision(:final channel, :final goal, :final act):
+        return goalAct(channel, goal, act);
+      case AnswerDecision():
+        if (_gateway == null) return false;
+        if (_state.connection == Connection.live) return _send(decision);
+        _update(_state.copyWith(mutations: _state.mutations.add(Held(id: ++_mutationId, decision: decision))));
+        return true;
+    }
+  }
+
+  bool _send(AnswerDecision decision) => switch (decision) {
+        HardLineDecision(:final channel, :final task, :final answer, :final words) =>
+          post(channel, words, thread: task, hardline: answer),
+        LiftDecision(:final channel, :final task, words: null) => resumeHold(channel, task),
+        LiftDecision(:final channel, :final task, :final words?) => post(channel, words, thread: task, resume: true),
+        PaneDecision(:final pane, :final episode, :final answer) =>
+          _sendAnswer(AnswerMsg(pane: pane, episode: episode, answer: answer)),
+      };
+
+  /// Sends the answers and goal acts that waited while devbox was away,
+  /// oldest first. What answers a question that is no longer the one asked
+  /// stays unsent.
+  void _sendWaiting() {
+    if (_state.connection != Connection.live) return;
+    final waiting = <Mutation>[
+      ..._state.mutations.of<Held>(),
+      ..._state.mutations.of<GoalActing>().where((act) => act.queued),
+    ]..sort((a, b) => a.id.compareTo(b.id));
+    var sent = 0;
+    var stale = 0;
+    for (final each in waiting) {
+      if (each is Held) {
+        final fresh = stillAsked(_state, each.decision);
+        final went = fresh && _send(each.decision);
+        // A post that did not go leaves its own failed block to send again.
+        if (fresh && !went && each.decision is PaneDecision) break;
+        _update(_state.copyWith(mutations: _state.mutations.drop(each.id)));
+        if (went) sent++;
+        if (!fresh) stale++;
+      } else {
+        _sendCanvas(each.id);
+        if (_state.mutations[each.id] case GoalActing(queued: true)) break;
+        sent++;
+      }
+    }
+    if (sent + stale > 0) {
+      _update(_state.copyWith(sentBack: SentBack(seq: ++_mutationId, sent: sent, stale: stale)));
+    }
   }
 
   void stop(String paneId) {

@@ -9,6 +9,8 @@
 //! fleet too: nothing on the board says an agent's turn ended, and a ring that
 //! waited for an idle terminal is only typed when one is seen.
 
+mod canvas;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use tokio::sync::{mpsc, watch};
 
+use crate::board::{notes, standing};
 use crate::board::client::{Client, Event, Message, TaskThread};
 use crate::board::drivers::{DriverKinds, Drivers};
 use crate::board::{channels, direct, goals, worktree};
@@ -95,6 +98,7 @@ pub struct Glue {
     /// Why each leftover tree stays, said once per reason.
     kept: Mutex<BTreeMap<String, String>>,
     goals: Arc<Mutex<GoalRuns>>,
+    canvas: Mutex<canvas::Runs>,
     /// The channel's headless worker drivers, when on.
     drivers: Option<Arc<Drivers>>,
     /// Which worker kinds run as headless drivers.
@@ -129,6 +133,7 @@ impl Glue {
             swept: Mutex::new(None),
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
+            canvas: Mutex::default(),
             drivers: None,
             driver_kinds: DriverKinds::default(),
             driver_retry: DRIVER_RETRY,
@@ -212,11 +217,15 @@ impl Glue {
         kind
     }
 
-    /// Whether task `id` belongs to a goal the cache reads as finished: a
+    /// Whether task `id` belongs to a goal the cache reads as parked or
+    /// finished: a
     /// lead can still make tasks of it after a close, and none may ring or
     /// start a worker. Said once per task.
     fn of_finished_goal(&self, id: &str, channel: &str, goal: Option<&str>) -> bool {
         let Some(goal) = goal else { return false };
+        if self.directory.parked_goal(channel, goal) {
+            return true;
+        }
         let Some(state) = self.directory.finished_goal(channel, goal) else { return false };
         if self.orphaned.lock().is_ok_and(|mut said| said.insert(id.to_owned())) {
             eprintln!("board: task #{id} is of goal #{goal}, which is {state}, so it rings nobody and starts no worker");
@@ -294,12 +303,16 @@ impl Glue {
         let notices = host.notices();
         let mut lease_tick = tokio::time::interval(LEASE_TICK);
         lease_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Whether notes and thoughts wait to be looked at.
+        let mut due = true;
         loop {
             tokio::select! {
                 _ = stopping.changed() => break,
                 _ = tick.tick() => {}
                 _ = notices.queued() => {}
+                _ = self.directory.woken() => due = true,
                 _ = lease_tick.tick() => {
+                    due = true;
                     let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                     self.settle_goals(&terminals).await;
                     self.cancel_orphans(&terminals).await;
@@ -341,8 +354,13 @@ impl Glue {
             self.ring_opened(&host, &mut bell, &terminals).await;
             self.tell_leads(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
+            self.tend_goals(&host, &mut bell, &terminals).await;
             if self.mark_parked(&terminals) {
                 host.publish_board().await;
+            }
+            if std::mem::take(&mut due) {
+                self.tell_notes(&host, &terminals).await;
+                self.think_pass(&host).await;
             }
             self.lead_goals(&host, &terminals).await;
             if let Some(drivers) = &self.drivers {
@@ -394,6 +412,9 @@ impl Glue {
     /// first ring may have been lost to a restart, before or after the host
     /// kept the goal for it, so it is kept for that lead and rung again.
     async fn reopen(&self, host: &Host, bell: &mut Doorbell, terminals: &[Terminal], goal: &Message, channel: &str) {
+        if standing::parked(goal).is_some() {
+            return;
+        }
         let Some(lead) = workers::lead_for(channel, Some(&goal.id), terminals) else { return };
         if goal.task.as_ref().is_some_and(|task| task.assigned.is_none()) {
             if let Err(error) = self.client.assign(&goal.id, Some(&lead.actor)).await {
@@ -756,7 +777,7 @@ impl Glue {
     /// replayed after a restart) is left as it is.
     async fn open_goal(&self, id: &str, channel: &str) {
         match self.client.thread(id).await {
-            Ok(detail) if goals::is_goal(&detail.message) || detail.message.task.is_some() => return,
+            Ok(detail) if goals::is_goal(&detail.message) || detail.message.task.is_some() || notes::is_aside(&detail.message) => return,
             Ok(_) => {}
             Err(error) => {
                 eprintln!("board: #{id} in {channel} opens no goal: reading it failed: {error:#}");
@@ -873,7 +894,8 @@ impl Glue {
         watch.observe(terminals, now);
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         for channel in channels {
-            let goals = goals::goals_in(&self.directory.tasks(channel));
+            let mut goals = goals::goals_in(&self.directory.tasks(channel));
+            goals.retain(|goal| !goal.parked);
             self.directory.set_stalled(channel, crate::board::terms::stalled(&goals, terminals, watch.rests(), crate::board::stuck::millis(now)));
         }
     }
@@ -890,7 +912,9 @@ impl Glue {
         for channel in self.directory.channels() {
             let tasks = self.directory.tasks(&channel);
             let goal_of = |message: &Message| goals::goal_by_maker(message, |actor| makers.get(actor).map(|goal| (*goal).to_owned()));
-            changed |= self.directory.set_parked(&channel, crate::board::hardline::parked(&tasks, goal_of, now));
+            let mut quiet = crate::board::hardline::parked(&tasks, goal_of, now);
+            quiet.extend(standing::resting(&tasks, goal_of));
+            changed |= self.directory.set_parked(&channel, quiet);
         }
         changed
     }
@@ -931,7 +955,7 @@ impl Glue {
         let channels: BTreeSet<&str> = terminals.iter().map(|terminal| terminal.channel.as_str()).collect();
         for channel in channels {
             let tasks = self.directory.tasks(channel);
-            for goal in goals::goals_in(&tasks).into_iter().filter(goals::Goal::open) {
+            for goal in goals::goals_in(&tasks).into_iter().filter(|goal| goal.open() && !goal.parked) {
                 let Some(lead) = workers::lead_for(channel, Some(&goal.id), terminals) else { continue };
                 let Some(cwd) = lead.cwd.as_deref() else { continue };
                 let Some(commits) = goals::settled(&goal.id, &tasks) else { continue };
@@ -1587,6 +1611,11 @@ impl Glue {
                 // task's thread is for that task's people: a hold's answer goes
                 // back to who asked, through the lift.
                 match self.client.thread(re).await {
+                    // A word in a note's or a thought's thread is for no lead.
+                    Ok(detail) if notes::is_aside(&detail.message) => {
+                        self.directory.wake();
+                        Vec::new()
+                    }
                     Ok(detail) if goals::is_goal(&detail.message) => vec![Note::said(&id, &root, &channel, Some(re), None)],
                     // A hold's answer also goes to who asked, through the lift;
                     // the lead orchestrates the task either way.
@@ -1838,8 +1867,11 @@ async fn goal_terms(client: &Client, goal: &str) -> Result<Option<at_proto::Goal
 }
 
 fn terms_words(goal: &str, labels: &BTreeMap<String, String>) -> Option<String> {
-    let terms = crate::board::terms::from_labels(labels)?;
-    Some(crate::board::terms::lead_words(goal, &terms, unix_now()))
+    let terms = crate::board::terms::from_labels(labels).map(|terms| crate::board::terms::lead_words(goal, &terms, unix_now()));
+    if !labels.contains_key(standing::RESTARTED_LABEL) {
+        return terms;
+    }
+    Some(format!("{} {}", terms.unwrap_or_default(), standing::restart_words(goal)))
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -1932,7 +1964,7 @@ async fn tail(client: Client, mut after: Option<String>, missed: Vec<Event>, eve
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use at_proto::{NoticeState, ServerMsg};
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call};
@@ -2264,7 +2296,7 @@ mod tests {
         ]
     }
 
-    async fn recording_board(routes: Vec<(&'static str, &'static str, u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub(crate) async fn recording_board(routes: Vec<(&'static str, &'static str, u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -2326,7 +2358,7 @@ mod tests {
 
     /// A host on core with the agent-terminal checkout as workspace `w1` and
     /// no agent in it yet, whose runtime opens `tabs` in order.
-    async fn goal_host(url: &str, tabs: &[(&str, &str)]) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
+    pub(crate) async fn goal_host(url: &str, tabs: &[(&str, &str)]) -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>) {
         goal_host_at(url, tabs, CHECKOUT).await
     }
 
@@ -2556,7 +2588,7 @@ mod tests {
     }
 
     /// A lead of `goal` and the channel's own lead, idle, both Hermes.
-    fn goal_terminals() -> Vec<Terminal> {
+    pub(crate) fn goal_terminals() -> Vec<Terminal> {
         let terminal = |pane: &str, profile: &str, goal: Option<&str>, parent: Option<&str>| Terminal {
             kind: Some("hermes".into()),
             parent: parent.map(str::to_owned),
@@ -3767,6 +3799,7 @@ mod tests {
                 harness_args: Vec::new(),
                 task_file: None,
                 access: None,
+                read_only: false,
             }))
         }
 
@@ -4100,7 +4133,7 @@ mod tests {
         directory.remember_history(
             "50",
             channels::Seen::of(&done).expect("a task"),
-            channels::History { closer: Some(actor.clone()), finished: Some(unix_now() + 60), ask: None },
+            channels::History { closer: Some(actor.clone()), finished: Some(unix_now() + 60), ask: None, started: None },
         );
         directory.put(CHANNEL, vec![goal_thread("40", "claimed"), done.clone()]);
         let everyone: BTreeSet<String> = terminals.iter().map(|terminal| terminal.actor.clone()).collect();
@@ -4188,7 +4221,7 @@ mod tests {
         directory.remember_history(
             "51",
             channels::Seen::of(&done_open).expect("seen 51"),
-            channels::History { closer: Some(format!("{PRINCIPAL}+{}", tree_dirty_open.profile)), finished: Some(started + 30), ask: None },
+            channels::History { closer: Some(format!("{PRINCIPAL}+{}", tree_dirty_open.profile)), finished: Some(started + 30), ask: None, started: None },
         );
         directory.put(CHANNEL, vec![goal_thread("40", "completed"), goal_thread("41", "claimed"), done_open]);
 
@@ -4217,7 +4250,7 @@ mod tests {
         directory.remember_history(
             "50",
             channels::Seen::of(&wrapper).expect("a task"),
-            channels::History { closer: Some(lead), finished: Some(unix_now() + 60), ask: None },
+            channels::History { closer: Some(lead), finished: Some(unix_now() + 60), ask: None, started: None },
         );
         directory.put(CHANNEL, vec![goal_thread("40", "claimed"), wrapper]);
         let actor = format!("{PRINCIPAL}+{}", tree.profile);

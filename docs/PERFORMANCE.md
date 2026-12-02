@@ -4,7 +4,7 @@ A long conversation must scroll and take new output as a short one does. This is
 
 ## Rules
 
-1. **Logs are lazy.** A log draws its rows through `LazyLog` (`screens/conversation.dart`), never a `Column` in a `SingleChildScrollView`. Zen and the goal view share it, so a change to how one scrolls is made in both (decision BI). A workspace's list of goals is lazy too (`ListView.builder`).
+1. **Logs are lazy.** A log draws its rows through `LazyLog` (`screens/conversation.dart`), never a `Column` in a `SingleChildScrollView`. Zen and the goal view share it, so a change to how one scrolls is made in both (decision BI). A workspace's canvas builds only the regions near the screen, hands an unchanged region back as the same widget, and moves the camera with one transform (`screens/canvas/canvas_world.dart`), so a pan or a pinch lays nothing out.
 2. **No parsing in `build`.** A source is parsed once (`MarkdownView` keeps its parse by source, bounded), and a regular expression is a top-level `final`, never built inside a method that runs per row.
 3. **No whole-log rebuilds.** A state change that does not touch the log leaves its rows as they are: zen hands an unchanged turn back as the same widget, and the goal view reads its goal once per fleet and log (`_Read`) and keeps its rows until it does (`_Laid`). A new row costs that row.
 4. **Open at the end without walking the log.** A lazy list lays out every row between its first and where it is put, so a log is centered `logTail` rows before its end (`centerAnchor`, kept with the saved position) and the rows before the center are built only as they are scrolled to. A jump to the since-you-left divider aims at its place in the log (`openAtDivider`) and `settle` finishes it.
@@ -20,7 +20,7 @@ A long conversation must scroll and take new output as a short one does. This is
 - opening a log at its end parses its tail, not the log, and a row built again comes from the kept parse;
 - a reply streaming at the end of zen is not measured for the fold on each update, and a selection in either log survives its row scrolling out of view and back (rows keep their keep-alive for it).
 
-`test/workspace_view_test.dart` holds the same for a workspace with 500 finished goals.
+`test/workspace_view_test.dart` holds the same for a canvas of 500 open goals, and that moving the camera builds no region again.
 
 ## Benchmark
 
@@ -40,4 +40,4 @@ Measured against them on 2 Dec 2026, p90 / p99 of the two runs that followed a f
 
 ## When a change touches a log
 
-Anything in `conversation.dart`, `goal_view.dart`, `workspace_view.dart`, `terminal.dart`'s zen, `markdown_view.dart` or `composer.dart` that a log's rows go through: run `flutter test test/long_log_guard_test.dart` with the screens' tests, and `scripts/perf.sh` when it changes what a row does while it is built, laid out or scrolled. Put the numbers in the change's description.
+Anything in `conversation.dart`, `goal_view.dart`, `workspace_view.dart`, `screens/canvas/`, `terminal.dart`'s zen, `markdown_view.dart` or `composer.dart` that a log's rows go through: run `flutter test test/long_log_guard_test.dart` with the screens' tests, and `scripts/perf.sh` when it changes what a row does while it is built, laid out or scrolled. Put the numbers in the change's description.

@@ -36,6 +36,7 @@ fn start_with(name: &str, task_file: Option<PathBuf>) -> (PathBuf, JoinHandle<an
         harness_args: Vec::new(),
         task_file,
         access: None,
+        read_only: false,
     };
     (socket, tokio::spawn(run(options)))
 }
@@ -346,6 +347,7 @@ fn start_harness(
         harness_args: Vec::new(),
         task_file: None,
         access: None,
+        read_only: false,
     };
     (socket, tokio::spawn(run(options)))
 }

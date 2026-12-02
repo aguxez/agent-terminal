@@ -1,0 +1,176 @@
+import 'package:agent_terminal/proto/json.dart';
+import 'package:agent_terminal/proto/messages.dart';
+import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/canvas_acts.dart';
+import 'package:agent_terminal/state/canvas_aside.dart';
+import 'package:agent_terminal/state/workspace_goals.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _welcome =
+    r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
+
+const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+    '"linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":[],'
+    '"channel":{"id":"nails","on_hold":0,"in_play":2,"goals":[]}}]}';
+
+const _log = '{"type":"channel","channel":"nails","from":0,"start":true,"entries":['
+    '{"kind":"goal","id":"21","by":{"kind":"you"},"at":100,"text":"Add Spanish","state":"working","tasks":0},'
+    '{"kind":"goal","id":"45","by":{"kind":"you"},"at":101,"text":"Move images","state":"ready","tasks":0}]}';
+
+const _canvas = '{"type":"canvas","channel":"nails","canvas":{"goals":['
+    '{"id":"21","title":"Add Spanish","state":"working","at":100,"moved_at":200},'
+    '{"id":"45","title":"Move images","state":"ready","at":101,"parked":400,"moved_at":170}],'
+    '"notes":[{"id":"61","by":{"kind":"you"},"at":500,"text":"Staff photos"}]}}';
+
+AppState _reduce(AppState state, String line) => reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(line))));
+
+AppState _server({Connection connection = Connection.live}) {
+  var state = const AppState();
+  for (final line in [_welcome, _fleet, _log, _canvas]) {
+    state = _reduce(state, line);
+  }
+  return reduce(state, ConnectionEvent(connection));
+}
+
+AppState _asked(AppState state, CanvasMutation asked) => state.copyWith(mutations: state.mutations.add(asked));
+
+CanvasAside _aside(AppState server) {
+  final view = viewOf(server);
+  return canvasAside(view, 'w17', workspaceModel(view, 'w17'));
+}
+
+void main() {
+  test('a parked goal leaves the canvas and its notes take none', () {
+    final aside = _aside(_server());
+
+    expect(aside.parked, {'45'});
+    expect([for (final home in aside.homes) home.id], ['21']);
+    expect(aside.shelf.parked.single.id, '45');
+    expect(aside.shelf.parked.single.line, startsWith('parked · was quiet'));
+    expect(aside.shelf.done, isEmpty);
+  });
+
+  test('a finished goal you marked says so on the shelf, not how long ago it ended', () {
+    final at = DateTime(2026, 12, 2, 19, 21).millisecondsSinceEpoch ~/ 1000;
+    final server = _reduce(
+      _server(),
+      '{"type":"canvas","channel":"nails","canvas":{"goals":['
+      '{"id":"22","title":"Count no-shows","state":"done","at":100,"moved_at":200,"finished_at":200,'
+      '"result":"PR #61 open for your review","reviewed":$at,'
+      '"pr":{"number":61,"url":"https://example.invalid/pr/61","state":"open"}},'
+      '{"id":"40","title":"Translate the email","state":"done","at":100,"moved_at":200,"finished_at":200,'
+      '"result":"Drafts in the goal","reviewed":$at}]}}',
+    );
+
+    final view = viewOf(server);
+    final shelf = canvasAside(view, 'w17', workspaceModel(view, 'w17'), now: DateTime(2026, 12, 2, 20)).shelf;
+
+    expect(
+      {for (final goal in shelf.done) goal.id: goal.line},
+      {'22': 'PR #61 open for your review · you reviewed it 19:21', '40': 'Drafts in the goal · you read it 19:21'},
+    );
+  });
+
+  test('a note on its way is drawn, says it waits offline, and gives way to the host\'s own', () {
+    var server = _asked(
+      _server(connection: Connection.reconnecting),
+      NoteAdd(id: 7, channel: 'nails', text: 'Waitlist', at: 600),
+    );
+
+    final card = _aside(server).loose.last;
+    expect(card.id, 'p7');
+    expect(card.label, endsWith('· sends when back'));
+    expect(card.gatherable, isFalse);
+
+    server = reduce(server, const ConnectionEvent(Connection.live));
+    server = _reduce(server, '{"type":"canvas_acted","request":7,"id":"62"}');
+    expect(server.canvasNames['p7'], '62');
+    expect(_aside(server).loose.map((card) => card.id), ['61', '62']);
+
+    server = _reduce(
+      server,
+      '{"type":"canvas","channel":"nails","canvas":{"notes":['
+      '{"id":"61","by":{"kind":"you"},"at":500,"text":"Staff photos"},'
+      '{"id":"62","by":{"kind":"you"},"at":600,"text":"Waitlist"}]}}',
+    );
+    expect(server.mutations.of<CanvasMutation>(), isEmpty);
+    expect(_aside(server).loose.map((card) => card.id), ['61', '62']);
+  });
+
+  test('a note that did not go keeps its words and what it was typed over', () {
+    var server = _asked(_server(), NoteAdd(id: 7, channel: 'nails', text: 'Staff pictures', at: 600, replaces: '61'));
+    expect(_aside(server).loose.map((card) => card.id), ['p7']);
+
+    server = _reduce(server, '{"type":"canvas_act_failed","request":7,"reason":"no board here"}');
+
+    final cards = _aside(server).loose;
+    expect(cards.map((card) => card.text), ['Staff photos', 'Staff pictures']);
+    expect(cards.last.label, '// not sent · text kept');
+    expect(cards.last.unsent, isTrue);
+    expect(viewOf(server).canvasRefusals('nails'), isEmpty);
+  });
+
+  test('a refused act reads as what did not happen, over the reason', () {
+    var server = _asked(_server(), NoteActing(id: 8, channel: 'nails', notes: ['61'], act: const FileNotes('21')));
+    expect(_aside(server).loose, isEmpty);
+    expect(_aside(server).handed['21']!.single.id, '61');
+
+    server = _reduce(server, '{"type":"canvas_act_failed","request":8,"reason":"#61 is not a note"}');
+
+    expect(_aside(server).loose.single.id, '61');
+    expect(viewOf(server).canvasRefusals('nails'), [(request: 8, line: "// #61 wasn't filed", reason: '#61 is not a note')]);
+  });
+
+  test('a thought asked for waits on the canvas, and one the host refuses offers itself again', () {
+    var server = _asked(_server(), ThinkAsking(id: 9, channel: 'nails', kind: ThinkKind.think, notes: ['61'], at: 600));
+    expect(_aside(server).thoughts.single.cards.single.label, '// reading 1 note…');
+
+    server = _reduce(server, '{"type":"canvas_act_failed","request":9,"reason":"no headless agent"}');
+
+    final card = _aside(server).thoughts.single.cards.single;
+    expect(card.label, "// it didn't think it through");
+    expect(card.failure, 'no headless agent');
+    expect(card.gatherable, isFalse);
+  });
+
+  test('an act given offline draws nothing and is queued behind the answers', () {
+    final server = _asked(
+      _server(connection: Connection.reconnecting),
+      GoalActing(id: 10, channel: 'nails', goal: '21', act: GoalAct.park, at: 600),
+    );
+
+    expect(server.mutations.of<GoalActing>().single.queued, isTrue);
+    expect(_aside(server).parked, {'45'});
+  });
+
+  test('a park that left and was not answered waits for the canvas, which may already show it', () {
+    var server = _asked(_server(), GoalActing(id: 10, channel: 'nails', goal: '21', act: GoalAct.park, at: 600, sent: true));
+    expect(_aside(server).parked, {'21', '45'});
+
+    server = reduce(server, const ConnectionEvent(Connection.reconnecting));
+    final waiting = server.mutations.of<GoalActing>().single;
+    expect((waiting.unsent, waiting.queued), (true, false));
+
+    server = _reduce(server, _canvas.replaceFirst('"at":100,"moved_at":200', '"at":100,"parked":600,"moved_at":200'));
+    expect(server.mutations.of<GoalActing>(), isEmpty);
+  });
+
+  test('a nudge the host never answered is dropped rather than typed twice', () {
+    var server = _asked(_server(), GoalActing(id: 10, channel: 'nails', goal: '21', act: GoalAct.nudge, at: 600, sent: true));
+
+    server = reduce(server, const ConnectionEvent(Connection.reconnecting));
+
+    expect(server.mutations.of<GoalActing>(), isEmpty);
+  });
+
+  test('the same queue is handed back until what is asked changes', () {
+    final server = _asked(_server(), NoteAdd(id: 7, channel: 'nails', text: 'Waitlist', at: 600));
+    final queue = server.canvasQueue;
+    final drawn = viewOf(server).canvases['nails'];
+
+    final other = reduce(server, const ConnectionEvent(Connection.reconnecting));
+
+    expect(identical(other.canvasQueue, queue), isTrue);
+    expect(identical(viewOf(other).canvases['nails'], drawn), isTrue);
+  });
+}

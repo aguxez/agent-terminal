@@ -150,7 +150,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     } on Object catch (error) {
       debugPrint('file pick failed: $error');
       if (!mounted) return;
-      setState(() => fileNote = '// that file could not be read · try again');
+      setState(() => fileNote = unreadNote);
       _giveBackBox(refocus);
       return;
     }
@@ -174,7 +174,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     if (!canAttach) return;
     final bytes = content.data;
     if (bytes == null || bytes.isEmpty) {
-      setState(() => fileNote = '// that file could not be read · try again');
+      setState(() => fileNote = unreadNote);
       return;
     }
     final pick = await pastedAttachment(content.mimeType, bytes);
@@ -192,11 +192,7 @@ mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
     });
   }
 
-  String? _tooBigNote(PickedFile? big) => switch (big) {
-        final big? => '// ${big.name} is ${fileSize(big.size).replaceAll(' ', '\u00a0')} · limit '
-            '${fileMax ~/ 1000000}\u00a0MB',
-        null => null,
-      };
+  String? _tooBigNote(PickedFile? big) => big == null ? null : tooBigNote(big);
 
   void unattach(Attachment item) {
     setState(() {

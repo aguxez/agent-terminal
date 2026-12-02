@@ -1,0 +1,233 @@
+/// The canvas's one gesture: a finger pans, two zoom, and what is under them
+/// stays under them. It claims the touch at the first [canvasSlop] px, at once
+/// for a second finger or for a touch that catches the canvas in motion; a
+/// touch that does neither is left to taps.
+///
+/// What the first finger lands on says what else it does: on a note it drags
+/// the note, and resting there takes hold of it; on bare ground resting
+/// gathers with a rectangle. While it carries, other fingers are ignored.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+
+const canvasSlop = 8.0;
+
+/// What a finger that lands somewhere may do there: [none] leaves the touch to
+/// what is under it, [canvas] only moves the canvas.
+enum CanvasGrab { none, canvas, note, ground }
+
+enum _Mode { idle, pan, carry, held }
+
+class CanvasGesture extends OneSequenceGestureRecognizer {
+  CanvasGesture({super.debugOwner});
+
+  /// A finger came down; true when it caught the canvas in motion.
+  bool Function() onTouch = _no;
+
+  CanvasGrab Function(Offset at) grabs = _canvas;
+
+  /// How long a finger rests before it takes hold.
+  Duration hold = kLongPressTimeout;
+
+  /// The fingers changed: what follows is measured from [focal] and the camera
+  /// as it is now.
+  void Function(Offset focal) onAnchor = _none;
+  void Function(Offset focal, double spread) onMove = _nowhere;
+
+  /// The last finger left going [velocity] px/s; [focal] is where it let go.
+  void Function(Offset focal, Offset velocity) onRelease = _nowhereAt;
+
+  /// A finger rested on a note.
+  void Function(Offset at) onHold = _none;
+
+  /// A finger starts carrying what it landed on at [from]: a note it moved off
+  /// with, or a rectangle it rested on bare ground for.
+  void Function(Offset from, CanvasGrab grab) onLift = _nothing;
+  void Function(Offset at) onCarry = _none;
+
+  /// The carrying finger let go going [velocity]; [kept] is false when the
+  /// touch was taken away.
+  void Function(Offset at, Offset velocity, bool kept) onDrop = _dropped;
+
+  static bool _no() => false;
+  static CanvasGrab _canvas(Offset at) => CanvasGrab.canvas;
+  static void _none(Offset focal) {}
+  static void _nowhere(Offset focal, double spread) {}
+  static void _nowhereAt(Offset focal, Offset velocity) {}
+  static void _nothing(Offset from, CanvasGrab grab) {}
+  static void _dropped(Offset at, Offset velocity, bool kept) {}
+
+  final _fingers = <int, Offset>{};
+  final _samples = <(Duration, Offset)>[];
+  Offset _from = Offset.zero;
+  double _span = 0;
+  bool _claimed = false;
+  _Mode _mode = _Mode.idle;
+  CanvasGrab _grab = CanvasGrab.canvas;
+  Timer? _resting;
+
+  Offset get _focal => _fingers.values.reduce((a, b) => a + b) / _fingers.length.toDouble();
+
+  /// How far apart the fingers stand, on average from their middle.
+  double get _spread {
+    final focal = _focal;
+    return _fingers.values.fold(0.0, (sum, at) => sum + (at - focal).distance) / _fingers.length;
+  }
+
+  void _anchor(Duration time) {
+    _span = _fingers.length > 1 ? _spread : 0;
+    _samples
+      ..clear()
+      ..add((time, _focal));
+    onAnchor(_focal);
+  }
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      _mode != _Mode.carry && _mode != _Mode.held && super.isPointerAllowed(event);
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    final first = _fingers.isEmpty;
+    if (first) {
+      final caught = onTouch();
+      _grab = caught ? CanvasGrab.canvas : grabs(event.localPosition);
+      if (_grab == CanvasGrab.none) return;
+      startTrackingPointer(event.pointer, event.transform);
+      _fingers[event.pointer] = event.localPosition;
+      _claimed = false;
+      _mode = _Mode.idle;
+      _from = event.localPosition;
+      _anchor(event.timeStamp);
+      if (caught) {
+        _claim();
+      } else if (_grab != CanvasGrab.canvas) {
+        _resting = Timer(hold, _rest);
+      }
+    } else {
+      startTrackingPointer(event.pointer, event.transform);
+      _fingers[event.pointer] = event.localPosition;
+      _unrest();
+      _mode = _Mode.pan;
+      _anchor(event.timeStamp);
+      _claim();
+    }
+  }
+
+  void _unrest() {
+    _resting?.cancel();
+    _resting = null;
+  }
+
+  void _rest() {
+    _resting = null;
+    if (_mode != _Mode.idle || _fingers.length != 1) return;
+    _claim();
+    if (_grab == CanvasGrab.ground) {
+      _mode = _Mode.carry;
+      onLift(_from, _grab);
+    } else {
+      _mode = _Mode.held;
+      onHold(_from);
+    }
+  }
+
+  void _claim() {
+    if (_claimed) return;
+    _claimed = true;
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (!_fingers.containsKey(event.pointer)) return;
+    if (event is PointerMoveEvent) {
+      _fingers[event.pointer] = event.localPosition;
+      if (_mode == _Mode.idle) {
+        if ((event.localPosition - _from).distance <= canvasSlop) return;
+        _unrest();
+        _claim();
+        if (_grab == CanvasGrab.note) {
+          _mode = _Mode.carry;
+          onLift(_from, _grab);
+        } else {
+          _mode = _Mode.pan;
+        }
+      }
+      if (_mode == _Mode.held) return;
+      final focal = _focal;
+      _samples.add((event.timeStamp, focal));
+      while (_samples.length > 2 && event.timeStamp - _samples.first.$1 > const Duration(milliseconds: 100)) {
+        _samples.removeAt(0);
+      }
+      if (_mode == _Mode.carry) {
+        onCarry(focal);
+      } else {
+        onMove(focal, _span > 0 ? math.max(_spread, 1) / _span : 1);
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      final focal = _focal;
+      final kept = event is PointerUpEvent;
+      _fingers.remove(event.pointer);
+      stopTrackingPointer(event.pointer);
+      if (_fingers.isNotEmpty) {
+        // The fingers left carry on from where the canvas is.
+        _anchor(event.timeStamp);
+        return;
+      }
+      _unrest();
+      final mode = _mode;
+      _mode = _Mode.idle;
+      switch (mode) {
+        case _Mode.carry:
+          onDrop(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
+        case _Mode.held:
+          break;
+        case _Mode.idle || _Mode.pan:
+          if (_claimed) {
+            onRelease(focal, kept ? _velocity(event.timeStamp) : Offset.zero);
+          } else {
+            resolve(GestureDisposition.rejected);
+            onRelease(focal, Offset.zero);
+          }
+      }
+    }
+  }
+
+  /// The focal point's speed over its last 100 ms, px/s; zero once it rested.
+  Offset _velocity(Duration now) {
+    if (_samples.length < 2 || now - _samples.last.$1 > const Duration(milliseconds: 80)) return Offset.zero;
+    final (t0, from) = _samples.first;
+    final (t1, to) = _samples.last;
+    final seconds = (t1 - t0).inMicroseconds / Duration.microsecondsPerSecond;
+    return seconds <= 0 ? Offset.zero : (to - from) / seconds;
+  }
+
+  @override
+  void acceptGesture(int pointer) {}
+
+  @override
+  void rejectGesture(int pointer) {
+    if (_fingers.remove(pointer) == null) return;
+    stopTrackingPointer(pointer);
+    if (_fingers.isEmpty) {
+      _unrest();
+      _mode = _Mode.idle;
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
+
+  @override
+  void dispose() {
+    _unrest();
+    super.dispose();
+  }
+
+  @override
+  String get debugDescription => 'canvas';
+}

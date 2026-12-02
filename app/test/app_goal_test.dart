@@ -7,9 +7,12 @@ import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/notify/actions.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/agent_peek.dart';
+import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
+import 'package:agent_terminal/screens/canvas/dock_panel.dart';
 import 'package:agent_terminal/screen_awake.dart';
 import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/question_block.dart';
+import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter/services.dart';
@@ -157,6 +160,95 @@ void main() {
     await settle();
     expect(find.byType(WorkspaceScreen), findsNothing);
     expect(square, findsOneWidget);
+  });
+
+  testWidgets('on an expanded window the goal docks beside the canvas, and Back closes it first', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    _stubPlugins(tester);
+
+    final gw = await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet));
+    gw!.channelFor = (_) => [_channel];
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    addTearDown(() async {
+      native.dispose();
+      await gw.stop();
+    });
+    await tester.pumpWidget(AgentTerminalApp(
+      native: native,
+      pairStore: MemoryPairStore(pairing(gw.port)),
+      settingsStore: MemorySettingsStore(),
+      screenLight: _Light(),
+    ));
+    Future<void> settle() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    final square = find.bySemanticsLabel('1 question waits for you. Answer the oldest');
+    for (var i = 0; i < 100 && square.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    await settle();
+    expect(tester.takeException(), anyOf(isNull, isA<SocketException>()));
+
+    await tester.tap(square);
+    await settle();
+    final canvas = find.byType(WorkspaceScreen);
+    final goal = find.byType(GoalScreen);
+    expect(find.byType(QuestionBlock), findsOneWidget);
+    expect(tester.getRect(goal), const Rect.fromLTRB(800, 0, 1280, 800));
+    expect(tester.getRect(canvas), const Rect.fromLTRB(0, 0, 800, 800));
+    final surface = tester.state(find.byType(CanvasSurface));
+    expect(tester.getRect(find.byType(CanvasSurface)).width, 800);
+
+    await tester.tap(find.descendant(of: canvas, matching: find.bySemanticsLabel('Channel settings')));
+    await settle();
+    expect(tester.getRect(find.byType(WorkspaceMenu)).right, lessThanOrEqualTo(800));
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.byType(WorkspaceMenu), findsNothing);
+    expect(goal, findsOneWidget);
+
+    await tester.tap(find.descendant(of: canvas, matching: find.bySemanticsLabel(RegExp('Go through them, questions first'))));
+    await settle();
+    expect(find.byType(DockGrab), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.byType(DockGrab), findsNothing);
+    expect(goal, findsOneWidget, reason: 'Back closes the dock over the canvas before the pane beside it');
+
+    // Too small to dock: the goal takes the whole window and stays the same screen.
+    final held = tester.state(goal);
+    tester.view.physicalSize = const Size(412, 915);
+    await settle();
+    expect(tester.getRect(goal), const Rect.fromLTRB(0, 0, 412, 915));
+    expect(tester.state(goal), same(held));
+    tester.view.physicalSize = const Size(1280, 800);
+    await settle();
+    expect(tester.getRect(goal).left, 800);
+
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(goal, findsNothing);
+    expect(tester.getRect(canvas).width, 1280);
+    expect(tester.state(find.byType(CanvasSurface)), same(surface), reason: 'the canvas stays live beside the goal');
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^goal 23,')));
+    await settle();
+    await tester.flingFrom(const Offset(900, 300), const Offset(300, 0), 1500);
+    await settle();
+    expect(goal, findsNothing, reason: 'a swipe right carries the pane out');
+    expect(canvas, findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(canvas, findsNothing);
   });
 
   testWidgets('a tap on a held task\'s note opens its goal with that question docked, not the oldest', (tester) async {

@@ -139,6 +139,7 @@ mod tests {
             harness_args: Vec::new(),
             task_file: None,
             access: None,
+            read_only: false,
         };
         let driver = tokio::spawn(run(options));
         let (ready, _reader, _writer) = connect_ready(&socket, Duration::from_secs(10))

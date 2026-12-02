@@ -1,0 +1,370 @@
+//! What the glue does for the canvas (goal #8283): end the agents of a parked
+//! goal, give a restarted one a fresh lead, tell leads of notes handed to
+//! their goals, and run the thoughts the person asked for.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::{anyhow, Context, Result};
+use at_a2a::TaskId;
+
+use super::{lock, unix_now, Glue};
+use crate::agents::Role;
+use crate::board::as_profile::Vb;
+use crate::board::channels::finished;
+use crate::board::doorbell::{Doorbell, Note, Terminal};
+use crate::board::drivers::{read_only_args, think::Question};
+use crate::board::{goals, notes, standing, workers};
+use crate::runtime::Status;
+use crate::serve::Host;
+
+/// Thoughts answered at once.
+const THINKING: usize = 2;
+/// The harnesses a thought may go to when the channel's workers cannot take
+/// it, in the order tried.
+const THINKERS: [&str; 3] = ["codex", "claude", "agy"];
+
+/// What this run remembers of the canvas's passes.
+#[derive(Debug, Default)]
+pub(super) struct Runs {
+    /// The goals seen parked, so their ready tasks ring again once they are not.
+    resting: BTreeSet<String>,
+    /// The thoughts an agent is on now.
+    thinking: BTreeSet<String>,
+    /// `(thought, message)` already answered or given up on by this run.
+    tried: BTreeSet<(String, String)>,
+}
+
+impl Glue {
+    pub(super) async fn tend_goals(&self, host: &Host, bell: &mut Doorbell, terminals: &[Terminal]) {
+        for channel in self.directory.channels() {
+            let open: Vec<_> = self
+                .directory
+                .tasks(&channel)
+                .into_iter()
+                .map(|thread| thread.message)
+                .filter(|message| goals::is_goal(message) && message.task.as_ref().is_some_and(|task| !finished(&task.state)))
+                .collect();
+            for root in open {
+                if standing::parked(&root).is_some() {
+                    lock(&self.canvas).resting.insert(root.id.clone());
+                    self.rest_goal(host, terminals, &channel, &root.id).await;
+                    continue;
+                }
+                let woke = lock(&self.canvas).resting.remove(&root.id);
+                if woke {
+                    self.wake_goal(host, bell, terminals, &channel, &root.id).await;
+                }
+                if root.labels.contains_key(standing::RESTART_LABEL) {
+                    self.restart_goal(host, terminals, &channel, &root.id).await;
+                }
+            }
+        }
+    }
+
+    /// End each agent of a parked goal that is not mid-turn; one that is ends
+    /// on a later pass. Workers go before their lead.
+    async fn rest_goal(&self, host: &Host, terminals: &[Terminal], channel: &str, goal: &str) {
+        lock(&self.goals).opened.retain(|(_, _, note)| note.goal() != Some(goal));
+        let mut theirs: Vec<&Terminal> =
+            terminals.iter().filter(|terminal| terminal.channel == channel && terminal.goal.as_deref() == Some(goal)).collect();
+        theirs.sort_by_key(|terminal| terminal.parent.is_none());
+        let mut ended = false;
+        for terminal in theirs {
+            if terminal.ready && terminal.status != Status::Working && self.close_agent(host, terminals, terminal).await {
+                eprintln!("board: {} ended: goal #{goal} is parked", terminal.profile);
+                self.let_go(terminal).await;
+                ended = true;
+            }
+        }
+        if ended {
+            self.read_channel(channel).await;
+        }
+    }
+
+    async fn wake_goal(&self, host: &Host, bell: &mut Doorbell, terminals: &[Terminal], channel: &str, goal: &str) {
+        self.retry_goal(goal);
+        let ready = match self.client.tasks("ready", Some(channel)).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("board: reading the ready tasks of goal #{goal} failed: {error:#}");
+                return;
+            }
+        };
+        for task in ready.iter().filter(|task| !goals::is_goal(task) && goals::goal_of(task, terminals).as_deref() == Some(goal)) {
+            bell.readmit(&task.id);
+            let worker = self.worker_for(channel, Some(goal), terminals);
+            let note = Note::Ready {
+                id: task.id.clone(),
+                channel: channel.to_owned(),
+                assigned: task.task.as_ref().and_then(|task| task.assigned.clone()),
+                wanted: self.wanted(&task.id, &task.labels, worker.as_ref()),
+                goal: Some(goal.to_owned()),
+            };
+            if let Some(ring) = bell.note(note, terminals) {
+                self.deliver(host, bell, ring).await;
+            }
+        }
+    }
+
+    /// End the goal's lead, whatever it is doing, and let the next pass start
+    /// another. Its workers carry on; their words go to the new lead.
+    async fn restart_goal(&self, host: &Host, terminals: &[Terminal], channel: &str, goal: &str) {
+        if lock(&self.goals).booting.contains(goal) {
+            return;
+        }
+        if let Some(lead) = workers::lead_for(channel, Some(goal), terminals) {
+            if !self.close_agent(host, terminals, lead).await {
+                return;
+            }
+            eprintln!("board: {} ended: goal #{goal} restarts", lead.profile);
+            self.let_go(lead).await;
+        }
+        lock(&self.goals).opened.retain(|(_, _, note)| note.goal() != Some(goal));
+        self.retry_goal(goal);
+        if let Err(error) = host.untell(&self.client, channel, goal).await {
+            eprintln!("board: goal #{goal} restarts without its notes said again: {error}");
+        }
+        let restarted = BTreeMap::from([(standing::RESTARTED_LABEL.to_owned(), unix_now().to_string())]);
+        let written = match self.client.label(goal, &restarted).await {
+            Ok(()) => self.client.unlabel(goal, &[standing::RESTART_LABEL]).await,
+            failed => failed,
+        };
+        if let Err(error) = written {
+            eprintln!("board: keeping that goal #{goal} restarted failed: {error:#}");
+        }
+        self.read_channel(channel).await;
+    }
+
+    async fn close_agent(&self, host: &Host, terminals: &[Terminal], terminal: &Terminal) -> bool {
+        match &self.drivers {
+            Some(drivers) if terminal.driver => {
+                // Ended as it stands, a task it waits inside of would fail.
+                drivers.give_back(&terminal.profile).await;
+                self.end_driver(host, drivers, &terminal.profile, &terminal.pane, terminals).await
+            }
+            _ => match host.close_driver(&terminal.pane).await {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("board: ending {} failed: {error}", terminal.profile);
+                    false
+                }
+            },
+        }
+    }
+
+    /// Free what an agent the host ended still held, so another may take it.
+    async fn let_go(&self, terminal: &Terminal) {
+        let vb = Vb::new(self.cli.display().to_string(), self.client.url());
+        match self.client.tasks("claimed", Some(&terminal.channel)).await {
+            Ok(claimed) => {
+                let held = claimed.iter().filter(|task| {
+                    task.task.as_ref().and_then(|task| task.claim.as_ref()).is_some_and(|claim| claim.actor == terminal.actor)
+                });
+                for task in held {
+                    if let Err(error) = vb.release(&terminal.profile, &TaskId(task.id.clone())).await {
+                        eprintln!("board: freeing #{} from {} failed: {error:#}", task.id, terminal.profile);
+                    }
+                }
+            }
+            Err(error) => eprintln!("board: reading what {} held failed: {error:#}", terminal.profile),
+        }
+        let kept = self.directory.tasks(&terminal.channel).into_iter().map(|thread| thread.message).filter(|message| {
+            message.task.as_ref().is_some_and(|task| !finished(&task.state) && task.assigned.as_deref() == Some(terminal.actor.as_str()))
+        });
+        for task in kept {
+            if let Err(error) = self.client.assign(&task.id, None).await {
+                eprintln!("board: freeing #{} from {} failed: {error:#}", task.id, terminal.profile);
+            }
+        }
+    }
+
+    /// Type to each idle lead the notes handed to its goal that it has not
+    /// heard of.
+    pub(super) async fn tell_notes(&self, host: &Host, terminals: &[Terminal]) {
+        for channel in host.served_channels().await {
+            let threads = match self.client.labelled_threads(&channel, notes::NOTE_LABEL).await {
+                Ok(threads) => threads,
+                Err(error) => {
+                    eprintln!("board: reading the notes in {channel} failed: {error:#}");
+                    continue;
+                }
+            };
+            let mut owed: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+            for (note, goal) in notes::untold(&threads) {
+                owed.entry(goal).or_default().push(note);
+            }
+            let tasks = self.directory.tasks(&channel);
+            for (goal, handed) in owed {
+                let resting = tasks.iter().map(|thread| &thread.message).find(|message| message.id == goal).is_none_or(|root| {
+                    standing::parked(root).is_some()
+                        || root.labels.contains_key(standing::RESTART_LABEL)
+                        || root.task.as_ref().is_none_or(|task| finished(&task.state))
+                });
+                // A new lead hears which goal it leads before anything else.
+                let unintroduced = lock(&self.goals).opened.iter().any(|(_, _, note)| note.goal() == Some(goal));
+                if resting || unintroduced {
+                    continue;
+                }
+                let Some(lead) = workers::lead_for(&channel, Some(goal), terminals) else { continue };
+                if host.quiet(&lead.pane).await.is_err() {
+                    continue;
+                }
+                if let Err(error) = host.ring(&lead.pane, &notes::told_line(goal, &handed)).await {
+                    eprintln!("board: telling {} of its notes failed: {error:#}", lead.profile);
+                    continue;
+                }
+                let told = BTreeMap::from([(notes::TOLD_LABEL.to_owned(), unix_now().to_string())]);
+                for note in handed {
+                    if let Err(error) = self.client.label(&note.id, &told).await {
+                        eprintln!("board: keeping that note #{} was told failed: {error:#}", note.id);
+                    }
+                }
+                self.directory.bump();
+            }
+        }
+    }
+
+    /// Start an agent on each thought that owes the person an answer, up to
+    /// [`THINKING`] at once. Read from the board, so a restarted host takes up
+    /// what it was on.
+    pub(super) async fn think_pass(self: &Arc<Self>, host: &Arc<Host>) {
+        for channel in host.served_channels().await {
+            let threads = match self.client.labelled_threads(&channel, notes::THINK_LABEL).await {
+                Ok(threads) => threads,
+                Err(error) => {
+                    eprintln!("board: reading the thoughts in {channel} failed: {error:#}");
+                    continue;
+                }
+            };
+            for thread in notes::shown(&threads) {
+                let Some(owed) = notes::owed(&thread.message, thread.last.as_ref(), self.client.principal()) else { continue };
+                let (id, owed) = (thread.message.id.clone(), owed.to_owned());
+                {
+                    let mut runs = lock(&self.canvas);
+                    let known = runs.thinking.contains(&id) || runs.tried.contains(&(id.clone(), owed.clone()));
+                    if known || runs.thinking.len() >= THINKING {
+                        continue;
+                    }
+                    runs.thinking.insert(id.clone());
+                }
+                let (glue, host, channel) = (Arc::clone(self), Arc::clone(host), channel.clone());
+                tokio::spawn(async move { glue.answer_thought(&host, &channel, id, owed).await });
+            }
+        }
+    }
+
+    async fn answer_thought(&self, host: &Host, channel: &str, id: String, owed: String) {
+        if let Err(error) = self.say_thought(host, channel, &id, &owed).await {
+            eprintln!("board: thought #{id} in {channel} got no answer: {error:#}");
+            if let Err(error) = self.client.label(&id, &notes::failed_labels(&owed, &format!("{error:#}"))).await {
+                eprintln!("board: keeping why thought #{id} failed failed: {error:#}");
+            }
+        }
+        {
+            let mut runs = lock(&self.canvas);
+            runs.thinking.remove(&id);
+            runs.tried.insert((id, owed));
+        }
+        self.directory.bump();
+        self.directory.wake();
+    }
+
+    /// Ask an agent about thought `id` and post its reply, unless the person
+    /// has said more meanwhile, which asks again.
+    async fn say_thought(&self, host: &Host, channel: &str, id: &str, owed: &str) -> Result<()> {
+        let drivers = self.drivers.as_ref().context("this host runs no headless agents")?;
+        let role = self.thinker(channel).ok_or_else(|| anyhow!("no headless codex, claude or agy to ask"))?;
+        let detail = self.client.thread(id).await?;
+        let asked = self.client.labelled_threads(channel, notes::NOTE_LABEL).await?;
+        let open = notes::open_homes(&self.directory.tasks(channel), &host.faces(&self.client));
+        let (_, checkout) = host.checkout_of(channel).await.with_context(|| format!("no workspace in this session serves {channel}"))?;
+        let reply = drivers
+            .think(Question {
+                id,
+                kind: &role.harness,
+                model: role.model.as_ref().map(|model| model.id.as_str()),
+                effort: role.effort.as_deref(),
+                checkout: &checkout,
+                prompt: notes::prompt(&detail, &asked, &open, self.client.principal()),
+            })
+            .await?;
+        let now = self.client.thread(id).await?;
+        if notes::owed(&now.message, now.replies.last(), self.client.principal()) != Some(owed) {
+            return Ok(());
+        }
+        let vb = Vb::new(self.cli.display().to_string(), self.client.url());
+        vb.reply(&notes::thinker_profile(&role.harness, id), &TaskId(id.to_owned()), &reply).await
+    }
+
+    /// The headless harness a channel's thoughts go to: its workers' when that
+    /// can be held to reading, else the first that can.
+    fn thinker(&self, channel: &str) -> Option<Role> {
+        let able = |kind: &str| self.driver_kinds.has(kind) && read_only_args(kind).is_some();
+        crate::channel_settings::workers(&self.own(channel), self.agents.as_deref())
+            .filter(|role| able(&role.harness))
+            .or_else(|| THINKERS.into_iter().find(|kind| able(kind)).map(|kind| Role { harness: kind.to_owned(), model: None, effort: None }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::board::client::{Client, TaskThread};
+    use crate::board::glue::tests::{goal_host, goal_terminals, recording_board};
+    use crate::runtime::fake::Call;
+
+    const NO_NOTES: (&str, &str, u16, &str) = ("GET", "/threads", 200, r#"{"threads":[]}"#);
+
+    async fn tended(tasks: &'static str, terminals: &[Terminal]) -> (Vec<String>, Vec<String>) {
+        let routes = vec![("GET", "/tasks", 200, tasks), NO_NOTES, ("*", "", 200, r#"{"ok":true}"#)];
+        let (url, seen) = recording_board(routes).await;
+        let (host, runtime) = goal_host(&url, &[]).await;
+        // `true` stands in for the board's CLI, which the release goes through.
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), host.directory());
+        let read: Vec<TaskThread> =
+            serde_json::from_value(serde_json::from_str::<serde_json::Value>(tasks).expect("tasks")["tasks"].clone()).expect("threads");
+        glue.directory.put("agent-terminal", read);
+        let mut bell = Doorbell::new();
+        glue.tend_goals(&host, &mut bell, terminals).await;
+        let closed = runtime
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::ClosePane(pane) => Some(pane),
+                _ => None,
+            })
+            .collect();
+        let written = lock(&seen).iter().filter(|line| line.starts_with("POST")).cloned().collect();
+        (closed, written)
+    }
+
+    #[tokio::test]
+    async fn a_parked_goal_ends_its_idle_agents_and_leaves_one_mid_turn() {
+        let parked = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","goal.parked":"5"},"task":{"state":"ready"}}}]}"#;
+        let mut terminals = goal_terminals();
+        terminals.iter_mut().filter(|terminal| terminal.pane == "t7").for_each(|worker| worker.status = Status::Working);
+        let (closed, _) = tended(parked, &terminals).await;
+        assert_eq!(closed, ["t5"], "neither the worker mid-turn nor another goal's lead");
+    }
+
+    #[tokio::test]
+    async fn a_restart_ends_the_lead_alone_and_marks_the_goal_restarted() {
+        let restart = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","goal.restart":"5"},"task":{"state":"claimed"}}}]}"#;
+        let (closed, written) = tended(restart, &goal_terminals()).await;
+        assert_eq!(closed, ["t5"]);
+        assert!(written.iter().any(|line| line.starts_with("POST /messages/40/labels") && line.contains("goal.restarted")), "{written:?}");
+        assert!(written.iter().any(|line| line.contains(r#""unset":["goal.restart"]"#)), "{written:?}");
+    }
+
+    #[tokio::test]
+    async fn a_note_and_a_thought_open_no_goal() {
+        let note = r#"{"message":{"id":"61","channel":"agent-terminal","text":"dark mode","labels":{"note":"1"}},"replies":[]}"#;
+        let (url, seen) = recording_board(vec![("GET", "/messages/61", 200, note), ("*", "", 200, r#"{"ok":true}"#)]).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), crate::board::channels::Shared::new());
+        glue.open_goal("61", "agent-terminal").await;
+        assert_eq!(*lock(&seen), ["GET /messages/61"]);
+    }
+}

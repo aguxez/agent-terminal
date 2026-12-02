@@ -1,0 +1,502 @@
+/// What your hands are doing with the canvas's notes: what is gathered, the
+/// note being typed or said, the line under the canvas with its undo, and the
+/// goal a drop lights. The surface and the foot both read it.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+
+import '../../proto/messages.dart';
+import '../../state/canvas_aside.dart';
+import '../../state/canvas_camera.dart';
+import '../../state/media.dart';
+import '../../voice/voice_input.dart';
+import '../composer.dart';
+import 'canvas_controller.dart';
+
+/// What the canvas asks of the host, for one channel.
+abstract interface class CanvasAsks {
+  /// Returns the name the canvas draws the note under until the host's own,
+  /// or null when nothing was asked.
+  String? addNote(String text, {List<Attachment> media, BroughtIn? brought, String? fileInto, String? replaces});
+  void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept});
+
+  /// Drops a note that never reached the host.
+  void forgetNote(String note);
+
+  /// Sends such a note again with what it carries.
+  void retryNote(String note, {String? text});
+  String? think(ThinkKind kind, List<String> notes);
+  String? retryThought(String thought, ThinkKind kind, List<String> notes);
+  void replyThought(String thought, String text);
+  void goalAct(String goal, GoalAct act);
+  void dismissRefusal(int request);
+}
+
+/// What the hint bar says while there is nothing else to say.
+const canvasHint = 'tap to type a thought · hold and drag to gather';
+
+const _listeningHint = 'listening · let go to check the words';
+
+/// How long the bar keeps a line before the hint is back.
+const _sayFor = Duration(milliseconds: 6000);
+
+/// How long a goal stays outlined after something landed in it.
+const _flashFor = Duration(milliseconds: 1400);
+
+/// The key a note that is not on the board yet has on the canvas.
+const draftNote = 'draft';
+
+typedef DeskLine = ({String text, VoidCallback? undo});
+
+/// The note being typed: [card] is what it was; null for a new one.
+typedef Typing = ({NoteCard? card, Offset at, int since});
+
+class CanvasDesk extends ChangeNotifier {
+  CanvasDesk({
+    required TickerProvider vsync,
+    required this.controller,
+    required this.places,
+    required this.asks,
+    required VoiceInput? Function() voice,
+    required bool Function() reduceMotion,
+    required this.onStall,
+    required this.onMakeGoal,
+  }) {
+    dictation = Dictation(vsync: vsync, voice: voice, controller: _spoken, reduceMotion: reduceMotion);
+    dictation.addListener(notifyListeners);
+    text.addListener(_typed);
+    focus.addListener(_focused);
+  }
+
+  final CanvasController controller;
+
+  /// Where notes were put by hand, in world pixels.
+  final Map<String, Offset> places;
+
+  /// Null where the canvas only shows.
+  CanvasAsks? Function() asks;
+
+  /// A suggestion or a drop for a goal that went quiet opens its stall card.
+  ValueChanged<String> onStall;
+
+  /// Fills the box with these words, for a goal gathered from [notes].
+  void Function(String text, List<String> notes) onMakeGoal;
+
+  /// Where in the world a point of the window is; null off the canvas. The
+  /// surface sets it.
+  Offset? Function(Offset global)? dropAt;
+
+  /// What the canvas holds, as the screen last read it.
+  CanvasAside aside = const CanvasAside();
+
+  late final Dictation dictation;
+  final _spoken = TextEditingController();
+  final text = TextEditingController();
+  final focus = FocusNode(debugLabel: 'canvas note');
+
+  /// The goal a carried note is over, and the one something just landed in.
+  final over = ValueNotifier<String?>(null);
+  final flashed = ValueNotifier<String?>(null);
+
+  final _gathered = <String>{};
+  Typing? _typing;
+  Offset? _listening;
+  bool _released = false;
+  DeskLine? _line;
+  bool _sortOffered = false;
+  Timer? _lineTimer;
+  Timer? _flashTimer;
+  int _lines = 0;
+  bool _disposed = false;
+
+  Set<String> get gathered => _gathered;
+  Typing? get typing => _typing;
+
+  /// Where the note being said stands.
+  Offset? get listening => _listening;
+  DeskLine? get line => _line;
+  bool get sortOffered => _sortOffered;
+
+  /// How long the line being typed is: the canvas measures again when it grows.
+  int get lines => _lines;
+
+  /// The gathered notes the canvas still draws, top down.
+  List<NoteCard> get picked {
+    final cards = [for (final id in _gathered) ?aside.card(id)];
+    Offset at(NoteCard card) => controller.layout.notes[card.id]?.topLeft ?? Offset.zero;
+    return cards
+      ..sort((a, b) {
+        final down = at(a).dy.compareTo(at(b).dy);
+        return down != 0 ? down : at(a).dx.compareTo(at(b).dx);
+      });
+  }
+
+  /// The loose notes an agent could read: those the board holds.
+  List<String> get sortable => [for (final card in aside.loose) if (card.gatherable) card.id];
+
+  /// The canvas changed: what left it is no longer gathered.
+  void read(CanvasAside now) {
+    if (identical(now, aside)) return;
+    aside = now;
+    _gathered.removeWhere((id) => !(aside.card(id)?.gatherable ?? false));
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  void toggle(String id) {
+    if (!_gathered.remove(id)) {
+      if (!(aside.card(id)?.gatherable ?? false)) return;
+      _gathered.add(id);
+    }
+    notifyListeners();
+  }
+
+  void gather(Iterable<String> ids) {
+    final taken = [for (final id in ids) if (aside.card(id)?.gatherable ?? false) id];
+    _gathered.addAll(taken);
+    notifyListeners();
+  }
+
+  void clear() {
+    if (_gathered.isEmpty) return;
+    _gathered.clear();
+    notifyListeners();
+  }
+
+  void say(String? words, {VoidCallback? undo, bool stays = false}) {
+    _lineTimer?.cancel();
+    _line = words == null ? null : (text: words, undo: undo);
+    if (words != null && !stays) _lineTimer = Timer(_sayFor, () => say(null));
+    notifyListeners();
+  }
+
+  void undo() {
+    final back = _line?.undo;
+    say(null);
+    back?.call();
+  }
+
+  void flash(String goal) {
+    _flashTimer?.cancel();
+    flashed.value = goal;
+    _flashTimer = Timer(_flashFor, () => flashed.value = null);
+  }
+
+  void offerSort(bool on) {
+    if (_sortOffered == on) return;
+    _sortOffered = on;
+    notifyListeners();
+  }
+
+  // Typing and saying.
+
+  int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// A point of the view, as the world has it.
+  Offset inView(double across, double down, [Offset by = Offset.zero]) {
+    final view = controller.viewport;
+    return controller.camera.value.toWorld(Offset(view.width * across, view.height * down)) + by;
+  }
+
+  /// Brings [world] to where it can be typed at, when it is too far to read.
+  void _comeTo(Offset world, {required bool still}) {
+    if (controller.camera.value.scale >= 0.85) return;
+    final view = controller.viewport;
+    controller.flyTo(Camera.placing(world, Offset(view.width / 2, view.height * 0.35), 1), still: still);
+  }
+
+  /// A new note at [at].
+  void startNote(Offset at, {bool still = false, String words = ''}) {
+    if (asks() == null) return;
+    commit();
+    _comeTo(at, still: still);
+    _typing = (card: null, at: at, since: _now());
+    _open(words);
+  }
+
+  void edit(NoteCard card, Offset at) {
+    if (asks() == null || _typing != null || !(card.editable || card.unsent)) return;
+    _typing = (card: card, at: at, since: _now());
+    _open(card.text);
+  }
+
+  void _open(String words) {
+    text.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
+    _lines = words.length;
+    focus.requestFocus();
+    notifyListeners();
+  }
+
+  void _typed() {
+    if (_typing == null || text.text.length == _lines) return;
+    _lines = text.text.length;
+    notifyListeners();
+  }
+
+  void _focused() {
+    if (!focus.hasFocus) commit();
+  }
+
+  /// Keeps what was typed; an emptied note goes.
+  void commit() {
+    final typing = _typing;
+    final asks = this.asks();
+    if (typing == null || asks == null) return;
+    _typing = null;
+    focus.unfocus();
+    final words = text.text.trim();
+    final card = typing.card;
+    if (card == null) {
+      if (words.isNotEmpty) _keep(asks.addNote(words), typing.at);
+    } else if (card.unsent) {
+      final carries = card.note?.media.isNotEmpty ?? false;
+      if (words.isEmpty) {
+        asks.forgetNote(card.id);
+      } else if (carries || card.note?.brought != null) {
+        // Words left as they were are its own, not the names of what it carries.
+        asks.retryNote(card.id, text: words == card.text.trim() ? null : words);
+      } else {
+        asks.forgetNote(card.id);
+        _keep(asks.addNote(words), typing.at);
+      }
+    } else if (words.isEmpty) {
+      _discard([card]);
+    } else if (words != card.text.trim()) {
+      _keep(asks.addNote(words, replaces: card.id), places[card.id] ?? typing.at);
+    }
+    notifyListeners();
+  }
+
+  void _keep(String? note, Offset at) {
+    if (note != null) places[note] = at;
+  }
+
+  /// The mic is held: a note fills where you are looking.
+  Future<void> listen({bool still = false}) async {
+    if (asks() == null || _typing != null || _listening != null || !dictation.idle) return;
+    final at = inView(0.5, 0.4, const Offset(-84, -40));
+    _comeTo(at, still: still);
+    _listening = at;
+    _released = false;
+    _spoken.clear();
+    say(_listeningHint, stays: true);
+    await dictation.start();
+    if (_disposed) return;
+    if (_listening == null) {
+      unawaited(dictation.cancel());
+    } else if (dictation.idle) {
+      _listening = null;
+      say(null);
+    } else if (_released) {
+      await heard(kept: true);
+    }
+  }
+
+  /// The mic is let go: the words open to be checked, or are dropped.
+  Future<void> heard({required bool kept}) async {
+    final at = _listening;
+    if (at == null) return;
+    // Let go before the mic had opened: it ends as soon as it has.
+    if (dictation.idle) {
+      _released = true;
+      if (!kept) _listening = null;
+      if (!kept) say(null);
+      return;
+    }
+    say(null);
+    if (kept) {
+      await dictation.finish();
+    } else {
+      await dictation.cancel();
+    }
+    if (_disposed) return;
+    _listening = null;
+    final words = _spoken.text.trim();
+    if (kept && words.isNotEmpty) {
+      startNote(at, words: words, still: true);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  // What the gathered can become.
+
+  void discard() {
+    final cards = picked;
+    _gathered.clear();
+    _discard(cards);
+    notifyListeners();
+  }
+
+  void _discard(List<NoteCard> cards) {
+    final asks = this.asks();
+    if (asks == null || cards.isEmpty) return;
+    final notes = [for (final card in cards) if (!card.unsent) ?card.note];
+    final thoughts = {for (final card in cards) ?card.said?.thought};
+    for (final card in cards) {
+      if (card.unsent) asks.forgetNote(card.id);
+    }
+    final ids = [for (final note in notes) note.id];
+    if (ids.isNotEmpty) asks.noteAct(ids, const DiscardNotes());
+    if (thoughts.isNotEmpty) asks.noteAct([...thoughts], const DiscardNotes());
+    say(
+      'discarded ${cards.length}',
+      undo: ids.isEmpty ? null : () => asks.noteAct(ids, const RestoreNotes(), kept: notes),
+    );
+  }
+
+  /// Hands [cards] to [goal], outlines it and offers the way back. A goal
+  /// that went quiet is woken first: what was gathered stays gathered.
+  bool file(List<NoteCard> cards, String goal) {
+    final asks = this.asks();
+    final home = aside.home(goal);
+    final moving = [for (final card in cards) if (card.goal != goal && card.failure == null) card];
+    if (asks == null || home == null || moving.isEmpty) return false;
+    if (home.stalled) {
+      onStall(goal);
+      return false;
+    }
+    _gathered.clear();
+    // What stays loose is not packed again while the goal grows.
+    for (final card in aside.loose) {
+      if (controller.layout.notes[card.id] case final rect?) places.putIfAbsent(card.id, () => rect.topLeft);
+    }
+    final notes = [for (final card in moving) ?card.note];
+    final loose = [for (final note in notes) if (note.goal == null) note.id];
+    final from = <String, List<String>>{};
+    for (final note in notes) {
+      if (note.goal case final old?) (from[old] ??= []).add(note.id);
+    }
+    if (notes.isNotEmpty) asks.noteAct([for (final note in notes) note.id], FileNotes(goal));
+    // An agent's line is not a note yet: it becomes one, in the goal.
+    for (final card in moving) {
+      if (card.note == null) asks.addNote(card.text, fileInto: goal);
+    }
+    flash(goal);
+    final lead = home.lead == null ? '' : ' · ${home.lead} is told';
+    say(
+      '${moving.length} added to #${home.id} ${home.title}$lead',
+      undo: notes.isEmpty
+          ? null
+          : () {
+              if (loose.isNotEmpty) asks.noteAct(loose, const UnfileNotes());
+              for (final MapEntry(key: old, value: ids) in from.entries) {
+                asks.noteAct(ids, FileNotes(old));
+              }
+            },
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// Pulled off a goal's hairline and put down at [at]: loose again.
+  void unfile(List<NoteCard> cards, Map<String, Offset> at) {
+    final asks = this.asks();
+    final notes = [for (final card in cards) ?card.note];
+    if (asks == null || notes.isEmpty) return;
+    places.addAll(at);
+    asks.noteAct([for (final note in notes) note.id], const UnfileNotes());
+    // One that was never put on the canvas would go back to the tray.
+    final brought = [for (final note in notes) if (note.brought != null) note.id];
+    if (brought.isNotEmpty) asks.noteAct(brought, const PlaceNotes());
+    notifyListeners();
+  }
+
+  /// Where a carried note was put down.
+  void put(Map<String, Offset> at) {
+    places.addAll(at);
+    notifyListeners();
+  }
+
+  /// The gathered notes as the start of a goal.
+  void makeGoal({String? title}) {
+    final cards = picked;
+    if (cards.isEmpty) return;
+    onMakeGoal(
+      [?title, for (final card in cards) card.text].join('\n'),
+      [for (final card in cards) ?card.note?.id],
+    );
+    clear();
+  }
+
+  /// The thought asked for here, until the canvas has shown where it sat down.
+  String? sought;
+
+  void think() {
+    final notes = [for (final card in picked) ?card.note?.id];
+    if (notes.isEmpty) return;
+    sought = asks()?.think(ThinkKind.think, notes);
+    clear();
+  }
+
+  /// What a thought's line offers: what was asked about goes to its goal.
+  void act(NoteCard card) {
+    final said = card.said;
+    final goal = said?.goal;
+    if (said == null || goal == null) return;
+    file([
+      for (final id in said.notes)
+        if (aside.card(id) case final note? when note.loose && note.gatherable) note,
+    ], goal);
+  }
+
+  void answer(NoteCard card, String words) {
+    final thought = card.said?.thought;
+    if (thought != null) asks()?.replyThought(thought, words);
+  }
+
+  void retry(NoteCard card) {
+    final said = card.said;
+    if (said == null) return;
+    final kind = aside.sorts.any((thought) => thought.id == said.thought) ? ThinkKind.sort : ThinkKind.think;
+    asks()?.retryThought(said.thought, kind, said.notes);
+  }
+
+  // The tray.
+
+  /// One tap files a brought-in thing where it was suggested; undo puts it
+  /// back in the tray.
+  void fileBrought(TrayItem item) {
+    final asks = this.asks();
+    final home = item.home;
+    if (asks == null || home == null) return;
+    if (home.stalled) {
+      onStall(home.id);
+      return;
+    }
+    asks.noteAct([item.id], FileNotes(home.id));
+    flash(home.id);
+    final lead = home.lead == null ? '' : ' · ${home.lead} is told';
+    say(
+      'filed in #${home.id} ${home.title}$lead',
+      undo: () => asks.noteAct([item.id], const UnfileNotes(), kept: [item.note]),
+    );
+  }
+
+  /// Puts a brought-in thing on the canvas at [at].
+  void placeBrought(String note, Offset at) {
+    final asks = this.asks();
+    if (asks == null) return;
+    places[note] = at;
+    asks.noteAct([note], const PlaceNotes());
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _lineTimer?.cancel();
+    _flashTimer?.cancel();
+    dictation.dispose();
+    _spoken.dispose();
+    text.dispose();
+    focus.dispose();
+    over.dispose();
+    flashed.dispose();
+    super.dispose();
+  }
+}

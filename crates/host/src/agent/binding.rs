@@ -94,7 +94,7 @@ pub async fn start(
                 &options.cwd,
                 options.resume.as_deref(),
                 options.model.as_deref(),
-                harness == Harness::Hermes,
+                harness == Harness::Hermes && !options.read_only,
             )
             .await?;
             Ok(Started {
@@ -104,15 +104,11 @@ pub async fn start(
             })
         }
         Harness::Codex => {
-            let (codex, id, events) = Codex::start_with(
-                stdout,
-                stdin,
-                &options.cwd,
-                options.resume.as_deref(),
-                options.model.as_deref(),
-                options.access,
-            )
-            .await?;
+            let (codex, id, events) = if options.read_only {
+                Codex::start_reading(stdout, stdin, &options.cwd, options.model.as_deref()).await?
+            } else {
+                Codex::start_with(stdout, stdin, &options.cwd, options.resume.as_deref(), options.model.as_deref(), options.access).await?
+            };
             Ok(Started {
                 session: Session::Codex(codex),
                 id,
@@ -195,6 +191,7 @@ mod tests {
             harness_args: Vec::new(),
             task_file: None,
             access: None,
+            read_only: false,
         }
     }
 

@@ -22,30 +22,11 @@ TileAgent tileAgent(AppState state, Pane pane, {String? leads}) => TileAgent(
       leads: leads,
     );
 
-/// The task [pane] holds for you or was started for, once its workspace's log
-/// is on this phone to name it.
-ChannelTask? _taskOf(AppState state, Workspace workspace, Pane pane) {
-  final id = pane.member?.hold ?? pane.member?.workerOf;
-  final channel = workspace.channel?.id;
-  if (id == null || channel == null) return null;
-  return state.channelById(channel)?.held.whereType<ChannelTask>().where((task) => task.id == id).firstOrNull;
-}
-
 /// The task the question on [pane]'s screen is about, for its header.
 AskTask? askTaskOf(AppState state, Pane pane) {
   final workspace = state.workspaceOf(pane.id);
-  final task = workspace == null ? null : _taskOf(state, workspace, pane);
+  final task = workspace == null ? null : paneTask(state, workspace, pane);
   return task == null ? null : (id: task.id, title: channelText(state, task.title));
-}
-
-/// The hold of a task of no goal that [pane] waits on, once the workspace's
-/// log is on this phone to say what it asks. No goal view asks it.
-({String channel, ChannelTask task, Hold hold})? looseHold(AppState state, Workspace workspace, Pane pane) {
-  final task = _taskOf(state, workspace, pane);
-  final channel = workspace.channel?.id;
-  if (task == null || channel == null || task.goal != null || task.id != pane.member?.hold) return null;
-  final hold = task.hold;
-  return hold == null || hold.answered ? null : (channel: channel, task: task, hold: hold);
 }
 
 PeekAgent peekAgent(AppState state, Workspace workspace, WorkspaceModel model, Pane pane) {
@@ -53,7 +34,7 @@ PeekAgent peekAgent(AppState state, Workspace workspace, WorkspaceModel model, P
   final goals = model.goals.toList();
   final leads = model.leads[pane.id];
   final held = pane.member?.hold ?? pane.member?.workerOf;
-  final task = _taskOf(state, workspace, pane);
+  final task = paneTask(state, workspace, pane);
   final goalId = leads ??
       pane.member?.goal ??
       task?.goal ??

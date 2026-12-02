@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_controller.dart';
+import 'design/layout.dart';
 import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/theme.dart';
@@ -30,6 +31,8 @@ import 'proto/messages.dart';
 import 'screen_awake.dart';
 import 'screens/agent_peek.dart';
 import 'screens/agent_peek_of.dart';
+import 'screens/canvas/canvas_desk.dart' show CanvasAsks;
+import 'screens/canvas/goal_beside.dart';
 import 'screens/conversation.dart' show SlowSends;
 import 'screens/connect.dart';
 import 'screens/goal_menu.dart';
@@ -45,9 +48,13 @@ import 'screens/settings.dart';
 import 'screens/terminal.dart';
 import 'screens/workspace_menu.dart';
 import 'screens/workspace_view.dart';
+import 'share/share_in.dart';
+import 'share/share_inbox.dart';
 import 'state/app_state.dart';
+import 'state/canvas_camera.dart';
 import 'state/channel_reads.dart';
 import 'state/derive.dart';
+import 'state/media.dart';
 import 'state/preview_cache.dart';
 import 'state/settings.dart';
 import 'state/workspace_goals.dart';
@@ -64,6 +71,7 @@ class AgentTerminalApp extends StatefulWidget {
     required this.settingsStore,
     this.deviceName = 'Phone',
     this.screenLight,
+    this.shares,
     this.notificationKeys,
     this.pushTokens = const NoPushTokens(),
     this.pushNotes = const Stream.empty(),
@@ -86,6 +94,9 @@ class AgentTerminalApp extends StatefulWidget {
 
   /// Keeps the screen on; the platform's unless a test hands in its own.
   final ScreenLight? screenLight;
+
+  /// What other apps share in; Android's own unless a test hands in its own.
+  final ShareSource? shares;
 
   @override
   State<AgentTerminalApp> createState() => _AgentTerminalAppState();
@@ -117,6 +128,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   );
   final _navigator = GlobalKey<NavigatorState>();
 
+  /// The goal open beside a workspace's canvas on an expanded window (BD).
+  final _beside = ValueNotifier<({String workspace, String goal, String? asked})?>(null);
+
+  /// Where each workspace's canvas was left, while the app runs.
+  final _canvases = <String, CanvasMemory>{};
+
+  /// The route each workspace's canvas is on.
+  final _workspaceRoutes = <String, Route<void>>{};
+
   /// Each raw view's text size while the app runs (decision BB), by session
   /// and pane, since pane ids repeat across herdr sessions.
   final _rawZooms = <String, TerminalZoom>{};
@@ -127,6 +147,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   late final AppLifecycleListener _lifecycle;
   final _pages = PageWatch();
   late final _awake = ScreenAwake(widget.screenLight ?? PlatformScreenLight());
+  ShareInbox? _shares;
+
+  /// A line about a share, for the canvas it lands on to say.
+  final _shareNote = ValueNotifier<String?>(null);
 
   /// The shade: one plugin behind the poster and the OS's permission, and the
   /// one consumer every push receiver (FCM today, APNs later) hands a note to.
@@ -156,6 +180,11 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.addListener(_onChange);
     _pages.front.addListener(_syncAwake);
     _controller.boot();
+    final source = widget.shares ?? (Platform.isAndroid ? PlatformShareSource() : null);
+    if (source != null) {
+      _shares = ShareInbox(source: source, controller: _controller, onShown: _showShared, onSaid: (line) => _shareNote.value = line)
+        ..start();
+    }
     unawaited(_models.load());
     // uriLinkStream also replays the link that launched the app.
     _links = _appLinks.uriLinkStream.listen(_onLink);
@@ -277,6 +306,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _links?.cancel();
     _taps?.cancel();
     _pushes?.cancel();
+    _shares?.close();
+    _shareNote.dispose();
     _notifications.removeListener(_onChange);
     _notifications.dispose();
     _lifecycle.dispose();
@@ -464,30 +495,54 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     final id = workspace.id;
     ChannelPlace place(String channel) =>
         (host: _controller.state.host, session: _controller.state.session, channel: channel);
+    final memory = _canvases.putIfAbsent(
+        '${_controller.state.host}/${_controller.state.session}/$id', CanvasMemory.new);
+    void closeBeside() => _beside.value = null;
     final screen = ListenableBuilder(
-      listenable: _controller,
-      builder: (_, _) => WorkspaceScreen(
-        state: _controller.state,
-        workspaceId: id,
-        onBack: () => _navigator.currentState?.maybePop(),
-        onOpenGoal: (goal) => _openGoal(id, goal),
-        onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
-        onWatch: _controller.watchChannel,
-        onUnwatch: _controller.unwatchChannel,
-        onPost: (channel, text, {mentions = const [], media = const [], terms}) =>
-            _controller.post(channel, text, mentions: mentions, media: media, terms: terms),
-        onRetryPost: _controller.retryPost,
-        onDeletePost: _controller.deletePost,
-        onRetry: _controller.retry,
-        terms: (channel) => _controller.settings.goalTerms[channel],
-        onTerms: (channel, choice) => unawaited(_controller.setGoalTerms(channel, choice)),
-        voice: _controller.settings.dictation ? _voice : null,
-        onVoiceSettings: _openSettingsOver,
-        readAt: (channel, goal) => _controller.channelReadAt(place(channel), thread: goal),
-        onRead: (channel, at) => unawaited(_controller.markChannelRead(place(channel), at: at)),
-        onReadOlder: _controller.readOlder,
-        onRetryOlder: _controller.retryOlder,
-      ),
+      listenable: Listenable.merge([_controller, _beside]),
+      builder: (_, _) {
+        final open = _beside.value;
+        final beside = open != null && open.workspace == id ? open : null;
+        return GoalBeside(
+          onClose: closeBeside,
+          goal: beside == null
+              ? null
+              : KeyedSubtree(
+                  key: ValueKey('goal ${beside.goal} ${beside.asked}'),
+                  child: _goalScreen(id, beside.goal, asked: beside.asked, onBack: closeBeside),
+                ),
+          canvas: WorkspaceScreen(
+            state: _controller.state,
+            workspaceId: id,
+            // Home, whether or not a goal is open beside the canvas.
+            onBack: () => beside == null ? _navigator.currentState?.maybePop() : _navigator.currentState?.pop(),
+            onOpenGoal: (goal) => _openGoal(id, goal),
+            onDecide: _controller.decide,
+            onCorrect: (channel, goal, text) => _controller.post(channel, text, thread: goal),
+            onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
+            onOpenTerminal: (pane) => _openTerminal(pane, since: isReady(pane)),
+            onSettings: () => _openChannelSettings(id),
+            memory: memory,
+            shareNotes: _shareNote,
+            onWatch: _controller.watchChannel,
+            onUnwatch: _controller.unwatchChannel,
+            asks: (channel) => _ChannelAsks(_controller, channel),
+            onPost: (channel, text, {mentions = const [], media = const [], terms, notes = const []}) =>
+                _controller.post(channel, text, mentions: mentions, media: media, terms: terms, notes: notes),
+            onRetryPost: _controller.retryPost,
+            onDeletePost: _controller.deletePost,
+            onRetry: _controller.retry,
+            terms: (channel) => _controller.settings.goalTerms[channel],
+            onTerms: (channel, choice) => unawaited(_controller.setGoalTerms(channel, choice)),
+            voice: _controller.settings.dictation ? _voice : null,
+            onVoiceSettings: _openSettingsOver,
+            readAt: (channel, goal) => _controller.channelReadAt(place(channel), thread: goal),
+            onRead: (channel, at) => unawaited(_controller.markChannelRead(place(channel), at: at)),
+            onReadOlder: _controller.readOlder,
+            onRetryOlder: _controller.retryOlder,
+          ),
+        );
+      },
     );
     final route = LevelRoute(
       settings: RouteSettings(name: 'workspace:$id'),
@@ -495,7 +550,28 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       instant: under || keyboardMove(),
       page: (context) => _level(context, screen),
     );
-    unawaited(_navigator.currentState?.push(route));
+    _workspaceRoutes[id] = route;
+    unawaited(_navigator.currentState?.push(route).whenComplete(() {
+      if (_workspaceRoutes[id] != route) return;
+      _workspaceRoutes.remove(id);
+      if (_beside.value?.workspace == id) _beside.value = null;
+    }));
+  }
+
+  /// Something was just shared in: its tray is on this workspace's canvas.
+  void _showShared(String id) {
+    final navigator = _navigator.currentState;
+    final workspace = _controller.state.workspaceById(id);
+    if (!mounted || navigator == null || workspace == null) return;
+    if (_settingsOpen) setState(() => _settingsOpen = false);
+    _beside.value = null;
+    final open = _workspaceRoutes[id];
+    if (open != null && open.isActive) {
+      navigator.popUntil((route) => route == open);
+    } else {
+      navigator.popUntil((route) => route.isFirst);
+      _openWorkspace(workspace);
+    }
   }
 
   /// No Scaffold here, so a level is lifted above the keyboard by hand.
@@ -538,6 +614,18 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       top = route.settings.name;
       return true;
     });
+    final window = MediaQuery.sizeOf(navigator.context);
+    if (atDocksBeside(window.width, window.height)) {
+      final canvas = _workspaceRoutes[workspaceId];
+      if (canvas != null && canvas.isActive) {
+        navigator.popUntil((route) => route == canvas);
+      } else {
+        _openWorkspace(workspace);
+      }
+      _beside.value = (workspace: workspaceId, goal: goal, asked: asked);
+      return;
+    }
+    _beside.value = null;
     final name = 'goal:$workspaceId#$goal';
     if (top == name) return;
     final beside = top?.startsWith('goal:$workspaceId#') ?? false;
@@ -547,49 +635,53 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   LevelRoute _goalRoute(String workspaceId, String goal, String name, {String? asked}) {
-    ChannelPlace place(String channel) =>
-        (host: _controller.state.host, session: _controller.state.session, channel: channel);
     final screen = ListenableBuilder(
       listenable: _controller,
-      builder: (_, _) => GoalScreen(
-        state: _controller.state,
-        workspaceId: workspaceId,
-        goalId: goal,
-        asked: asked,
-        onBack: () => _navigator.currentState?.maybePop(),
-        onOpenAgent: (pane) => unawaited(_openPeek(workspaceId, pane)),
-        onOpenTerminal: (pane) {
-          _controller.noteOpened(pane);
-          _openTerminal(pane, since: isReady(pane));
-        },
-        onWatch: _controller.watchChannel,
-        onUnwatch: _controller.unwatchChannel,
-        onPost: (channel, text,
-                {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) =>
-            _controller.post(channel, text,
-                thread: thread, mentions: mentions, media: media, resume: resume, agrees: agrees, hardline: hardline),
-        onResume: _controller.resumeHold,
-        onRetryPost: _controller.retryPost,
-        onDeletePost: _controller.deletePost,
-        onRetry: _controller.retry,
-        onGoalMenu: (held) {
-          final channel = _controller.state.channelOf(workspaceId)?.id;
-          return channel == null ? null : _openGoalMenu(channel, held);
-        },
-        onSettings: () => _openChannelSettings(workspaceId),
-        voice: _controller.settings.dictation ? _voice : null,
-        onVoiceSettings: _openSettingsOver,
-        readAt: (channel, thread) => _controller.channelReadAt(place(channel), thread: thread),
-        onRead: (channel, thread, at) => unawaited(_controller.markChannelRead(place(channel), thread: thread, at: at)),
-        onReadOlder: _controller.readOlder,
-        onRetryOlder: _controller.retryOlder,
-      ),
+      builder: (_, _) => _goalScreen(workspaceId, goal, asked: asked, onBack: () => _navigator.currentState?.maybePop()),
     );
     return LevelRoute(
       settings: RouteSettings(name: name),
       still: MediaQuery.disableAnimationsOf(_navigator.currentContext!),
       instant: keyboardMove(),
       page: (context) => _level(context, screen),
+    );
+  }
+
+  Widget _goalScreen(String workspaceId, String goal, {String? asked, required VoidCallback onBack}) {
+    ChannelPlace place(String channel) =>
+        (host: _controller.state.host, session: _controller.state.session, channel: channel);
+    return GoalScreen(
+      state: _controller.state,
+      workspaceId: workspaceId,
+      goalId: goal,
+      asked: asked,
+      onBack: onBack,
+      onOpenAgent: (pane) => unawaited(_openPeek(workspaceId, pane)),
+      onOpenTerminal: (pane) {
+        _controller.noteOpened(pane);
+        _openTerminal(pane, since: isReady(pane));
+      },
+      onWatch: _controller.watchChannel,
+      onUnwatch: _controller.unwatchChannel,
+      onPost: (channel, text,
+              {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) =>
+          _controller.post(channel, text,
+              thread: thread, mentions: mentions, media: media, resume: resume, agrees: agrees, hardline: hardline),
+      onResume: _controller.resumeHold,
+      onRetryPost: _controller.retryPost,
+      onDeletePost: _controller.deletePost,
+      onRetry: _controller.retry,
+      onGoalMenu: (held) {
+        final channel = _controller.state.channelOf(workspaceId)?.id;
+        return channel == null ? null : _openGoalMenu(channel, held);
+      },
+      onSettings: () => _openChannelSettings(workspaceId),
+      voice: _controller.settings.dictation ? _voice : null,
+      onVoiceSettings: _openSettingsOver,
+      readAt: (channel, thread) => _controller.channelReadAt(place(channel), thread: thread),
+      onRead: (channel, thread, at) => unawaited(_controller.markChannelRead(place(channel), thread: thread, at: at)),
+      onReadOlder: _controller.readOlder,
+      onRetryOlder: _controller.retryOlder,
     );
   }
 
@@ -1007,4 +1099,42 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     // its goal), the host stops streaming it.
     unawaited(route.popped.then((_) => _controller.unwatch(pane.id)));
   }
+}
+
+/// What a workspace's canvas asks of the host, bound to its channel.
+final class _ChannelAsks implements CanvasAsks {
+  const _ChannelAsks(this.controller, this.channel);
+
+  final AppController controller;
+  final String channel;
+
+  @override
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) =>
+      controller.addNote(channel, text, media: media, brought: brought, fileInto: fileInto, replaces: replaces);
+
+  @override
+  void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) =>
+      controller.noteAct(channel, notes, act, kept: kept);
+
+  @override
+  void forgetNote(String note) => controller.forgetNote(note);
+
+  @override
+  void retryNote(String note, {String? text}) => controller.retryNote(note, text: text);
+
+  @override
+  String? think(ThinkKind kind, List<String> notes) => controller.think(channel, kind, notes);
+
+  @override
+  String? retryThought(String thought, ThinkKind kind, List<String> notes) =>
+      controller.retryThought(channel, thought, kind, notes);
+
+  @override
+  void replyThought(String thought, String text) => controller.replyThought(channel, thought, text);
+
+  @override
+  void goalAct(String goal, GoalAct act) => controller.goalAct(channel, goal, act);
+
+  @override
+  void dismissRefusal(int request) => controller.dismissRefusal(request);
 }

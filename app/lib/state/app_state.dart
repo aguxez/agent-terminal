@@ -7,10 +7,13 @@ library;
 import 'dart:math' as math;
 
 import '../proto/messages.dart';
+import 'canvas_acts.dart';
+import 'canvas_decisions.dart';
 import 'media.dart';
 import 'mutations.dart';
 import 'optimistic.dart';
 
+export 'canvas_decisions.dart';
 export 'mutations.dart';
 export 'optimistic.dart';
 
@@ -455,6 +458,7 @@ final class PendingPost extends Mutation {
     this.terms,
     this.agrees,
     this.hardline,
+    this.notes = const [],
   }) : super(id: request);
 
   /// The phone's own id, echoed by `posted` / `post_failed`.
@@ -489,6 +493,9 @@ final class PendingPost extends Mutation {
   /// In a goal's thread: the answer to the hard-line question of [thread].
   final HardLineAnswer? hardline;
 
+  /// At the top level: the notes the goal was gathered from.
+  final List<String> notes;
+
   PendingPost _with({Delivery? delivery, String? reason, String? postedId, double? uploaded}) => PendingPost(
         request: request,
         channel: channel,
@@ -504,6 +511,7 @@ final class PendingPost extends Mutation {
         terms: terms,
         agrees: agrees,
         hardline: hardline,
+        notes: notes,
       );
 
   @override
@@ -662,6 +670,9 @@ final class AppState {
     this.sessions,
     this.sessionSwitch,
     this.channels = const {},
+    this.canvases = const {},
+    this.canvasNames = const {},
+    this.sentBack,
     this.channelRoles = const {},
     this.harnessModels = const {},
     this.settingsRead,
@@ -747,6 +758,17 @@ final class AppState {
 
   /// Each channel's log, keyed by channel id (decision BG).
   final Map<String, ChannelLog> channels;
+
+  /// Each watched channel's canvas, as the host last sent it.
+  final Map<String, WorkspaceCanvas> canvases;
+
+  /// The host's number for each note and thought this phone asked for, by the
+  /// `p<request>` the canvas drew it under first: it keeps its place.
+  final Map<String, String> canvasNames;
+
+  /// What waited on the phone while devbox was away and has since gone, until
+  /// the next time.
+  final SentBack? sentBack;
 
   /// Messages this phone posted that the board does not show yet, by request,
   /// oldest first: the [PendingPost]s in [mutations], the same map while they
@@ -884,6 +906,9 @@ final class AppState {
     SessionSwitch? sessionSwitch,
     bool clearSessionSwitch = false,
     Map<String, ChannelLog>? channels,
+    Map<String, WorkspaceCanvas>? canvases,
+    Map<String, String>? canvasNames,
+    SentBack? sentBack,
     Map<String, ChannelRoles>? channelRoles,
     Map<String, HarnessModels>? harnessModels,
     SettingsRead? settingsRead,
@@ -923,6 +948,9 @@ final class AppState {
         sessions: sessions ?? this.sessions,
         sessionSwitch: clearSessionSwitch ? null : sessionSwitch ?? this.sessionSwitch,
         channels: channels ?? this.channels,
+        canvases: canvases ?? this.canvases,
+        canvasNames: canvasNames ?? this.canvasNames,
+        sentBack: sentBack ?? this.sentBack,
         channelRoles: channelRoles ?? this.channelRoles,
         harnessModels: harnessModels ?? this.harnessModels,
         settingsRead: clearSettingsRead ? null : settingsRead ?? this.settingsRead,
@@ -1315,9 +1343,11 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         msg.channel: log.copyWith(olderFailure: () => msg.reason),
       });
     case PostedMsg():
-      return _updatePost(state, msg.request, (post) => post.posted(msg.id));
+      final taken = _updateMutation<ThoughtReply>(state, msg.request, (reply) => reply.acked(msg.id));
+      return _updatePost(taken, msg.request, (post) => post.posted(msg.id));
     case PostFailedMsg():
-      return _updatePost(state, msg.request, (post) => post.failed(msg.reason));
+      final refused = _updateMutation<ThoughtReply>(state, msg.request, (reply) => reply.withDelivery(Delivery.failed, reason: msg.reason));
+      return _updatePost(refused, msg.request, (post) => post.failed(msg.reason));
     case ResumedMsg():
       return _updateMutation<HoldResume>(state, msg.request, (resume) => resume.taken);
     case ResumeFailedMsg():
@@ -1326,6 +1356,16 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return _updateMutation<GoalClose>(state, msg.request, (close) => close.taken);
     case CloseGoalFailedMsg():
       return _updateMutation<GoalClose>(state, msg.request, (close) => close.withDelivery(Delivery.failed, reason: msg.reason));
+    case CanvasMsg():
+      return state.copyWith(canvases: {...state.canvases, msg.channel: msg.canvas});
+    case CanvasActedMsg():
+      final asked = state.mutations[msg.request];
+      final named = msg.id != null && (asked is NoteAdd || asked is ThinkAsking)
+          ? state.copyWith(canvasNames: {...state.canvasNames, 'p${msg.request}': msg.id!})
+          : state;
+      return _updateMutation<CanvasMutation>(named, msg.request, (asked) => asked.acked(msg.id));
+    case CanvasActFailedMsg():
+      return _updateMutation<CanvasMutation>(state, msg.request, (asked) => asked.withDelivery(Delivery.failed, reason: msg.reason));
     case PushRegisteredMsg():
       final push = state.push;
       if (push is! PushRegistering || push.request != msg.request) return state;

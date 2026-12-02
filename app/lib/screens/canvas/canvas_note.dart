@@ -1,0 +1,379 @@
+/// A note on the canvas: yours is an ink block, like your message; an agent's
+/// and a brought-in thing sit on tile (Open Design
+/// `explorations/beyond-chat/canvas.html`). Its height is measured from the
+/// same styles it draws with, so the canvas can place it before building it.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../design/style.dart';
+import '../../design/tokens.dart';
+import '../../state/canvas_aside.dart';
+import '../focus_ring.dart';
+
+const _padX = 12.0;
+const _padY = 10.0;
+const _gap = 4.0;
+const _lines = 8;
+const _codePadX = 12.0;
+const _codePadY = 10.0;
+const _wave = 16.0;
+const _bars = 14;
+
+TextStyle _label(NoteCard card) => AtText.label.copyWith(color: card.look == NoteLook.mine ? AtColors.muInv : AtColors.mu);
+
+TextStyle get _failure => AtText.label.copyWith(color: AtColors.ink);
+
+TextStyle _words(NoteCard card) =>
+    AtText.small.copyWith(height: 1.4, color: card.look == NoteLook.mine ? AtColors.bg : AtColors.ink);
+
+TextStyle _typing(NoteCard card) =>
+    AtText.body.copyWith(height: 1.4, color: card.look == NoteLook.mine ? AtColors.bg : AtColors.ink);
+
+double _textHeight(String text, TextStyle style, double width, TextScaler scaler, {int? lines}) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: scaler,
+    maxLines: lines,
+    ellipsis: lines == null ? null : '…',
+  )..layout(maxWidth: width);
+  final height = painter.height;
+  painter.dispose();
+  return height;
+}
+
+/// The buttons and the field a thought's line carries.
+int _controls(NoteCard card) {
+  if (card.failure != null) return 1;
+  final said = card.said;
+  if (said != null && said.asking) return said.choices.length + 1;
+  return card.action == null ? 0 : 1;
+}
+
+/// What [card] takes at [width]. [typing] is the words in its field while it
+/// is edited; [listening] makes room for the wave.
+double noteHeight(NoteCard card, double width, TextScaler scaler, {String? typing, bool listening = false}) {
+  final inside = width - 2 * _padX;
+  var height = 2 * _padY + _textHeight(card.label, card.failure == null ? _label(card) : _failure, inside, scaler);
+  if (typing != null) {
+    height += _gap + math.max(AtSizes.hit, _textHeight(typing.isEmpty ? ' \n ' : typing, _typing(card), inside, scaler));
+  } else if (card.text.isNotEmpty) {
+    height += _gap + _textHeight(card.text, _words(card), inside, scaler, lines: _lines);
+  }
+  if (listening) height += _gap + _wave;
+  if (card.failure case final reason?) {
+    height += _gap + 2 + 2 * _codePadY + _textHeight(reason, AtText.mono, inside - 2 * _codePadX - 2, scaler);
+  }
+  final controls = _controls(card);
+  if (controls > 0) height += _gap + controls * (AtSizes.hit + _gap);
+  return height.ceilToDouble();
+}
+
+/// What a note being edited holds.
+typedef NoteField = ({TextEditingController text, FocusNode focus, VoidCallback done});
+
+class NoteTile extends StatelessWidget {
+  const NoteTile({
+    required this.card,
+    this.gathered = false,
+    this.lifted = false,
+    this.field,
+    this.wave,
+    this.onTap,
+    this.onGather,
+    this.onAction,
+    this.onSay,
+    this.onRetry,
+    super.key,
+  });
+
+  final NoteCard card;
+  final bool gathered;
+  final bool lifted;
+  final NoteField? field;
+
+  /// How loud the mic has been, while this note is being said.
+  final ValueListenable<List<double>>? wave;
+  final VoidCallback? onTap;
+
+  /// Space on a focused note, and a screen reader's long press.
+  final VoidCallback? onGather;
+  final VoidCallback? onAction;
+
+  /// A choice taken or your own words, to a thought's question.
+  final ValueChanged<String>? onSay;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = card.look == NoteLook.mine;
+    final field = this.field;
+    final body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: _padY),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (card.failure == null)
+            Text(card.label, style: _label(card))
+          else
+            Semantics(liveRegion: true, child: Text(card.label, style: _failure)),
+          if (field != null) ...[
+            const SizedBox(height: _gap),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: AtSizes.hit),
+              child: _Field(field: field, style: _typing(card)),
+            ),
+          ] else if (card.text.isNotEmpty) ...[
+            const SizedBox(height: _gap),
+            Text(card.text, maxLines: _lines, overflow: TextOverflow.ellipsis, style: _words(card)),
+          ],
+          if (wave case final wave?) ...[
+            const SizedBox(height: _gap),
+            ExcludeSemantics(
+              child: CustomPaint(
+                size: const Size(double.infinity, _wave),
+                painter: _Bars(wave, mine ? AtColors.bg : AtColors.ink),
+              ),
+            ),
+          ],
+          if (card.failure case final reason?) ...[
+            const SizedBox(height: _gap),
+            CodeTile(reason, padding: const EdgeInsets.symmetric(horizontal: _codePadX, vertical: _codePadY)),
+            const SizedBox(height: _gap * 2),
+            _act('Try again', onRetry),
+          ] else if (card.said case final said? when said.asking) ...[
+            const SizedBox(height: _gap),
+            for (final choice in said.choices) ...[
+              const SizedBox(height: _gap),
+              _act(choice, onSay == null ? null : () => onSay!(choice)),
+            ],
+            const SizedBox(height: _gap),
+            _Answer(onSay: onSay),
+          ] else if (card.action case final action?) ...[
+            const SizedBox(height: _gap * 2),
+            _act(action, onAction),
+          ],
+        ],
+      ),
+    );
+    final box = DecoratedBox(
+      decoration: BoxDecoration(
+        color: mine ? AtColors.ink : AtColors.tile,
+        border: field != null
+            ? Border.all(color: AtColors.accText, width: 1.5)
+            : mine
+                ? null
+                : Border.all(color: AtColors.line),
+      ),
+      // The measured box holds; a stray pixel of text never paints an overflow.
+      child: OverflowBox(alignment: Alignment.topCenter, minHeight: 0, maxHeight: double.infinity, child: body),
+    );
+    final marked = CustomPaint(foregroundPainter: gathered ? _Gathered(AtColors.accText) : null, child: box);
+    final scaled = AnimatedScale(
+      scale: lifted && !MediaQuery.disableAnimationsOf(context) ? 1.03 : 1,
+      duration: AtMotion.tPress,
+      curve: AtMotion.easeOut,
+      child: marked,
+    );
+    final tap = onTap;
+    if (field != null || tap == null && onGather == null) {
+      return Semantics(container: true, explicitChildNodes: true, child: scaled);
+    }
+    // A note with nothing to press on it reads as the one control it is.
+    final alone = _controls(card) == 0;
+    return Semantics(
+      container: true,
+      explicitChildNodes: !alone,
+      excludeSemantics: alone,
+      button: true,
+      selected: gathered,
+      label: alone ? '${card.label}: ${card.text}' : null,
+      onTap: tap,
+      onLongPress: onGather,
+      child: FocusRing(
+        onActivate: tap,
+        onKey: onGather == null ? null : {_gatherKey: onGather!},
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: tap,
+          child: scaled,
+        ),
+      ),
+    );
+  }
+
+  static const _gatherKey = LogicalKeyboardKey.keyG;
+
+  Widget _act(String label, VoidCallback? onPressed) =>
+      AtButton(label: label, onPressed: onPressed, look: ButtonLook.ghost, small: true);
+}
+
+/// The last of the mic's levels as bars standing on the line.
+class _Bars extends CustomPainter {
+  _Bars(this.levels, this.color) : super(repaint: levels);
+
+  final ValueListenable<List<double>> levels;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final all = levels.value;
+    final shown = all.sublist(math.max(0, all.length - _bars));
+    final paint = Paint()..color = color;
+    for (final (i, level) in shown.indexed) {
+      final tall = size.height * level.clamp(0.15, 1.0);
+      canvas.drawRect(Rect.fromLTWH(i * 5.0, size.height - tall, 2, tall), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Bars old) => old.levels != levels || old.color != color;
+}
+
+class _Gathered extends CustomPainter {
+  _Gathered(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawRect(
+        (Offset.zero & size).inflate(3),
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+
+  @override
+  bool shouldRepaint(_Gathered old) => old.color != color;
+}
+
+class _Field extends StatelessWidget {
+  const _Field({required this.field, required this.style});
+
+  final NoteField field;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+        controller: field.text,
+        focusNode: field.focus,
+        autofocus: true,
+        style: style,
+        maxLines: null,
+        minLines: 2,
+        textInputAction: TextInputAction.done,
+        textCapitalization: TextCapitalization.sentences,
+        cursorColor: style.color,
+        decoration: const InputDecoration.collapsed(hintText: null),
+        onSubmitted: (_) => field.done(),
+        onTapOutside: (_) => field.done(),
+      );
+}
+
+/// `or say it your way`.
+class _Answer extends StatefulWidget {
+  const _Answer({required this.onSay});
+
+  final ValueChanged<String>? onSay;
+
+  @override
+  State<_Answer> createState() => _AnswerState();
+}
+
+class _AnswerState extends State<_Answer> {
+  final _text = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _send(String typed) {
+    if (typed.trim().isEmpty) return;
+    widget.onSay?.call(typed.trim());
+    _text.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: AtSizes.hit,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+        decoration: BoxDecoration(
+          color: AtColors.paper,
+          border: Border.all(color: _focus.hasFocus ? AtColors.ink : AtColors.line, width: _focus.hasFocus ? 1.5 : 1),
+        ),
+        child: Semantics(
+          label: 'Or say it your way',
+          child: TextField(
+            controller: _text,
+            focusNode: _focus,
+            enabled: widget.onSay != null,
+            style: AtText.body,
+            textInputAction: TextInputAction.send,
+            decoration: InputDecoration.collapsed(
+              hintText: 'or say it your way',
+              hintStyle: AtText.small.copyWith(color: AtColors.mu),
+            ),
+            onSubmitted: _send,
+            onTapOutside: (_) => _focus.unfocus(),
+          ),
+        ),
+      );
+}
+
+/// The loose notes as one block, from far away: how many.
+class LoosePile extends StatelessWidget {
+  const LoosePile({required this.count, required this.onTap, super.key});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final said = '$count ${count == 1 ? 'note' : 'notes'}';
+    return Semantics(
+      container: true,
+      button: true,
+      label: 'loose, $said. Go to them.',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: onTap,
+        child: Pressable(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: _padY),
+            color: AtColors.ink,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Lbl('// loose', color: AtColors.muInv),
+                const SizedBox(height: _gap),
+                Text(said, maxLines: 1, style: AtText.ui.copyWith(color: AtColors.bg)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

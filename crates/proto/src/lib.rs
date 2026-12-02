@@ -558,6 +558,267 @@ pub enum GoalCloser {
     Itself { commit: String },
 }
 
+/// What a workspace's canvas draws that its log does not say (goal #8283),
+/// built from the whole channel, whatever page of the log the phone holds.
+/// Sent after a watched channel's `Channel` and again when it changes; each
+/// one replaces the last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Canvas {
+    /// Every open goal and every finished one still on the shelf, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<GoalStanding>,
+    /// The notes not discarded, oldest first: loose, brought in, and those
+    /// handed to an open goal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<CanvasNote>,
+    /// What headless agents were asked about the notes, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thoughts: Vec<Thought>,
+}
+
+/// Where a goal stands with the person. A finished goal is on the shelf, as a
+/// parked one is; a finished one with nothing in `waits` is news while `fresh`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalStanding {
+    pub id: TaskId,
+    /// The goal's first line, with mentions as a channel entry writes them.
+    pub title: String,
+    /// As [`ChannelGoal::state`] reads it.
+    pub state: TaskState,
+    pub at: i64,
+    /// Its lead went idle without finishing it; `moved_at` says how long ago
+    /// anything happened in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
+    /// When the person parked it: no agents run for it until it is brought back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<i64>,
+    /// Done by its agents, not yet by the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
+    /// When the person marked it reviewed or read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<i64>,
+    /// Finished news the person has not put away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    /// The closer's one line, once finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PullRequest>,
+    /// When anything last happened in it, unix seconds.
+    pub moved_at: i64,
+    /// What happened in it, oldest first, the newest few. The app counts the
+    /// ones after the time the person last had the goal open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Move>,
+}
+
+/// What a finished goal still asks of the person, from what it was sent to end in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Waits {
+    /// A pull request to review.
+    Review,
+    /// Drafts to read.
+    Read,
+}
+
+/// One thing that happened in a goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub at: i64,
+    pub what: Moved,
+    /// The task it happened to; None when it happened to the goal itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Moved {
+    Started,
+    Done,
+    Failed,
+    /// A question waits since then.
+    Asked,
+    /// The goal finished.
+    Finished,
+}
+
+/// What the person does to a goal from its card or the shelf. Each is kept as
+/// a label on the goal, so a restarted host reads it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalAct {
+    /// Tell its idle lead to pick up where it stopped.
+    Nudge,
+    /// End its lead and start a fresh one, which reads the goal so far.
+    Restart,
+    /// End its agents and keep everything; none start until `Unpark`.
+    Park,
+    Unpark,
+    /// Mark a finished goal that waits on the person as reviewed or read.
+    Reviewed,
+    /// Take a finished goal's news off the count.
+    PutAway,
+}
+
+/// A note of a workspace: a thought typed or said, something brought in from
+/// another app, or an agent's finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasNote {
+    /// The board message it is.
+    pub id: String,
+    pub by: Author,
+    pub at: i64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<Media>,
+    /// The goal it was handed to; None while loose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<TaskId>,
+    /// That goal's lead has heard of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    /// Set for a note shared in from another app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought: Option<Brought>,
+}
+
+/// What a phone shared into Redil from another app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroughtIn {
+    pub kind: BroughtKind,
+    /// The app it came from, by its label, when Android says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroughtKind {
+    Text,
+    Link,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    #[serde(flatten)]
+    pub what: BroughtIn,
+    /// Still waiting in the tray: not filed in a goal nor put on the canvas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
+    /// The open goal whose title it reads closest to, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<TaskId>,
+}
+
+/// What the person does with notes. Nothing is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "do")]
+pub enum NoteAct {
+    /// Off the canvas, until `Restore`. Also dismisses a thought, by its id.
+    Discard,
+    Restore,
+    /// Hand them to an open goal, whose lead is told.
+    File { goal: TaskId },
+    /// Back to where they were before `File`.
+    Unfile,
+    /// Move something brought in from the tray to the canvas.
+    Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkKind {
+    /// Think the notes through and say what it makes of them.
+    Think,
+    /// Propose bundles of them.
+    Sort,
+}
+
+/// One request to a headless agent that reads the notes and the workspace and
+/// changes nothing. The person's follow-up is a `Post` in the thread `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thought {
+    pub id: String,
+    pub at: i64,
+    pub kind: ThinkKind,
+    /// The notes it was asked about.
+    pub notes: Vec<String>,
+    pub state: ThoughtState,
+    /// The agent that answered last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Author>,
+    /// For `Think`: what was said, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<Said>,
+    /// For `Sort`: the newest proposal. Nothing moves until the person acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<Bundle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "is")]
+pub enum ThoughtState {
+    /// An agent is reading, or is about to.
+    Thinking,
+    Answered,
+    /// It could not answer; a follow-up tries again.
+    Failed { reason: String },
+}
+
+/// One thing said in a thought.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    pub at: i64,
+    pub by: Author,
+    pub kind: SaidKind,
+    pub text: String,
+    /// The open goal this belongs to, which the app offers to add the notes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<TaskId>,
+    /// The answers an `Asks` offers; the person may also say their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaidKind {
+    /// The person's follow-up.
+    You,
+    Option,
+    Risk,
+    Asks,
+    Then,
+    /// Words in none of those shapes.
+    Plain,
+}
+
+/// A proposal of `Sort`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    pub notes: Vec<String>,
+    pub into: BundleInto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "is")]
+pub enum BundleInto {
+    /// They belong to this open goal.
+    Goal { goal: TaskId },
+    /// They could be one new goal.
+    New { title: String },
+    /// Ideas to keep as notes.
+    Keep,
+}
+
 /// A role a channel starts agents for (decision BO).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1083,7 +1344,32 @@ pub enum ClientMsg {
         /// question. `Deny` carries its words in `text`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hardline: Option<HardLineAnswer>,
+        /// At the top level: the notes this goal was gathered from, which are
+        /// handed to it. Its lead has their words in `text`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
+    /// Do something to a goal. Answered by `CanvasActed` or `CanvasActFailed`.
+    GoalAct { request: u32, channel: ChannelId, goal: TaskId, act: GoalAct },
+    /// Keep a note in the workspace; `media`/`files` as in `Send`. With
+    /// `brought` it waits in the tray. Answered by `CanvasActed` with the
+    /// note's id, or `CanvasActFailed`.
+    AddNote {
+        request: u32,
+        channel: ChannelId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SentFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brought: Option<BroughtIn>,
+    },
+    /// Answered by `CanvasActed` or `CanvasActFailed`.
+    NoteAct { request: u32, channel: ChannelId, notes: Vec<String>, act: NoteAct },
+    /// Ask a headless agent to think `notes` through, or to sort them. Answered
+    /// by `CanvasActed` with the thought's id, or `CanvasActFailed`.
+    Think { request: u32, channel: ChannelId, kind: ThinkKind, notes: Vec<String> },
     /// Tell the lead again about a `LeadNotice` that failed. Nothing is sent
     /// to the worker again. Answered by that notice's next `LeadNotice`.
     TellLead { notice: String },
@@ -1253,6 +1539,16 @@ pub enum ServerMsg {
     /// and the recent ones after `Fleet` on connect. A later one with the
     /// same `id` replaces it.
     LeadNotice(LeadNotice),
+    /// A watched channel's canvas, whole.
+    Canvas { channel: ChannelId, canvas: Canvas },
+    /// The `GoalAct`, `AddNote`, `NoteAct` or `Think` with this `request` is on
+    /// the board; `id` is the note or thought it made. The next `Canvas` shows it.
+    CanvasActed {
+        request: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    CanvasActFailed { request: u32, reason: String },
     /// The `RegisterPush` or `UnregisterPush` with this `request` is stored.
     PushRegistered { request: u32 },
     PushFailed { request: u32, reason: String },
@@ -1317,6 +1613,23 @@ pub fn decode_line<T: for<'de> Deserialize<'de>>(line: &str) -> serde_json::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_messages_have_their_own_shapes_and_a_post_without_notes_reads() {
+        let act: ClientMsg = decode_line(r#"{"type":"note_act","request":3,"channel":"nails","notes":["41"],"act":{"do":"file","goal":"23"}}"#).expect("decode");
+        assert_eq!(
+            act,
+            ClientMsg::NoteAct { request: 3, channel: ChannelId("nails".into()), notes: vec!["41".into()], act: NoteAct::File { goal: TaskId("23".into()) } }
+        );
+        let post: ClientMsg = decode_line(r#"{"type":"post","request":4,"channel":"nails","text":"hi"}"#).expect("decode");
+        assert!(matches!(post, ClientMsg::Post { notes, .. } if notes.is_empty()));
+        let brought = Brought { what: BroughtIn { kind: BroughtKind::Link, from: None }, waiting: true, suggested: Some(TaskId("44".into())) };
+        let line = serde_json::to_string(&brought).expect("encode");
+        assert_eq!(line, r#"{"kind":"link","waiting":true,"suggested":"44"}"#);
+        assert_eq!(serde_json::from_str::<Brought>(&line).expect("decode"), brought);
+        let empty = ServerMsg::Canvas { channel: ChannelId("nails".into()), canvas: Canvas::default() };
+        assert_eq!(encode_line(&empty).expect("encode"), "{\"type\":\"canvas\",\"channel\":\"nails\",\"canvas\":{}}\n");
+    }
 
     #[test]
     fn a_message_is_one_line_even_when_its_text_has_newlines() {

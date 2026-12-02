@@ -94,9 +94,13 @@ final class WorkspaceGoal {
     this.lead,
     this.questions = const [],
     this.replies = const [],
+    this.tasks = const [],
   });
 
   final GoalRowData row;
+
+  /// Its tasks as the held log has them, in the board's order.
+  final List<ChannelTask> tasks;
 
   /// When each reply an agent made in it was posted, in Unix seconds.
   final List<int> replies;
@@ -245,6 +249,7 @@ WorkspaceGoal _goal(AppState state, _ReadLog read, String id, ChannelGoal? logge
     return WorkspaceGoal(
       open: false,
       replies: replies,
+      tasks: read.tasks[id] ?? const [],
       row: GoalRowData(
         id: id,
         title: shown,
@@ -283,6 +288,7 @@ WorkspaceGoal _goal(AppState state, _ReadLog read, String id, ChannelGoal? logge
     replies: replies,
     lead: lead,
     questions: questions,
+    tasks: tasks,
     row: GoalRowData(
       id: id,
       title: shown,
@@ -329,4 +335,23 @@ List<WaitingQuestion> _logQuestions(ChannelGoal? goal, List<ChannelTask> tasks) 
 String _asker(AppState state, Author author) {
   final name = authorName(state, author);
   return name.isEmpty ? 'an agent' : name;
+}
+
+/// The task [pane] holds for you or was started for, once its workspace's log
+/// is on this phone to name it.
+ChannelTask? paneTask(AppState state, Workspace workspace, Pane pane) {
+  final id = pane.member?.hold ?? pane.member?.workerOf;
+  final channel = workspace.channel?.id;
+  if (id == null || channel == null) return null;
+  return state.channelById(channel)?.held.whereType<ChannelTask>().where((task) => task.id == id).firstOrNull;
+}
+
+/// The hold of a task of no goal that [pane] waits on, once the workspace's
+/// log is on this phone to say what it asks. No goal view asks it.
+({String channel, ChannelTask task, Hold hold})? looseHold(AppState state, Workspace workspace, Pane pane) {
+  final task = paneTask(state, workspace, pane);
+  final channel = workspace.channel?.id;
+  if (task == null || channel == null || task.goal != null || task.id != pane.member?.hold) return null;
+  final hold = task.hold;
+  return hold == null || hold.answered ? null : (channel: channel, task: task, hold: hold);
 }

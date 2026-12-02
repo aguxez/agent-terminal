@@ -36,6 +36,19 @@ double atColumnMax(double windowWidth) => windowWidth < AtSizes.colMax ? windowW
 /// One column on a medium window (decision BD): the screen keeps its own layout,
 /// capped at [AtSizes.colMax] and centred, rail and foot included. Compact and
 /// expanded pass straight through; a sheet beside the content is the pane's job.
+/// Says what is under it already stands in a column of its own, as the canvas
+/// does beside a docked goal.
+class AtOwnColumn extends InheritedWidget {
+  const AtOwnColumn({super.key, required this.own, required super.child});
+
+  final bool own;
+
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AtOwnColumn>()?.own ?? false;
+
+  @override
+  bool updateShouldNotify(AtOwnColumn old) => old.own != own;
+}
+
 class AtColumn extends StatelessWidget {
   const AtColumn({super.key, required this.child});
 
@@ -46,10 +59,11 @@ class AtColumn extends StatelessWidget {
     final size = MediaQuery.sizeOf(context);
     // One column on a medium window, and also on a window too short to dock a
     // pane in: a phone in landscape is expanded width, and still one column.
-    if (size.width < atMediumMin || atDocksBeside(size.width, size.height)) return child;
+    final capped = !AtOwnColumn.of(context) && size.width >= atMediumMin && !atDocksBeside(size.width, size.height);
+    // One shape at every width: a window that changes class keeps what is under it.
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: AtSizes.colMax),
+        constraints: capped ? const BoxConstraints(maxWidth: AtSizes.colMax) : const BoxConstraints.expand(),
         child: child,
       ),
     );

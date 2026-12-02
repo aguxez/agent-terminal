@@ -75,7 +75,7 @@ fn question(message: &Message, facts: &Facts) -> Option<GoalQuestion> {
 }
 
 /// A goal's or a question's first line, as a task's title reads.
-fn first_line(text: &str, faces: &Faces) -> String {
+pub(crate) fn first_line(text: &str, faces: &Faces) -> String {
     log::title_and_detail(&log::mentions_to_app(text, faces)).0
 }
 

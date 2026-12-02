@@ -1,0 +1,1337 @@
+/// The canvas: one surface you pan and pinch, with the workspace's goals
+/// placed on it as regions, the agents of no goal under them and the notes
+/// among them. Only what is on screen builds, and moving the camera rebuilds
+/// nothing that stays there.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+import '../../design/style.dart';
+import '../../design/tokens.dart';
+import '../../proto/messages.dart';
+import '../../state/app_state.dart';
+import '../../state/canvas_aside.dart';
+import '../../state/canvas_camera.dart';
+import '../../state/canvas_layout.dart';
+import '../../state/canvas_model.dart';
+import '../../state/derive.dart';
+import '../agent_peek_of.dart';
+import '../focus_ring.dart';
+import '../strip_tile.dart';
+import 'canvas_controller.dart';
+import 'canvas_desk.dart';
+import 'canvas_gesture.dart';
+import 'canvas_note.dart';
+import 'canvas_world.dart';
+import 'goal_region.dart';
+
+/// How far past the surface's edges things are already built, in screen px.
+const _reach = 200.0;
+
+/// The share of the surface a screen reader's scroll moves by.
+const _page = 0.6;
+
+/// The most ways a second a dropped note's own speed gives its settle.
+const _fastest = 12.0;
+
+class CanvasSurface extends StatefulWidget {
+  const CanvasSurface({
+    required this.state,
+    required this.model,
+    required this.aside,
+    required this.desk,
+    required this.logged,
+    required this.controller,
+    required this.memory,
+    required this.unread,
+    required this.onOpenGoal,
+    required this.onAsk,
+    required this.onSteer,
+    required this.onOpenAgent,
+    this.lit,
+    this.corner,
+    super.key,
+  });
+
+  final AppState state;
+  final CanvasModel model;
+  final CanvasAside aside;
+  final CanvasDesk desk;
+
+  /// The workspace's log is here: before it the goals have no tasks yet.
+  final bool logged;
+  final CanvasController controller;
+  final CanvasMemory memory;
+  final int Function(String goal) unread;
+
+  /// A goal just sent from this screen, while its light is on it.
+  final String? lit;
+
+  /// What stands over the canvas's bottom left corner.
+  final Widget? corner;
+  final ValueChanged<String> onOpenGoal;
+  final void Function(String goal, String task) onAsk;
+  final void Function(CanvasGoal goal, CanvasTask task) onSteer;
+  final ValueChanged<Pane> onOpenAgent;
+
+  @override
+  State<CanvasSurface> createState() => _CanvasSurfaceState();
+}
+
+/// What a region was last built from, so it is handed back unchanged until
+/// that does.
+typedef _Built = ({CanvasGoal goal, CanvasMetrics metrics, int unread, bool lit, bool stale, Widget widget});
+
+/// The same for a note.
+typedef _Noted = ({NoteCard card, bool gathered, bool lifted, bool typing, bool saying, Widget widget});
+
+/// A finger carrying notes, from where it took them in the world.
+typedef _Carried = ({List<NoteCard> notes, Offset from});
+
+class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateMixin {
+  late final _settle = AnimationController.unbounded(vsync: this, value: 1);
+  late final AppLifecycleListener _lifecycle;
+
+  CanvasLayout _layout = const CanvasLayout();
+
+  /// The layout no longer answers to what it was made from.
+  bool _stale = true;
+
+  /// Where each thing that changed place is travelling from.
+  Map<String, Offset> _from = const {};
+
+  /// Where carried things were let go: their way from there starts there.
+  final _dropped = <String, Offset>{};
+  double _push = 0;
+
+  /// Things that turned up while you watched: each arrives once.
+  final _arriving = <String>{};
+
+  /// Goals and notes that left while you watched, until they have faded.
+  final _leaving = <String, ({Widget widget, Rect rect})>{};
+
+  final _built = <String, _Built>{};
+  final _noted = <String, _Noted>{};
+  final _tiles = <String, ({Widget widget, Rect rect})>{};
+  final _heights = <(NoteCard, double, String?, bool), double>{};
+  TextScaler _scaler = TextScaler.noScaling;
+
+  /// Every note laid out, by the id it has now.
+  Map<String, NoteCard> _cards = const {};
+  Set<String> _shown = const {};
+
+  final _carry = ValueNotifier<Offset>(Offset.zero);
+  final _marquee = ValueNotifier<Rect?>(null);
+  _Carried? _carried;
+
+  /// The camera has been put somewhere.
+  bool _placed = false;
+
+  /// It was put there before the log came, and no finger has moved it since.
+  bool _provisional = false;
+  String? _revealed;
+  bool _far = false;
+  bool _wasTyping = false;
+
+  CanvasController get _controller => widget.controller;
+  CanvasDesk get _desk => widget.desk;
+
+  CanvasMetrics get _metrics => CanvasMetrics(textScale: _scaler.scale(10) / 10);
+
+  bool get _still => MediaQuery.disableAnimationsOf(context);
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.camera.addListener(_moved);
+    _controller.handover.addListener(_handedOver);
+    _desk.addListener(_deskChanged);
+    _desk.dropAt = _dropAt;
+    _lifecycle = AppLifecycleListener(onHide: _remember, onShow: _comeBack);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scaler = MediaQuery.textScalerOf(context);
+    if (scaler != _scaler) {
+      _scaler = scaler;
+      _heights.clear();
+      _stale = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(CanvasSurface old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.desk, widget.desk)) {
+      old.desk.removeListener(_deskChanged);
+      widget.desk.addListener(_deskChanged);
+      widget.desk.dropAt = _dropAt;
+    }
+    if (!identical(old.model, widget.model) || !identical(old.aside, widget.aside)) _stale = true;
+  }
+
+  @override
+  void dispose() {
+    _remember();
+    _controller.stop();
+    _controller.camera.removeListener(_moved);
+    _controller.handover.removeListener(_handedOver);
+    _desk.removeListener(_deskChanged);
+    if (_desk.dropAt == _dropAt) _desk.dropAt = null;
+    _lifecycle.dispose();
+    _settle.dispose();
+    _carry.dispose();
+    _marquee.dispose();
+    super.dispose();
+  }
+
+  void _deskChanged() => setState(() => _stale = true);
+
+  void _handedOver() {
+    final far = _controller.handover.value.isFar;
+    if (far && !_far) _desk.offerSort(false);
+    _far = far;
+  }
+
+  void _remember() {
+    if (!_placed) return;
+    widget.memory
+      ..camera = _controller.camera.value
+      ..leftAt = DateTime.now();
+  }
+
+  void _comeBack() {
+    if (_placed && widget.memory.resume(DateTime.now()) == null) _controller.jump(_controller.whole);
+  }
+
+  static String _goalKey(String id) => 'goal $id';
+  static String _agentKey(String id) => 'agent $id';
+  static String _thoughtKey(String id) => 'thought $id';
+  static String _spineKey(String id) => 'spine $id';
+
+  /// A note keeps one element from the moment it is asked for: its key is the
+  /// name it had first.
+  String _noteKey(String id) {
+    for (final MapEntry(:key, :value) in widget.state.canvasNames.entries) {
+      if (value == id) return 'note $key';
+    }
+    return 'note $id';
+  }
+
+  /// A note or thought the host has named keeps where it stood.
+  void _rename() {
+    final places = _desk.places;
+    for (final MapEntry(key: local, value: id) in widget.state.canvasNames.entries) {
+      if (places.remove(local) case final at?) places[id] = at;
+      if (places.remove(thoughtPlace(local)) case final at?) places[thoughtPlace(id)] = at;
+    }
+  }
+
+  /// The notes to place: the host's, with the one being typed or said.
+  List<NoteCard> get _loose {
+    final typing = _desk.typing;
+    final saying = _desk.listening;
+    return [
+      ...widget.aside.loose,
+      if (typing != null && typing.card == null)
+        NoteCard(id: draftNote, label: 'you · ${noteStamp(typing.since, DateTime.now())}', text: '', look: NoteLook.mine)
+      else if (saying != null)
+        const NoteCard(id: draftNote, label: 'you · listening…', text: '', look: NoteLook.mine),
+    ];
+  }
+
+  String? _typingIn(NoteCard card) {
+    final typing = _desk.typing;
+    if (typing == null) return null;
+    return card.id == (typing.card?.id ?? draftNote) ? _desk.text.text : null;
+  }
+
+  NoteBox _box(NoteCard card, double width) {
+    final typing = _typingIn(card);
+    final listening = card.id == draftNote && _desk.listening != null;
+    final height = _heights[(card, width, typing, listening)] ??=
+        noteHeight(card, width, _scaler, typing: typing, listening: listening);
+    return (id: card.id, width: width, height: height);
+  }
+
+  /// Lays the model out; what stood somewhere else travels to its new place.
+  void _place() {
+    _stale = false;
+    final model = widget.model;
+    final aside = widget.aside;
+    final was = _layout;
+    final metrics = _metrics;
+    _rename();
+    final loose = _loose;
+    final draftAt = _desk.typing?.card == null ? _desk.typing?.at ?? _desk.listening : null;
+    final next = layoutCanvas(
+      goals: [for (final goal in model.goals) (id: goal.id, rows: goal.tasks.length)],
+      agents: [for (final pane in model.loose) pane.id],
+      kept: was.columns.isEmpty ? widget.memory.columns : was.columns,
+      away: aside.parked,
+      metrics: metrics,
+      handed: {
+        for (final MapEntry(key: goal, value: cards) in aside.handed.entries)
+          goal: [for (final card in cards) _box(card, metrics.handedWidth)],
+      },
+      loose: [
+        for (final card in loose)
+          _box(card, card.look == NoteLook.agent ? metrics.agentNoteWidth : metrics.noteWidth),
+      ],
+      thoughts: [
+        for (final thought in aside.thoughts)
+          (
+            id: thought.id,
+            about: thought.notes,
+            seated: thought.by != null,
+            cards: [for (final card in thought.cards) _box(card, metrics.agentNoteWidth)],
+          ),
+      ],
+      places: {..._desk.places, draftNote: ?draftAt},
+    );
+    for (final MapEntry(key: id, value: seat) in next.thoughts.entries) {
+      _desk.places.putIfAbsent(thoughtPlace(id), () => seat.topLeft);
+    }
+    _layout = next;
+    _controller.layout = next;
+    final before = _cards;
+    _cards = {for (final card in loose.followedBy(aside.cards)) card.id: card};
+    // A first layout made without the log is not worth keeping a goal in.
+    if (widget.logged) widget.memory.columns = next.columns;
+    final watching = _placed && was.metrics == next.metrics;
+    if (!watching || _still) {
+      _from = const {};
+      _arriving.clear();
+      _leaving.clear();
+      _dropped.clear();
+      _shown = _visible();
+      return;
+    }
+    final from = <String, Offset>{};
+    void travel(String key, Rect? old, Rect now) {
+      final let = _dropped[key];
+      final drawn = let ??
+          switch ((_from[key], old)) {
+            (final start?, final old?) => Offset.lerp(start, old.topLeft, _settle.value),
+            _ => old?.topLeft,
+          };
+      if (drawn != null && drawn != now.topLeft) from[key] = drawn;
+    }
+
+    for (final MapEntry(key: id, value: rect) in next.regions.entries) {
+      travel(_goalKey(id), was.regions[id], rect);
+      if (!was.regions.containsKey(id)) _arriving.add(_goalKey(id));
+    }
+    for (final MapEntry(key: id, value: rect) in next.agents.entries) {
+      travel(_agentKey(id), was.agents[id], rect);
+    }
+    final stood = {for (final id in was.notes.keys) _noteKey(id): was.notes[id]!};
+    final stands = <String>{};
+    for (final MapEntry(key: id, value: rect) in next.notes.entries) {
+      final key = _noteKey(id);
+      stands.add(key);
+      final old = stood[key];
+      travel(key, old, rect);
+      // A typed note becomes the board's where it stands.
+      final typed = was.notes[draftNote]?.topLeft == rect.topLeft;
+      if (old == null && !typed && !_dropped.containsKey(key)) _arriving.add(key);
+    }
+    for (final MapEntry(key: id, value: rect) in was.regions.entries) {
+      final built = _built[id];
+      if (!next.regions.containsKey(id) && built != null) _leaving[_goalKey(id)] = (widget: built.widget, rect: rect);
+    }
+    for (final id in before.keys) {
+      final key = _noteKey(id);
+      final drawn = _tiles[key];
+      if (id != draftNote && !stands.contains(key) && drawn != null) _leaving[key] = drawn;
+    }
+    _dropped.clear();
+    _from = from;
+    if (from.isNotEmpty) {
+      _settle.value = 0;
+      unawaited(_settle.animateWith(springProgress(_push)).then((_) => _settle.value = 1));
+    }
+    _push = 0;
+    _shown = _visible();
+  }
+
+  /// A goal just sent that landed out of sight is brought into it.
+  void _revealLanded() {
+    final lit = widget.lit;
+    if (!_placed || lit == null || lit == _revealed) return;
+    final rect = _layout.regions[lit];
+    if (rect == null) return;
+    _revealed = lit;
+    final view = Offset.zero & _controller.viewport;
+    final drawn = _controller.camera.value.rectToScreen(rect);
+    if (view.contains(drawn.topLeft) && view.contains(drawn.topRight)) return;
+    final still = _still;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _controller.zoomInto(lit, still: still);
+    });
+  }
+
+  /// A thinker sits down beside what it was asked about, which on a phone is
+  /// often off screen: the canvas goes to it once.
+  void _revealThought() {
+    final seat = _layout.thoughts[_desk.sought];
+    if (!_placed || seat == null) return;
+    _desk.sought = null;
+    final metrics = _layout.metrics;
+    final head = seat.topLeft & Size(metrics.agentNoteWidth, metrics.thoughtHead);
+    final drawn = _controller.camera.value.rectToScreen(head);
+    final view = Offset.zero & _controller.viewport;
+    if (view.contains(drawn.topLeft) && view.contains(drawn.bottomRight)) return;
+    final still = _still;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _controller.flyTo(pointCamera(_controller.camera.value, head.center, _controller.viewport, down: 0.2), still: still);
+    });
+  }
+
+  Rect? get _typedRect {
+    final typing = _desk.typing;
+    return typing == null ? null : _layout.notes[typing.card?.id ?? draftNote];
+  }
+
+  /// The note being typed stays above the keyboard and clear of what stands in
+  /// the corner, wherever the layout put it.
+  void _keepTyped() {
+    final rect = _typedRect;
+    if (rect == null) return;
+    final still = _still;
+    final foot = AtSpace.space3 + (widget.corner == null ? 0 : AtSizes.hit + AtSpace.space3);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final camera = _controller.restingAt;
+      if (camera == null) return;
+      final below = camera.rectToScreen(rect).bottom - (_controller.viewport.height - foot);
+      if (below > 0) _controller.flyTo(camera.translated(Offset(0, -below)), still: still);
+    });
+  }
+
+  /// The things whose place, or the place they travel from, is near the screen.
+  Set<String> _visible() {
+    if (!_placed) return const {};
+    final camera = _controller.camera.value;
+    final view = (Offset.zero & _controller.viewport).inflate(_reach);
+    bool near(String key, Rect rect) {
+      final from = _from[key];
+      final swept = from == null ? rect : rect.expandToInclude(from & rect.size);
+      return camera.rectToScreen(swept).overlaps(view);
+    }
+
+    return {
+      for (final MapEntry(key: id, value: rect) in _layout.regions.entries)
+        if (near(_goalKey(id), rect)) _goalKey(id),
+      for (final MapEntry(key: id, value: rect) in _layout.agents.entries)
+        if (near(_agentKey(id), rect)) _agentKey(id),
+      for (final MapEntry(key: id, value: rect) in _layout.thoughts.entries)
+        if (near(_thoughtKey(id), rect)) _thoughtKey(id),
+      for (final MapEntry(key: id, value: rect) in _layout.notes.entries)
+        if (near(_noteKey(id), rect)) _noteKey(id),
+    };
+  }
+
+  void _moved() {
+    if (!_placed) return;
+    final next = _visible();
+    if (!setEquals(next, _shown)) setState(() => _shown = next);
+  }
+
+  /// Where the note being typed stood when it was last brought into sight.
+  Rect? _typed;
+
+  /// The first sight of the canvas, once its size is known: where you were
+  /// after a short gap, else the whole workspace.
+  void _arrive(Size viewport) {
+    final resized = viewport != _controller.viewport;
+    _controller.viewport = viewport;
+    if (_stale) {
+      _place();
+      if (_placed && _provisional && widget.logged) {
+        _provisional = false;
+        final whole = _controller.whole;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _controller.jump(whole);
+        });
+      }
+      _revealLanded();
+      _revealThought();
+    }
+    if (_placed) {
+      final typed = _typedRect;
+      if (resized || typed != _typed) _keepTyped();
+      _typed = typed;
+      _shown = _visible();
+      return;
+    }
+    if (viewport.isEmpty || _layout.isEmpty && !widget.logged) return;
+    final resumed = widget.memory.resume(DateTime.now());
+    _controller.jump(resumed ?? _controller.whole);
+    _provisional = resumed == null && !widget.logged;
+    _placed = true;
+    _far = _controller.handover.value.isFar;
+    _shown = _visible();
+  }
+
+  // The gesture.
+
+  Camera _anchorCamera = const Camera();
+  Offset _anchor = Offset.zero;
+
+  bool _touch() {
+    final caught = _controller.moving;
+    _controller.stop();
+    _wasTyping = _desk.typing != null;
+    return caught;
+  }
+
+  Offset _world(Offset screen) => _controller.camera.value.toWorld(screen);
+
+  String? _noteAt(Offset world) =>
+      _layout.notes.entries.toList().reversed.where((note) => note.value.contains(world)).firstOrNull?.key;
+
+  String? _regionAt(Offset world) =>
+      _layout.regions.entries.where((region) => region.value.contains(world)).firstOrNull?.key;
+
+  bool _bare(Offset world) =>
+      _regionAt(world) == null &&
+      !_layout.agents.values.followedBy(_layout.thoughts.values).any((rect) => rect.contains(world));
+
+  CanvasGrab _grabs(Offset at) {
+    if (_controller.handover.value.isFar || _desk.asks() == null) return CanvasGrab.canvas;
+    final world = _world(at);
+    final card = _cards[_noteAt(world)];
+    if (card != null) {
+      if (_typingIn(card) != null) return CanvasGrab.none;
+      return card.gatherable && !(card.said?.asking ?? false) ? CanvasGrab.note : CanvasGrab.canvas;
+    }
+    return _bare(world) ? CanvasGrab.ground : CanvasGrab.canvas;
+  }
+
+  Offset? _dropAt(Offset global) {
+    final box = context.findRenderObject();
+    if (!_placed || box is! RenderBox) return null;
+    final local = box.globalToLocal(global);
+    return (Offset.zero & box.size).contains(local) ? _world(local) : null;
+  }
+
+  void _anchorAt(Offset focal) {
+    _anchorCamera = _controller.camera.value;
+    _anchor = focal;
+  }
+
+  void _drag(Offset focal, double spread) {
+    _provisional = false;
+    // A pinch keeps what is under the fingers under them, edge or no edge.
+    if (spread != 1) {
+      _controller.jump(pinched(_anchorCamera, fromFocal: _anchor, focal: focal, spread: spread));
+      return;
+    }
+    final content = _controller.contentAt(_anchorCamera.scale);
+    final view = _controller.viewport;
+    final from = unrubbered(_anchorCamera, content, view);
+    _controller.jump(rubbered(pinched(from, fromFocal: _anchor, focal: focal), content, view));
+  }
+
+  void _release(Offset focal, Offset velocity) {
+    final camera = _controller.camera.value;
+    final held = clampScale(camera, focal);
+    if (held != camera) {
+      _controller.flyTo(_controller.kept(held), still: _still);
+    } else {
+      _controller.fling(velocity, still: _still);
+    }
+  }
+
+  void _hold(Offset at) {
+    final id = _noteAt(_world(at));
+    if (id == null) return;
+    unawaited(HapticFeedback.selectionClick());
+    _desk.toggle(id);
+  }
+
+  Offset _marqueeFrom = Offset.zero;
+
+  void _lift(Offset from, CanvasGrab grab) {
+    _provisional = false;
+    if (grab == CanvasGrab.ground) {
+      unawaited(HapticFeedback.selectionClick());
+      _marqueeFrom = from;
+      _marquee.value = Rect.fromPoints(from, from);
+      return;
+    }
+    final card = _cards[_noteAt(_world(from))];
+    if (card == null) return;
+    final notes = _desk.gathered.contains(card.id) ? _desk.picked : [card];
+    _carry.value = Offset.zero;
+    setState(() => _carried = (notes: notes, from: _world(from)));
+  }
+
+  void _carryTo(Offset at) {
+    if (_marquee.value != null) {
+      _marquee.value = Rect.fromPoints(_marqueeFrom, at);
+      return;
+    }
+    final carried = _carried;
+    if (carried == null) return;
+    final world = _world(at);
+    _carry.value = world - carried.from;
+    final over = _regionAt(world);
+    if (over != _desk.over.value) {
+      _desk.over.value = over;
+      if (over != null) unawaited(HapticFeedback.selectionClick());
+    }
+  }
+
+  void _drop(Offset at, Offset velocity, bool kept) {
+    if (_marquee.value case final drawn?) {
+      _marquee.value = null;
+      if (!kept) return;
+      final camera = _controller.camera.value;
+      final world = Rect.fromPoints(camera.toWorld(drawn.topLeft), camera.toWorld(drawn.bottomRight));
+      _desk.gather([
+        for (final card in _cards.values)
+          if (card.loose && (_layout.notes[card.id]?.overlaps(world) ?? false)) card.id,
+      ]);
+      return;
+    }
+    final carried = _carried;
+    if (carried == null) return;
+    final by = _carry.value;
+    final target = kept ? _regionAt(_world(at)) : null;
+    final landed = {
+      for (final card in carried.notes)
+        if (_layout.notes[card.id] case final rect?) card.id: rect.topLeft + by,
+    };
+    // The lead note's own speed carries into its way home.
+    _push = _speedTowards(velocity / _controller.camera.value.scale, carried.notes.first.id, target, landed);
+    _dropped.addAll({for (final MapEntry(:key, :value) in landed.entries) _noteKey(key): value});
+    _desk.over.value = null;
+    setState(() {
+      _carried = null;
+      _stale = true;
+    });
+    _carry.value = Offset.zero;
+    if (!kept) return;
+    if (target != null) {
+      _desk.file(carried.notes, target);
+      return;
+    }
+    final handed = [for (final card in carried.notes) if (!card.loose) card];
+    _desk.unfile(handed, {for (final card in handed) card.id: ?landed[card.id]});
+    _desk.put({
+      for (final card in carried.notes)
+        if (card.loose && card.said == null) card.id: ?landed[card.id],
+      for (final card in carried.notes)
+        if (card.said case final said?)
+          if (_layout.thoughts[said.thought] case final seat?) thoughtPlace(said.thought): seat.topLeft + by,
+    });
+  }
+
+  double _speedTowards(Offset velocity, String lead, String? target, Map<String, Offset> landed) {
+    final from = landed[lead];
+    final home = target == null ? _layout.notes[lead]?.topLeft : _layout.regions[target]?.center;
+    if (from == null || home == null) return 0;
+    final way = home - from;
+    if (way.distanceSquared < 1) return 0;
+    return ((velocity.dx * way.dx + velocity.dy * way.dy) / way.distanceSquared).clamp(0.0, _fastest);
+  }
+
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _controller.stop();
+      _provisional = false;
+      final camera = _controller.camera.value;
+      final keys = HardwareKeyboard.instance;
+      if (keys.isControlPressed || keys.isMetaPressed) {
+        final scale = (camera.scale * (1 - event.scrollDelta.dy * 0.005)).clamp(minScale, maxScale);
+        _controller.jump(Camera.placing(camera.toWorld(event.localPosition), event.localPosition, scale));
+      } else {
+        _controller.jump(_controller.kept(camera.translated(-event.scrollDelta)));
+      }
+    });
+  }
+
+  /// A tap that landed on nothing: from far away it goes to the goal under it,
+  /// else it puts the gathered down, else a thought is typed there.
+  void _tapped(TapUpDetails details) {
+    // It only closed the note that was being typed.
+    if (_wasTyping) return;
+    final at = _world(details.localPosition);
+    if (_controller.handover.value.isFar) {
+      final goal = _regionAt(at);
+      if (goal != null) _controller.zoomInto(goal, still: _still);
+      return;
+    }
+    if (!_bare(at) || _noteAt(at) != null) return;
+    if (_desk.gathered.isNotEmpty) {
+      _desk.clear();
+    } else {
+      _desk.startNote(at - const Offset(24, 24), still: _still);
+    }
+  }
+
+  void _scrollBy(Offset share) {
+    final size = _controller.viewport;
+    final next = _controller.camera.value.translated(Offset(size.width * share.dx, size.height * share.dy));
+    _controller.flyTo(_controller.kept(next), still: _still);
+  }
+
+  void _head(String goal) {
+    if (_controller.handover.value.isFar) {
+      _controller.zoomInto(goal, still: _still);
+    } else {
+      widget.onOpenGoal(goal);
+    }
+  }
+
+  void _task(String goalId, CanvasTask task) {
+    final goal = widget.model.goal(goalId);
+    if (goal == null) return;
+    if (task.question != null) {
+      widget.onAsk(goalId, task.id);
+    } else {
+      widget.onSteer(goal, task);
+    }
+  }
+
+  TileAgent _tile(Pane pane, {String? leads}) => tileAgent(widget.state, pane, leads: leads);
+
+  Widget _region(CanvasGoal goal) {
+    final unread = widget.unread(goal.id);
+    final lit = widget.lit == goal.id;
+    final stale = agentsStale(widget.state);
+    final metrics = _layout.metrics;
+    final built = _built[goal.id];
+    if (built != null &&
+        identical(built.goal, goal) &&
+        built.metrics == metrics &&
+        built.unread == unread &&
+        built.lit == lit &&
+        built.stale == stale) {
+      return built.widget;
+    }
+    final region = RepaintBoundary(
+      child: LensDim(
+        handover: _controller.handover,
+        lens: _controller.lens,
+        shows: (lens) => lensShows(lens, widget.model.goal(goal.id)?.state ?? goal.state),
+        child: _Outlined(
+          goal: goal.id,
+          desk: _desk,
+          child: GoalRegion(
+            goal: goal,
+            metrics: metrics,
+            handover: _controller.handover,
+            tile: _tile,
+            unread: unread,
+            lit: lit,
+            onHead: () => _head(goal.id),
+            onTask: (task) => _task(goal.id, task),
+            onAgent: (pane) => widget.onOpenAgent(pane),
+          ),
+        ),
+      ),
+    );
+    _built[goal.id] = (goal: goal, metrics: metrics, unread: unread, lit: lit, stale: stale, widget: region);
+    return region;
+  }
+
+  Widget _note(NoteCard card) {
+    final goal = card.goal;
+    final typing = _typingIn(card) != null;
+    final lifted = _carried?.notes.any((note) => note.id == card.id) ?? false;
+    final saying = card.id == draftNote && _desk.listening != null;
+    final gathered = _desk.gathered.contains(card.id);
+    final was = _noted[card.id];
+    if (was != null &&
+        identical(was.card, card) &&
+        was.gathered == gathered &&
+        was.lifted == lifted &&
+        was.typing == typing &&
+        was.saying == saying) {
+      return was.widget;
+    }
+    final asking = card.said?.asking ?? false;
+    final tile = NoteTile(
+      card: card,
+      gathered: gathered,
+      lifted: lifted,
+      field: typing ? (text: _desk.text, focus: _desk.focus, done: _desk.commit) : null,
+      wave: saying ? _desk.dictation.levels : null,
+      onTap: !card.gatherable && !card.editable && !card.unsent ? null : () => _tapNote(card.id),
+      onGather: card.gatherable ? () => _desk.toggle(card.id) : null,
+      onAction: card.action == null ? null : () => _desk.act(card),
+      onSay: asking ? (words) => _desk.answer(card, words) : null,
+      onRetry: card.failure == null ? null : () => _desk.retry(card),
+    );
+    final built = RepaintBoundary(
+      child: _Detail(
+        handover: _controller.handover,
+        lens: _controller.lens,
+        inside: goal != null,
+        shows: (lens) => switch (lens) {
+          CanvasLens.all => true,
+          CanvasLens.loose => goal == null,
+          CanvasLens.needsYou => asking || _stateShows(goal, lens),
+          CanvasLens.active => _stateShows(goal, lens),
+        },
+        child: tile,
+      ),
+    );
+    _noted[card.id] = (card: card, gathered: gathered, lifted: lifted, typing: typing, saying: saying, widget: built);
+    return built;
+  }
+
+  bool _stateShows(String? goal, CanvasLens lens) {
+    final state = goal == null ? null : widget.model.goal(goal)?.state;
+    return state != null && lensShows(lens, state);
+  }
+
+  void _tapNote(String id) {
+    final card = _cards[id];
+    final rect = _layout.notes[id];
+    if (card == null || rect == null) return;
+    if (_desk.gathered.isNotEmpty && card.gatherable) {
+      _desk.toggle(id);
+    } else {
+      _desk.edit(card, rect.topLeft);
+    }
+  }
+
+  Widget _thoughtTile(ThoughtCluster thought) {
+    final by = thought.by!;
+    final name = authorName(widget.state, by);
+    final thinking = thought.state is ThoughtThinking;
+    final agent = TileAgent(
+      id: thought.id,
+      name: name,
+      harness: switch (by) {
+        AgentAuthor(:final profile) => profile.split('-').first,
+        YouAuthor() || SomeoneAuthor() => 'agent',
+      },
+      status: thinking ? AgentStatus.working : AgentStatus.done,
+    );
+    return _Detail(
+      handover: _controller.handover,
+      lens: _controller.lens,
+      inside: false,
+      shows: (lens) => lens == CanvasLens.all || lens == CanvasLens.loose || lens == CanvasLens.active && thinking,
+      child: Semantics(
+        container: true,
+        label: agent.said,
+        child: Center(child: AgentSquare(agent, size: AtSizes.hit)),
+      ),
+    );
+  }
+
+  List<Widget> _items() {
+    final children = <Widget>[
+      for (final MapEntry(:key, value: leaving) in _leaving.entries)
+        CanvasItem(
+          key: ValueKey('leaving $key'),
+          rect: leaving.rect,
+          child: _Leave(
+            onGone: () => setState(() => _leaving.remove(key)),
+            child: leaving.widget,
+          ),
+        ),
+    ];
+    Widget arriving(String key, Widget child) =>
+        _Arrive(play: _arriving.contains(key), onDone: () => _arriving.remove(key), child: child);
+    for (final goal in widget.model.goals) {
+      final key = _goalKey(goal.id);
+      final rect = _layout.regions[goal.id];
+      if (rect == null || !_shown.contains(key)) continue;
+      children.add(CanvasItem(key: ValueKey(key), rect: rect, from: _from[key], child: arriving(key, _region(goal))));
+      if (_spine(goal.id, rect) case final spine?) children.add(spine);
+    }
+    for (final pane in widget.model.loose) {
+      final key = _agentKey(pane.id);
+      final rect = _layout.agents[pane.id];
+      if (rect == null || !_shown.contains(key)) continue;
+      final waits = pane.shown == AgentStatus.blocked;
+      children.add(CanvasItem(
+        key: ValueKey(key),
+        rect: rect,
+        from: _from[key],
+        child: RepaintBoundary(
+          child: LensDim(
+            handover: _controller.handover,
+            lens: _controller.lens,
+            shows: (lens) => switch (lens) {
+              CanvasLens.all || CanvasLens.loose => true,
+              CanvasLens.needsYou => waits,
+              CanvasLens.active => pane.shown == AgentStatus.working,
+            },
+            child: StripTile(agent: _tile(pane), onTap: () => widget.onOpenAgent(pane)),
+          ),
+        ),
+      ));
+    }
+    for (final thought in widget.aside.thoughts) {
+      final key = _thoughtKey(thought.id);
+      final rect = _layout.thoughts[thought.id];
+      if (rect == null || thought.by == null || !_shown.contains(key)) continue;
+      children.add(CanvasItem(key: ValueKey(key), rect: rect, child: _thoughtTile(thought)));
+    }
+    final lifted = {for (final note in _carried?.notes ?? const <NoteCard>[]) note.id};
+    final typing = _desk.typing == null ? null : _desk.typing!.card?.id ?? draftNote;
+    final on = <Widget>[];
+    final drawn = <String, ({Widget widget, Rect rect})>{};
+    for (final MapEntry(key: id, value: rect) in _layout.notes.entries) {
+      final card = _cards[id];
+      final key = _noteKey(id);
+      final held = lifted.contains(id);
+      // The field and what a finger holds stay built wherever they are.
+      if (card == null || !_shown.contains(key) && !held && id != typing) continue;
+      final note = _note(card);
+      drawn[key] = (widget: note, rect: rect);
+      (held ? on : children).add(CanvasItem(
+        key: ValueKey(key),
+        rect: rect,
+        from: _from[key],
+        lifted: held,
+        child: arriving(key, note),
+      ));
+    }
+    _tiles
+      ..clear()
+      ..addAll(drawn);
+    if (_layout.pileRect case final rect?) {
+      children.add(CanvasItem(
+        key: const ValueKey('pile'),
+        rect: rect,
+        child: _Pile(
+          handover: _controller.handover,
+          lens: _controller.lens,
+          size: _layout.metrics.pile,
+          child: LoosePile(
+            count: widget.aside.loose.length,
+            onTap: () {
+              _controller.toPile(still: _still);
+              _desk.offerSort(true);
+            },
+          ),
+        ),
+      ));
+    }
+    _built.removeWhere((id, _) => !_layout.regions.containsKey(id));
+    _noted.removeWhere((id, _) => !_layout.notes.containsKey(id));
+    return children..addAll(on);
+  }
+
+  /// The hairline down a region from its lead to what was handed to it.
+  Widget? _spine(String goal, Rect region) {
+    final notes = [for (final card in widget.aside.handed[goal] ?? const <NoteCard>[]) ?_layout.notes[card.id]];
+    if (notes.isEmpty) return null;
+    final metrics = _layout.metrics;
+    final key = _spineKey(goal);
+    final rect = Rect.fromLTWH(region.left, region.top, metrics.inset, region.height);
+    return CanvasItem(
+      key: ValueKey(key),
+      rect: rect,
+      from: _from[_goalKey(goal)],
+      child: _Detail(
+        handover: _controller.handover,
+        lens: _controller.lens,
+        inside: true,
+        shows: (lens) => _stateShows(goal, lens),
+        child: IgnorePointer(
+          child: CustomPaint(
+            painter: _Spine(
+              color: AtColors.dim,
+              x: metrics.tileX + AtSizes.tileSize / 2,
+              from: metrics.headHeight + metrics.leadHeight,
+              ties: [for (final note in notes) note.top - region.top + math.min(note.height / 2, 24)],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          _arrive(constraints.biggest);
+          return Semantics(
+            container: true,
+            explicitChildNodes: true,
+            label: 'Workspace canvas. Drag to move around, pinch to zoom.',
+            onScrollUp: () => _scrollBy(const Offset(0, -_page)),
+            onScrollDown: () => _scrollBy(const Offset(0, _page)),
+            onScrollLeft: () => _scrollBy(const Offset(-_page, 0)),
+            onScrollRight: () => _scrollBy(const Offset(_page, 0)),
+            child: ClipRect(
+              child: !_placed
+                  ? const SizedBox.expand()
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Listener(
+                          onPointerSignal: _wheel,
+                          child: RawGestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            excludeFromSemantics: true,
+                            gestures: <Type, GestureRecognizerFactory>{
+                              CanvasGesture: GestureRecognizerFactoryWithHandlers<CanvasGesture>(
+                                CanvasGesture.new,
+                                (gesture) => gesture
+                                  ..hold = AtMotion.tHold
+                                  ..onTouch = _touch
+                                  ..grabs = _grabs
+                                  ..onAnchor = _anchorAt
+                                  ..onMove = _drag
+                                  ..onRelease = _release
+                                  ..onHold = _hold
+                                  ..onLift = _lift
+                                  ..onCarry = _carryTo
+                                  ..onDrop = _drop,
+                              ),
+                              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                                TapGestureRecognizer.new,
+                                (tap) => tap.onTapUp = _tapped,
+                              ),
+                            },
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                RepaintBoundary(
+                                  child: CustomPaint(painter: CanvasGrid(_controller.camera, AtColors.line)),
+                                ),
+                                CanvasWorld(
+                                  camera: _controller.camera,
+                                  settle: _settle,
+                                  carry: _carry,
+                                  children: _items(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        IgnorePointer(child: CustomPaint(painter: _Marquee(_marquee, AtColors.ink))),
+                        Positioned(
+                          top: AtSpace.space3,
+                          left: 0,
+                          right: 0,
+                          child: Center(child: _Lens(controller: _controller)),
+                        ),
+                        if (widget.corner case final corner?)
+                          Positioned(left: AtSpace.space3, bottom: AtSpace.space3, child: corner),
+                      ],
+                    ),
+            ),
+          );
+        },
+      );
+}
+
+/// A goal outlined while a carried note is over it, and for a beat after
+/// something landed in it.
+class _Outlined extends StatelessWidget {
+  const _Outlined({required this.goal, required this.desk, required this.child});
+
+  final String goal;
+  final CanvasDesk desk;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([desk.over, desk.flashed]),
+        builder: (context, child) => DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: desk.over.value == goal || desk.flashed.value == goal
+              ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5))
+              : const BoxDecoration(),
+          child: child,
+        ),
+        child: child,
+      );
+}
+
+/// What is read close up: gone from far away, where it takes no tap.
+class _Detail extends StatelessWidget {
+  const _Detail({
+    required this.handover,
+    required this.lens,
+    required this.inside,
+    required this.shows,
+    required this.child,
+  });
+
+  final ValueListenable<Handover> handover;
+  final ValueListenable<CanvasLens> lens;
+
+  /// Inside a goal it goes with the goal's inside; loose, as the pile comes.
+  final bool inside;
+  final bool Function(CanvasLens) shows;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([handover, lens]),
+        builder: (context, child) {
+          final now = handover.value;
+          final seen = inside ? now.inside : 1 - now.far;
+          return IgnorePointer(
+            ignoring: now.isFar,
+            child: ExcludeSemantics(
+              excluding: now.isFar,
+              child: Opacity(opacity: seen * (now.isFar && !shows(lens.value) ? lensDim : 1), child: child),
+            ),
+          );
+        },
+        child: child,
+      );
+}
+
+/// The pile comes up with the pinch and grows with the goals' heads.
+class _Pile extends StatelessWidget {
+  const _Pile({required this.handover, required this.lens, required this.size, required this.child});
+
+  final ValueListenable<Handover> handover;
+  final ValueListenable<CanvasLens> lens;
+  final Size size;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([handover, lens]),
+        builder: (context, child) {
+          final now = handover.value;
+          final looked = lens.value == CanvasLens.all || lens.value == CanvasLens.loose;
+          return IgnorePointer(
+            ignoring: !now.isFar,
+            child: ExcludeSemantics(
+              excluding: !now.isFar,
+              child: ExcludeFocus(
+                excluding: !now.isFar,
+                child: Opacity(
+                  opacity: now.far * (looked ? 1 : lensDim),
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Transform.scale(
+                      scale: now.headScale,
+                      alignment: Alignment.topLeft,
+                      child: SizedBox.fromSize(size: size, child: child),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+        child: child,
+      );
+}
+
+class _Spine extends CustomPainter {
+  _Spine({required this.color, required this.x, required this.from, required this.ties});
+
+  final Color color;
+  final double x;
+  final double from;
+
+  /// How far down each note's tie reaches.
+  final List<double> ties;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    canvas.drawRect(Rect.fromLTWH(x, from, 1, ties.last - from), paint);
+    for (final y in ties) {
+      canvas.drawRect(Rect.fromLTWH(x, y, size.width - x, 1), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Spine old) =>
+      old.color != color || old.x != x || old.from != from || !listEquals(old.ties, ties);
+}
+
+/// The rectangle a resting finger gathers with, over the canvas.
+class _Marquee extends CustomPainter {
+  _Marquee(this.drawn, this.color) : super(repaint: drawn);
+
+  final ValueListenable<Rect?> drawn;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = drawn.value;
+    if (rect == null) return;
+    canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.06));
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Marquee old) => old.drawn != drawn || old.color != color;
+}
+
+/// What to look for from far away. It comes up with the pinch and is only
+/// there to tap once the canvas is far.
+class _Lens extends StatelessWidget {
+  const _Lens({required this.controller});
+
+  final CanvasController controller;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([controller.handover, controller.lens]),
+        builder: (context, _) {
+          final now = controller.handover.value;
+          return IgnorePointer(
+            ignoring: !now.isFar,
+            child: ExcludeFocus(
+              excluding: !now.isFar,
+              child: Opacity(
+                opacity: now.far,
+                child: Semantics(
+                  container: true,
+                  explicitChildNodes: true,
+                  label: 'Show',
+                  child: Container(
+                    decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [for (final lens in CanvasLens.values) _choice(lens)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+  Widget _choice(CanvasLens lens) {
+    final on = controller.lens.value == lens;
+    void pick() => controller.lens.value = lens;
+    return Semantics(
+      container: true,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      checked: on,
+      label: lens.word,
+      onTap: pick,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: pick,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: pick,
+          child: AnimatedContainer(
+            duration: AtMotion.tFade,
+            curve: Curves.ease,
+            constraints: const BoxConstraints(minHeight: AtSizes.hit),
+            color: on ? AtColors.ink : AtColors.bg,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: AnimatedDefaultTextStyle(
+              duration: AtMotion.tFade,
+              curve: Curves.ease,
+              style: AtText.mono.copyWith(color: on ? AtColors.paper : AtColors.ink),
+              child: Text(lens.word),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A goal or a note that turned up while you watched: it fades in from 0.96,
+/// once.
+class _Arrive extends StatefulWidget {
+  const _Arrive({required this.play, required this.onDone, required this.child});
+
+  final bool play;
+  final VoidCallback onDone;
+  final Widget child;
+
+  @override
+  State<_Arrive> createState() => _ArriveState();
+}
+
+class _ArriveState extends State<_Arrive> with SingleTickerProviderStateMixin {
+  late final _in = AnimationController(vsync: this, duration: AtMotion.tEnter, value: widget.play ? 0 : 1);
+  late final _eased = CurvedAnimation(parent: _in, curve: AtMotion.easeOut);
+  late final _scale = Tween<double>(begin: 0.96, end: 1).animate(_eased);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.play) unawaited(_in.forward().then((_) => widget.onDone()));
+  }
+
+  @override
+  void dispose() {
+    _eased.dispose();
+    _in.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+        opacity: _eased,
+        child: ScaleTransition(scale: _scale, child: widget.child),
+      );
+}
+
+/// Something that is over leaves the canvas, quicker than it came.
+class _Leave extends StatefulWidget {
+  const _Leave({required this.onGone, required this.child});
+
+  final VoidCallback onGone;
+  final Widget child;
+
+  @override
+  State<_Leave> createState() => _LeaveState();
+}
+
+class _LeaveState extends State<_Leave> with SingleTickerProviderStateMixin {
+  late final _out = AnimationController(vsync: this, duration: AtMotion.tExit);
+  late final _eased = CurvedAnimation(parent: _out, curve: AtMotion.easeOut);
+  late final _opacity = Tween<double>(begin: 1, end: 0).animate(_eased);
+  late final _scale = Tween<double>(begin: 1, end: 0.98).animate(_eased);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_out.forward().then((_) {
+      if (mounted) widget.onGone();
+    }));
+  }
+
+  @override
+  void dispose() {
+    _eased.dispose();
+    _out.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: ExcludeSemantics(
+          child: FadeTransition(opacity: _opacity, child: ScaleTransition(scale: _scale, child: widget.child)),
+        ),
+      );
+}

@@ -289,7 +289,8 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
   await sweep.step('goal: a task to its peek', () async {
     await tester.tap(find.textContaining('// tasks ·'));
     await sweep.settle();
-    await tester.tap(find.text('Write the template'));
+    // The canvas beside a docked goal draws the same task.
+    await tester.tap(find.descendant(of: find.byType(GoalScreen), matching: find.text('Write the template')));
     await sweep.settle();
     await tester.tap(find.text('claude 01 ›'));
     await sweep.settle();
@@ -297,7 +298,10 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
   });
   await sweep.popOne();
   await sweep.step('goal: media sheet', () async {
-    await tester.dragFrom(tester.getCenter(find.byType(EditableText)), const Offset(-80, 0));
+    await tester.dragFrom(
+      tester.getCenter(find.descendant(of: find.byType(GoalScreen), matching: find.byType(EditableText))),
+      const Offset(-80, 0),
+    );
     await sweep.settle();
     await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last);
     await sweep.settle();

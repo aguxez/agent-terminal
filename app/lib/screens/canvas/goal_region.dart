@@ -1,0 +1,338 @@
+/// A goal on the canvas: one element that moves whole. Its head (state, title,
+/// what is new), its lead with one line, and its tasks with whoever holds them;
+/// a question sits on the task it is about. Zoomed out, the head grows to stay
+/// readable and the inside fades, read straight off the pinch.
+library;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
+import '../../design/motion.dart';
+import '../../design/style.dart';
+import '../../design/tokens.dart';
+import '../../proto/messages.dart';
+import '../../state/canvas_camera.dart';
+import '../../state/canvas_layout.dart';
+import '../../state/canvas_model.dart';
+import '../focus_ring.dart';
+import '../menu_parts.dart';
+import '../strip_tile.dart';
+
+/// The head's width steps by this much as it grows, so a pinch wraps its title
+/// a few times and not on every frame.
+const _wrapStep = 8.0;
+
+/// What a lens that is on leaves of what it does not look for.
+const lensDim = 0.2;
+
+bool lensShows(CanvasLens lens, CanvasGoalState state) => switch (lens) {
+      CanvasLens.all => true,
+      CanvasLens.needsYou => state != CanvasGoalState.working,
+      CanvasLens.active => state != CanvasGoalState.stalled,
+      CanvasLens.loose => false,
+    };
+
+/// Dims [child] while the lens is on and not looking for it.
+class LensDim extends StatelessWidget {
+  const LensDim({required this.handover, required this.lens, required this.shows, required this.child, super.key});
+
+  final ValueListenable<Handover> handover;
+  final ValueListenable<CanvasLens> lens;
+  final bool Function(CanvasLens) shows;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([handover, lens]),
+        builder: (context, child) =>
+            Opacity(opacity: handover.value.isFar && !shows(lens.value) ? lensDim : 1, child: child),
+        child: child,
+      );
+}
+
+class GoalRegion extends StatelessWidget {
+  const GoalRegion({
+    required this.goal,
+    required this.metrics,
+    required this.handover,
+    required this.tile,
+    required this.unread,
+    required this.lit,
+    required this.onHead,
+    required this.onTask,
+    required this.onAgent,
+    super.key,
+  });
+
+  final CanvasGoal goal;
+  final CanvasMetrics metrics;
+  final ValueListenable<Handover> handover;
+
+  /// What an agent's tile draws; [leads] is set on the lead's.
+  final TileAgent Function(Pane pane, {String? leads}) tile;
+
+  /// Replies not opened yet (decision BK).
+  final int unread;
+
+  /// A goal just sent from here lights once (decision AE).
+  final bool lit;
+  final VoidCallback onHead;
+  final ValueChanged<CanvasTask> onTask;
+  final ValueChanged<Pane> onAgent;
+
+  @override
+  Widget build(BuildContext context) {
+    final height = metrics.regionHeight(goal.tasks.length);
+    return Stack(
+      clipBehavior: Clip.hardEdge,
+      fit: StackFit.expand,
+      children: [
+        // The summary's fill, laid in as the inside fades.
+        Padding(
+          padding: const EdgeInsets.all(1),
+          child: ValueListenableBuilder<Handover>(
+            valueListenable: handover,
+            builder: (_, now, _) => ColoredBox(color: AtColors.tile.withValues(alpha: now.far)),
+          ),
+        ),
+        IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: AtColors.line)))),
+        ValueListenableBuilder<Handover>(
+          valueListenable: handover,
+          builder: (_, now, inside) => IgnorePointer(
+            ignoring: now.isFar,
+            child: Opacity(opacity: now.inside, child: inside),
+          ),
+          child: _inside(),
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          child: ValueListenableBuilder<Handover>(
+            valueListenable: handover,
+            builder: (_, now, head) {
+              final scale = now.headScaleIn(height, metrics.headWords);
+              final width = scale == 1
+                  ? metrics.regionWidth
+                  : (metrics.regionWidth / scale / _wrapStep).floor() * _wrapStep;
+              return Transform.scale(
+                scale: scale,
+                alignment: Alignment.topLeft,
+                child: SizedBox(width: width, height: metrics.headHeight, child: head),
+              );
+            },
+            child: _Head(goal: goal, unread: unread, lit: lit, onTap: onHead),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _inside() => Stack(
+        children: [
+          if (goal.lead case final lead?)
+            Positioned(
+              left: metrics.tileX,
+              top: metrics.headHeight,
+              child: StripTile(agent: tile(lead, leads: goal.id), onTap: () => onAgent(lead)),
+            ),
+          Positioned(
+            left: metrics.inset,
+            top: metrics.headHeight + 4,
+            width: metrics.regionWidth - metrics.inset - 12,
+            child: Text(
+              goal.line,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AtText.small.copyWith(color: AtColors.mu, height: AtType.leadingUi),
+            ),
+          ),
+          for (final (i, task) in goal.tasks.indexed) ...[
+            Positioned.fromRect(
+              key: ValueKey('task ${task.id}'),
+              rect: metrics.row(i),
+              child: _TaskRow(task: task, onTap: () => onTask(task)),
+            ),
+            if (task.agent case final agent?)
+              Positioned(
+                key: ValueKey('holder ${agent.id}'),
+                left: metrics.tileX,
+                top: metrics.row(i).center.dy - AtSizes.hit / 2,
+                child: StripTile(agent: tile(agent), onTap: () => onAgent(agent)),
+              ),
+          ],
+        ],
+      );
+}
+
+/// The state's own mark: yellow only while a question waits, the ink dash for
+/// a goal that went quiet.
+class _GoalMark extends StatelessWidget {
+  const _GoalMark(this.state);
+
+  final CanvasGoalState state;
+
+  @override
+  Widget build(BuildContext context) => switch (state) {
+        CanvasGoalState.needsYou => const StatusDot(blocked: true),
+        CanvasGoalState.working => StatusDot(color: AtColors.stWorking),
+        CanvasGoalState.stalled => const QuietMark(),
+      };
+}
+
+/// Stalled is not working: a flat ink dash.
+class QuietMark extends StatelessWidget {
+  const QuietMark({super.key});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: AtSizes.dot,
+        height: AtSizes.dot,
+        child: Center(child: Container(width: AtSizes.dot, height: 2, color: AtColors.ink)),
+      );
+}
+
+class _Head extends StatelessWidget {
+  const _Head({required this.goal, required this.unread, required this.lit, required this.onTap});
+
+  final CanvasGoal goal;
+  final int unread;
+  final bool lit;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = '#${goal.id} · ${goal.word}';
+    final news = unread > 0 ? '$unread new' : null;
+    Widget head(double light) => Container(
+          color: AtColors.line.withValues(alpha: light),
+          padding: const EdgeInsets.all(AtSpace.space3),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  _GoalMark(goal.state),
+                  const SizedBox(width: AtSpace.space2),
+                  Expanded(child: Lbl(state)),
+                  if (news != null)
+                    Container(
+                      color: AtColors.ink,
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      child: Lbl(news, color: AtColors.bg),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AtSpace.space1),
+              Text(
+                goal.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AtText.ui.copyWith(color: goal.state == CanvasGoalState.stalled ? AtColors.mu : AtColors.ink),
+              ),
+            ],
+          ),
+        );
+    return Semantics(
+      container: true,
+      button: true,
+      label: ['goal ${goal.id}', goal.title, goal.word, ?news].join(', '),
+      onTap: onTap,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: onTap,
+        child: Pressable(onTap: onTap, child: lit ? LightOnce(builder: head) : head(0)),
+      ),
+    );
+  }
+}
+
+/// One mono line over its words. A tap steers it, or answers what it asks.
+class _TaskRow extends StatelessWidget {
+  const _TaskRow({required this.task, required this.onTap});
+
+  final CanvasTask task;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final asks = task.question != null;
+    final over = !asks && (task.state == CanvasTaskState.done || task.state == CanvasTaskState.cut);
+    final label = task.label;
+    final said = task.said;
+    return Semantics(
+      container: true,
+      button: true,
+      label: asks
+          ? '${task.question!.by} asks about task ${task.id}: ${task.words}. Open the question.'
+          : 'task ${[task.id, task.title, task.state.word, ?said].join(', ')}. Steer it.',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: onTap,
+        child: Pressable(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3, vertical: 6),
+            decoration: BoxDecoration(
+              color: asks ? AtColors.paper : null,
+              border: task.state == CanvasTaskState.done && !asks ? null : Border.all(color: AtColors.line),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                BlurSwap(
+                  child: Column(
+                    key: ValueKey(label),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          _TaskMark(task),
+                          const SizedBox(width: AtSpace.space2),
+                          Expanded(child: Lbl(said == null ? label : task.stamp)),
+                        ],
+                      ),
+                      // What you said takes its own line, shrunk by large text
+                      // rather than cut: the row's height is fixed.
+                      if (said != null)
+                        FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Lbl(said)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AtSpace.space1),
+                Text(
+                  task.words,
+                  maxLines: said == null ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AtText.small.copyWith(
+                    height: AtType.leadingUi,
+                    color: over ? AtColors.mu : AtColors.ink,
+                    decoration: task.state == CanvasTaskState.cut ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TaskMark extends StatelessWidget {
+  const _TaskMark(this.task);
+
+  final CanvasTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    if (task.question != null) return const StatusDot(blocked: true);
+    return switch (task.state) {
+      CanvasTaskState.working => StatusDot(color: AtColors.stWorking),
+      CanvasTaskState.done => StatusDot(color: AtColors.stDone),
+      CanvasTaskState.failed => StatusDot(color: AtColors.stFailed),
+      CanvasTaskState.waiting || CanvasTaskState.cut => StatusDot(hollow: true, hollowColor: AtColors.mu),
+    };
+  }
+}

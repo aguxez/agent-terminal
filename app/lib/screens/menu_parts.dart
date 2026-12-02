@@ -182,6 +182,40 @@ class MenuBack extends StatelessWidget {
       ]);
 }
 
+/// Words that change under you: the old leave into a 2px blur and only then do
+/// the new come out of it. First drawn, they are simply there.
+class BlurSwap extends StatelessWidget {
+  const BlurSwap({required this.child, super.key});
+
+  /// Keyed by what it says.
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
+        switchInCurve: const Interval(0.5, 1, curve: AtMotion.easeOut),
+        switchOutCurve: const Interval(0.5, 1),
+        layoutBuilder: (current, previous) => Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+        transitionBuilder: (child, shown) => AnimatedBuilder(
+          key: ValueKey(child.key),
+          animation: shown,
+          builder: (context, child) {
+            final away = 1 - shown.value;
+            return Opacity(
+              opacity: shown.value,
+              child: ImageFiltered(
+                enabled: away > 0 && away < 1,
+                imageFilter: ImageFilter.blur(sigmaX: 2 * away, sigmaY: 2 * away),
+                child: child,
+              ),
+            );
+          },
+          child: child,
+        ),
+        child: child,
+      );
+}
+
 /// A state change in place: the other level arrives out of a 2px blur. What a
 /// screen or sheet still coming in already holds arrives with it, plain.
 class BlurIn extends StatefulWidget {

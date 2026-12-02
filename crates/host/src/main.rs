@@ -166,6 +166,9 @@ struct AgentArgs {
     /// Goal access preset for bindings that set access on the wire (Codex).
     #[arg(long, value_enum)]
     access: Option<AccessArg>,
+    /// Hold the harness to reading: it answers and changes nothing.
+    #[arg(long = "read-only", conflicts_with = "access")]
+    read_only: bool,
     /// An argument for the harness, as `--harness-arg=--yolo`.
     #[arg(long = "harness-arg", allow_hyphen_values = true)]
     harness_args: Vec<String>,
@@ -417,6 +420,7 @@ fn main() -> Result<()> {
                 harness_args: args.harness_args,
                 task_file: std::env::var_os(at_harness::guard::ENV_TASK_FILE).filter(|path| !path.is_empty()).map(PathBuf::from),
                 access: args.access.map(AccessArg::access),
+                read_only: args.read_only,
             }))
         }
         Command::A2a(args) => {

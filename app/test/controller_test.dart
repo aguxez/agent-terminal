@@ -10,6 +10,7 @@ import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/canvas_acts.dart';
 import 'package:agent_terminal/state/attach_files.dart';
 import 'package:agent_terminal/state/media.dart';
 import 'package:agent_terminal/state/preview_cache.dart';
@@ -95,6 +96,44 @@ Future<void> _close(AppController controller, FakeGateway gw, FakeAtNative nativ
 }
 
 void main() {
+  group('decisions from the canvas (goal #8283)', () {
+    test('sent now while devbox answers', () async {
+      final (controller, gw, native) = await _live();
+      expect(controller.decide(const GoalDecision(channel: 'nails', goal: '24', act: GoalAct.park)), isTrue);
+      await _until(() => gw.received.whereType<GoalActMsg>().length == 1);
+      expect(controller.state.mutations.of<GoalActing>().single.goal, '24');
+      expect(controller.state.mutations.of<Held>(), isEmpty);
+      await _close(controller, gw, native);
+    });
+
+    test('given while it is away, they wait and go in order when it is back', () async {
+      final (controller, gw, native) = await _live();
+      await gw.dropConnections();
+      await _until(() => controller.state.connection != Connection.live);
+
+      expect(controller.decide(const GoalDecision(channel: 'nails', goal: '24', act: GoalAct.nudge)), isTrue);
+      expect(controller.decide(const PaneDecision(pane: 'w1:p1', episode: 40, answer: AllowAnswer())), isTrue);
+      // The shelf asks the controller itself, with no card.
+      expect(controller.goalAct('nails', '19', GoalAct.putAway), isTrue);
+      expect(controller.decide(const GoalDecision(channel: 'nails', goal: '20', act: GoalAct.reviewed)), isTrue);
+      expect(controller.state.mutations.of<Held>(), hasLength(1));
+      expect(controller.state.mutations.of<GoalActing>(), hasLength(3));
+      expect(gw.received.whereType<GoalActMsg>(), isEmpty);
+
+      await _until(() => gw.received.whereType<GoalActMsg>().length == 3, ms: 8000);
+      final went = [
+        for (final msg in gw.received)
+          if (msg is GoalActMsg) '${msg.act.json} ${msg.goal}' else if (msg is AnswerMsg) 'answer ${msg.pane}',
+      ];
+      expect(went, ['nudge 24', 'answer w1:p1', 'put_away 19', 'reviewed 20']);
+      expect(controller.state.mutations.of<Held>(), isEmpty);
+      expect(controller.state.mutations.of<GoalActing>().where((act) => act.unsent), isEmpty);
+      expect(controller.state.sentBack?.sent, 4);
+      expect(controller.state.sentBack?.stale, 0);
+      await _close(controller, gw, native);
+    });
+  });
+
   test('the link coming up leaves exactly one gateway connection open', () async {
     final (controller, gw, native) = await _live();
     await Future<void>.delayed(const Duration(milliseconds: 200));

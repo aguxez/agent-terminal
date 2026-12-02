@@ -148,6 +148,42 @@ void main() {
     await gw.stop();
   });
 
+  test('a socket the host says nothing on is never live, and backs off further each time', () async {
+    // The phone's forward accepts on loopback with no network behind it.
+    final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final held = <Socket>[];
+    silent.listen((socket) {
+      held.add(socket);
+      socket.listen((_) {});
+    });
+    final client = GatewayClient(
+      connect: () => SocketChannel.connect('127.0.0.1', silent.port),
+      hello: _hello,
+      attemptTimeout: const Duration(milliseconds: 60),
+      backoff: const [Duration(milliseconds: 40), Duration(milliseconds: 70)],
+    );
+    final statuses = <GatewayStatus>[];
+    final sub = client.statuses.listen(statuses.add);
+
+    client.start();
+    await _settle(30);
+    expect(client.send(const Watch('w1:p1')), isFalse, reason: 'nothing is sent to a host that has not answered');
+    await _settle(300);
+
+    expect(statuses.whereType<GatewayLive>(), isEmpty);
+    expect(
+      statuses.whereType<GatewayWaiting>().map((s) => s.remaining).take(2),
+      [const Duration(milliseconds: 40), const Duration(milliseconds: 70)],
+    );
+
+    await sub.cancel();
+    await client.dispose();
+    for (final socket in held) {
+      socket.destroy();
+    }
+    await silent.close();
+  });
+
   test('backoff runs 5, 10, 20, 30 s and Retry now skips the wait', () {
     fakeAsync((async) {
       var attempts = 0;

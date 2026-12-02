@@ -265,7 +265,7 @@ mod tests {
         );
         let channel = at_proto::ChannelId("work".into());
         let posted = host
-            .post(crate::serve::Posting { channel: &channel, text: "the hold is lifted", thread: None, mentions: &[], media: &[], files: &[], resume: false, terms: None, agrees: None, hardline: None })
+            .post(crate::serve::Posting { channel: &channel, text: "the hold is lifted", thread: None, mentions: &[], media: &[], files: &[], resume: false, terms: None, agrees: None, hardline: None, notes: &[] })
             .await
             .expect("the person posts");
         assert!(!posted.is_empty(), "the board named the post");
@@ -328,6 +328,7 @@ mod tests {
                 terms: None,
                 agrees: None,
                 hardline: None,
+                notes: &[],
             })
             .await
             .expect("the reply posts and lifts the hold");

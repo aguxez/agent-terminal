@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Material, MaterialType, showModalBottomSheet;
 
@@ -6,6 +9,10 @@ import 'tokens.dart';
 
 /// Whether an [atSheet] route is docked on the right (decision BD).
 final ValueNotifier<bool> atPaneDocked = ValueNotifier<bool>(false);
+
+/// What each canvas on screen gives up on the right to a goal docked beside
+/// it, asked when a sheet opens so it stays over the canvas's own column.
+final Set<ValueGetter<double>> atGoalLanes = {};
 
 /// Tells a sheet body it is drawn in a docked pane rather than in a bottom
 /// sheet: no grab bar, no top edge, because the pane has a left one.
@@ -64,6 +71,27 @@ Future<T?> atSheet<T>({
 }) async {
   final size = MediaQuery.sizeOf(context);
   final width = size.width;
+  final beside =
+      atDocksBeside(size.width, size.height) ? atGoalLanes.fold(0.0, (most, lane) => math.max(most, lane())) : 0.0;
+  if (beside > 0) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: backgroundColor,
+      barrierColor: barrierColor,
+      isScrollControlled: isScrollControlled,
+      sheetAnimationStyle: sheetAnimationStyle,
+      enableDrag: enableDrag,
+      constraints: BoxConstraints.tightFor(width: width),
+      builder: (context) => Padding(
+        padding: EdgeInsets.only(right: beside),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [SizedBox(width: atColumnMax(width - beside), child: Builder(builder: builder))],
+        ),
+      ),
+    );
+  }
   if (!atDocksBeside(size.width, size.height)) {
     return showModalBottomSheet<T>(
       context: context,
