@@ -10,6 +10,7 @@ import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/level_route.dart';
 import 'package:agent_terminal/screens/question_block.dart';
 import 'package:agent_terminal/screens/strip_tile.dart';
+import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
@@ -281,16 +282,16 @@ void main() {
   });
 
   group('the workspace screen', () {
-    testWidgets('heads with where it is, then the canvas and the box', (tester) async {
+    testWidgets('heads with where it is, then the canvas, with no box under it', (tester) async {
       final calls = await _mount(tester, _state());
 
       expect(find.text('nails'), findsWidgets);
       expect(find.text('// devbox [ pi ]'), findsOneWidget);
       expect(find.byType(CanvasSurface), findsOneWidget);
       expect(find.byType(GoalRegion), findsNWidgets(2), reason: 'a finished goal is off the canvas');
-      expect(find.textContaining('new goal for nails · a lead plans it and starts the agents', findRichText: true),
-          findsOneWidget);
-      expect(find.text('What do you want done?'), findsOneWidget);
+      expect(find.textContaining('new goal for nails', findRichText: true), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(TermDials), findsNothing);
       expect(calls.watched, ['nails']);
 
       await tester.pumpWidget(const SizedBox());
@@ -344,6 +345,7 @@ void main() {
       expect(find.byType(StripTile), findsNothing);
       expect(find.text('// 1 shell\n// no lead here yet. your first goal starts one.'), findsOneWidget);
       expect(find.textContaining('new goal for nails · starts a lead to plan it', findRichText: true), findsOneWidget);
+      expect(find.text('What do you want done?'), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('claude 01, tab 3, working'));
       expect(calls.agents, ['w17:p3']);
     });
@@ -361,11 +363,11 @@ void main() {
 
       expect(find.textContaining('no lead here yet'), findsNothing);
       expect(find.textContaining('// agents'), findsNothing);
-      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byType(TextField), findsNothing, reason: 'it is drawn as a canvas until the log says there is no lead');
     });
 
     testWidgets('an unavailable board says so above the box and holds the goal back', (tester) async {
-      final state = reduce(_state(), _event('{"type":"channel_failed","channel":"nails","reason":"connection refused"}'));
+      final state = reduce(_state(led: false), _event('{"type":"channel_failed","channel":"nails","reason":"connection refused"}'));
       final calls = await _mount(tester, state);
 
       expect(find.textContaining('board unavailable · connection refused', findRichText: true), findsOneWidget);
@@ -385,6 +387,9 @@ void main() {
 
       expect(find.byType(ConnectionLine), findsOneWidget);
       expect(find.bySemanticsLabel('codex 01, last seen'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await _mount(tester, _state(led: false, connection: Connection.reconnecting));
       await tester.enterText(find.byType(TextField), 'Ship it');
       await tester.pump();
       expect(_sendEnabled(tester), isFalse);
@@ -724,9 +729,9 @@ void main() {
     });
   });
 
-  group('sending a goal (decision CL)', () {
+  group('the first goal, from the box where there is no canvas yet (decision CL)', () {
     testWidgets('it goes with the terms the dials hold, which are then remembered', (tester) async {
-      final calls = await _mount(tester, _state());
+      final calls = await _mount(tester, _state(led: false));
 
       expect(_sendEnabled(tester), isFalse);
       await tester.enterText(find.byType(TextField), 'Add a footer link');
@@ -746,7 +751,7 @@ void main() {
 
     testWidgets("the box starts on the workspace's last terms", (tester) async {
       const last = TermsChoice(done: DoneMeans.report, access: Access.full, backMinutes: null);
-      final calls = await _mount(tester, _state(), terms: last);
+      final calls = await _mount(tester, _state(led: false), terms: last);
 
       await tester.enterText(find.byType(TextField), 'Count the bookings');
       await tester.pumpAndSettle();
@@ -765,7 +770,7 @@ void main() {
     });
 
     testWidgets('one that never left keeps its words and says so', (tester) async {
-      final calls = await _mount(tester, _state());
+      final calls = await _mount(tester, _state(led: false));
       calls.accepts = false;
 
       await tester.enterText(find.byType(TextField), 'Keep me');

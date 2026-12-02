@@ -67,7 +67,6 @@ class CanvasFoot extends StatelessWidget {
     required this.onAddToGoal,
     required this.onSort,
     required this.onSettings,
-    this.tray = true,
     super.key,
   });
 
@@ -76,9 +75,6 @@ class CanvasFoot extends StatelessWidget {
   final VoidCallback onAddToGoal;
   final VoidCallback onSort;
   final VoidCallback? onSettings;
-
-  /// The tray and the hint fold away while the box has the keyboard.
-  final bool tray;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -98,7 +94,7 @@ class CanvasFoot extends StatelessWidget {
                 ),
               if (gathered > 0)
                 _Gather(desk: desk, count: gathered, onAddToGoal: onAddToGoal)
-              else if (tray) ...[
+              else ...[
                 BroughtTray(desk: desk),
                 const SizedBox(height: AtSpace.space1),
                 _Bar(desk: desk, onSort: onSort),

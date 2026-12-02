@@ -1,6 +1,6 @@
-/// The term dials (decision CL): three keys on the lower edge of the
-/// workspace's box. A tap turns one to its next value; holding it, or ArrowUp,
-/// lists every value above the box.
+/// The term dials (decision CL): three keys under the words a new goal is sent
+/// with. A tap turns one to its next value; holding it, or ArrowUp, lists every
+/// value above those words.
 library;
 
 import 'dart:async';
@@ -24,6 +24,7 @@ class TermDials extends StatefulWidget {
     required this.remembered,
     required this.onChanged,
     required this.box,
+    this.gap = AtSpace.spaceHalf,
     super.key,
   });
 
@@ -34,8 +35,11 @@ class TermDials extends StatefulWidget {
   final TermsChoice remembered;
   final ValueChanged<TermsChoice> onChanged;
 
-  /// The message box the dials sit on; the held list rises above it.
+  /// The words the dials sit under; the held list rises above them.
   final Widget box;
+
+  /// Between the words and the keys: a box's keys sit on its lower edge.
+  final double gap;
 
   @override
   State<TermDials> createState() => TermDialsState();
@@ -153,7 +157,7 @@ class TermDialsState extends State<TermDials> with SingleTickerProviderStateMixi
             if (listed != null) _list(context, listed),
             const SizedBox(height: AtSpace.space2),
             widget.box,
-            const SizedBox(height: AtSpace.spaceHalf),
+            SizedBox(height: widget.gap),
             Semantics(
               container: true,
               explicitChildNodes: true,

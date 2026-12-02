@@ -21,7 +21,7 @@ sealed class Receiver {
   String get words => runs.map((run) => run.text).join();
 }
 
-/// The workspace's box. With no lead there yet, the goal starts one (CN).
+/// A new goal in a workspace. With no lead there yet, it starts one (CN).
 final class NewGoalReceiver extends Receiver {
   const NewGoalReceiver(this.workspace, {required this.hasLead});
 

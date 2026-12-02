@@ -1,4 +1,4 @@
-/// The three dials on the workspace's box (decision CL): their words, what a
+/// A new goal's three dials (decision CL): their words, what a
 /// tap and a pick do, and the caption. The values and what goes to the host
 /// are [TermsChoice]'s.
 library;

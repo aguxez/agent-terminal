@@ -11,12 +11,16 @@ import 'package:agent_terminal/screens/canvas/canvas_sheets.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/composer.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
+import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/canvas_acts.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
+import 'package:agent_terminal/state/goal_terms.dart';
 import 'package:agent_terminal/state/media.dart';
+import 'package:agent_terminal/state/term_dials.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -156,10 +160,14 @@ final class _Asks implements CanvasAsks {
   void dismissRefusal(int request) {}
 }
 
+typedef _Sent = ({String text, List<String> notes, List<String> mentions, GoalTerms? terms});
+
 final class _Screen {
   final asks = _Asks();
   final memory = CanvasMemory();
-  final sent = <({String text, List<String> notes})>[];
+  final sent = <_Sent>[];
+  final remembered = <TermsChoice>[];
+  bool accepts = true;
   final opened = <String>[];
 
   Widget app(AppState state) => MaterialApp(
@@ -181,9 +189,10 @@ final class _Screen {
             onWatch: (_) {},
             onUnwatch: (_) {},
             onPost: (_, text, {mentions = const [], media = const [], terms, notes = const []}) {
-              sent.add((text: text, notes: notes));
-              return true;
+              sent.add((text: text, notes: notes, mentions: mentions, terms: terms));
+              return accepts;
             },
+            onTerms: (_, choice) => remembered.add(choice),
             onRetryPost: (_) {},
             onDeletePost: (_) {},
             onRetry: () {},
@@ -201,6 +210,15 @@ Future<_Screen> _mount(WidgetTester tester, AppState state, {Size size = const S
   await tester.pumpAndSettle();
   return screen;
 }
+
+Finder get _goalField => find.descendant(of: find.byType(TermDials), matching: find.byType(EditableText));
+
+String _words(WidgetTester tester) => tester.widget<EditableText>(_goalField).controller.text;
+
+bool _startable(WidgetTester tester) =>
+    tester.widget<AtButton>(find.widgetWithText(AtButton, 'Start the goal')).onPressed != null;
+
+CanvasDesk desk(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk;
 
 Camera _camera(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.camera.value;
 
@@ -263,12 +281,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.descendant(of: _tile(draftNote), matching: find.byType(EditableText)), 'Waitlist');
     await tester.pump();
-    expect(find.byType(ComposerRow), findsNothing, reason: 'the goal box folds while a note is typed');
     FocusManager.instance.primaryFocus!.unfocus();
     await tester.pumpAndSettle();
 
     expect(screen.asks.added.single.text, 'Waitlist');
-    expect(find.byType(ComposerRow), findsOneWidget);
+    expect(find.byType(ComposerRow), findsNothing, reason: 'notes are the only way to type on a canvas');
   });
 
   testWidgets('a note started over a goal is typed in sight, clear of the shelf button', (tester) async {
@@ -373,22 +390,135 @@ void main() {
     expect(find.text('2 gathered'), findsNothing);
   });
 
-  testWidgets('Make a goal puts the gathered words in the box, and the goal carries the notes', (tester) async {
-    final screen = await _mount(tester, _state(_canvas(notes: _three)));
-    await _toNotes(tester);
-    await _hold(tester, '61');
-    await _hold(tester, '62');
+  group('Make a goal (goal #8619)', () {
+    Future<_Screen> gathered(WidgetTester tester, {AppState? state}) async {
+      final screen = await _mount(tester, state ?? _state(_canvas(notes: _three)));
+      await _toNotes(tester);
+      await _hold(tester, '61');
+      await _hold(tester, '62');
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      return screen;
+    }
 
-    await tester.tap(find.text('Make a goal'));
-    await tester.pumpAndSettle();
-    final box = tester.widget<ComposerRow>(find.byType(ComposerRow)).controller;
-    expect(box.text, contains('Staff photos on the team page'));
-    expect(box.text, contains('Gift cards'));
+    testWidgets('opens New goal on the gathered words, and nothing is sent yet', (tester) async {
+      final screen = await gathered(tester);
 
-    await tester.tap(find.bySemanticsLabel('Send the goal'));
-    await tester.pumpAndSettle();
+      expect(find.textContaining('new goal for nails · a lead plans it and starts the agents', findRichText: true),
+          findsOneWidget);
+      expect(_words(tester), 'Staff photos on the team page\nGift cards');
+      for (final value in ['PR for review', 'on the branch', 'no rush']) {
+        expect(find.text(value), findsOneWidget);
+      }
+      expect(_startable(tester), isTrue);
+      expect(screen.sent, isEmpty);
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-new-goal.png'));
+    });
 
-    expect(screen.sent.single.notes, unorderedEquals(['61', '62']));
+    testWidgets('Start the goal posts the edited words, the terms and the notes, and lets them go', (tester) async {
+      final screen = await gathered(tester);
+
+      await tester.enterText(_goalField, 'Refresh the team page, @hermes 01');
+      await tester.tap(find.byKey(const ValueKey('dial done')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      final sent = screen.sent.single;
+      expect(sent.text, startsWith('Refresh the team page'));
+      expect(sent.mentions, ['w17:p1']);
+      expect(sent.notes, unorderedEquals(['61', '62']));
+      final turned = turnDial(dialDefaults, TermGroup.done);
+      expect(sent.terms?.done, turned.done);
+      expect(screen.remembered, [turned]);
+      expect(find.text('Start the goal'), findsNothing);
+      expect(find.text('2 gathered'), findsNothing);
+    });
+
+    testWidgets('closing the sheet starts nothing and keeps the notes gathered', (tester) async {
+      final screen = await gathered(tester);
+      await tester.enterText(_goalField, 'Half a thought');
+      await tester.tap(find.byKey(const ValueKey('dial done')));
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(const Offset(200, 20));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Start the goal'), findsNothing);
+      expect(screen.sent, isEmpty);
+      expect(screen.remembered, isEmpty);
+      expect(find.text('2 gathered'), findsOneWidget);
+
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      expect(_words(tester), 'Staff photos on the team page\nGift cards', reason: 'the notes are read again');
+      expect(find.text(dialOption(turnDial(dialDefaults, TermGroup.done), TermGroup.done).short), findsOneWidget,
+          reason: 'the dials stay as turned');
+    });
+
+    testWidgets('with no words, or devbox gone while it is open, it cannot start', (tester) async {
+      final screen = await gathered(tester);
+
+      await tester.enterText(_goalField, '  ');
+      await tester.pump();
+      expect(_startable(tester), isFalse);
+      await tester.enterText(_goalField, 'Gift cards');
+      await tester.pump();
+      expect(_startable(tester), isTrue);
+
+      final away = reduce(_state(_canvas(notes: _three)), const ConnectionEvent(Connection.reconnecting));
+      await tester.pumpWidget(screen.app(away));
+      await tester.pumpAndSettle();
+      expect(_startable(tester), isFalse);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(screen.sent, isEmpty);
+    });
+
+    testWidgets('an unavailable board holds the goal back', (tester) async {
+      final failed = reduce(
+        _state(_canvas(notes: _three)),
+        _event('{"type":"channel_failed","channel":"nails","reason":"connection refused"}'),
+      );
+      await gathered(tester, state: failed);
+
+      expect(_startable(tester), isFalse);
+    });
+
+    testWidgets('one that never left keeps the sheet, the words and the notes', (tester) async {
+      final screen = await gathered(tester);
+      screen.accepts = false;
+
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// not sent · text kept'), findsOneWidget);
+      expect(_words(tester), contains('Gift cards'));
+      expect(screen.remembered, isEmpty);
+      await tester.tapAt(const Offset(200, 20));
+      await tester.pumpAndSettle();
+      expect(find.text('2 gathered'), findsOneWidget);
+    });
+
+    testWidgets('fits a 360px phone with large text and the keyboard up', (tester) async {
+      await _mount(tester, _state(_canvas(notes: _three)), size: const Size(360, 640));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _toNotes(tester);
+      await _hold(tester, '61');
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text('Start the goal')).bottom, lessThanOrEqualTo(640 - 280));
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets('add to goal… files the gathered by name, and undo takes them back', (tester) async {
@@ -784,6 +914,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(screen.asks.acted.single.notes, ['40', '41']);
     expect(screen.asks.acted.single.act, isA<FileNotes>());
+
+    desk(tester).offerSort(true);
+    await tester.pump();
+    await tester.tap(find.textContaining('sort these'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final again = {...sorted, 'id': 'p2'};
+    await tester.pumpWidget(screen.app(_state(_canvas(notes: notes, thoughts: [again]))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(AtButton, 'Make a goal').last);
+    await tester.pumpAndSettle();
+
+    expect(_words(tester), 'Tidy the public site\nIdea number 42 about the booking page');
+    await tester.tap(find.text('Start the goal'));
+    await tester.pumpAndSettle();
+    expect(screen.sent.single.notes, ['42']);
   });
 
   testWidgets('a thought that failed keeps its card and offers another try', (tester) async {

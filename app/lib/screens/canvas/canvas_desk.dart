@@ -81,8 +81,8 @@ class CanvasDesk extends ChangeNotifier {
   /// A suggestion or a drop for a goal that went quiet opens its stall card.
   ValueChanged<String> onStall;
 
-  /// Fills the box with these words, for a goal gathered from [notes].
-  void Function(String text, List<String> notes) onMakeGoal;
+  /// Opens the New goal sheet on these words.
+  ValueChanged<String> onMakeGoal;
 
   /// Where in the world a point of the window is; null off the canvas. The
   /// surface sets it.
@@ -413,15 +413,12 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The gathered notes as the start of a goal.
+  /// The gathered notes as the start of a goal. They stay gathered until it
+  /// goes.
   void makeGoal({String? title}) {
     final cards = picked;
     if (cards.isEmpty) return;
-    onMakeGoal(
-      [?title, for (final card in cards) card.text].join('\n'),
-      [for (final card in cards) ?card.note?.id],
-    );
-    clear();
+    onMakeGoal([?title, for (final card in cards) card.text].join('\n'));
   }
 
   /// The thought asked for here, until the canvas has shown where it sat down.
