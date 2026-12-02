@@ -28,17 +28,18 @@ import '../state/media.dart';
 import '../state/settings.dart';
 import '../state/since_left.dart';
 import '../voice/voice_input.dart';
+import 'agent_peek_of.dart' show askTaskOf;
 import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
 import 'composer.dart';
 import 'conversation.dart';
+import 'focus_ring.dart';
 import 'send_options.dart';
 import 'insets.dart';
-import 'markdown_view.dart';
-import 'media_sheet.dart';
 import 'menu_parts.dart' show BlurIn;
 import 'page_turn.dart';
-import 'question_controls.dart';
+import 'question_block.dart';
+import 'receiver_line.dart';
 import 'slash_list.dart';
 import 'switcher_layer.dart';
 import 'two_fingers.dart';
@@ -65,10 +66,12 @@ class TerminalScreen extends StatefulWidget {
     this.startedIn,
     this.sinceLeft = false,
     this.onSendMedia,
-    this.pickMedia = _mediaSheet,
+    this.pickMedia = sheetMedia,
     this.pickFiles = pickPhoneFiles,
     this.onWorkspaceMenu,
-    this.onAgentMenu,
+    this.onAgentPeek,
+    this.onOpenGoal,
+    this.onTellLead,
     this.switcherActive = false,
     this.onSwitcherActive,
     this.voice,
@@ -123,9 +126,16 @@ class TerminalScreen extends StatefulWidget {
   final void Function(Pane) onSwitch;
 
   /// Held in the pane switcher: a workspace heading opens its menu, an agent
-  /// row opens that agent's menu, as on Home. Without them nothing holds.
+  /// row opens that agent's peek (decision CJ). Without them nothing holds.
+  /// The peek answers true when it asked for this screen's own terminal.
   final ValueChanged<Workspace>? onWorkspaceMenu;
-  final ValueChanged<Pane>? onAgentMenu;
+  final Future<bool> Function(Pane)? onAgentPeek;
+
+  /// The head's goal chip (decision CH), by the goal's number; null draws none.
+  final ValueChanged<String>? onOpenGoal;
+
+  /// `wasn't told · retry` under your message (decision CN), by notice id.
+  final ValueChanged<String>? onTellLead;
 
   /// The switcher hides resting agents and shells (decision AZ); the phone keeps the pick.
   final bool switcherActive;
@@ -160,9 +170,6 @@ class TerminalScreen extends StatefulWidget {
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
-
-Future<List<Attachment>?> _mediaSheet(BuildContext context, List<Attachment> attached) =>
-    openMediaSheet(context, attached: attached);
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
@@ -249,7 +256,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool _subsOpen = false;
 
   /// Decision AF: dictation in the box — the listening row, its clock and
-  /// wave, the words landing — shared with a channel's box.
+  /// wave, the words landing — shared with a goal's box.
   late final _dictation = Dictation(
     vsync: this,
     voice: () => widget.voice,
@@ -339,7 +346,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   @override
   ValueChanged<Workspace>? get switcherWorkspaceMenu => widget.onWorkspaceMenu;
   @override
-  ValueChanged<Pane>? get switcherAgentMenu => widget.onAgentMenu;
+  Future<bool> Function(Pane)? get switcherAgentPeek => widget.onAgentPeek;
   @override
   bool get switcherActiveOnly => widget.switcherActive;
   @override
@@ -390,7 +397,13 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     final now = _turns(widget.state);
     final pendingBefore = _pending(old.state);
     final pendingNow = _pending(widget.state);
-    if (identical(before, now) && identical(pendingBefore, pendingNow)) return;
+    if (identical(before, now) && identical(pendingBefore, pendingNow)) {
+      // A line under your message makes the log longer without a new turn.
+      if (!identical(old.state.notices, widget.state.notices) && following) {
+        arrived(wasFollowing: true, tailChanged: false);
+      }
+      return;
+    }
     _slow.keep({for (final p in pendingNow) p.id});
     if (before.isEmpty && pendingBefore.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
@@ -1005,6 +1018,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 child: const SizedBox.shrink(),
               ),
             ),
+          if (_pane?.member?.goal case final goal?)
+            if (widget.onOpenGoal case final open?) _GoalChip(goal: goal, onTap: () => open(goal)),
           if (switcherDocked) switcherGlyph(),
         ],
       ),
@@ -1061,6 +1076,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         ),
       );
     }
+    final notices = _directNotices(turns, pending);
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
     final rows = (_since ? catchUpRows(turns, now: DateTime.now()) : null) ??
         [for (var i = 0; i < turns.length; i++) TurnRow(i)];
@@ -1111,16 +1127,19 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   uploaded: prompt.uploaded,
                 ),
             };
-            return YouBlock(
-              label: label,
-              text: prompt.text,
-              media: [for (final item in prompt.media) item.media],
-              outlined: !sending,
-              onTap: retry ? () => widget.onResend(prompt) : (stuck ? options : null),
-              onLongPress: retry ? options : null,
-              actions: actions,
-              inkFrom: sending && arriving ? label : null,
-              onArrived: arriving ? () => _arriving.remove(prompt.at) : null,
+            return _heardUnder(
+              YouBlock(
+                label: label,
+                text: prompt.text,
+                media: [for (final item in prompt.media) item.media],
+                outlined: !sending,
+                onTap: retry ? () => widget.onResend(prompt) : (stuck ? options : null),
+                onLongPress: retry ? options : null,
+                actions: actions,
+                inkFrom: sending && arriving ? label : null,
+                onArrived: arriving ? () => _arriving.remove(prompt.at) : null,
+              ),
+              leadHeard(widget.state, notices.pending[prompt.id]),
             );
           }
 
@@ -1130,29 +1149,70 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         return switch (row) {
           DividerRow(:final ago) => SinceLine(key: _sinceKey, ago: ago),
           RunRow() => _FoldedRun(turns: row.tools, digest: row.digest),
-          TurnRow(:final index) => _turn(turns[index], index, lastAgent),
+          TurnRow(:final index) => _turn(turns[index], index, lastAgent, leadHeard(widget.state, notices.turns[index])),
         };
       },
     );
     return followed(SelectionArea(child: list));
   }
 
+  /// Which of your messages a goal's lead hears of, read again only when the
+  /// conversation or the notices change.
+  ({List<Turn> turns, List<PendingPrompt> pending, Map<String, LeadNotice> notices, DirectNotices read})? _noticed;
+
+  DirectNotices _directNotices(List<Turn> turns, List<PendingPrompt> pending) {
+    final notices = widget.state.notices;
+    final held = _noticed;
+    if (held != null &&
+        identical(held.turns, turns) &&
+        identical(held.pending, pending) &&
+        identical(held.notices, notices)) {
+      return held.read;
+    }
+    final read = directNotices(widget.state, widget.paneId);
+    _noticed = (turns: turns, pending: pending, notices: notices, read: read);
+    return read;
+  }
+
+  /// [message], with what its goal's lead heard of it under it (decision CN).
+  Widget _heardUnder(Widget message, LeadHeard? heard) {
+    if (heard == null) return message;
+    final tell = widget.onTellLead;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        message,
+        LeadHeardLine(
+          heard: heard,
+          onRetry: tell == null || widget.state.connection != Connection.live ? null : () => tell(heard.notice),
+        ),
+      ],
+    );
+  }
+
   /// Rows as last built, by place in the conversation. Every state change
   /// rebuilds the screen, and a turn that did not change is handed back as the
   /// same widget, so its row is neither rebuilt nor laid out again.
-  final _built = <int, ({Turn turn, bool foldable, Widget row})>{};
+  final _built = <int, ({Turn turn, bool foldable, LeadHeard? heard, bool live, Widget row})>{};
 
-  Widget _turn(Turn turn, int index, int lastAgent) {
+  Widget _turn(Turn turn, int index, int lastAgent, LeadHeard? heard) {
     final foldable = turn is AgentTurn && index < lastAgent && turn.complete;
     // A message being inked changes as it plays, so it is built fresh each time.
     if (turn is YouTurn && _inking.containsKey(youKey(turn))) {
       _built.remove(index);
-      return _drawTurn(turn, foldable);
+      return _heardUnder(_drawTurn(turn, foldable), heard);
     }
+    final live = widget.state.connection == Connection.live;
     final held = _built[index];
-    if (held != null && identical(held.turn, turn) && held.foldable == foldable) return held.row;
-    final row = _drawTurn(turn, foldable);
-    _built[index] = (turn: turn, foldable: foldable, row: row);
+    if (held != null &&
+        identical(held.turn, turn) &&
+        held.foldable == foldable &&
+        held.heard == heard &&
+        (heard == null || held.live == live)) {
+      return held.row;
+    }
+    final row = _heardUnder(_drawTurn(turn, foldable), heard);
+    _built[index] = (turn: turn, foldable: foldable, heard: heard, live: live, row: row);
     return row;
   }
 
@@ -1196,6 +1256,16 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
+  /// Who gets what the box sends (decision CH). [told] only in zen: the raw
+  /// box types into the pane past the host, which can then tell nobody.
+  Widget _receiverLine(Pane pane, {({String goal, String lead, String name})? told}) => Padding(
+    key: const ValueKey('receiver'),
+    padding: const EdgeInsets.only(bottom: AtSpace.space2),
+    child: ReceiverLine(
+      AgentReceiver(_agentName(pane), told: told == null ? null : (lead: told.name, goal: told.goal)),
+    ),
+  );
+
   /// The zen message box is the foot: no raw view, and no question to answer.
   bool _composing(Pane pane, AgentKind? agent) =>
       _view == TerminalView.zen && widget.hasRawPath && _question(pane, agent) == null;
@@ -1210,6 +1280,11 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
     final question = _question(pane, agent);
     if (question != null) {
+      void answer(Answer answer) {
+        _dropCatchUp();
+        widget.onAnswer(answer);
+      }
+
       return Container(
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: AtColors.line)),
@@ -1221,23 +1296,26 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
             ?_connectionLine(),
             Flexible(
               child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                AtSpace.edgeSheet,
-                0,
-                AtSpace.edgeSheet,
-                bottomGap(context, base: 16),
+                padding: EdgeInsets.fromLTRB(
+                  AtSpace.edgeInput,
+                  AtSpace.space2,
+                  AtSpace.edgeInput,
+                  bottomGap(context),
+                ),
+                child: QuestionBlock(
+                  agent: _agentName(pane),
+                  ask: PaneAsk(question),
+                  task: askTaskOf(widget.state, pane),
+                  typeSecret: true,
+                  live: !trouble,
+                  onAnswer: answer,
+                  // The pane itself is where an unread question is answered.
+                  trailing: question.kind is UnreadableQuestion
+                      ? AtButton(label: 'Show raw', look: ButtonLook.ghost, onPressed: trouble ? null : _crossfade)
+                      : null,
+                ),
               ),
-              child: QuestionControls(
-                question: question,
-                agent: agent?.harness.name ?? 'the agent',
-                live: !trouble,
-                onAnswer: (answer) {
-                  _dropCatchUp();
-                  widget.onAnswer(answer);
-                },
-                padding: const EdgeInsets.only(top: 14),
-              ),
-            )),
+            ),
           ],
         ),
       );
@@ -1276,9 +1354,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       wrapper: switcherPullable,
     );
     final note = _dictation.note;
+    final receiver = agent == null ? null : _receiverLine(pane, told: leadToTell(widget.state, pane.id));
     // Nothing on screen hints at the swipes; screen readers get them as actions.
     // The strip sits in a Column that is always there, so the box keeps its focus.
-    final composer = _withUnsentNote(!tray
+    final composer = _withUnsentNote(!tray && receiver == null
         ? row
         : Column(
             mainAxisSize: MainAxisSize.min,
@@ -1300,8 +1379,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   padding: const EdgeInsets.only(bottom: 8),
                   child: VoiceNoteLine(note: note, onSettings: widget.onVoiceSettings),
                 ),
+              ?receiver,
               Semantics(
-                customSemanticsActions: trouble || !idle
+                customSemanticsActions: trouble || !idle || !tray
                     ? null
                     : {
                         if (camera) const CustomSemanticsAction(label: 'Attach media or files'): openAttach,
@@ -1498,6 +1578,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                 ),
               ),
             ),
+          if (pane.agent != null && secret == null) _receiverLine(pane),
           Row(
             children: [
               Expanded(
@@ -1559,6 +1640,35 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
       ),
     );
   }
+}
+
+/// The goal the agent works on, as `#23 ›` in the head (decision CH).
+class _GoalChip extends StatelessWidget {
+  const _GoalChip({required this.goal, required this.onTap});
+
+  final String goal;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    button: true,
+    label: 'Open goal $goal',
+    onTap: onTap,
+    excludeSemantics: true,
+    child: FocusRing(
+      onActivate: onTap,
+      child: Pressable(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: AtSizes.hit, minWidth: AtSizes.hit),
+          padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+          decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+          child: Center(widthFactor: 1, heightFactor: 1, child: Text('#$goal ›', style: AtText.mono)),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Decisions X, BA: the agent's subagents and the shell commands it left
@@ -2052,7 +2162,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
   );
 }
 
-class _ReplyBlock extends StatefulWidget {
+class _ReplyBlock extends StatelessWidget {
   const _ReplyBlock({required this.turn, required this.foldable});
 
   final AgentTurn turn;
@@ -2061,48 +2171,8 @@ class _ReplyBlock extends StatefulWidget {
   final bool foldable;
 
   @override
-  State<_ReplyBlock> createState() => _ReplyBlockState();
-}
-
-class _ReplyBlockState extends State<_ReplyBlock> {
-  bool _open = false;
-
-  static const _capLines = 12;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 20),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Only a foldable reply is measured: the one streaming at the end
-          // never folds, and measuring it laid its text out on every update.
-          final lines = widget.foldable ? estimateMarkdownLines(widget.turn.text, constraints.maxWidth) : 0;
-          final fold = widget.foldable && lines > _capLines + 3 && !_open;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (fold)
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: AtType.textBody * AtType.leadingBody * _capLines,
-                  ),
-                  child: ClipRect(child: MarkdownView(widget.turn.text)),
-                )
-              else
-                MarkdownView(widget.turn.text),
-              if (widget.foldable && lines > _capLines + 3)
-                FoldLink(
-                  open: _open,
-                  more: lines - _capLines,
-                  onTap: () => setState(() => _open = !_open),
-                ),
-              if (widget.turn.media.isNotEmpty)
-                ReplyMedia(media: widget.turn.media, hasText: widget.turn.text.trim().isNotEmpty),
-            ],
-          );
-        },
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 20),
+    child: ReplyText(text: turn.text, foldable: foldable, media: turn.media),
+  );
 }

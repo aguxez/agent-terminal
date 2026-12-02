@@ -1,6 +1,7 @@
 /// A fake `redil serve` for tests that need a real socket.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -45,6 +46,9 @@ final class FakeGateway {
   /// The lines to answer a Send with; null takes it in silence, as the host does.
   List<String> Function(SendMsg send)? sendFor;
 
+  /// The lines to answer a Terminate with; null leaves it unanswered.
+  List<String> Function(TerminateMsg terminate)? terminateFor;
+
   /// The lines to answer a WatchChannel with; null leaves it unanswered.
   List<String> Function(WatchChannel watch)? channelFor;
 
@@ -57,6 +61,7 @@ final class FakeGateway {
   /// The welcome and fleet lines for a Hello; null answers every Hello from the fixtures.
   (String, String) Function(Hello hello)? helloFor;
 
+  List<String> Function(PostMsg post)? postFor;
   /// The line to answer ListSessions with; null leaves it unanswered.
   String? sessionsLine;
   /// The lines to answer a `register_push` with; null leaves it unanswered.
@@ -73,6 +78,8 @@ final class FakeGateway {
 
   void _serve() {
     _server.listen((socket) {
+      // A write after the client hung up fails here, not in the test that is running.
+      unawaited(socket.done.then((_) {}, onError: (Object _) {}));
       var counted = false;
       socket
           .cast<List<int>>()
@@ -104,10 +111,14 @@ final class FakeGateway {
             if (turns != null) lines = [turns];
           } else if (msg is StartMsg) {
             lines = startFor?.call(msg);
+          } else if (msg is TerminateMsg) {
+            lines = terminateFor?.call(msg);
           } else if (msg is UploadMsg) {
             lines = uploadFor?.call(msg);
           } else if (msg is SendMsg) {
             lines = sendFor?.call(msg);
+          } else if (msg is PostMsg) {
+            lines = postFor?.call(msg);
           } else if (msg is WatchChannel) {
             lines = channelFor?.call(msg);
           } else if (msg is FetchPreview) {

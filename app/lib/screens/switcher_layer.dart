@@ -1,6 +1,6 @@
-/// The pane switcher as a layer over a screen (decisions Z, AR, BD), shared by
-/// zen and a channel: the pull from the message box, the sheet with its
-/// springs and scrim, and the docked pane at an expanded window.
+/// The pane switcher as a layer over the terminal (decisions Z, AR, BD): the
+/// pull from the message box, the sheet with its springs and scrim, and the
+/// docked pane at an expanded window.
 library;
 
 import 'dart:async';
@@ -22,14 +22,16 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
   /// What the switcher lists.
   AppState get switcherState;
 
-  /// The pane the screen shows, marked current; a channel shows none.
-  String? get switcherCurrent;
+  /// The pane the screen shows, marked current.
+  String get switcherCurrent;
 
   /// Another pane was picked: the screen opens it.
   void switcherOpens(Pane pane);
 
   ValueChanged<Workspace>? get switcherWorkspaceMenu;
-  ValueChanged<Pane>? get switcherAgentMenu;
+  /// A held agent row's peek; true when it asked for the pane this screen
+  /// shows, so the switcher gets out of its way.
+  Future<bool> Function(Pane)? get switcherAgentPeek;
   bool get switcherActiveOnly;
   ValueChanged<bool>? get switcherOnActiveOnly;
 
@@ -258,6 +260,10 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     unawaited(switcherMotion.animateTo(to, duration: duration, curve: curve));
   }
 
+  Future<void> _peek(Future<bool> Function(Pane) peek, Pane pane) async {
+    if (await peek(pane) && mounted && !switcherDocked) closeSwitcher();
+  }
+
   void _pick(Pane pane) {
     if (pane.id == switcherCurrent) {
       closeSwitcher();
@@ -331,7 +337,10 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
         onPick: _pick,
         onClose: closeSwitcher,
         onWorkspaceMenu: switcherWorkspaceMenu,
-        onAgentMenu: switcherAgentMenu,
+        onAgentPeek: switch (switcherAgentPeek) {
+          final peek? => (pane) => unawaited(_peek(peek, pane)),
+          null => null,
+        },
         activeOnly: switcherActiveOnly,
         onActiveOnly: switcherOnActiveOnly,
         docked: docked,

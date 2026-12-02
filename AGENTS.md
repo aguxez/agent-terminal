@@ -47,9 +47,9 @@ worker.
 [agy-remote]: https://antigravity.google/docs/remote-control
 [hermes-gemini]: https://hermes-agent.nousresearch.com/docs/guides/google-gemini
 
-## Zen and channel parity
+## Zen and goal parity
 
-A channel's log and box behave as zen's in every interaction, transition and gesture (Open Design decision BI). A change to how zen scrolls, sends, draws your message or an agent's text, or what its foot holds is made in the channel in the same change, and the reverse. Build both from the shared pieces (`app/lib/screens/conversation.dart`, `next_row.dart`, `composer.dart`) rather than copying into one screen, and test both screens. What zen has and a channel truly does not (the raw view, Stop, the working line) is named in decision BI with why. Don't ask whether the channel should follow: it should.
+A goal's conversation and box behave as zen's in every interaction, transition and gesture (Open Design decision BI, read for the goal since CH). A change to how zen scrolls, sends, draws your message or an agent's text, or what its foot holds is made in the goal's conversation in the same change, and the reverse; what the workspace's box shares with them follows too. Build them from the shared pieces (`app/lib/screens/conversation.dart`, `composer.dart`, `box_attach.dart`, `pending_post.dart`) rather than copying into one screen, and test both screens. What zen has and a goal truly does not (the raw view, Stop, the working line) is named in decision BI with why. Don't ask whether the goal should follow: it should.
 
 ## Code style
 
@@ -57,7 +57,7 @@ A channel's log and box behave as zen's in every interaction, transition and ges
 - Comments only for a non-obvious why. No phase-narrating comments, no TODOs, no commented-out code.
 - Name the data shape first; keep business logic pure and I/O at the edges.
 - `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart.
-- A change to what a log's rows go through (`conversation.dart`, the channel and zen logs, `markdown_view.dart`) follows `docs/PERFORMANCE.md`: lazy rows, no parsing in `build`, no whole-log rebuilds, and `test/long_log_guard_test.dart` plus `scripts/perf.sh` run before it is called done.
+- A change to what a log's rows go through (`conversation.dart`, the goal and zen logs, the workspace's list, `markdown_view.dart`) follows `docs/PERFORMANCE.md`: lazy rows, no parsing in `build`, no whole-log rebuilds, and `test/long_log_guard_test.dart` plus `scripts/perf.sh` run before it is called done.
 - Commit early: at least after every verified step, so a cut-off run loses nothing. Keep your notes in `PROGRESS-<wp>.md` in your worktree root (gitignored, scratch): `PROGRESS.md` is tracked and is not a scratch pad.
 
 ## Safety on devbox

@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design/tokens.dart';
 
-/// A line's place in a foot or a log (decisions AI, BS): a channel's reply
+/// A line's place in a foot or a log (decisions AI, BS): a goal's reply
 /// line, the hold's buttons, the board line. Simply there when its screen opens;
 /// when a line turns up while you watch it grows in with its words 60 ms
 /// behind, and when it goes the words go at once and the space closes on the

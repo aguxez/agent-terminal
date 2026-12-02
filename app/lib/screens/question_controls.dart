@@ -1,5 +1,5 @@
-/// The question kinds, drawn once and used by both the agent sheet and the
-/// terminal's footer. Each answer sends on tap where the design says so.
+/// The question kinds, drawn once inside the question block. Each answer sends
+/// on tap where the design says so.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +16,7 @@ class QuestionControls extends StatefulWidget {
     this.padding = const EdgeInsets.only(top: AtSpace.space5),
     this.typeSecret = true,
     this.live = true,
+    this.framed = true,
     super.key,
   });
 
@@ -27,12 +28,16 @@ class QuestionControls extends StatefulWidget {
   final EdgeInsets padding;
 
   /// Decision Y: a secret is typed in the terminal, in whichever view is
-  /// open. The agent sheet shows the prompt and sends you there instead.
+  /// open. The peek shows the prompt and sends you there instead.
   final bool typeSecret;
 
   /// Decision AN: false while devbox is away. The question stays readable and
   /// a reply can still be typed; nothing can be answered until it is back.
   final bool live;
+
+  /// False inside the question block (decision CK), which draws its own edge:
+  /// no rule above the question, and the answers sit closer under it.
+  final bool framed;
 
   @override
   State<QuestionControls> createState() => _QuestionControlsState();
@@ -91,14 +96,12 @@ class _QuestionControlsState extends State<QuestionControls> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (kind is UnreadableQuestion)
-            _Unreadable(tail: kind.tail)
+            _Unreadable(tail: kind.tail, framed: widget.framed)
           else
             Flexible(
               child: Container(
-              padding: const EdgeInsets.only(top: 16),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: AtColors.line)),
-              ),
+              padding: EdgeInsets.only(top: widget.framed ? 16 : 0),
+              decoration: widget.framed ? _rule() : null,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -122,7 +125,7 @@ class _QuestionControlsState extends State<QuestionControls> {
                       ],
                     ],
                   )),
-                  const SizedBox(height: 16),
+                  SizedBox(height: widget.framed ? AtSpace.space4 : AtSpace.space3),
                   switch (kind) {
                     ApproveQuestion(:final more) => Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -178,7 +181,12 @@ class _QuestionControlsState extends State<QuestionControls> {
                             ),
                         ],
                       ),
-                    TextQuestion() => _replyField(),
+                    TextQuestion() => ReplyField(
+                        controller: _reply,
+                        focus: _focus,
+                        live: widget.live,
+                        onSend: (_) => _sendReply(),
+                      ),
                     SecretQuestion(:final need) => widget.typeSecret
                         ? _secretField(need)
                         : const Lbl('// type it in the terminal'),
@@ -228,8 +236,55 @@ class _QuestionControlsState extends State<QuestionControls> {
           AtButton(label: 'Send', onPressed: _canSend && widget.live ? _sendReply : null),
         ],
       );
+}
 
-  Widget _replyField() {
+/// The words of a reply and Send. With no [controller] it holds its own and
+/// hands [onSend] what was written, cleared.
+class ReplyField extends StatefulWidget {
+  const ReplyField({required this.live, required this.onSend, this.controller, this.focus, this.autofocus = false, super.key});
+
+  final bool live;
+  final ValueChanged<String> onSend;
+  final TextEditingController? controller;
+  final FocusNode? focus;
+  final bool autofocus;
+
+  @override
+  State<ReplyField> createState() => _ReplyFieldState();
+}
+
+class _ReplyFieldState extends State<ReplyField> {
+  late final _own = TextEditingController();
+  TextEditingController get _text => widget.controller ?? _own;
+  late bool _canSend = _text.text.trim().isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _text.addListener(_changed);
+  }
+
+  void _changed() {
+    final can = _text.text.trim().isNotEmpty;
+    if (can != _canSend) setState(() => _canSend = can);
+  }
+
+  @override
+  void dispose() {
+    _text.removeListener(_changed);
+    if (widget.controller == null) _own.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final words = _text.text.trim();
+    if (!widget.live || words.isEmpty) return;
+    if (widget.controller == null) _own.clear();
+    widget.onSend(words);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final field = Container(
       decoration: BoxDecoration(
         color: AtColors.tile,
@@ -237,12 +292,17 @@ class _QuestionControlsState extends State<QuestionControls> {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: TextField(
-        controller: _reply,
-        focusNode: _focus,
+        controller: _text,
+        focusNode: widget.focus,
+        autofocus: widget.autofocus,
+        // Where the block sits in a scroll (the peek, a goal's dock), taking
+        // the field brings Send up with it: measured from the caret, on the
+        // first of its lines.
+        scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 3 * AtSizes.btnH),
         minLines: 2,
         maxLines: 4,
         textInputAction: TextInputAction.send,
-        onSubmitted: (_) => _sendReply(),
+        onSubmitted: (_) => _send(),
         style: AtText.body,
         cursorColor: AtColors.ink,
         cursorWidth: 1.5,
@@ -260,7 +320,7 @@ class _QuestionControlsState extends State<QuestionControls> {
         const SizedBox(height: AtSpace.space2),
         Row(
           children: [
-            Expanded(child: AtButton(label: 'Send', onPressed: _canSend && widget.live ? _sendReply : null)),
+            Expanded(child: AtButton(label: 'Send', onPressed: _canSend && widget.live ? _send : null)),
           ],
         ),
       ],
@@ -313,17 +373,18 @@ class _QuestionBodyState extends State<_QuestionBody> {
   }
 }
 
+BoxDecoration _rule() => BoxDecoration(border: Border(top: BorderSide(color: AtColors.line)));
+
 class _Unreadable extends StatelessWidget {
-  const _Unreadable({required this.tail});
+  const _Unreadable({required this.tail, required this.framed});
 
   final List<String> tail;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.only(top: 16),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: AtColors.line)),
-        ),
+        padding: EdgeInsets.only(top: framed ? 16 : 0),
+        decoration: framed ? _rule() : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

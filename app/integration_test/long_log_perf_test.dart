@@ -13,7 +13,7 @@ import '../test/support/long_log.dart';
 /// its end. The frames of each phase are summarised as build and raster times.
 
 const _zenTurns = 600;
-const _channelEntries = 1000;
+const _goalMessages = 1000;
 const _budget = Duration(microseconds: 16667);
 
 /// The log's scroll view, the one the screen drives with its controller: a
@@ -106,17 +106,17 @@ void main() {
     });
   });
 
-  testWidgets('channel: open, fling, stream', (tester) async {
-    var state = channelState(_channelEntries);
-    await phase('channel.open', () async {
-      await tester.pumpWidget(channelScreen(state));
+  testWidgets('goal: open, fling, stream', (tester) async {
+    var state = goalState(_goalMessages);
+    await phase('goal.open', () async {
+      await tester.pumpWidget(goalScreen(state));
       await tester.pumpAndSettle();
     });
-    await phase('channel.fling', () => flingThrough(tester, _log));
-    await phase('channel.stream', () async {
+    await phase('goal.fling', () => flingThrough(tester, _log));
+    await phase('goal.stream', () async {
       for (var i = 0; i < 40; i++) {
-        state = channelGrew(state, 1);
-        await tester.pumpWidget(channelScreen(state));
+        state = goalGrew(state, 1);
+        await tester.pumpWidget(goalScreen(state));
         await tester.pump(const Duration(milliseconds: 80));
       }
     });

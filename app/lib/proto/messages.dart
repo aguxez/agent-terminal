@@ -169,12 +169,14 @@ final class GridSize {
 /// An agent's place in its workspace's channel (decision BG). Null on a pane
 /// the host does not bind to a board.
 final class Member {
-  const Member({this.lead = false, this.workerOf, this.hold});
+  const Member({this.lead = false, this.workerOf, this.hold, this.goal, this.tells});
 
   factory Member.fromJson(Map<String, Object?> m) => Member(
         lead: m['lead'] == true,
         workerOf: jsonOptStr(m, 'worker_of'),
         hold: jsonOptStr(m, 'hold'),
+        goal: jsonOptStr(m, 'goal'),
+        tells: jsonOptStr(m, 'tells'),
       );
 
   /// The channel's lead: the agent the person started there, not one the host
@@ -187,21 +189,33 @@ final class Member {
   /// The task this agent put on hold for the person.
   final String? hold;
 
+  /// The open goal the agent works on: the one it leads, else the one whose
+  /// task it holds, else the one it was started for.
+  final String? goal;
+
+  /// The lead of [goal] who is told of a message sent to this agent
+  /// (decision CN): set while the agent holds a task of that goal and does not
+  /// lead it.
+  final String? tells;
+
   Map<String, Object?> toJson() => {
         if (lead) 'lead': true,
         'worker_of': ?workerOf,
         'hold': ?hold,
+        'goal': ?goal,
+        'tells': ?tells,
       };
 }
 
 /// What the workspace menu's Channel row says.
 final class ChannelSummary {
-  const ChannelSummary({required this.id, required this.onHold, required this.inPlay});
+  const ChannelSummary({required this.id, required this.onHold, required this.inPlay, this.goals = const []});
 
   factory ChannelSummary.fromJson(Map<String, Object?> m) => ChannelSummary(
         id: jsonStr(m, 'id'),
         onHold: jsonInt(m, 'on_hold'),
         inPlay: jsonInt(m, 'in_play'),
+        goals: jsonOptObjectList(m, 'goals').map(GoalSummary.fromJson).toList(growable: false),
       );
 
   final String id;
@@ -212,7 +226,95 @@ final class ChannelSummary {
   /// Tasks not finished: waiting, ready, working or on hold.
   final int inPlay;
 
-  Map<String, Object?> toJson() => {'id': id, 'on_hold': onHold, 'in_play': inPlay};
+  /// The channel's open goals, oldest first, so Home draws the workspace's row
+  /// without reading its log. Workspaces sharing a channel carry the same ones.
+  final List<GoalSummary> goals;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'on_hold': onHold,
+        'in_play': inPlay,
+        if (goals.isNotEmpty) 'goals': [for (final goal in goals) goal.toJson()],
+      };
+}
+
+/// An open goal as Home draws it (decisions CH, CI). [title] and a question's
+/// text carry mentions as a channel entry's text does (`@[<pane id>]`).
+final class GoalSummary {
+  const GoalSummary({
+    required this.id,
+    required this.title,
+    required this.state,
+    this.lead,
+    required this.done,
+    required this.tasks,
+    this.questions = const [],
+  });
+
+  factory GoalSummary.fromJson(Map<String, Object?> m) => GoalSummary(
+        id: jsonStr(m, 'id'),
+        title: jsonStr(m, 'title'),
+        state: TaskState.fromJson(jsonStr(m, 'state')),
+        lead: jsonOptMap(m, 'lead') == null ? null : Author.fromJson(jsonMap(m, 'lead')),
+        done: jsonInt(m, 'done'),
+        tasks: jsonInt(m, 'tasks'),
+        questions: jsonOptObjectList(m, 'questions').map(GoalQuestion.fromJson).toList(growable: false),
+      );
+
+  /// The board's number, without the `#`.
+  final String id;
+
+  /// The goal's first line.
+  final String title;
+  final TaskState state;
+
+  /// Its lead while it has one.
+  final Author? lead;
+
+  /// Its tasks that are done.
+  final int done;
+
+  /// Its tasks, whatever their state.
+  final int tasks;
+
+  /// The questions that wait for the person, oldest first.
+  final List<GoalQuestion> questions;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'title': title,
+        'state': state.json,
+        'lead': ?lead?.toJson(),
+        'done': done,
+        'tasks': tasks,
+        if (questions.isNotEmpty) 'questions': [for (final question in questions) question.toJson()],
+      };
+}
+
+/// One task of a goal held on a question for the person.
+final class GoalQuestion {
+  const GoalQuestion({required this.task, required this.by, required this.text, this.at});
+
+  factory GoalQuestion.fromJson(Map<String, Object?> m) => GoalQuestion(
+        task: jsonStr(m, 'task'),
+        by: Author.fromJson(jsonMap(m, 'by')),
+        text: jsonStr(m, 'text'),
+        at: jsonOptInt(m, 'at'),
+      );
+
+  /// The task on hold: the goal itself when its lead asks.
+  final String task;
+
+  /// Who asked.
+  final Author by;
+
+  /// The question's first line.
+  final String text;
+
+  /// When it was asked, unix seconds; null when the host cannot say.
+  final int? at;
+
+  Map<String, Object?> toJson() => {'task': task, 'by': by.toJson(), 'text': text, 'at': ?at};
 }
 
 final class Pane {
@@ -738,12 +840,13 @@ enum TaskState {
 
 /// A task's hold: the question its holder asked the person.
 final class Hold {
-  const Hold({required this.by, required this.text, this.answered = false});
+  const Hold({required this.by, required this.text, this.answered = false, this.at});
 
   factory Hold.fromJson(Map<String, Object?> m) => Hold(
         by: Author.fromJson(jsonMap(m, 'by')),
         text: jsonStr(m, 'text'),
         answered: m['answered'] == true,
+        at: jsonOptInt(m, 'at'),
       );
 
   final Author by;
@@ -752,8 +855,11 @@ final class Hold {
   /// The hold was lifted; the question stays, without its buttons.
   final bool answered;
 
+  /// When it was asked, unix seconds; null when the host cannot say.
+  final int? at;
+
   Map<String, Object?> toJson() =>
-      {'by': by.toJson(), 'text': text, if (answered) 'answered': true};
+      {'by': by.toJson(), 'text': text, if (answered) 'answered': true, 'at': ?at};
 }
 
 /// One entry of a channel's log, in the board's order (decision BG).
@@ -1517,6 +1623,13 @@ sealed class HostDid {
   factory HostDid.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
         'started' => HostStarted(lead: jsonStr(m, 'lead'), workers: jsonStrList(m, 'workers')),
         'ended' => HostEnded(lead: jsonStr(m, 'lead'), worker: jsonStr(m, 'worker'), name: jsonStr(m, 'name')),
+        'wrote' => HostWrote(
+            goal: jsonStr(m, 'goal'),
+            task: jsonStr(m, 'task'),
+            worker: jsonStr(m, 'worker'),
+            name: jsonStr(m, 'name'),
+            words: jsonStr(m, 'words'),
+          ),
         final other => throw FormatException('unknown host action: $other'),
       };
 
@@ -1545,6 +1658,121 @@ final class HostEnded extends HostDid {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'ended', 'lead': lead, 'worker': worker, 'name': name};
+}
+
+/// The person sent [words] straight to [worker] while it held [task] of [goal]
+/// (decision CN). [name] is what the app called the worker then.
+final class HostWrote extends HostDid {
+  const HostWrote({required this.goal, required this.task, required this.worker, required this.name, required this.words});
+
+  final String goal;
+  final String task;
+  final String worker;
+  final String name;
+  final String words;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'kind': 'wrote', 'goal': goal, 'task': task, 'worker': worker, 'name': name, 'words': words};
+}
+
+/// Whether a goal's lead has heard of a message sent to its worker.
+sealed class NoticeState {
+  const NoticeState();
+
+  factory NoticeState.fromJson(Map<String, Object?> m) => switch (jsonStr(m, 'kind')) {
+        'telling' => const NoticeTelling(),
+        'told' => const NoticeTold(),
+        'failed' => NoticeFailed(jsonStr(m, 'reason')),
+        final other => throw FormatException('unknown notice state: $other'),
+      };
+
+  Map<String, Object?> toJson();
+}
+
+/// Not yet: the lead is mid-turn, on a question, or not up.
+final class NoticeTelling extends NoticeState {
+  const NoticeTelling();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'telling'};
+}
+
+final class NoticeTold extends NoticeState {
+  const NoticeTold();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'told'};
+}
+
+/// The host gave up; [TellLeadMsg] tries again.
+final class NoticeFailed extends NoticeState {
+  const NoticeFailed(this.reason);
+
+  final String reason;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'failed', 'reason': reason};
+}
+
+/// A message sent to a worker, as its goal's lead hears of it (decision CN).
+final class LeadNotice {
+  const LeadNotice({
+    required this.id,
+    required this.pane,
+    required this.at,
+    required this.text,
+    required this.goal,
+    required this.task,
+    required this.state,
+    this.lead,
+    this.leadName,
+  });
+
+  factory LeadNotice.fromJson(Map<String, Object?> m) => LeadNotice(
+        id: jsonStr(m, 'id'),
+        pane: jsonStr(m, 'pane'),
+        at: jsonInt(m, 'at'),
+        text: jsonStr(m, 'text'),
+        goal: jsonStr(m, 'goal'),
+        task: jsonStr(m, 'task'),
+        lead: jsonOptStr(m, 'lead'),
+        leadName: jsonOptStr(m, 'lead_name'),
+        state: NoticeState.fromJson(jsonMap(m, 'state')),
+      );
+
+  /// Names the notice across updates, and in [TellLeadMsg].
+  final String id;
+
+  /// The worker the message went to.
+  final String pane;
+
+  /// When the host sent the message on, unix seconds.
+  final int at;
+
+  /// The send's text.
+  final String text;
+  final String goal;
+  final String task;
+
+  /// The goal's lead; null while the goal has none running.
+  final String? lead;
+
+  /// What the app called [lead], kept because its pane may be gone.
+  final String? leadName;
+  final NoticeState state;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'pane': pane,
+        'at': at,
+        'text': text,
+        'goal': goal,
+        'task': task,
+        'lead': ?lead,
+        'lead_name': ?leadName,
+        'state': state.toJson(),
+      };
 }
 
 sealed class Turn {
@@ -1722,6 +1950,8 @@ sealed class ClientMsg {
         return Hello(proto: jsonInt(m, 'proto'), client: jsonStr(m, 'client'), session: jsonOptStr(m, 'session'));
       case 'list_sessions':
         return const ListSessions();
+      case 'tell_lead':
+        return TellLeadMsg(jsonStr(m, 'notice'));
       case 'watch':
         return Watch(jsonStr(m, 'pane'));
       case 'unwatch':
@@ -2042,6 +2272,17 @@ final class PostMsg extends ClientMsg {
         'agrees': ?agrees,
         if (hardline case final hardline?) 'hardline': hardline.json,
       };
+}
+
+/// Tell the lead again about a [LeadNotice] that failed. Nothing is sent to
+/// the worker again.
+final class TellLeadMsg extends ClientMsg {
+  const TellLeadMsg(this.notice);
+
+  final String notice;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'tell_lead', 'notice': notice};
 }
 
 /// Lift a task's hold with no words.
@@ -2366,6 +2607,8 @@ sealed class ServerMsg {
           efforts: efforts == null ? null : Efforts.fromJson(efforts),
           failed: jsonOptStr(m, 'failed'),
         );
+      case 'lead_notice':
+        return LeadNoticeMsg(LeadNotice.fromJson(m));
       case 'push_registered':
         return PushRegisteredMsg(jsonInt(m, 'request'));
       case 'push_failed':
@@ -2583,6 +2826,18 @@ final class UploadFailedMsg extends ServerMsg {
   Map<String, Object?> toJson() => {'type': 'upload_failed', 'name': name, 'reason': reason};
 }
 
+/// A message to a worker and whether its goal's lead has heard of it: sent
+/// when the message went through and on each change, and the recent ones after
+/// the fleet on connect. A later one with the same id replaces it.
+final class LeadNoticeMsg extends ServerMsg {
+  const LeadNoticeMsg(this.notice);
+
+  final LeadNotice notice;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'lead_notice', ...notice.toJson()};
+}
+
 /// The `Send` with [request] did not reach the agent in [pane].
 final class SendFailedMsg extends ServerMsg {
   const SendFailedMsg({required this.pane, required this.request, required this.reason});
@@ -2635,7 +2890,7 @@ final class TerminateFailedMsg extends ServerMsg {
 
   final int request;
 
-  /// The host's own words, shown in the agent menu as a code tile.
+  /// The host's own words, shown in the agent peek as a code tile.
   final String reason;
 
   @override

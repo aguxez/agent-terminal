@@ -201,7 +201,7 @@ void main() {
     final moved = _Surface();
     await tester.pumpWidget(Directionality(
       textDirection: TextDirection.ltr,
-      child: SurfaceZone(dir: 1, begin: () => moved, width: (_) => 800, child: const SizedBox.expand()),
+      child: SurfaceZone(dir: 1, begin: () => moved, child: const SizedBox.expand()),
     ));
     final finger = await tester.createGesture();
     await finger.down(const Offset(10, 300), timeStamp: Duration.zero);

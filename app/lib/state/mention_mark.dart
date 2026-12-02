@@ -1,4 +1,4 @@
-/// How the channel hands a held member's `@name` to the text parser: `@[<pane id>|<name>]`.
+/// How a goal hands a held agent's `@name` to the text parser: `@[<pane id>|<name>]`.
 library;
 
 /// The mark for the member [name] on [pane].

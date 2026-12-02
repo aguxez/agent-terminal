@@ -48,6 +48,102 @@ List<Project> projectsOf(AppState state) {
   return [for (final key in order) groups[key]!];
 }
 
+/// A goal's question that waits for you, with the goal it is in.
+typedef GoalWait = ({GoalSummary goal, GoalQuestion question});
+
+/// What a workspace's row on Home is made of (decisions CH, CI).
+final class WorkspaceFacts {
+  const WorkspaceFacts({
+    required this.carriesGoals,
+    required this.working,
+    required this.asked,
+    required this.oldest,
+    required this.waiting,
+  });
+
+  /// Whether this row speaks for its channel's goals. Workspaces sharing a
+  /// channel carry the same ones, and only the first of them says so.
+  final bool carriesGoals;
+
+  /// Open goals under way, none of which waits for you.
+  final int working;
+
+  /// How many questions its goals ask.
+  final int asked;
+
+  /// The oldest of them; one the host gives no time counts as older.
+  final GoalWait? oldest;
+
+  /// Its agents that wait for you on something no goal asks: a question on
+  /// their own screen, or a hold on a task of no goal.
+  final List<Pane> waiting;
+
+  int get questions => asked + waiting.length;
+}
+
+/// The workspace that speaks for each channel's goals: the first Home draws.
+Map<String, String> _goalRows(List<Project> projects) {
+  final rows = <String, String>{};
+  for (final project in projects) {
+    for (final workspace in [?project.main, ...project.trees]) {
+      if (workspace.channel case final channel?) rows.putIfAbsent(channel.id, () => workspace.id);
+    }
+  }
+  return rows;
+}
+
+/// Every workspace's row, keyed by workspace id.
+Map<String, WorkspaceFacts> workspaceFacts(List<Project> projects) {
+  final rows = _goalRows(projects);
+  return {
+    for (final project in projects)
+      for (final workspace in [?project.main, ...project.trees])
+        workspace.id: _factsOf(
+          workspace,
+          carries: switch (workspace.channel) { null => true, final channel => rows[channel.id] == workspace.id },
+        ),
+  };
+}
+
+WorkspaceFacts _factsOf(Workspace workspace, {required bool carries}) {
+  final goals = workspace.channel?.goals ?? const <GoalSummary>[];
+  final held = {for (final goal in goals) for (final question in goal.questions) question.task};
+  var asked = 0;
+  var working = 0;
+  GoalWait? oldest;
+  for (final goal in carries ? goals : const <GoalSummary>[]) {
+    final underWay = switch (goal.state) {
+      TaskState.working || TaskState.ready || TaskState.waiting => true,
+      TaskState.blocked || TaskState.done || TaskState.failed || TaskState.canceled => false,
+    };
+    if (underWay && goal.questions.isEmpty) working++;
+    for (final question in goal.questions) {
+      asked++;
+      if (oldest == null || (question.at ?? 0) < (oldest.question.at ?? 0)) {
+        oldest = (goal: goal, question: question);
+      }
+    }
+  }
+  return WorkspaceFacts(
+    carriesGoals: carries,
+    working: working,
+    asked: asked,
+    oldest: oldest,
+    waiting: [
+      for (final pane in agentsOf(workspace))
+        if (pane.status == AgentStatus.blocked || pane.heldTask != null && !held.contains(pane.heldTask)) pane,
+    ],
+  );
+}
+
+/// How many goals wait for you, each counted once however many rows share it.
+int goalsNeedingYou(List<Workspace> workspaces) => {
+      for (final workspace in workspaces)
+        if (workspace.channel case final channel?)
+          for (final goal in channel.goals)
+            if (goal.questions.isNotEmpty) (channel.id, goal.id),
+    }.length;
+
 /// herdr names an agent by harness; the app numbers them within a harness
 /// (`agent 01`) so the breadcrumb can name one without printing its title twice.
 Map<String, String> agentNumbers(AppState state) {
@@ -104,6 +200,98 @@ String processCount(int count) => count == 1 ? '1 process' : '$count processes';
 String agentName(AppState state, Pane pane) =>
     '${pane.agent?.harness.name ?? 'agent'} ${agentNumbers(state)[pane.id] ?? '01'}';
 
+/// Who is told of a message you send the agent in [paneId] (decision CN): the
+/// lead of the goal it holds a task of, under the name the app gives it. Null
+/// for a lead, an agent on no goal, a shell, and while that goal has no lead.
+({String goal, String lead, String name})? leadToTell(AppState state, String paneId) {
+  final member = state.paneById(paneId)?.member;
+  final goal = member?.goal;
+  final tells = member?.tells;
+  if (goal == null || tells == null) return null;
+  final lead = state.paneById(tells);
+  return lead == null ? null : (goal: goal, lead: tells, name: agentName(state, lead));
+}
+
+/// What the app calls the lead a notice is for, which may be gone by now;
+/// null while no lead was ever up for it.
+String? noticeLead(AppState state, LeadNotice notice) {
+  if (notice.leadName case final name?) return name;
+  final pane = notice.lead == null ? null : state.paneById(notice.lead!);
+  return pane == null ? null : agentName(state, pane);
+}
+
+/// What stands under your message to a worker once the host knows how telling
+/// its goal's lead went (decision CN).
+typedef LeadHeard = ({String notice, String lead, bool failed});
+
+/// Null while the lead is still being told, and with no lead to name.
+LeadHeard? leadHeard(AppState state, LeadNotice? notice) {
+  if (notice == null) return null;
+  final failed = switch (notice.state) {
+    NoticeTelling() => null,
+    NoticeTold() => false,
+    NoticeFailed() => true,
+  };
+  final lead = noticeLead(state, notice);
+  return failed == null || lead == null ? null : (notice: notice.id, lead: lead, failed: failed);
+}
+
+/// Your messages in one pane that a lead is told of (decision CN).
+final class DirectNotices {
+  const DirectNotices({this.turns = const {}, this.pending = const {}});
+
+  /// By the index in the pane's turns of a message the harness stored or
+  /// holds.
+  final Map<int, LeadNotice> turns;
+
+  /// By the id of a prompt the turns do not show yet.
+  final Map<int, LeadNotice> pending;
+}
+
+/// Which of your messages in [paneId] each notice is about. The host names a
+/// message by its words and its time, so notices, oldest first, each take the
+/// oldest message left that reads like theirs and is no older.
+DirectNotices directNotices(AppState state, String paneId) {
+  final notices = [
+    for (final notice in state.notices.values)
+      if (notice.pane == paneId) notice,
+  ]..sort((a, b) => a.at.compareTo(b.at));
+  if (notices.isEmpty) return const DirectNotices();
+  final stored = state.turns[paneId] ?? const <Turn>[];
+  final waiting = state.pending[paneId] ?? const <PendingPrompt>[];
+  final turns = <int, LeadNotice>{};
+  final pending = <int, LeadNotice>{};
+  for (final notice in notices) {
+    final words = PendingPrompt.squash(notice.text);
+    final turn = stored.indexed.where((entry) {
+      final (index, turn) = entry;
+      if (turn is! YouTurn || turns.containsKey(index)) return false;
+      // A message of attachments alone has no words to know it by.
+      if (words.isEmpty && turn.media.isEmpty) return false;
+      if (turn.queued) return words.isNotEmpty && PendingPrompt.heldAs(notice.text, turn);
+      final at = turn.at;
+      return at != null && at >= notice.at - _sameClock && PendingPrompt.squash(turn.text).contains(words);
+    }).firstOrNull;
+    if (turn != null) {
+      turns[turn.$1] = notice;
+      continue;
+    }
+    final prompt = waiting
+        .where((prompt) =>
+            !pending.containsKey(prompt.id) &&
+            prompt.delivery != Delivery.failed &&
+            notice.at >= prompt.at - PendingPrompt.clockSlack &&
+            PendingPrompt.squash(prompt.text) == words)
+        .firstOrNull;
+    if (prompt != null) pending[prompt.id] = notice;
+  }
+  return DirectNotices(turns: turns, pending: pending);
+}
+
+/// How far before a notice's time its message may be stored: both are the
+/// host's clock, read in whole seconds.
+const _sameClock = 5;
+
 /// When [paneId] joined the fleet as a worker a lead started, while decision
 /// AE's light is still on it (decision BG); null once it has settled, and for
 /// anything that was in the fleet from the start.
@@ -150,15 +338,6 @@ List<Pane> channelMentionRows(Workspace workspace) {
   return [...members, ...other];
 }
 
-/// What the channel's dot says: needs you while a task is on hold or a member
-/// is blocked, else working while anyone works, else resting.
-AgentStatus channelState(List<Pane> members) {
-  final states = [for (final m in members) m.shown];
-  if (states.contains(AgentStatus.blocked)) return AgentStatus.blocked;
-  if (states.contains(AgentStatus.working)) return AgentStatus.working;
-  return AgentStatus.idle;
-}
-
 /// Who wrote something, as the channel names them: `you`, `codex 01`, `ada`.
 String authorName(AppState state, Author author) {
   switch (author) {
@@ -196,6 +375,9 @@ String taskHolder(AppState state, ChannelTask task) {
   return holder == null ? '' : authorName(state, holder);
 }
 
+/// The one line under a stalled goal.
+String stalledLine(String lead) => '${lead.isEmpty ? 'its lead' : lead} stopped without finishing';
+
 /// A goal's line's state column (decision BO): its word, and its lead while
 /// it works or needs you. A waiting goal has no lead yet; a finished one's
 /// lead has ended with it.
@@ -204,13 +386,6 @@ String goalHolder(AppState state, ChannelGoal goal) {
   final lead = goal.lead;
   return lead == null ? '' : authorName(state, lead);
 }
-
-/// `4 tasks`, `1 task`, and nothing for none: the goal line's middle column.
-String goalTasks(int tasks) => switch (tasks) {
-      0 => '',
-      1 => '1 task',
-      _ => '$tasks tasks',
-    };
 
 /// The quiet host line under a goal (decision BO): what it waits for, or who
 /// closed it. Null when it says nothing.
@@ -292,8 +467,7 @@ ChannelTask goalHead(AppState state, ChannelGoal goal) {
 }
 
 /// The ids of the threads that belong to goals the log holds: each goal's
-/// own and its tasks'. Their replies sit in the goal's thread, not the
-/// channel's log. A task whose goal is older than the page belongs to none.
+/// own and its tasks'. A task whose goal is older than the page belongs to none.
 Map<String, String> _goalThreads(List<ChannelEntry> log) {
   final held = {for (final entry in log) if (entry is ChannelGoal) entry.id};
   return {
@@ -303,31 +477,18 @@ Map<String, String> _goalThreads(List<ChannelEntry> log) {
   };
 }
 
-/// What a channel's own log draws (decision BO): your goals, the tasks and
-/// replies that belong to no goal it holds, and the host's lines.
-List<ChannelEntry> channelEntries(List<ChannelEntry> log) {
-  final goals = _goalThreads(log);
-  return [
-    for (final entry in log)
-      if (switch (entry) {
-        ChannelTask(:final goal) => goal == null || !goals.containsKey(goal),
-        ChannelMessage(:final thread) => thread == null || !goals.containsKey(thread),
-        ChannelGoal() || ChannelHost() => true,
-        ChannelUnknown() => false,
-      })
-        entry,
-  ];
-}
-
 /// What a goal's thread draws: the replies in it, its tasks inline where
-/// they were posted, and the replies in those tasks' threads.
-List<ChannelEntry> goalEntries(List<ChannelEntry> log, String goal) {
+/// they were posted, and the replies in those tasks' threads. With [writes],
+/// also the host's line for each message you wrote to one of its workers
+/// directly (decision CN).
+List<ChannelEntry> goalEntries(List<ChannelEntry> log, String goal, {bool writes = false}) {
   final goals = _goalThreads(log);
   return [
     for (final entry in log)
       if (switch (entry) {
         ChannelTask(goal: final of) => of == goal,
         ChannelMessage(:final thread) => thread != null && goals[thread] == goal,
+        ChannelHost(did: HostWrote(goal: final of)) => writes && of == goal,
         ChannelGoal() || ChannelHost() || ChannelUnknown() => false,
       })
         entry,

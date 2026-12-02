@@ -1,11 +1,9 @@
-/// Decision 71 (Open Design `?state=quietresults`): what a finished goal left
-/// and what the host did are quiet in the channel's log. A result is one muted
-/// line that unfolds on a tap, a run of host lines is one `N updates · 10:41`
-/// line that unfolds on a tap. Neither moves: the log is not animated by them.
+/// Decision 71 (Open Design `?state=quietresults`): what a finished goal or
+/// task left is quiet in the goal's conversation, one muted line that unfolds on
+/// a tap. It does not move: the log is not animated by it.
 library;
 
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show TimeOfDay;
 
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -137,78 +135,6 @@ class _QuietResultState extends State<QuietResult> {
           ),
         );
       },
-    );
-  }
-}
-
-/// Two or more host lines in a row, folded into `N updates · 10:41` (the
-/// time of the last one when the board gave it): a tap lists them.
-class HostFold extends StatefulWidget {
-  const HostFold({required this.lines, required this.at, required this.open, required this.onChanged, super.key});
-
-  final List<String> lines;
-
-  /// The last line's time in Unix seconds, if it has one.
-  final int? at;
-  final bool open;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  State<HostFold> createState() => _HostFoldState();
-}
-
-class _HostFoldState extends State<HostFold> {
-  late bool _open = widget.open;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = AtText.monoSmall.copyWith(color: AtColors.mu);
-    final at = widget.at;
-    final when = at == null
-        ? ''
-        : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
-    final head = '${widget.lines.length} updates$when';
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            button: true,
-            expanded: _open,
-            label: head,
-            excludeSemantics: true,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                setState(() => _open = !_open);
-                widget.onChanged(_open);
-              },
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: AtSizes.hit),
-                child: Row(
-                  children: [
-                    Text(head, style: style),
-                    const SizedBox(width: 6),
-                    _Chevron(open: _open),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_open)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final line in widget.lines)
-                    Padding(padding: const EdgeInsets.only(top: 11), child: Text(line, style: style)),
-                ],
-              ),
-            ),
-        ],
-      ),
     );
   }
 }

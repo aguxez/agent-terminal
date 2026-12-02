@@ -70,7 +70,7 @@ AppState _onEntry(
   return identical(channels, state.channels) ? state : state.copyWith(channels: channels);
 }
 
-Hold _answered(Hold hold) => Hold(by: hold.by, text: hold.text, answered: true);
+Hold _answered(Hold hold) => Hold(by: hold.by, text: hold.text, answered: true, at: hold.at);
 
 /// [entry] with its open hold answered; null when it has none open.
 ChannelEntry? _liftHold(ChannelEntry entry) => switch (entry) {

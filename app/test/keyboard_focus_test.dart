@@ -5,9 +5,10 @@ import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
 import 'package:agent_terminal/screens/composer.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/terminal.dart';
+import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:agent_terminal/voice/voice_input.dart';
@@ -17,7 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'support/screen_helpers.dart';
 
 // The keyboard opens only on a tap (goal #3866): the box never takes focus on
-// its own, in zen and in a channel alike.
+// its own, in zen, in a goal and in a workspace alike.
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
@@ -26,7 +27,7 @@ const _zenFleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
    {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}]}]}''';
 
-const _channelFleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+const _boardFleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
     '"linked_worktree":false,"path":"/home/aguxez/workspace/nails-development","panes":['
     '{"id":"w17:p38","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working",'
     '"completion_seq":12,"state_change_seq":40},"title":"Lead","size":{"cols":120,"rows":40},'
@@ -48,10 +49,11 @@ AppState _zenState({bool working = false}) => _state(
           '"answered":true},{"kind":"agent","text":"On it.","complete":${!working}}]}',
     );
 
-AppState _channelState() => _state(
-      _channelFleet,
-      log: '{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"message","id":"m1",'
-          '"by":{"kind":"someone","handle":"ada"},"at":1795340040,"text":"morning"}]}',
+AppState _boardState() => _state(
+      _boardFleet,
+      log: '{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"goal","id":"23","by":{"kind":"you"},'
+          '"at":1795340040,"text":"Send the reminder","state":"working","tasks":0,'
+          '"lead":{"kind":"agent","pane":"w17:p38","profile":"hermes"}}]}',
     );
 
 final class _Voice implements VoiceInput {
@@ -97,15 +99,34 @@ Widget _zen({bool working = false, String? startedIn}) => _app(TerminalScreen(
       startedIn: startedIn,
     ));
 
-Widget _channel() => _app(ChannelScreen(
-      state: _channelState(),
+Widget _goal() => _app(GoalScreen(
+      state: _boardState(),
       workspaceId: 'w17',
+      goalId: '23',
       onBack: () {},
       onOpenAgent: (_) {},
-      onWatch: () {},
-      onUnwatch: () {},
-      onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
-      onResume: (_) => true,
+      onOpenTerminal: (_) {},
+      onWatch: (_) {},
+      onUnwatch: (_) {},
+      onPost: (_, _, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) => true,
+      onResume: (_, _) => true,
+      onRetryPost: (_) {},
+      onDeletePost: (_) {},
+      onRetry: () {},
+      pickFiles: () async => null,
+      pickMedia: (_, _) async => null,
+      voice: _Voice(),
+    ));
+
+Widget _workspace() => _app(WorkspaceScreen(
+      state: _boardState(),
+      workspaceId: 'w17',
+      onBack: () {},
+      onOpenGoal: (_) {},
+      onOpenAgent: (_) {},
+      onWatch: (_) {},
+      onUnwatch: (_) {},
+      onPost: (_, _, {mentions = const [], media = const [], terms}) => true,
       onRetryPost: (_) {},
       onDeletePost: (_) {},
       onRetry: () {},
@@ -160,7 +181,7 @@ void main() {
     expect(keyboardWentAway(before: 0, now: _keyboard), isFalse);
   });
 
-  final screens = <String, Widget Function()>{'zen': _zen, 'channel': _channel};
+  final screens = <String, Widget Function()>{'zen': _zen, 'goal': _goal, 'workspace': _workspace};
   for (final MapEntry(key: name, value: screen) in screens.entries) {
     group(name, () {
       testWidgets('opening it leaves the keyboard down, and a tap on the box brings it up', (tester) async {

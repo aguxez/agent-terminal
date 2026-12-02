@@ -1,4 +1,5 @@
-/// Home: one row per project, agent icons on the right, detail in the sheet.
+/// Home on the group model (decisions CH, CI): one row per workspace, its
+/// goals in one line, its agents as a count.
 library;
 
 import 'dart:async';
@@ -16,60 +17,47 @@ import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart';
-import '../state/settings.dart';
 import '../voice/voice_session.dart';
+import 'hold.dart';
 import 'hold_ring.dart';
-import 'surface.dart';
+import 'home_row.dart';
 import 'voice_glyph.dart';
 
-/// What a swipe left on a workspace row does (decision BU): the channel comes
-/// in under the finger, and screen readers get the same as an action.
-final class ChannelSwipe {
-  const ChannelSwipe({required this.begin, required this.open, this.nudge = false, this.onNudged});
-
-  /// Brings the workspace's channel in under the finger; null when it has none to bring.
-  final SurfaceGesture? Function(Workspace workspace) begin;
-
-  /// The screen reader's `Open channel`.
-  final ValueChanged<Workspace> open;
-
-  /// The first channel row slides once to show the swipe is there.
-  final bool nudge;
-  final VoidCallback? onNudged;
-}
+export 'hold.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     required this.state,
-    required this.settings,
-    required this.onOpenAgent,
     required this.onOpenWorkspace,
-    required this.onAgentMenu,
+    required this.onWorkspaceMenu,
+    required this.onOpenQuestion,
+    required this.onOpenAgent,
     required this.onHomeMenu,
     required this.onSettings,
     required this.onRetry,
     required this.onPairAgain,
-    this.onOpenDrawer,
     this.onSessions,
     this.onHosts,
     this.freshWorkspace,
     this.voice,
-    this.channelSwipe,
     super.key,
   });
 
   final AppState state;
-  final Settings settings;
-  final ValueChanged<Pane> onOpenAgent;
 
-  /// Holds a workspace row: the workspace menu for that row.
+  /// Taps a workspace row.
   final ValueChanged<Workspace> onOpenWorkspace;
 
-  /// Taps a workspace row: its drawer; null leaves the tap with nothing to do.
-  final ValueChanged<Workspace>? onOpenDrawer;
+  /// Holds a workspace row: the workspace menu for that row.
+  final ValueChanged<Workspace> onWorkspaceMenu;
 
-  /// Holds an agent icon: that agent's options.
-  final ValueChanged<Pane> onAgentMenu;
+  /// Taps a row's yellow square: the task of a workspace's goals whose
+  /// question is the oldest.
+  final void Function(Workspace workspace, String task) onOpenQuestion;
+
+  /// Taps the yellow square of a row where no goal asks: the waiting agent,
+  /// asking on its own screen or held on a task of no goal.
+  final ValueChanged<Pane> onOpenAgent;
 
   /// Holds empty space: the Home menu (decision AA).
   final VoidCallback onHomeMenu;
@@ -86,9 +74,6 @@ class HomeScreen extends StatefulWidget {
 
   /// Voice mode (decision AS); null draws no glyph at all.
   final VoiceSession? voice;
-
-  /// A channel row's swipe left into its channel (decision BU); null leaves rows to their taps and holds.
-  final ChannelSwipe? channelSwipe;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -216,8 +201,10 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    final showFoot = state.connection == Connection.offline;
+    final offline = state.connection == Connection.offline;
     final voice = widget.voice;
+    final projects = projectsOf(state);
+    final facts = workspaceFacts(projects);
     return ColoredBox(
       color: AtColors.bg,
       // A docked pane takes its column from the screen, and a medium window
@@ -244,7 +231,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onOpen: widget.onHomeMenu,
                       child: SingleChildScrollView(
                         padding: EdgeInsets.only(top: 18, bottom: voice == null ? 24 : 88),
-                        child: _body(_light),
+                        child: _body(projects, facts, _light),
                       ),
                     ),
                   ),
@@ -260,7 +247,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            if (showFoot)
+            if (offline)
               Container(
                 decoration: BoxDecoration(
                   border: Border(top: BorderSide(color: AtColors.line)),
@@ -273,6 +260,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     Expanded(child: AtButton(label: 'Retry', look: ButtonLook.ghost, onPressed: widget.onRetry)),
                   ],
                 ),
+              )
+            else
+              _NeedFoot(
+                goals: _down(state) ? 0 : goalsNeedingYou(state.workspaces),
+                // without a fleet, or away from devbox, neither claim can be made
+                silent: _down(state) || facts.values.any((row) => row.waiting.isNotEmpty),
               ),
           ],
         ),
@@ -282,7 +275,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _body(VoiceLight? light) {
+  Widget _body(List<Project> projects, Map<String, WorkspaceFacts> facts, VoiceLight? light) {
     final state = _state;
     if (!state.hasFleet) {
       // Before the first fleet there is nothing true to say yet; the rail already names the host.
@@ -292,45 +285,63 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       return _Unreachable(host: state.host, session: state.session);
     }
-    final projects = projectsOf(state);
-    final numbers = agentNumbers(state);
-    final nudged = widget.channelSwipe?.nudge ?? false ? _firstChannel(projects) : null;
     final children = <Widget>[
       if (_stale)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 0, AtSpace.edgeHome, 12),
-          child: Lbl(state.connection == Connection.offline ? 'last seen just now' : 'last seen just now'),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(AtSpace.edgeHome, 0, AtSpace.edgeHome, 12),
+          child: Lbl('last seen just now'),
         ),
       for (var i = 0; i < projects.length; i++)
         _ProjectBlock(
           project: projects[i],
           state: state,
-          numbers: numbers,
-          labels: widget.settings.labelsOn,
+          facts: facts,
           stale: _stale,
           last: i == projects.length - 1,
-          onOpenAgent: widget.onOpenAgent,
           onOpenWorkspace: widget.onOpenWorkspace,
-          onOpenDrawer: widget.onOpenDrawer,
-          onAgentMenu: widget.onAgentMenu,
+          onWorkspaceMenu: widget.onWorkspaceMenu,
+          onOpenQuestion: widget.onOpenQuestion,
+          onOpenAgent: widget.onOpenAgent,
           fresh: widget.freshWorkspace,
           light: light,
-          swipe: widget.channelSwipe,
-          nudged: nudged,
         ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
   }
 }
 
-/// The first row that has a channel, which shows the swipe once.
-String? _firstChannel(List<Project> projects) {
-  for (final project in projects) {
-    for (final workspace in [?project.main, ...project.trees]) {
-      if (workspace.channel != null) return workspace.id;
-    }
-  }
-  return null;
+/// `1 goal needs you`, `// nothing needs you`. With nothing it can truly say
+/// (no fleet yet, away from devbox, or an agent waiting outside every goal) the
+/// line is empty and keeps its place, so voice above it never moves.
+class _NeedFoot extends StatelessWidget {
+  const _NeedFoot({required this.goals, required this.silent});
+
+  final int goals;
+
+  /// Whether `nothing needs you` cannot be said.
+  final bool silent;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          AtSpace.edgeHome,
+          AtSpace.space4,
+          AtSpace.edgeHome,
+          AtSpace.space5 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Row(
+          children: [
+            if (goals > 0) ...[const StatusDot(blocked: true), const SizedBox(width: AtSpace.space2)],
+            Flexible(
+              child: Lbl(switch (goals) {
+                0 => silent ? ' ' : '// nothing needs you',
+                1 => '1 goal needs you',
+                _ => '$goals goals need you',
+              }),
+            ),
+          ],
+        ),
+      );
 }
 
 class _Rail extends StatelessWidget {
@@ -429,38 +440,30 @@ class _ProjectBlock extends StatelessWidget {
   const _ProjectBlock({
     required this.project,
     required this.state,
-    required this.numbers,
-    required this.labels,
+    required this.facts,
     required this.stale,
     required this.last,
-    required this.onOpenAgent,
     required this.onOpenWorkspace,
-    required this.onAgentMenu,
-    this.onOpenDrawer,
+    required this.onWorkspaceMenu,
+    required this.onOpenQuestion,
+    required this.onOpenAgent,
     this.fresh,
     this.light,
-    this.swipe,
-    this.nudged,
   });
 
   final Project project;
   final String? fresh;
   final AppState state;
-  final Map<String, String> numbers;
-  final bool labels;
+  final Map<String, WorkspaceFacts> facts;
   final bool stale;
   final bool last;
-  final ValueChanged<Pane> onOpenAgent;
   final ValueChanged<Workspace> onOpenWorkspace;
-  final ValueChanged<Workspace>? onOpenDrawer;
-  final ValueChanged<Pane> onAgentMenu;
+  final ValueChanged<Workspace> onWorkspaceMenu;
+  final void Function(Workspace workspace, String task) onOpenQuestion;
+  final ValueChanged<Pane> onOpenAgent;
 
   /// The row voice last named (decision AS), lit once per mention.
   final VoiceLight? light;
-  final ChannelSwipe? swipe;
-
-  /// The workspace whose row nudges once.
-  final String? nudged;
 
   @override
   Widget build(BuildContext context) {
@@ -477,21 +480,7 @@ class _ProjectBlock extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (main != null)
-            _WorkspaceRow(
-              fresh: main.id == fresh,
-              workspace: main,
-              state: state,
-              numbers: numbers,
-              labels: labels,
-              stale: stale,
-              onOpenAgent: onOpenAgent,
-              onOpenWorkspace: onOpenWorkspace,
-              onOpenDrawer: onOpenDrawer,
-              onAgentMenu: onAgentMenu,
-              light: light,
-              swipe: swipe,
-              nudge: nudged == main.id,
-            )
+            _row(main)
           else
             SizedBox(
               height: AtSizes.rowMin,
@@ -499,12 +488,16 @@ class _ProjectBlock extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeHome),
                 child: Row(
                   children: [
-                    SizedBox(
-                      width: 84,
-                      child: Text(project.head, style: AtText.ui.copyWith(color: AtColors.mu)),
+                    Flexible(
+                      child: Text(
+                        project.head,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AtText.ui.copyWith(color: AtColors.mu),
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    Lbl('project'),
+                    const SizedBox(width: AtSpace.space2),
+                    const Lbl('project'),
                   ],
                 ),
               ),
@@ -517,96 +510,78 @@ class _ProjectBlock extends StatelessWidget {
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final tree in trees)
-                    _WorkspaceRow(
-                      fresh: tree.id == fresh,
-                      workspace: tree,
-                      state: state,
-                      numbers: numbers,
-                      labels: labels,
-                      stale: stale,
-                      onOpenAgent: onOpenAgent,
-                      onOpenWorkspace: onOpenWorkspace,
-                      onOpenDrawer: onOpenDrawer,
-                      onAgentMenu: onAgentMenu,
-                      indent: true,
-                      light: light,
-                      swipe: swipe,
-                      nudge: nudged == tree.id,
-                    ),
-                ],
+                children: [for (final tree in trees) _row(tree, indent: true)],
               ),
             ),
         ],
       ),
     );
   }
+
+  Widget _row(Workspace workspace, {bool indent = false}) => _WorkspaceRow(
+        key: ValueKey('row-${workspace.id}'),
+        workspace: workspace,
+        facts: facts[workspace.id],
+        state: state,
+        stale: stale,
+        indent: indent,
+        fresh: workspace.id == fresh,
+        light: light,
+        onOpen: () => onOpenWorkspace(workspace),
+        onHold: () => onWorkspaceMenu(workspace),
+        onOpenQuestion: (task) => onOpenQuestion(workspace, task),
+        onOpenAgent: onOpenAgent,
+      );
 }
 
 class _WorkspaceRow extends StatelessWidget {
   const _WorkspaceRow({
     required this.workspace,
+    required this.facts,
     required this.state,
-    required this.numbers,
-    required this.labels,
     required this.stale,
+    required this.onOpen,
+    required this.onHold,
+    required this.onOpenQuestion,
     required this.onOpenAgent,
-    required this.onOpenWorkspace,
-    required this.onAgentMenu,
-    this.onOpenDrawer,
     this.indent = false,
     this.fresh = false,
     this.light,
-    this.swipe,
-    this.nudge = false,
+    super.key,
   });
 
   final Workspace workspace;
+  final WorkspaceFacts? facts;
   final AppState state;
-  final Map<String, String> numbers;
-  final bool labels;
   final bool stale;
+  final VoidCallback onOpen;
+  final VoidCallback onHold;
+  final ValueChanged<String> onOpenQuestion;
   final ValueChanged<Pane> onOpenAgent;
-  final ValueChanged<Workspace> onOpenWorkspace;
-  final ValueChanged<Workspace>? onOpenDrawer;
-  final ValueChanged<Pane> onAgentMenu;
   final bool indent;
   final bool fresh;
 
   /// The row voice last named (decision AS); the same light a new row takes.
   final VoiceLight? light;
-  final ChannelSwipe? swipe;
-  final bool nudge;
 
   @override
-  Widget build(BuildContext context) => _swipeable(context, _lit());
-
-  Widget _lit() {
+  Widget build(BuildContext context) {
     final spoken = light;
     // A worker the lead started joining this workspace lights its row once
     // (decision BG, on AE's light); it is already on screen, so it keeps its place.
-    final join = joiningRow(state, workspace);
+    final joined = joiningRow(state, workspace);
+    // a worktree's row sits behind its project's hairline; its light still reaches the screen's edge
+    final reach = indent ? AtSpace.edgeHome + 1 : 0.0;
     if (fresh) {
-      // a worktree's row sits behind its project's hairline; its light still reaches the screen's edge
-      return RowLight(
-        key: ValueKey('fresh-${workspace.id}'),
-        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
-        builder: _row,
-      );
+      return RowLight(key: ValueKey('fresh-${workspace.id}'), reachLeft: reach, builder: _row);
     }
     if (spoken != null && spoken.workspace == workspace.id) {
-      return RowLight(
-        key: ValueKey('voice-${spoken.stamp}-${workspace.id}'),
-        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
-        builder: _row,
-      );
+      return RowLight(key: ValueKey('voice-${spoken.stamp}-${workspace.id}'), reachLeft: reach, builder: _row);
     }
-    final at = join;
-    if (at != null) {
+    if (joined != null) {
       return RowLight(
-        key: ValueKey('join-${workspace.id}-${at.millisecondsSinceEpoch}'),
-        reachLeft: indent ? AtSpace.edgeHome + 1 : 0,
+        key: ValueKey('join-${workspace.id}-${joined.millisecondsSinceEpoch}'),
+        reachLeft: reach,
         reveal: false,
         builder: _row,
       );
@@ -614,481 +589,35 @@ class _WorkspaceRow extends StatelessWidget {
     return _row(0);
   }
 
-  /// [light] runs 0 → 1 → 0 while a new row lights up (decision AE).
+  /// [light] runs 0 → 1 → 0 while a row lights up (decision AE).
   Widget _row(double light) {
+    final facts = this.facts;
     final agents = agentsOf(workspace);
-    final shells = shellCount(workspace);
-    final quiet = agents.isEmpty ||
-        agents.every((p) => p.shown == AgentStatus.idle);
-    final meta = [
-      if (agents.isNotEmpty) '${agents.length} agent${agents.length == 1 ? '' : 's'}',
-      if (shells > 0) '$shells shell${shells == 1 ? '' : 's'}',
-    ].join(' · ');
-    final drawer = onOpenDrawer;
-    final open = drawer == null ? null : () => drawer(workspace);
-    // Past three tiles the row keeps two and counts the rest; needs-you sorts first, so it never folds.
-    final fold = agents.length + (shells > 0 ? 1 : 0) > _foldPast;
-    final shown = fold ? agents.take(_foldPast - 1) : agents;
-
-    final row = HoldRow(
-      onOpen: () => onOpenWorkspace(workspace),
-      onTap: open,
-      // a minimum, not a height: labels under the tiles grow the row instead of spilling into the next
-      child: ConstrainedBox(
-      constraints: BoxConstraints(minHeight: indent ? 56 : AtSizes.rowMin),
-      child: Padding(
-        padding: indent
-            ? const EdgeInsets.fromLTRB(12, 8, AtSpace.edgeHome, 8)
-            : const EdgeInsets.symmetric(horizontal: AtSpace.edgeHome, vertical: 12),
-        child: Row(
-          children: [
-            HoldName(
-              label: [workspace.label, if (meta.isNotEmpty) meta].join(', '),
-              onOpen: () => onOpenWorkspace(workspace),
-              onTap: open,
-              pressWithRow: true,
-              child: SizedBox(
-                width: indent ? 72 : 84,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      workspace.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AtText.ui.copyWith(
-                        color: Color.lerp(quiet || stale ? AtColors.mu : AtColors.ink, AtColors.ink, light),
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Lbl(meta, maxLines: 1),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _Tiles(
-                children: [
-                  for (final pane in shown)
-                    _AgentTileSlot(
-                      pane: pane,
-                      number: numbers[pane.id] ?? '01',
-                      labels: labels,
-                      stale: stale,
-                      onTap: () => onOpenAgent(pane),
-                      onHold: () => onAgentMenu(pane),
-                    ),
-                  if (fold)
-                    _MoreTile(
-                      count: agents.length - shown.length + shells,
-                      workspace: workspace.label,
-                      labels: labels,
-                      onTap: open,
-                      onHold: () => onOpenWorkspace(workspace),
-                    )
-                  else if (shells > 0)
-                    _ShellTile(count: shells, labels: labels),
-                ],
-              ),
-            ),
-          ],
-        ),
+    final oldest = facts?.oldest;
+    return HomeRow(
+      row: HomeRowData(
+        name: workspace.label,
+        agents: agents.length,
+        working: facts?.working ?? 0,
+        questions: facts?.questions ?? 0,
+        oldest: oldest == null
+            ? null
+            : (goal: oldest.goal.id, words: channelText(state, oldest.question.text)),
+        silent: !(facts?.carriesGoals ?? true),
+        busy: agents.any((pane) => pane.shown == AgentStatus.working),
+        stale: stale,
       ),
-    ),
-    );
-    return row;
-  }
-
-  /// Decision BU: a row with a channel carries it in under a swipe left, a
-  /// screen reader gets `Open channel`, and the first one nudges once.
-  Widget _swipeable(BuildContext context, Widget row) {
-    final into = swipe;
-    if (into == null || workspace.channel == null) return row;
-    final nudging = nudge && MediaQuery.sizeOf(context).width < atMediumMin;
-    return Semantics(
-      customSemanticsActions: {const CustomSemanticsAction(label: 'Open channel'): () => into.open(workspace)},
-      child: SurfaceZone(
-        dir: -1,
-        begin: () => into.begin(workspace),
-        child: nudging ? RowNudge(onNudged: into.onNudged, child: row) : row,
-      ),
-    );
-  }
-
-  static const _foldPast = 3;
-}
-
-/// At most three tiles, right-aligned; the row folds the rest into `+N`.
-class _Tiles extends StatelessWidget {
-  const _Tiles({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) =>
-      Wrap(alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: children);
-}
-
-/// The agents and shells a row has no room for, as one hairline tile. It
-/// opens the drawer like the rest of the row, but presses itself in.
-class _MoreTile extends StatelessWidget {
-  const _MoreTile({
-    required this.count,
-    required this.workspace,
-    required this.labels,
-    required this.onTap,
-    required this.onHold,
-  });
-
-  final int count;
-  final String workspace;
-  final bool labels;
-  final VoidCallback? onTap;
-  final VoidCallback onHold;
-
-  @override
-  Widget build(BuildContext context) => HoldName(
-        label: '$count more in $workspace',
-        onOpen: onHold,
-        onTap: onTap,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: AtSizes.tileSize,
-              height: AtSizes.tileSize,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-              child: Text('+$count', style: AtText.mono.copyWith(fontSize: 13, color: AtColors.ink, height: 1)),
-            ),
-            if (labels)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: SizedBox(
-                  width: AtSizes.tileSize,
-                  child: Text('more', textAlign: TextAlign.center, style: AtText.micro),
-                ),
-              ),
-          ],
-        ),
-      );
-}
-
-/// A target that opens its menu when held, one haptic tick on open.
-///
-/// Not [Pressable]: the design's hold is 450 ms, shorter than the platform's
-/// long press, so the recognizer is given the duration outright. Without
-/// [onTap] a tap does nothing; moving past the slop cancels, so scrolling
-/// never opens it.
-class HoldName extends StatefulWidget {
-  const HoldName({
-    required this.label,
-    required this.onOpen,
-    required this.child,
-    this.onTap,
-    this.selected,
-    this.pressWithRow = false,
-    this.ring = false,
-    this.focusNode,
-    super.key,
-  });
-
-  /// The accessible name of the button.
-  final String label;
-  final VoidCallback onOpen;
-
-  /// A plain tap: an agent icon's sheet, a workspace's drawer.
-  final VoidCallback? onTap;
-
-  /// Presses in, too, while the finger is on the rest of its [HoldRow]: the
-  /// row's name stands for the row.
-  final bool pressWithRow;
-
-  /// Whether this is the pane switcher's current row; null elsewhere.
-  final bool? selected;
-
-  /// Draws Home's ring at the finger while the hold fills (decision BS), and
-  /// cancels the hold at 10px of movement, so a scroll never opens it.
-  final bool ring;
-
-  /// Makes the target a keyboard stop: the context-menu key opens its menu
-  /// and Enter or Space taps it. The node is where focus returns to.
-  final FocusNode? focusNode;
-  final Widget child;
-
-  static const hold = AtMotion.tHold;
-
-  /// Movement that cancels a [ring] hold.
-  static const ringSlop = 10.0;
-
-  @override
-  State<HoldName> createState() => _HoldNameState();
-}
-
-class _HoldNameState extends State<HoldName> with TickerProviderStateMixin {
-  bool _down = false;
-  Offset? _at;
-
-  /// The finger left its 10px: this hold opens nothing.
-  bool _strayed = false;
-  // The ring's clock is the hold's own, so reduced motion must not shorten it.
-  late final _fill = AnimationController(vsync: this, duration: HoldName.hold, animationBehavior: AnimationBehavior.preserve);
-  late final _fade = AnimationController(vsync: this, duration: AtMotion.tExit);
-
-  @override
-  void dispose() {
-    _fill.dispose();
-    _fade.dispose();
-    super.dispose();
-  }
-
-  void _pressed(bool down) {
-    if (_down != down) setState(() => _down = down);
-  }
-
-  void _ringDown(Offset at) {
-    if (!widget.ring) return;
-    _fade.value = 0;
-    _strayed = false;
-    setState(() => _at = at);
-    unawaited(_fill.forward(from: 0));
-  }
-
-  void _ringCancel() {
-    if (!widget.ring || _at == null || _fade.isAnimating) return;
-    unawaited(_fill.animateBack(0, duration: AtMotion.tPress, curve: AtMotion.easeOut));
-  }
-
-  void _moved(PointerMoveEvent event) {
-    final from = _at;
-    if (!widget.ring || from == null || _strayed) return;
-    final here = (context.findRenderObject() as RenderBox?)?.globalToLocal(event.position);
-    if (here != null && (here - from).distance > HoldName.ringSlop) {
-      _strayed = true;
-      _ringCancel();
-    }
-  }
-
-  void _fired() {
-    _pressed(false);
-    if (!_strayed) _open();
-  }
-
-  void _open() {
-    HapticFeedback.lightImpact();
-    if (widget.ring && _at != null) unawaited(_fade.forward(from: 0));
-    widget.onOpen();
-  }
-
-  KeyEventResult _key(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.contextMenu) {
-      _open();
-      return KeyEventResult.handled;
-    }
-    final tap = widget.onTap;
-    if (tap != null && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.space)) {
-      tap();
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final row = widget.pressWithRow && _RowPress.of(context);
-    final at = _at;
-    final target = Listener(
-      onPointerMove: _moved,
-      child: HoldClaim(
-        child: Semantics(
-        button: true,
-        selected: widget.selected,
-        label: widget.label,
-        onTap: widget.onTap ?? widget.onOpen,
-        onLongPress: widget.onOpen,
-        excludeSemantics: true,
-        child: RawGestureDetector(
-          behavior: HitTestBehavior.opaque,
-          gestures: <Type, GestureRecognizerFactory>{
-            if (widget.onTap != null)
-              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                TapGestureRecognizer.new,
-                (recognizer) => recognizer.onTap = widget.onTap,
-              ),
-            LongPressGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(duration: HoldName.hold),
-              (recognizer) {
-                recognizer.onLongPressDown = (details) {
-                  _pressed(true);
-                  _ringDown(details.localPosition);
-                };
-                recognizer.onLongPressCancel = () {
-                  _pressed(false);
-                  _ringCancel();
-                };
-                recognizer.onLongPressEnd = (_) => _pressed(false);
-                recognizer.onLongPress = _fired;
-              },
-            ),
-          },
-          child: AnimatedScale(
-            scale: _down || row ? 0.97 : 1,
-            duration: AtMotion.tPress,
-            curve: AtMotion.easeOut,
-            child: at == null
-                ? widget.child
-                : Stack(
-                    fit: StackFit.passthrough,
-                    clipBehavior: Clip.none,
-                    children: [
-                      widget.child,
-                      Positioned(
-                        left: at.dx - holdRingSize / 2,
-                        top: at.dy - holdRingSize / 2,
-                        child: IgnorePointer(
-                          child: ExcludeSemantics(
-                            child: AnimatedBuilder(
-                              animation: Listenable.merge([_fill, _fade]),
-                              builder: (context, _) => HoldRingView(hold: _fill, fade: _fade),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-        ),
-        ),
-      ),
-      );
-    final node = widget.focusNode;
-    return node == null ? target : Focus(focusNode: node, onKeyEvent: _key, child: target);
-  }
-}
-
-/// The rest of a workspace row taps and holds like its name, so the finger
-/// need not find the name: a tap opens the drawer, a hold the menu. Tiles
-/// claim their own presses; anywhere else, the name presses in.
-class HoldRow extends StatefulWidget {
-  const HoldRow({required this.onOpen, required this.child, this.onTap, super.key});
-
-  final VoidCallback onOpen;
-  final VoidCallback? onTap;
-  final Widget child;
-
-  @override
-  State<HoldRow> createState() => _HoldRowState();
-}
-
-class _HoldRowState extends State<HoldRow> {
-  final _down = ValueNotifier<bool>(false);
-
-  /// The finger came down on something in the row that holds for itself.
-  bool _claimed = false;
-
-  @override
-  void dispose() {
-    _down.dispose();
-    super.dispose();
-  }
-
-  void _pressed(bool down) => _down.value = down;
-
-  @override
-  Widget build(BuildContext context) => HoldClaim(
-        // Listeners run deepest first, so a claim inside the row is made before this reads it.
-        child: Listener(
-          onPointerDown: (event) => _claimed = HoldClaim.claimed(event.pointer),
-          child: RawGestureDetector(
-            behavior: HitTestBehavior.opaque,
-            gestures: <Type, GestureRecognizerFactory>{
-              if (widget.onTap != null)
-                TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                  TapGestureRecognizer.new,
-                  (recognizer) => recognizer.onTap = () {
-                    if (!_claimed) widget.onTap?.call();
-                  },
-                ),
-              LongPressGestureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-                () => LongPressGestureRecognizer(duration: HoldName.hold),
-                (recognizer) {
-                  recognizer.onLongPressDown = (_) => _pressed(!_claimed);
-                  recognizer.onLongPressCancel = () => _pressed(false);
-                  recognizer.onLongPressEnd = (_) => _pressed(false);
-                  recognizer.onLongPress = () {
-                    _pressed(false);
-                    if (_claimed) return;
-                    HapticFeedback.lightImpact();
-                    widget.onOpen();
-                  };
-                },
-              ),
-            },
-            child: _RowPress(notifier: _down, child: widget.child),
-          ),
-        ),
-      );
-}
-
-class _RowPress extends InheritedNotifier<ValueNotifier<bool>> {
-  const _RowPress({required super.notifier, required super.child});
-
-  static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_RowPress>()?.notifier?.value ?? false;
-}
-
-class _AgentTileSlot extends StatelessWidget {
-  const _AgentTileSlot({
-    required this.pane,
-    required this.number,
-    required this.labels,
-    required this.stale,
-    required this.onTap,
-    required this.onHold,
-  });
-
-  final Pane pane;
-  final String number;
-  final bool labels;
-  final bool stale;
-  final VoidCallback onTap;
-  final VoidCallback onHold;
-
-  @override
-  Widget build(BuildContext context) {
-    final agent = pane.agent!;
-    final name = '${agent.harness.name} $number';
-    return HoldName(
-      label: '$name, ${stale ? 'last seen ' : ''}${pane.shown!.word}'
-          '${!stale && pane.subagents > 0 ? ', ${subagentCount(pane.subagents)}' : ''}',
-      onOpen: onHold,
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AgentTile(pane: pane, stale: stale),
-          if (labels)
-            Padding(
-              padding: const EdgeInsets.only(top: 3),
-              child: SizedBox(
-                width: AtSizes.tileSize,
-                child: Text(
-                  agent.harness.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: AtText.micro,
-                ),
-              ),
-            ),
-        ],
-      ),
+      indent: indent,
+      light: light,
+      onOpen: onOpen,
+      onHold: onHold,
+      onAnswerOldest: () {
+        if (oldest != null) {
+          onOpenQuestion(oldest.question.task);
+          return;
+        }
+        if (facts?.waiting.firstOrNull case final pane?) onOpenAgent(pane);
+      },
     );
   }
 }
@@ -1108,12 +637,11 @@ class AgentTile extends StatelessWidget {
 
   final Pane pane;
 
-  /// The workspace drawer draws its tiles at 40 with a 20 logo, the terminal's
-  /// next row at 30 with a 16.
+  /// A smaller tile takes a smaller logo.
   final double size;
   final double glyph;
 
-  /// The blocked corner: 12 on Home and in the drawer, 7 on the next row.
+  /// The blocked corner, smaller with the tile.
   final double corner;
 
   /// A worker that just joined takes decision AE's light (decision BG), 0 to 1
@@ -1253,39 +781,6 @@ class _CornerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(CustomPainter old) => false;
-}
-
-class _ShellTile extends StatelessWidget {
-  const _ShellTile({required this.count, required this.labels});
-
-  final int count;
-  final bool labels;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        label: '$count shell${count == 1 ? '' : 's'}',
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: AtSizes.tileSize,
-              height: AtSizes.tileSize,
-              decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-              child: Center(
-                child: Glyph(GlyphShape.shell, size: AtSizes.glyphSize, color: AtColors.dim),
-              ),
-            ),
-            if (labels)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: SizedBox(
-                  width: AtSizes.tileSize,
-                  child: Text('$count sh', textAlign: TextAlign.center, style: AtText.micro),
-                ),
-              ),
-          ],
-        ),
-      );
 }
 
 class _Empty extends StatelessWidget {
@@ -1482,21 +977,3 @@ class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
   }
 }
 
-/// Marks a press as taken by something that holds for its own menu (a name,
-/// an agent icon) or scrolls sideways (the tile strip), so [HoldSpace] around
-/// it neither shows its ring nor opens the Home menu.
-class HoldClaim extends StatelessWidget {
-  const HoldClaim({required this.child, super.key});
-
-  final Widget child;
-
-  static int? _pointer;
-
-  static bool claimed(int pointer) => _pointer == pointer;
-
-  @override
-  Widget build(BuildContext context) => Listener(
-        onPointerDown: (event) => _pointer = event.pointer,
-        child: child,
-      );
-}

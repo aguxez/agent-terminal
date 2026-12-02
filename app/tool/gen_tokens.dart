@@ -33,6 +33,7 @@ const _groups = <String, String>{
   'mark': 'sizes', 'dot': 'sizes',
   't-press': 'motion', 't-enter': 'motion', 't-exit': 'motion',
   't-fade': 'motion', 't-close': 'motion', 't-flip': 'motion', 't-hold': 'motion', 't-stagger': 'motion',
+  't-state-in': 'motion', 't-state-out': 'motion',
   't-voice-on': 'motion', 't-voice-step': 'motion', 't-voice-fall': 'motion', 't-voice-crest': 'motion',
   'ease-out': 'motion', 'ease-drawer': 'motion', 'ease-in-out': 'motion', 'ease-in': 'motion',
 };

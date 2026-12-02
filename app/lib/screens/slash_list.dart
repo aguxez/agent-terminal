@@ -66,7 +66,7 @@ List<SlashRow> slashRows({
 }
 
 /// The panel a list sits in, above the box: paper, a hairline under it, and
-/// rows that scroll inside themselves. The slash list and the channel's `@`
+/// rows that scroll inside themselves. The slash list and the `@`
 /// list are this one panel, in the same look (decisions V, BG).
 class SuggestionPanel extends StatelessWidget {
   const SuggestionPanel({

@@ -34,6 +34,7 @@ void main() {
       'watch_channel', 'unwatch_channel', 'post', 'resume',
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
       'close_goal', 'read_channel_settings', 'set_channel_settings', 'read_models',
+      'lead_notice', 'tell_lead',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -195,7 +196,7 @@ void main() {
     expect(channel.entries.map((e) => e.runtimeType), [ChannelMessage, ChannelUnknown, ChannelMessage]);
     final older = ServerMsg.fromJson(page('channel_older', [later, message])) as ChannelOlderMsg;
     expect(older.entries.map((e) => e.runtimeType), [ChannelUnknown, ChannelMessage]);
-    expect(channelEntries(channel.entries).whereType<ChannelUnknown>(), isEmpty, reason: 'it draws nothing');
+    expect(goalEntries(channel.entries, '3').whereType<ChannelUnknown>(), isEmpty, reason: 'it draws nothing');
 
     final broken = <String, Object?>{...message}..remove('text');
     final kindless = <String, Object?>{...message}..remove('kind');
@@ -221,6 +222,39 @@ void main() {
     expect(worker.member?.workerOf, 't2');
     expect(worker.heldTask, '6');
     expect(worker.shown, AgentStatus.blocked);
+  });
+
+  test('a channel summary carries its open goals and their questions, oldest first', () {
+    final fleet = (ServerMsg.fromJson(
+      lines.firstWhere((l) => l['type'] == 'fleet' && l['workspaces'] != null &&
+          (l['workspaces']! as List<Object?>).any((w) => (w! as Map<String, Object?>).containsKey('channel'))),
+    ) as FleetMsg).fleet;
+    final goals = fleet.workspaces.single.channel!.goals;
+    expect(goals.map((goal) => goal.id), ['23', '24']);
+    final held = goals.first;
+    expect(held.title, 'Send booking reminder emails the day before');
+    expect(held.state, TaskState.blocked);
+    expect(held.lead, isA<AgentAuthor>().having((a) => a.pane, 'pane', 't2'));
+    expect((held.done, held.tasks), (1, 4));
+    expect(held.questions.map((q) => (q.task, q.at)), [('6', 1795340050), ('23', null)]);
+    expect(held.questions.first.text, 'Can I apply the pending migrations on staging?');
+    expect(held.questions.first.by, isA<AgentAuthor>().having((a) => a.profile, 'profile', 'codex'));
+    expect(goals.last.lead, isNull);
+    expect(goals.last.questions, isEmpty);
+  });
+
+  test('a hold says when it was asked, and an older host leaves that and the goals out', () {
+    final page = ServerMsg.fromJson(
+      lines.firstWhere((l) => l['type'] == 'channel' && l['channel'] == 'nails'),
+    ) as ChannelMsg;
+    final holds = page.entries.whereType<ChannelTask>().map((task) => task.hold).nonNulls.toList();
+    expect(holds.map((hold) => hold.at), [1795340200, null]);
+
+    final summary = ChannelSummary.fromJson({'id': 'nails', 'on_hold': 1, 'in_play': 4});
+    expect(summary.goals, isEmpty);
+    expect(summary.toJson(), {'id': 'nails', 'on_hold': 1, 'in_play': 4});
+    final hold = Hold.fromJson({'by': {'kind': 'you'}, 'text': 'ok?'});
+    expect(hold.at, isNull);
   });
 
   test('a post and a resume decode with their request ids', () {
@@ -317,7 +351,7 @@ const _serverTypes = {
   'worktree_created', 'create_worktree_failed', 'sessions',
   'channel', 'channel_failed', 'channel_older', 'channel_older_failed', 'posted', 'post_failed', 'resumed', 'resume_failed',
   'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
-  'push_registered', 'push_failed',
+  'lead_notice', 'push_registered', 'push_failed',
 };
 
 bool _isServerType(Object type) => _serverTypes.contains(type);

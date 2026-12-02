@@ -66,10 +66,10 @@ Widget _terminalTurn(AppState state) => TerminalScreen(
 
 Widget _home() => HomeScreen(
       state: _state(),
-      settings: const Settings(),
       onOpenAgent: (_) {},
       onOpenWorkspace: (_) {},
-      onAgentMenu: (_) {},
+      onWorkspaceMenu: (_) {},
+      onOpenQuestion: (_, _) {},
       onHomeMenu: () {},
       onSettings: () {},
       onRetry: () {},

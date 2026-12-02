@@ -38,6 +38,8 @@ ChannelEntry _entry(AppState state, String id) => state.channels['nails']!.entri
 
 Hold? _holdOf(AppState state) => (_entry(state, '30') as ChannelTask).hold;
 
+Iterable<HoldResume> _pending(AppState state) => state.mutations.of<HoldResume>().where((resume) => !resume.acked);
+
 ChannelGoal _goalOf(AppState state) => _entry(state, '23') as ChannelGoal;
 
 void main() {
@@ -68,18 +70,18 @@ void main() {
     test('reads answered at once; the log the host sent does not', () {
       expect(_holdOf(sent())?.answered, isFalse);
       expect(_holdOf(viewOf(sent()))?.answered, isTrue);
-      expect(sent().resumes.keys, ['nails']);
+      expect(_pending(sent()).map((resume) => resume.channel), ['nails']);
     });
 
     test('refused: the hold is open again and the reason stays', () {
       final state = _say(sent(), const ResumeFailedMsg(request: 2, reason: 'board down'));
       expect(_holdOf(viewOf(state))?.answered, isFalse);
-      expect(state.resumes['nails']?.failure, 'board down');
+      expect(_pending(state).single.failure, 'board down');
     });
 
     test('resumed: it keeps drawing until the log shows the hold lifted', () {
       var state = _say(sent(), const ResumedMsg(2));
-      expect(state.resumes, isEmpty);
+      expect(_pending(state), isEmpty);
       expect(_holdOf(viewOf(state))?.answered, isTrue);
       const lifted = ChannelTask(
         id: '30',

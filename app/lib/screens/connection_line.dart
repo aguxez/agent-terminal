@@ -1,6 +1,6 @@
 /// Decision AN's line above the box: the working line's place, holding a word
-/// and the way back. Zen draws the connection's state there; a channel draws
-/// its board's (decision BH).
+/// and the way back. Zen draws the connection's state there; a workspace and a goal
+/// draw their board's (decision BH).
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -79,9 +79,9 @@ class ConnectionLine extends StatelessWidget {
   }
 }
 
-/// Decision BH: a channel whose board did not answer. The same place and type
+/// Decision BH: a workspace whose board did not answer. The same place and type
 /// as [ConnectionLine], holding the host's reason as given and a ghost
-/// **Retry now** that asks the host to watch the channel again.
+/// **Retry now** that asks the host to watch it again.
 class BoardLine extends StatelessWidget {
   const BoardLine({required this.reason, required this.onRetry, super.key});
 

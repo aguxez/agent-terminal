@@ -1,8 +1,9 @@
-/// The `@` list: the channel's members over the box, in the slash list's look
+/// The `@` list: the workspace's agents over the box, in the slash list's look
 /// (decisions V, BG). It follows typing: it rises 4px as it opens ([RiseIn],
 /// decision BS) and goes at once.
 library;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
@@ -39,6 +40,85 @@ class RiseIn extends StatelessWidget {
 /// At most this many rows; the list scrolls inside itself.
 const mentionRowsMax = 30;
 
+/// What a box offers for the `@` it ends in: the agents that match, and what
+/// follows the `@`.
+typedef MentionMatches = ({List<Pane> rows, String query});
+
+/// The `@` list's state in one box (decision BI): its mark, the text Escape
+/// closed it at, and its keys.
+class MentionBox {
+  MentionBox({required this.controller, required this.focus, required this.changed});
+
+  final TextEditingController controller;
+  final FocusNode focus;
+
+  /// The list needs drawing again.
+  final VoidCallback changed;
+
+  int _mark = 0;
+  String _text = '';
+  String? _dismissed;
+
+  /// The box's text moved: the mark goes back to the top.
+  void typed() {
+    final text = controller.text;
+    if (text == _text) return;
+    _text = text;
+    _mark = 0;
+    if (text != _dismissed) _dismissed = null;
+  }
+
+  /// Null while the list is closed.
+  MentionMatches? matches(AppState state, Workspace? workspace) {
+    if (workspace == null) return null;
+    final text = controller.text;
+    final query = mentionQuery(text);
+    if (query == null || text == _dismissed) return null;
+    final rows = mentionRows(state, channelMentionRows(workspace), query).take(mentionRowsMax).toList();
+    return rows.isEmpty ? null : (rows: rows, query: query);
+  }
+
+  int selected(MentionMatches list) => _mark.clamp(0, list.rows.length - 1);
+
+  /// Picking an agent leaves `@<name> ` where the partial was, and the list goes.
+  void pick(AppState state, Pane pane) {
+    final text = controller.text;
+    final start = mentionStart(text);
+    if (start < 0) return;
+    final next = '${text.substring(0, start)}@${agentName(state, pane)} ';
+    controller.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+    _dismissed = null;
+    _text = next;
+    _mark = 0;
+    changed();
+    focus.requestFocus();
+  }
+
+  /// ↑ ↓ walk the list, Enter and Tab take the marked agent, Escape closes it.
+  /// The box's own Enter only adds a line, so the list takes the key first.
+  KeyEventResult onKey(AppState state, MentionMatches? list, KeyEvent event) {
+    if (list == null || event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+      final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      _mark = (_mark + step) % list.rows.length;
+      changed();
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.tab || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      pick(state, list.rows[selected(list)]);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      _dismissed = controller.text;
+      changed();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+}
+
 class MentionList extends StatelessWidget {
   const MentionList({
     required this.state,
@@ -63,10 +143,10 @@ class MentionList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SuggestionPanel(
-    label: 'Members',
+    label: 'Agents',
     maxHeight: 280,
     children: [
-      const SuggestionGroup('members'),
+      const SuggestionGroup('agents'),
       for (final (i, pane) in rows.indexed)
         _MentionRow(
           state: state,

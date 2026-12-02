@@ -1,14 +1,18 @@
 import 'package:agent_terminal/app_controller.dart';
+import 'package:agent_terminal/design/pane.dart';
+import 'package:agent_terminal/design/style.dart';
+import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/goal_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/derive.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter/semantics.dart' show SemanticsAction;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -58,67 +62,104 @@ Widget _sheet(Widget child) =>
 Widget _menu(AppState state, {VoidCallback? onClose, int startAt = 1}) =>
     _sheet(GoalMenu(state: state, goal: _goal(state, '23'), onClose: onClose ?? () {}, startAt: startAt));
 
-Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu) => frame(ChannelScreen(
+Widget _screen(AppState state, ValueChanged<ChannelGoal> onGoalMenu, {String goal = '23'}) => frame(GoalScreen(
       state: state,
       workspaceId: 'w17',
+      goalId: goal,
       onBack: () {},
       onOpenAgent: (_) {},
-      onWatch: () {},
-      onUnwatch: () {},
-      onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
-      onResume: (_) => true,
+      onOpenTerminal: (_) {},
+      onWatch: (_) {},
+      onUnwatch: (_) {},
+      onPost: (_, _, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) => true,
+      onResume: (_, _) => true,
       onRetryPost: (_) {},
       onDeletePost: (_) {},
       onRetry: () {},
-      pickFiles: () async => null,
-      pickMedia: (_, _) async => null,
       onGoalMenu: onGoalMenu,
     ));
 
 Finder _knob() => find.bySemanticsLabel('Close #23').last;
 
 void main() {
-  group('holding a goal line (decision BP)', () {
-    testWidgets('opens its menu; a tap still opens its thread', (tester) async {
+  group("holding the goal's head (decision BP)", () {
+    final head = find.text('Reminder email before each booking');
+
+    testWidgets('opens its menu once, with one tick', (tester) async {
       phone(tester);
+      final ticks = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') ticks.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
       await tester.pumpAndSettle();
-      final line = find.bySemanticsLabel('goal 23, 4 tasks, working, hermes 01');
-      await tester.longPress(line);
+      await tester.longPress(head);
       await tester.pumpAndSettle();
       expect(held, ['23']);
-      await tester.tap(line);
-      await tester.pumpAndSettle();
-      expect(held, ['23'], reason: 'a tap is the thread, not the menu');
-      expect(find.text('nails › #23'), findsOneWidget);
-      expect(find.text('Add a reminder email 24 hours before each booking starts.'), findsNothing);
+      expect(ticks, ['HapticFeedbackType.selectionClick']);
     });
 
-    testWidgets('a finished goal, done or canceled, opens its menu too (decision BS)', (tester) async {
+    testWidgets('a tap, an early lift and a drag open nothing', (tester) async {
       phone(tester);
       final held = <String>[];
       await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
       await tester.pumpAndSettle();
-      await tester.longPress(find.bySemanticsLabel('goal 19, 1 task, done'));
-      await tester.longPress(find.bySemanticsLabel('goal 20, 2 tasks, canceled'));
+      await tester.tap(head);
       await tester.pumpAndSettle();
-      expect(held, ['19', '20']);
+      final lifted = await tester.startGesture(tester.getCenter(head));
+      await tester.pump(AtMotion.tHold ~/ 2);
+      await lifted.up();
+      await tester.pumpAndSettle();
+      final moved = await tester.startGesture(tester.getCenter(head));
+      await tester.pump(AtMotion.tHold ~/ 3);
+      await moved.moveBy(const Offset(0, 30));
+      await tester.pump(AtMotion.tHold);
+      await moved.up();
+      await tester.pumpAndSettle();
+      expect(held, isEmpty);
     });
 
-    testWidgets('a screen reader long-presses the line for the menu', (tester) async {
+    testWidgets('a finished goal opens its menu too (decision BS)', (tester) async {
+      phone(tester);
+      final held = <String>[];
+      await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id), goal: '19'));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Review the deploy notes before Friday.').first);
+      await tester.pumpAndSettle();
+      expect(held, ['19']);
+    });
+
+    testWidgets('a screen reader long-presses the head for the menu', (tester) async {
       phone(tester);
       final semantics = tester.ensureSemantics();
-      final held = <String>[];
-      await tester.pumpWidget(_screen(_state(), (goal) => held.add(goal.id)));
+      await tester.pumpWidget(_screen(_state(), (_) {}));
       await tester.pumpAndSettle();
-      final node = tester.getSemantics(find.bySemanticsLabel('goal 23, 4 tasks, working, hermes 01'));
-      expect(node.getSemanticsData().hasAction(SemanticsAction.longPress), isTrue);
-      expect(
-        tester.getSemantics(find.bySemanticsLabel('goal 19, 1 task, done')).getSemanticsData().hasAction(SemanticsAction.longPress),
-        isTrue,
-      );
+      expect(tester.getSemantics(head).getSemanticsData().hasAction(SemanticsAction.longPress), isTrue);
       semantics.dispose();
+    });
+
+    testWidgets('the menu drags down by its grab bar', (tester) async {
+      phone(tester);
+      await tester.pumpWidget(frame(Builder(
+        builder: (context) => TextButton(
+          onPressed: () => atSheet<void>(
+            context: context,
+            backgroundColor: const Color(0x00000000),
+            isScrollControlled: true,
+            builder: (_) => GoalMenu(state: _state(), goal: _goal(_state(), '23'), onClose: () {}),
+          ),
+          child: const Text('open'),
+        ),
+      )));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      final top = tester.getTopLeft(find.byType(SheetSurface));
+      await tester.dragFrom(Offset(206, top.dy + 12), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(find.byType(GoalMenu), findsNothing);
     });
   });
 

@@ -1,8 +1,7 @@
-/// What the workspace and agent menus share: rows, notes, and the blur that
+/// What the menus and the agent peek share: rows, notes, and the blur that
 /// carries one level of a menu into the next.
 library;
 
-import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -120,41 +119,6 @@ class MenuRow extends StatelessWidget {
   }
 }
 
-/// The Channel row's right side (decision BG): the status line's yellow square
-/// and ink words while a task is on hold, else the count of tasks in play in
-/// `--mu`. Never yellow text.
-class ChannelStatus extends StatelessWidget {
-  const ChannelStatus({required this.onHold, required this.inPlay, super.key});
-
-  /// The word the row says, as the design writes it.
-  static String word(int onHold, int inPlay) => onHold > 0
-      ? (onHold == 1 ? '1 needs you' : '$onHold need you')
-      : (inPlay == 1 ? '1 task' : '$inPlay tasks');
-
-  final int onHold;
-
-  /// Tasks not finished: waiting, ready, working or on hold.
-  final int inPlay;
-
-  @override
-  Widget build(BuildContext context) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (onHold > 0) ...[
-            const StatusDot(blocked: true),
-            const SizedBox(width: 6),
-          ],
-          Text(
-            word(onHold, inPlay),
-            style: AtText.label.copyWith(
-              color: onHold > 0 ? AtColors.ink : AtColors.mu,
-              letterSpacing: 0.02 * AtType.textLabel,
-            ),
-          ),
-        ],
-      );
-}
-
 /// A note under the list: ink mono, never orange or yellow.
 class MenuNote extends StatelessWidget {
   const MenuNote(this.text, {this.alert = false, this.ring = false, super.key});
@@ -256,53 +220,6 @@ class _BlurInState extends State<BlurIn> {
       child: widget.child,
     );
   }
-}
-
-/// A value that changes in place (decision BS): when [value] changes the
-/// child refills out of a 2px blur, and at rest or on first build it is plain.
-class BlurOnChange extends StatefulWidget {
-  const BlurOnChange({required this.value, required this.child, super.key});
-
-  final Object value;
-  final Widget child;
-
-  @override
-  State<BlurOnChange> createState() => _BlurOnChangeState();
-}
-
-class _BlurOnChangeState extends State<BlurOnChange> with SingleTickerProviderStateMixin {
-  late final AnimationController _run = AnimationController(vsync: this, duration: AtMotion.tFade, value: 1);
-  late final CurvedAnimation _curve = CurvedAnimation(parent: _run, curve: AtMotion.easeOut);
-
-  @override
-  void didUpdateWidget(BlurOnChange old) {
-    super.didUpdateWidget(old);
-    if (old.value != widget.value && !MediaQuery.disableAnimationsOf(context)) unawaited(_run.forward(from: 0));
-  }
-
-  @override
-  void dispose() {
-    _curve.dispose();
-    _run.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _curve,
-    builder: (context, child) {
-      final t = _curve.value;
-      return Opacity(
-        opacity: t,
-        child: ImageFiltered(
-          enabled: t < 1,
-          imageFilter: ImageFilter.blur(sigmaX: 2 * (1 - t), sigmaY: 2 * (1 - t)),
-          child: child,
-        ),
-      );
-    },
-    child: widget.child,
-  );
 }
 
 /// A boxed text field as the menu forms draw it: tile fill, ink edge while focused or invalid.

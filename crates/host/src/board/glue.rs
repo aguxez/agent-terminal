@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::board::client::{Client, Event, Message, TaskThread};
 use crate::board::drivers::{DriverKinds, Drivers};
-use crate::board::{channels, goals, worktree};
+use crate::board::{channels, direct, goals, worktree};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
 use crate::board::workers::{self, Ledger};
@@ -291,12 +291,14 @@ impl Glue {
         let tail = tokio::spawn(tail(self.client.clone(), after, missed, events));
         let mut tick = tokio::time::interval(IDLE_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let notices = host.notices();
         let mut lease_tick = tokio::time::interval(LEASE_TICK);
         lease_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = stopping.changed() => break,
                 _ = tick.tick() => {}
+                _ = notices.queued() => {}
                 _ = lease_tick.tick() => {
                     let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                     self.settle_goals(&terminals).await;
@@ -337,6 +339,7 @@ impl Glue {
             }
             let Some(terminals) = self.settle(&host, &principal, &mut bell).await else { continue };
             self.ring_opened(&host, &mut bell, &terminals).await;
+            self.tell_leads(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
             if self.mark_parked(&terminals) {
                 host.publish_board().await;
@@ -410,20 +413,43 @@ impl Glue {
     /// does not trust yet, then let the fleet say what moved. One workspace is
     /// a channel whether anybody is bound in it or not.
     async fn refresh_channels(&self, host: &Host) {
-        let snapshot = match host.runtime_fleet().await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                eprintln!("board: reading the fleet for its channels failed: {error:#}");
-                return;
+        for channel in host.served_channels().await {
+            if self.directory.stale(&channel) {
+                self.read_channel(&channel).await;
             }
-        };
-        for channel in channels::channels(&snapshot) {
-            if !self.directory.stale(&channel) {
-                continue;
-            }
-            self.read_channel(&channel).await;
+            self.learn_holds(&channel).await;
         }
         host.publish_board().await;
+    }
+
+    /// Who asked each question of `channel`, and when, where the feed never
+    /// said: a hold from before this run of the host is only in its task's
+    /// history, which is read once per change to the task.
+    async fn learn_holds(&self, channel: &str) {
+        for thread in self.directory.tasks(channel) {
+            let id = &thread.message.id;
+            if thread.message.task.as_ref().is_none_or(|task| task.blocked.is_none()) || self.directory.hold_of(id).is_some() {
+                continue;
+            }
+            let Some(seen) = channels::Seen::of(&thread) else { continue };
+            let history = match self.directory.history(id, &seen) {
+                Some(history) => history,
+                None => match self.client.thread_events(id).await {
+                    Ok(events) => {
+                        let history = channels::History::of(&events, id);
+                        self.directory.remember_history(id, seen, history.clone());
+                        history
+                    }
+                    Err(error) => {
+                        eprintln!("board: reading who put task #{id} on hold failed: {error:#}");
+                        continue;
+                    }
+                },
+            };
+            if let Some(ask) = history.ask {
+                self.directory.remember_blocked(id, &ask.actor, ask.at);
+            }
+        }
     }
 
     /// Read one channel's tasks now, whatever the floor says: the feed named it.
@@ -758,14 +784,7 @@ impl Glue {
     /// Start a lead for each open goal that has none, oldest first. A start
     /// runs on a task of its own, as a worker's does.
     async fn lead_goals(&self, host: &Arc<Host>, terminals: &[Terminal]) {
-        let fleet = match host.runtime_fleet().await {
-            Ok(fleet) => fleet,
-            Err(error) => {
-                eprintln!("board: reading the fleet for its goals failed: {error:#}");
-                return;
-            }
-        };
-        for channel in channels::channels(&fleet) {
+        for channel in host.served_channels().await {
             let goals = goals::goals_in(&self.directory.tasks(&channel));
             let starting = {
                 let runs = lock(&self.goals);
@@ -1236,6 +1255,26 @@ impl Glue {
         holding
     }
 
+    /// Hand the doorbell each notice of a direct message to a worker
+    /// (decision CN), and give up on those no lead can come to hear.
+    async fn tell_leads(&self, host: &Host, bell: &mut Doorbell, terminals: &[Terminal]) {
+        let notices = host.notices();
+        for notice in notices.telling() {
+            let finished = self.directory.finished_goal(&notice.channel, &notice.goal).is_some();
+            let lead = workers::lead_for(&notice.channel, Some(&notice.goal), terminals);
+            let gave_up = lock(&self.goals).gave_up.contains(&notice.goal);
+            if let Some(reason) = direct::unreachable(&notice.goal, finished, lead, gave_up, self.drivers.is_some()) {
+                bell.withdraw(&direct::thread(&notice.id));
+                host.notice_failed(&notice.id, &reason);
+            }
+        }
+        for notice in notices.take_queued() {
+            if let Some(ring) = bell.note(Note::direct(&notice), terminals) {
+                self.deliver(host, bell, ring).await;
+            }
+        }
+    }
+
     /// Type one ring, unless the thread it names has moved on: the task was
     /// claimed meanwhile, or the mention was answered.
     async fn deliver(&self, host: &Host, bell: &mut Doorbell, ring: Ring) {
@@ -1243,7 +1282,26 @@ impl Glue {
             bell.forget(&ring.profile, ring.note.thread());
             return;
         }
-        if let Err(error) = host.ring(&ring.pane, &ring.line).await {
+        let typed = host.ring(&ring.pane, &ring.line).await;
+        if let Note::Direct { notice, .. } = &ring.note {
+            match &typed {
+                Ok(()) => host.notice_told(notice, &ring.pane).await,
+                // A lead that is busy by now hears later, as below. One that
+                // is idle and still did not take the line will not by itself,
+                // and the person is told so.
+                Err(error) if !host.busy(&ring.pane).await => {
+                    eprintln!("board: telling {} of a direct message failed: {error:#}", ring.profile);
+                    bell.forget(&ring.profile, ring.note.thread());
+                    if let Some(sentence) = &ring.introduction {
+                        bell.introduce(&ring.profile, sentence);
+                    }
+                    host.notice_failed(notice, &format!("{error:#}"));
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+        if let Err(error) = typed {
             // The agent started a turn or asked something between the read and
             // the send: hold the note for when it is idle again, and say what
             // the join owed it again with that ring.
@@ -1276,6 +1334,7 @@ impl Glue {
                 }
             },
             Note::Done { .. } | Note::Opened { .. } | Note::Nudge { .. } => true,
+            Note::Direct { channel, goal, .. } => self.directory.finished_goal(channel, goal).is_none(),
             // The lead hears about a stuck worker only while the worker still
             // holds the task.
             Note::Stuck { id, holder, .. } => {
@@ -1875,6 +1934,7 @@ async fn tail(client: Client, mut after: Option<String>, missed: Vec<Event>, eve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use at_proto::{NoticeState, ServerMsg};
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call};
     use crate::runtime::Runtime as _;
     use crate::runtime::{RuntimeAgent, Status};
@@ -2055,7 +2115,7 @@ mod tests {
 
         let hold = directory.hold_of("12").expect("the hold");
         assert_eq!(hold.actor, "local:user:ada+codex-2");
-        assert_eq!(Some(hold.at), at_seconds("2026-11-23T10:20:00.000Z"));
+        assert_eq!(hold.at, at_seconds("2026-11-23T10:20:00.000Z"));
     }
 
     #[test]
@@ -2772,6 +2832,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_first_goal_of_a_workspace_with_no_lead_and_no_channel_yet_starts_one() {
+        const FOLDER: &str = "/home/u/workspace/datfit-app";
+        let (url, saw) = recording_board(vec![
+            ("GET", "/messages/50", 200, r#"{"message":{"id":"50","channel":"datfit-app","text":"cut the first load"},"replies":[]}"#),
+            ("GET", "/tasks", 200, r#"{"tasks":[{"message":{"id":"50","channel":"datfit-app","text":"cut the first load","labels":{"goal":"50"},"task":{"state":"ready","by":"local:user:ada"}}}]}"#),
+            ("*", "", 200, r#"{"ok":true}"#),
+        ])
+        .await;
+        // herdr names no repo here, so the fleet takes the channel from the
+        // folder, not the label.
+        let fleet = fleet_with(vec![fake_workspace("w1", "datfit", None)], vec![fake_pane("w1:p1", "w1", Some(FOLDER))], Vec::new());
+        let runtime = Arc::new(crate::runtime::fake::FakeRuntime::new(fleet).with_tab("w1:t2", "w1:p2"));
+        let host = Arc::new(Host::new(
+            runtime.clone(),
+            "at-hh".into(),
+            "devbox".into(),
+            crate::uploads::Uploads::new(std::env::temp_dir().join("at-hh-test-uploads")),
+            Arc::default(),
+            Some(Client::for_test(&url, "local:user:ada")),
+        ));
+        host.refresh().await.expect("the fleet");
+        let phone = host.fleet().await.workspaces[0].channel.clone().expect("a channel to post to");
+        assert_eq!(phone.id.0, "datfit-app");
+
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        glue.open_goal("50", &phone.id.0).await;
+        glue.refresh_channels(&host).await;
+        let terminals = glue.terminals(&host, "local:user:ada", &mut Doorbell::new()).await.expect("fleet");
+        assert!(terminals.is_empty(), "nobody leads or works here yet");
+        glue.lead_goals(&host, &terminals).await;
+        until("the lead started", || starts_of_agents(&runtime).len() == 1).await;
+        until("the goal kept for it", || lock(&saw).iter().any(|line| line.starts_with("POST /tasks/50/assign"))).await;
+
+        assert!(
+            runtime.calls().iter().any(|call| matches!(call, Call::CreateTab { cwd: Some(cwd), parent: None, .. } if cwd == FOLDER)),
+            "a lead in the workspace's folder: {:?}",
+            runtime.calls()
+        );
+        let labels = runtime.snapshot().await.expect("the fleet").panes.into_iter().find(|pane| pane.id == "w1:p2").expect("the lead").labels;
+        assert_eq!((labels.get("goal").map(String::as_str), labels.get("channel").map(String::as_str)), (Some("50"), Some("datfit-app")));
+    }
+
+    #[tokio::test]
+    async fn a_question_from_before_this_run_gets_its_asker_and_time_from_the_tasks_history() {
+        let (url, saw) = recording_board(vec![
+            ("GET", "/tasks", 200, r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"Reminders","labels":{"goal":"40"},"task":{"state":"claimed","by":"local:user:ada"}}},{"message":{"id":"41","channel":"agent-terminal","text":"Migrate","labels":{"goal":"40"},"task":{"state":"blocked","epoch":1,"blocked":{"reason":"apply it on staging?"}}}}]}"#),
+            ("GET", "/events", 200, r#"{"events":[{"cursor":"44","type":"task.blocked","createdAt":"2026-12-02T10:20:00.000Z","payload":{"id":"41","reason":"apply it on staging?","by":{"actor":"local:user:ada+codex-2","principal":"local:user:ada","profile":"codex-2"}}}]}"#),
+            ("*", "", 200, r#"{"ok":true}"#),
+        ])
+        .await;
+        let (host, _runtime) = goal_host(&url, &[]).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("vb"), host.directory());
+        glue.refresh_channels(&host).await;
+
+        let channel = host.fleet().await.workspaces[0].channel.clone().expect("a channel");
+        let goal = &channel.goals[0];
+        assert_eq!((goal.id.0.as_str(), goal.title.as_str(), goal.done, goal.tasks), ("40", "Reminders", 0, 1));
+        assert_eq!(
+            goal.questions,
+            vec![at_proto::GoalQuestion {
+                task: at_proto::TaskId("41".into()),
+                by: at_proto::Author::Agent { pane: None, profile: "codex-2".into() },
+                text: "apply it on staging?".into(),
+                at: at_seconds("2026-12-02T10:20:00.000Z"),
+            }]
+        );
+
+        let reads = || lock(&saw).iter().filter(|line| line.starts_with("GET /events")).count();
+        let before = reads();
+        glue.refresh_channels(&host).await;
+        assert_eq!(reads(), before, "a hold already known is not read again");
+    }
+
+    #[tokio::test]
     async fn a_goals_own_task_rings_nobody() {
         let (url, _) = recording_board(vec![(
             "GET",
@@ -3243,6 +3377,85 @@ mod tests {
     fn mark_on(runtime: &crate::runtime::fake::FakeRuntime, pane: &str) -> Option<String> {
         let fleet = runtime.fleet_now();
         fleet.panes.iter().find(|candidate| candidate.id == pane)?.labels.get(&crate::board::stuck::mark_key("289")).cloned()
+    }
+
+    fn direct_draft(channel: &str, goal: &str) -> direct::Draft {
+        direct::Draft {
+            at: 1_796_206_380,
+            heard: direct::Heard { channel: channel.into(), goal: goal.into(), task: "42".into(), lead: None },
+            worker: at_proto::PaneId("w1:p2".into()),
+            profile: "hermes-3".into(),
+            name: "hermes 02".into(),
+            text: "use sqlite, not postgres".into(),
+            with_files: None,
+            lead_name: None,
+        }
+    }
+
+    fn lead_of_40(pane: &str, status: Status) -> Vec<Terminal> {
+        vec![Terminal { goal: Some("40".into()), kind: Some("hermes".into()), status, ..Terminal::test(pane, "hermes") }]
+    }
+
+    #[tokio::test]
+    async fn a_busy_lead_hears_of_a_direct_message_once_it_is_idle_and_the_phone_is_told() {
+        let (host, runtime) = stuck_team("http://127.0.0.1:9/api/board", Status::Working).await;
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut events = host.subscribe();
+        let mut bell = Doorbell::new();
+        let notice = host.notices().add(direct_draft("agent-terminal", "40"));
+
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Working)).await;
+        assert_eq!(typed_into(&runtime, "w1:p1"), Vec::<String>::new(), "mid-turn");
+        assert_eq!(host.notices().get(&notice.id).map(|notice| notice.state), Some(NoticeState::Telling));
+
+        for ring in bell.observe(&lead_of_40("w1:p1", Status::Idle)) {
+            glue.deliver(&host, &mut bell, ring).await;
+        }
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle)).await;
+        let typed = typed_into(&runtime, "w1:p1");
+        assert_eq!(
+            typed,
+            ["board: a notice for you, the lead of goal #40 in channel agent-terminal: at 2026-12-02 10:13 UTC the person wrote to hermes-3 directly, while it holds task #42. hermes-3 already has the message. Their words in full: \"use sqlite, not postgres\". Treat them as a new instruction from the person for task #42, and replan if they conflict with your plan. This is not a task or a question: there is nothing to claim or answer"],
+        );
+        assert_eq!(typed_into(&runtime, "w1:p2"), Vec::<String>::new(), "the worker is told nothing more");
+        let told = std::iter::from_fn(|| events.try_recv().ok()).find_map(|message| match message {
+            ServerMsg::LeadNotice(notice) => Some(notice),
+            _ => None,
+        });
+        assert_eq!(told.map(|notice| (notice.state, notice.lead)), Some((NoticeState::Told, Some(at_proto::PaneId("w1:p1".into())))));
+    }
+
+    #[tokio::test]
+    async fn a_direct_message_no_lead_can_hear_fails_and_can_be_tried_again() {
+        let (host, runtime) = stuck_team("http://127.0.0.1:9/api/board", Status::Working).await;
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        let state = |id: &str| host.notices().get(id).map(|notice| notice.state);
+        let failed = |id: &str| matches!(state(id), Some(NoticeState::Failed { .. }));
+
+        let gone = host.notices().add(direct_draft("agent-terminal", "40"));
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p9", Status::Idle)).await;
+        assert!(failed(&gone.id), "an idle lead that did not take the line: {:?}", state(&gone.id));
+
+        host.notices().again(&gone.id).expect("it failed");
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle)).await;
+        assert_eq!(state(&gone.id), Some(NoticeState::Told));
+        assert_eq!(typed_into(&runtime, "w1:p1").len(), 1);
+
+        let unstarted = host.notices().add(direct_draft("agent-terminal", "41"));
+        glue.tell_leads(&host, &mut bell, &[]).await;
+        assert_eq!(state(&unstarted.id), Some(NoticeState::Telling), "its lead may still start");
+        lock(&glue.goals).gave_up.insert("41".into());
+        glue.tell_leads(&host, &mut bell, &[]).await;
+        assert!(failed(&unstarted.id));
+
+        let over = host.notices().add(direct_draft("agent-terminal", "40"));
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Working)).await;
+        let done = serde_json::from_str(r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"},"task":{"state":"completed"}},"replies":0}"#).expect("a goal");
+        host.directory().put("agent-terminal", vec![done]);
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Working)).await;
+        assert!(failed(&over.id));
+        assert!(bell.observe(&lead_of_40("w1:p1", Status::Idle)).is_empty(), "nothing is left to type");
     }
 
     #[tokio::test]

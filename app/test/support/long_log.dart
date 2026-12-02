@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
@@ -11,7 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// Long conversations as the app holds them, for the guards in `flutter test`
 /// and the profile benchmark in `integration_test/`: markdown, code tiles,
-/// tables, tool lines, your messages and an agent's runs, in zen and in a channel.
+/// tables, tool lines, your messages and an agent's runs, in zen and in a goal.
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
@@ -86,76 +86,58 @@ Map<String, Object?> _message(int id, {required bool you, required String text, 
       if (thread != null) 'thread': '$thread',
     };
 
-/// Entries `[from, from + count)` of a channel's log: your post, then an
-/// agent's run of two messages, a task line that finishes, a host line. A
-/// finished task's line moves to when it finished; [inOrder] finishes it where
-/// it stands, so the log ends on an agent's message.
-List<Map<String, Object?>> channelEntries(int from, int count, {bool inOrder = false}) {
-  final out = <Map<String, Object?>>[];
-  var id = from;
-  while (out.length < count) {
-    final n = id;
-    out.add(_message(id++, you: true, text: 'post $n: add the reminder and split it into tasks'));
-    out.add(_message(id++, you: false, text: reply(n)));
-    out.add(_message(id++, you: false, text: reply(n + 1)));
-    out.add({
-      'kind': 'task',
-      'id': '${id++}',
-      'by': {'kind': 'agent', 'pane': zenPane, 'profile': 'hermes'},
-      'at': 1795340000 + n,
-      'title': 'Task $n: write the template',
-      'state': 'done',
-      'holder': {'kind': 'agent', 'pane': 'w17:pZ1', 'profile': 'codex'},
-      'result': 'migration $n · a1c9e3',
-      'finished_at': inOrder ? 1795340000 + n : 1795340100 + n,
-    });
-    out.add({
-      'kind': 'host',
-      'at': 1795340000 + n,
-      'did': {
-        'kind': 'started',
-        'lead': zenPane,
-        'workers': ['w17:pZ1'],
-      },
-    });
-  }
-  return out.take(count).toList();
-}
-
 ServerMsg _channelMsg(int from, List<Map<String, Object?>> entries) => ServerMsg.fromJson(
       jsonObject(jsonEncode({'type': 'channel', 'channel': 'nails', 'from': from, 'entries': entries})),
     );
 
-AppState channelState(int count, {bool inOrder = false}) {
+const goalId = '9000000';
+
+/// Entries `[from, from + count)` of a goal's thread: your reply, then two
+/// messages from its lead.
+List<Map<String, Object?>> goalReplies(int from, int count) => [
+      for (var n = from; n < from + count; n++)
+        _message(n, you: n % 3 == 0, text: n % 3 == 0 ? 'reply $n: keep the reminder job small' : reply(n), thread: int.parse(goalId)),
+    ];
+
+AppState goalState(int count) {
+  final goal = {
+    'kind': 'goal',
+    'id': goalId,
+    'by': {'kind': 'you'},
+    'at': 1795340000,
+    'text': 'Reminder email before each booking',
+    'state': 'working',
+    'tasks': 0,
+    'lead': {'kind': 'agent', 'pane': zenPane, 'profile': 'hermes'},
+  };
   final state = reduce(_base(), const ConnectionEvent(Connection.live));
-  return reduce(state, ServerEvent(_channelMsg(0, channelEntries(0, count, inOrder: inOrder))));
+  return reduce(state, ServerEvent(_channelMsg(0, [goal, ...goalReplies(1, count)])));
 }
 
-/// The channel's log after [more] entries arrived at its end.
-AppState channelGrew(AppState state, int more, {bool inOrder = false}) {
-  final id = state.channelOf(workspaceId)?.id;
-  final held = id == null ? 0 : state.channelById(id)?.ordered.length ?? 0;
-  return reduce(state, ServerEvent(_channelMsg(held, channelEntries(1000 + held, more, inOrder: inOrder))));
+/// The goal's thread after [more] messages arrived at its end.
+AppState goalGrew(AppState state, int more) {
+  final held = state.channelById('nails')?.ordered.length ?? 0;
+  return reduce(state, ServerEvent(_channelMsg(held, goalReplies(held, more))));
 }
 
-Widget channelScreen(AppState state) => MaterialApp(
+Widget goalScreen(AppState state) => MaterialApp(
       home: Material(
-        child: ChannelScreen(
+        child: GoalScreen(
           state: state,
           workspaceId: workspaceId,
+          goalId: goalId,
           onBack: () {},
           onOpenAgent: (_) {},
-          onWatch: () {},
-          onUnwatch: () {},
-          onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
-          onResume: (_) => true,
+          onOpenTerminal: (_) {},
+          onWatch: (_) {},
+          onUnwatch: (_) {},
+          onPost: (_, _, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) => true,
+          onResume: (_, _) => true,
           onRetryPost: (_) {},
           onDeletePost: (_) {},
           onRetry: () {},
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,
-          readAt: (_) => null,
-          onRead: (_, _) {},
         ),
       ),
     );

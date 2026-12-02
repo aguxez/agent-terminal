@@ -421,6 +421,7 @@ fn holder_and_hold(message: &Message, asked: &BTreeMap<String, Held>, faces: &Fa
     let holder = task
         .and_then(|task| task.claim.as_ref().map(|claim| faces.author(&claim.actor)))
         .or_else(|| task.filter(|task| task.blocked.is_some()).and(question).map(|held| held.by.clone()));
+    let at = question.and_then(|held| held.at);
     let hold = match task.and_then(|task| task.blocked.as_ref()) {
         // The board's own word for what is asked now; who asked comes from its
         // history, else the claim's holder, the one a hold comes from.
@@ -431,8 +432,9 @@ fn holder_and_hold(message: &Message, asked: &BTreeMap<String, Held>, faces: &Fa
                 .unwrap_or_else(|| faces.message_author(message)),
             text: blocked_note.reason.clone(),
             answered: false,
+            at,
         }),
-        None => question.map(|held| Hold { by: held.by.clone(), text: held.text.clone(), answered: true }),
+        None => question.map(|held| Hold { by: held.by.clone(), text: held.text.clone(), answered: true, at }),
     };
     (holder, hold)
 }
@@ -496,24 +498,9 @@ fn goal_entry(
         .collect();
     let terms = terms::from_labels(&message.labels);
     let hardline = crate::board::hardline::ask_of(Some(message), &members, terms.as_ref(), asked, crate::board::glue::unix_now()).filter(|_| open);
-    // A parked question holds back nothing: the goal's other tasks carry on, so
-    // the goal does not read blocked until the question is asked.
-    let parked = hardline.as_ref().is_some_and(|ask| ask.parked);
-    let held = |message: &Message| {
-        message.task.as_ref().is_some_and(|task| task.blocked.is_some()) && !(parked && crate::board::hardline::line_of(message).is_some())
-    };
     let unstarted = facts.unstarted.get(id).filter(|_| open);
-    let state = if unstarted.is_some() {
-        TaskState::Failed
-    } else if open && (held(message) || members.iter().any(|member| held(member))) {
-        TaskState::Blocked
-    } else if parked && hardline.as_ref().is_some_and(|ask| ask.task.0 == id) {
-        // The lead's own question blocks the goal on the board; parked, it
-        // still reads as working, as a worker's parked question does.
-        TaskState::Working
-    } else {
-        task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting)
-    };
+    let parked = hardline.as_ref().filter(|ask| ask.parked).map(|ask| ask.task.0.as_str());
+    let state = goal_state(message, &members, parked, unstarted.is_some());
     let (holder, hold) = holder_and_hold(message, asked, faces);
     let closer = facts.closers.get(id).filter(|actor| *actor != &faces.principal);
     let lead = holder
@@ -542,6 +529,35 @@ fn goal_entry(
         hardline,
         receipt: (state == TaskState::Done).then(|| crate::board::receipt::from_labels(&message.labels)).flatten(),
     })
+}
+
+/// Whether a task waits on the person now. While the goal's hard-line question
+/// is parked (`parked`, the task it is asked on), a task held on a hard line
+/// asks nothing yet.
+pub(crate) fn asks(message: &Message, parked: Option<&str>) -> bool {
+    message.task.as_ref().is_some_and(|task| task.blocked.is_some())
+        && !(parked.is_some() && crate::board::hardline::line_of(message).is_some())
+}
+
+/// A goal's state as the phone reads it, from its `root`, its tasks
+/// (`members`), the task its parked question is on, and whether its lead
+/// failed to start.
+pub(crate) fn goal_state(root: &Message, members: &[&Message], parked: Option<&str>, unstarted: bool) -> TaskState {
+    let task = root.task.as_ref();
+    let open = task.is_some_and(|task| !crate::board::channels::finished(&task.state));
+    if unstarted && open {
+        TaskState::Failed
+    } else if open && (asks(root, parked) || members.iter().any(|member| asks(member, parked))) {
+        // A parked question holds back nothing: the goal's other tasks carry
+        // on, so the goal does not read blocked until the question is asked.
+        TaskState::Blocked
+    } else if parked == Some(root.id.as_str()) {
+        // The lead's own question blocks the goal on the board; parked, it
+        // still reads as working, as a worker's parked question does.
+        TaskState::Working
+    } else {
+        task.map(|task| state_of(&task.state)).unwrap_or(TaskState::Waiting)
+    }
 }
 
 /// Who closed a goal: the host when it settled it (its `settled` label), the

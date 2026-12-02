@@ -482,7 +482,7 @@ NotificationPlan planForFailed(FailedNote note) {
 
 /// A task (or goal) an agent holds for you: Resume and Reply, Android's inline
 /// reply posting to the task's thread (OD `notifications.html?os=android-review`,
-/// R1/R2). Without Answer while locked only a tap opens the channel.
+/// R1/R2). Without Answer while locked only a tap opens the app on it.
 NotificationPlan planForHeld(HeldNote note, {required bool answerWhileLocked}) {
   final harness = note.harness.name;
   final title = '${_spoken(note.harness)} needs you';

@@ -4,7 +4,6 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/home.dart';
 import 'package:agent_terminal/screens/voice_glyph.dart';
 import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
 import 'package:agent_terminal/voice/voice_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -111,10 +110,10 @@ Widget _home(
 }) =>
     HomeScreen(
       state: state,
-      settings: const Settings(),
       onOpenAgent: (_) {},
       onOpenWorkspace: (_) {},
-      onAgentMenu: (_) {},
+      onWorkspaceMenu: (_) {},
+      onOpenQuestion: (_, _) {},
       onHomeMenu: () {},
       onSettings: () {},
       onRetry: () {},
@@ -148,7 +147,7 @@ VoiceBandState _says(WidgetTester tester) => tester.widget<VoiceBandContent>(fin
 void main() {
   setUp(() => TestWidgetsFlutterBinding.ensureInitialized());
 
-  testWidgets('the glyph sits 16px above the bottom and never moves', (tester) async {
+  testWidgets('the glyph sits 16px above the foot and never moves', (tester) async {
     phone(tester);
     await tester.pumpWidget(frame(_home(_state(), voice: _Voice())));
     await tester.pumpAndSettle();
@@ -156,13 +155,15 @@ void main() {
     final glyph = tester.getRect(find.byType(VoiceGlyph));
     expect(glyph.size, const Size(48, 48));
     expect(glyph.right, 412 - AtSpace.edgeHome);
-    expect(glyph.bottom, 915 - 16);
+    expect(glyph.bottom, lessThan(915 - 16), reason: 'the foot is under it');
     expect(tester.getRect(find.byType(VoiceBand)).width, 412);
 
-    // agents waiting or not, the glyph keeps its place
-    await tester.pumpWidget(frame(_home(_state(fleet: _quiet), voice: _Voice())));
-    await tester.pumpAndSettle();
-    expect(tester.getRect(find.byType(VoiceGlyph)).bottom, 915 - 16);
+    // agents waiting or not, and with devbox slow to answer, the glyph keeps its place
+    for (final state in [_state(fleet: _quiet), _state(connection: Connection.reconnecting)]) {
+      await tester.pumpWidget(frame(_home(state, voice: _Voice())));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(VoiceGlyph)), glyph);
+    }
   });
 
   testWidgets('a tap turns voice on and again off', (tester) async {

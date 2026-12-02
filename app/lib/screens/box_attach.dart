@@ -1,7 +1,7 @@
-/// What zen's box and a channel's box share for carrying things (decisions AB,
-/// AY): the attached strip, the tray a left swipe slides out, the + menu and
-/// the two pickers, and the mic. Both screens build from this, so a change
-/// here reaches both (decision BI).
+/// What zen's box and a goal's or a workspace's box share for carrying things
+/// (decisions AB, AY): the attached strip, the tray a left swipe slides out, the
+/// + menu and the two pickers, and the mic. All of them build from this, so a
+/// change here reaches each (decision BI).
 library;
 
 import 'dart:async';
@@ -16,6 +16,11 @@ import '../state/paste_media.dart';
 import 'attach_menu.dart';
 import 'composer.dart';
 import 'conversation.dart' show boxSwipe;
+import 'media_sheet.dart';
+
+/// The media sheet a box opens unless a test picks for it.
+Future<List<Attachment>?> sheetMedia(BuildContext context, List<Attachment> attached) =>
+    openMediaSheet(context, attached: attached);
 
 mixin BoxAttach<T extends StatefulWidget> on State<T>, TickerProvider {
   late final _attach = AnimationController(

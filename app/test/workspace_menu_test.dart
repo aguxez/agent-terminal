@@ -11,6 +11,7 @@ import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -65,17 +66,15 @@ Widget _sheet(Widget child) =>
 
 Widget _home(
   AppState state, {
-  required void Function(Workspace) onOpen,
-  void Function(Workspace)? onDrawer,
-  void Function(Pane)? onAgent,
+  required void Function(Workspace) onMenu,
+  void Function(Workspace)? onOpen,
 }) =>
     HomeScreen(
       state: state,
-      settings: const Settings(),
-      onOpenAgent: onAgent ?? (_) {},
-      onOpenWorkspace: onOpen,
-      onOpenDrawer: onDrawer,
-      onAgentMenu: (_) {},
+      onOpenAgent: (_) {},
+      onOpenWorkspace: onOpen ?? (_) {},
+      onWorkspaceMenu: onMenu,
+      onOpenQuestion: (_, _) {},
       onHomeMenu: () {},
       onSettings: () {},
       onRetry: () {},
@@ -137,49 +136,37 @@ void main() {
     expect(commits, 0);
   });
 
-  group('holding a workspace name', () {
-    testWidgets('a tap opens the drawer, not the menu; a 450 ms hold opens the menu', (tester) async {
+  group('holding a workspace row', () {
+    testWidgets('a tap opens the workspace, not the menu; a 450 ms hold opens the menu', (tester) async {
+      final menus = <String>[];
       final opened = <String>[];
-      final drawers = <String>[];
-      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onMenu: (w) => menus.add(w.id), onOpen: (w) => opened.add(w.id))));
 
       await tester.tap(find.text('datfit'));
       await tester.pumpAndSettle();
-      expect(opened, isEmpty);
-      expect(drawers, ['w1']);
+      expect(menus, isEmpty);
+      expect(opened, ['w1']);
 
       final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(opened, isEmpty, reason: 'the hold is 450 ms');
+      expect(menus, isEmpty, reason: 'the hold is 450 ms');
       final pressed = tester.widget<AnimatedScale>(
         find.ancestor(of: find.text('datfit'), matching: find.byType(AnimatedScale)).first,
       );
       expect(pressed.scale, 0.97, reason: 'the name presses in while held');
-      final tile = tester.widget<AnimatedScale>(
-        find.ancestor(of: find.byType(AgentTile), matching: find.byType(AnimatedScale)).first,
-      );
-      expect(tile.scale, 1, reason: 'the name presses in, not the tiles beside it');
 
       await tester.pump(const Duration(milliseconds: 100));
-      expect(opened, ['w1']);
+      expect(menus, ['w1']);
       await gesture.up();
       await tester.pumpAndSettle();
-      expect(drawers, ['w1'], reason: 'the release that ends a hold is not a tap');
+      expect(opened, ['w1'], reason: 'the release that ends a hold is not a tap');
     });
 
-    testWidgets('a tap anywhere on the row opens the drawer and presses the name in; a tile keeps its tap', (tester) async {
-      final drawers = <String>[];
-      final agents = <String>[];
-      await tester.pumpWidget(frame(_home(
-        _state(),
-        onOpen: (_) {},
-        onDrawer: (w) => drawers.add(w.id),
-        onAgent: (p) => agents.add(p.id),
-      )));
-      final row = tester.getRect(find.byType(HoldRow));
-      final tile = tester.getRect(find.byType(AgentTile));
-      final gap = Offset(tile.left - 30, tile.center.dy);
-      expect(row.contains(gap), isTrue);
+    testWidgets('a tap anywhere on the row opens the workspace and presses the name in', (tester) async {
+      final opened = <String>[];
+      await tester.pumpWidget(frame(_home(_state(), onMenu: (_) {}, onOpen: (w) => opened.add(w.id))));
+      final count = tester.getRect(find.text('1 agent'));
+      final gap = Offset(count.left - 30, count.center.dy);
 
       final gesture = await tester.startGesture(gap);
       await tester.pump(const Duration(milliseconds: 60));
@@ -189,46 +176,57 @@ void main() {
       expect(name.scale, 0.97, reason: 'the name stands for the row it heads');
       await gesture.up();
       await tester.pumpAndSettle();
-      expect(drawers, ['w1']);
-
-      await tester.tap(find.byType(AgentTile));
-      await tester.pumpAndSettle();
-      expect(agents, ['w1:p1']);
-      expect(drawers, ['w1'], reason: 'a tile opens its agent, not the drawer');
+      expect(opened, ['w1']);
     });
 
     testWidgets('moving the finger cancels the hold', (tester) async {
-      final opened = <String>[];
-      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id))));
+      final menus = <String>[];
+      await tester.pumpWidget(frame(_home(_state(), onMenu: (w) => menus.add(w.id))));
 
       final gesture = await tester.startGesture(tester.getCenter(find.text('datfit')));
       await tester.pump(const Duration(milliseconds: 100));
       await gesture.moveBy(const Offset(0, 80));
       await tester.pump(const Duration(milliseconds: 600));
-      expect(opened, isEmpty);
+      expect(menus, isEmpty);
       await gesture.up();
       await tester.pumpAndSettle();
     });
 
-    testWidgets('a screen reader taps the name for the drawer and long-presses it for the menu', (tester) async {
+    testWidgets('a screen reader taps the name for the workspace and long-presses it for the menu', (tester) async {
       final handle = tester.ensureSemantics();
+      final menus = <String>[];
       final opened = <String>[];
-      final drawers = <String>[];
-      await tester.pumpWidget(frame(_home(_state(), onOpen: (w) => opened.add(w.id), onDrawer: (w) => drawers.add(w.id))));
+      await tester.pumpWidget(frame(_home(_state(), onMenu: (w) => menus.add(w.id), onOpen: (w) => opened.add(w.id))));
 
-      final node = tester.getSemantics(find.bySemanticsLabel('datfit, 1 agent'));
+      final node = tester.getSemantics(find.bySemanticsLabel('datfit, resting. Open workspace'));
       final data = node.getSemanticsData();
       expect(data.hasAction(SemanticsAction.tap), isTrue);
       expect(data.hasAction(SemanticsAction.longPress), isTrue);
 
       node.owner!.performAction(node.id, SemanticsAction.tap);
       await tester.pumpAndSettle();
-      expect(drawers, ['w1']);
-      expect(opened, isEmpty);
+      expect(opened, ['w1']);
+      expect(menus, isEmpty);
       node.owner!.performAction(node.id, SemanticsAction.longPress);
       await tester.pumpAndSettle();
-      expect(opened, ['w1']);
+      expect(menus, ['w1']);
       handle.dispose();
+    });
+
+    testWidgets('the context-menu key opens it from a keyboard, Enter opens the workspace', (tester) async {
+      final menus = <String>[];
+      final opened = <String>[];
+      await tester.pumpWidget(frame(_home(_state(), onMenu: (w) => menus.add(w.id), onOpen: (w) => opened.add(w.id))));
+      FocusScope.of(tester.element(find.byType(HoldRow))).nextFocus();
+      while (!Focus.of(tester.element(find.text('datfit'))).hasFocus) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(menus, ['w1']);
+      expect(opened, ['w1']);
     });
   });
 
@@ -661,10 +659,10 @@ void main() {
         );
         await tester.pumpWidget(frame(HomeScreen(
           state: _state(workspace: main()).copyWith(workspaces: [main(), made]),
-          settings: const Settings(),
           onOpenAgent: (_) {},
           onOpenWorkspace: (_) {},
-          onAgentMenu: (_) {},
+          onWorkspaceMenu: (_) {},
+          onOpenQuestion: (_, _) {},
           onHomeMenu: () {},
           onSettings: () {},
           onRetry: () {},

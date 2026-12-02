@@ -1,5 +1,5 @@
-/// A page's entrance, Next's in the terminal (decision AI) and a thread's or
-/// the channel's in decision BS: it fades in while it comes from [from] px
+/// A page's entrance, Next's in the terminal (decision AI) and a level
+/// uncovered by Back (decision CH): it fades in while it comes from [from] px
 /// to the side, in `--t-flip` on `--ease-out`.
 library;
 

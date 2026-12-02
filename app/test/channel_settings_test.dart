@@ -20,12 +20,12 @@ const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"
     '"linked_worktree":false,"path":"/home/aguxez/workspace/nails-development","panes":[],'
     '"channel":{"id":"nails","on_hold":0,"in_play":4}}]}';
 
-/// The frame's settings: the lead set for this channel, the workers on the host default.
+/// The frame's settings: the lead set for this workspace, the workers on the host default.
 const _settings = '{"type":"channel_settings","channel":"nails",'
     '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"}},"own":true},'
     '"workers":{"choice":{"harness":"codex","model":{"id":"gpt-6.2-sol"}}}}';
 
-/// decision BP: the workers set for this channel with no model of their own.
+/// decision BP: the workers set for this workspace with no model of their own.
 const _settingsNoModel = '{"type":"channel_settings","channel":"nails",'
     '"lead":{"choice":{"harness":"hermes","model":{"provider":"anthropic","id":"claude-opus-5-5"}},"own":true},'
     '"workers":{"choice":{"harness":"codex"},"own":true}}';
@@ -90,7 +90,6 @@ Widget _menu(_Holder holder, {int startAt = 1}) => MaterialApp(
             workspace: holder.state.workspaceById('w17')!,
             startAt: startAt,
             onClose: () {},
-            onChannel: () {},
             onReadSettings: () => holder.reads.add('nails'),
             onReadModels: holder.models.add,
             onSetRole: (role, choice) => holder.sets.add((role, choice)),
@@ -112,15 +111,14 @@ class _Left extends NavigatorObserver {
 }
 
 void main() {
-  testWidgets('the menu has no Channel settings row: the channel head opens it (BU)', (tester) async {
+  testWidgets('the menu has no settings row: the goal head opens it (BU)', (tester) async {
     phone(tester);
     final holder = _Holder(_state(more: const []));
     await tester.pumpWidget(_menu(holder));
 
-    for (final row in ['Channel', 'New agent']) {
-      expect(find.text(row), findsOneWidget);
-    }
-    expect(find.text('Channel settings'), findsNothing);
+    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Channel'), findsNothing);
+    expect(find.text('Workspace settings'), findsNothing);
     expect(find.text("its lead's and workers' harness and model"), findsNothing);
     expect(holder.reads, isEmpty);
   });
@@ -148,11 +146,11 @@ void main() {
     )));
     await tester.pumpAndSettle();
     expect(holder.reads, ['nails']);
-    expect(find.text('Channel settings'), findsOneWidget, reason: 'the level, empty until the host answers');
+    expect(find.text('Workspace settings'), findsOneWidget, reason: 'the level, empty until the host answers');
     expect(find.text('// lead'), findsNothing);
-    expect(find.text('nails › channel'), findsOneWidget);
+    expect(find.text('nails › workspace'), findsOneWidget);
 
-    await tester.tap(find.bySemanticsLabel('Back to the channel'));
+    await tester.tap(find.bySemanticsLabel('Back to the workspace'));
     await tester.pumpAndSettle();
     expect(left, isTrue);
     semantics.dispose();
@@ -172,7 +170,7 @@ void main() {
         ),
       ),
     ));
-    expect(find.text('Channel settings'), findsNothing);
+    expect(find.text('Workspace settings'), findsNothing);
   });
 
   testWidgets('settings: each role a harness row over its model row, and the note', (tester) async {
@@ -181,12 +179,12 @@ void main() {
     await tester.pumpWidget(_menu(_Holder(_state()), startAt: 5));
     await tester.pumpAndSettle();
 
-    expect(find.text('Channel settings'), findsOneWidget);
+    expect(find.text('Workspace settings'), findsOneWidget);
     expect(find.text('// lead'), findsOneWidget);
     expect(find.text('// workers'), findsOneWidget);
     expect(find.text('hermes --tui'), findsOneWidget);
     expect(find.text('anthropic · claude-opus-5-5'), findsOneWidget);
-    expect(find.text('set for this channel'), findsOneWidget);
+    expect(find.text('set for this workspace'), findsOneWidget);
     expect(find.text('codex'), findsNWidgets(2), reason: 'the harness name and its command');
     expect(find.text('gpt-6.2-sol'), findsOneWidget);
     expect(find.text('host default'), findsOneWidget);
@@ -205,7 +203,7 @@ void main() {
     await tester.pumpWidget(_menu(holder, startAt: 5));
     await tester.pumpAndSettle();
     expect(find.text('harness default'), findsOneWidget);
-    expect(find.text('set for this channel'), findsNWidgets(2));
+    expect(find.text('set for this workspace'), findsNWidgets(2));
 
     await tester.tap(_row('workers model, harness default'));
     await tester.pumpAndSettle();
@@ -248,9 +246,9 @@ void main() {
     await tester.tap(find.text('anthropic · claude-sonnet-4-5'));
     expect(holder.sets.last.$2.model, const HarnessModel(provider: 'anthropic', id: 'claude-sonnet-4-5'));
 
-    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.tap(find.bySemanticsLabel('Back to Workspace settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Channel settings'), findsOneWidget, reason: 'back to the settings level');
+    expect(find.text('Workspace settings'), findsOneWidget, reason: 'back to the settings level');
     semantics.dispose();
   });
 
@@ -292,7 +290,7 @@ void main() {
     expect(holder.models, ['hermes', 'codex', 'hermes']);
     expect(holder.sets, isEmpty);
 
-    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.tap(find.bySemanticsLabel('Back to Workspace settings'));
     await tester.pumpAndSettle();
     await tester.tap(_row('lead harness, hermes'));
     await tester.pumpAndSettle();
@@ -336,7 +334,7 @@ void main() {
     holder.state = _say(holder.state, '{"type":"refused","reason":"channel-settings.json: expected value at line 1 column 1"}');
     await tester.pumpWidget(_menu(holder, startAt: 5));
     await tester.pumpAndSettle();
-    expect(find.text('Channel settings'), findsOneWidget, reason: 'the title stays');
+    expect(find.text('Workspace settings'), findsOneWidget, reason: 'the title stays');
     expect(find.text("// the settings didn't load"), findsOneWidget);
     expect(find.widgetWithText(CodeTile, 'channel-settings.json: expected value at line 1 column 1'), findsOneWidget);
     expect(find.text('// lead'), findsNothing);
@@ -490,15 +488,15 @@ void main() {
     await tester.tap(_row('lead effort, high'));
     await tester.pumpAndSettle();
     expect(find.text('Choose an effort'), findsOneWidget);
-    expect(find.text('nails › channel'), findsOneWidget);
+    expect(find.text('nails › workspace'), findsOneWidget);
     expect(find.text('// lead · hermes · anthropic · claude-opus-5-5'), findsOneWidget);
     expect(_row('high, current'), findsOneWidget);
     expect(tester.getTopLeft(find.text('harness default')).dy, lessThan(tester.getTopLeft(find.text('none')).dy));
     expect(find.text('ultra'), findsOneWidget);
 
-    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.tap(find.bySemanticsLabel('Back to Workspace settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Channel settings'), findsOneWidget);
+    expect(find.text('Workspace settings'), findsOneWidget);
     expect(holder.sets, isEmpty);
 
     // Workers are on gpt-6-luna, whose by_model entry stops at max (no ultra).
@@ -511,7 +509,7 @@ void main() {
 
     await tester.tap(find.text('max'));
     await tester.pumpAndSettle();
-    expect(find.text('Channel settings'), findsOneWidget, reason: 'a pick goes back to Channel settings');
+    expect(find.text('Workspace settings'), findsOneWidget, reason: 'a pick goes back to Workspace settings');
     expect(
       holder.sets.single,
       (AgentRole.workers, const RoleChoice(harness: 'codex', model: HarnessModel(id: 'gpt-6-luna'), effort: 'max')),
@@ -522,7 +520,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('harness default'));
     await tester.pumpAndSettle();
-    expect(find.text('Channel settings'), findsOneWidget);
+    expect(find.text('Workspace settings'), findsOneWidget);
     expect(
       holder.sets.last,
       (
@@ -571,7 +569,7 @@ void main() {
     // Changing lead's harness from hermes (ultra) to claude (low..max) or agy (none) drops effort.
     holder.state = _say(holder.state, ultraWorkers);
     await tester.pumpWidget(_menu(holder, startAt: 5));
-    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.tap(find.bySemanticsLabel('Back to Workspace settings'));
     await tester.pumpAndSettle();
     await tester.tap(_row('lead harness, hermes'));
     await tester.pumpAndSettle();
@@ -579,7 +577,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(holder.sets.last, (AgentRole.lead, const RoleChoice(harness: 'claude')));
 
-    await tester.tap(find.bySemanticsLabel('Back to Channel settings'));
+    await tester.tap(find.bySemanticsLabel('Back to Workspace settings'));
     await tester.pumpAndSettle();
     await tester.tap(_row('lead harness, hermes'));
     await tester.pumpAndSettle();

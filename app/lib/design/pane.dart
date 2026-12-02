@@ -60,6 +60,7 @@ Future<T?> atSheet<T>({
   Color? barrierColor,
   bool isScrollControlled = false,
   AnimationStyle? sheetAnimationStyle,
+  bool enableDrag = true,
 }) async {
   final size = MediaQuery.sizeOf(context);
   final width = size.width;
@@ -70,6 +71,7 @@ Future<T?> atSheet<T>({
       barrierColor: barrierColor,
       isScrollControlled: isScrollControlled,
       sheetAnimationStyle: sheetAnimationStyle,
+      enableDrag: enableDrag,
       // A sheet belongs to the column under it, not to the whole window
       // (decision BD): 412 is the phone, 820 and a phone in landscape are 720.
       // Tight, so the sheet still fills that column instead of hugging its text.

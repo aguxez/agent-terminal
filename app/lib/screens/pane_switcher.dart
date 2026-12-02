@@ -22,7 +22,7 @@ class PaneSwitcher extends StatefulWidget {
     required this.onPick,
     required this.onClose,
     this.onWorkspaceMenu,
-    this.onAgentMenu,
+    this.onAgentPeek,
     this.activeOnly = false,
     this.onActiveOnly,
     this.docked = false,
@@ -42,8 +42,8 @@ class PaneSwitcher extends StatefulWidget {
   /// Holds a workspace's heading: the same workspace menu as on Home.
   final ValueChanged<Workspace>? onWorkspaceMenu;
 
-  /// Holds an agent's row: the same agent menu as on Home.
-  final ValueChanged<Pane>? onAgentMenu;
+  /// Holds an agent's row: its peek.
+  final ValueChanged<Pane>? onAgentPeek;
 
   /// `active` is picked: only agents working, needing you or finished are
   /// listed, while any is.
@@ -83,7 +83,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final onWorkspaceMenu = widget.onWorkspaceMenu;
-    final onAgentMenu = widget.onAgentMenu;
+    final onAgentPeek = widget.onAgentPeek;
     final active = state.workspaces
         .expand((w) => w.panes)
         .where(_active)
@@ -120,7 +120,7 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
                   where: where,
                   current: pane.id == widget.currentPaneId,
                   onTap: () => widget.onPick(pane),
-                  onHold: onAgentMenu == null ? null : () => onAgentMenu(pane),
+                  onHold: onAgentPeek == null ? null : () => onAgentPeek(pane),
                 ),
             ],
           ),
@@ -342,7 +342,7 @@ class _PaneRow extends StatelessWidget {
   final bool current;
   final VoidCallback onTap;
 
-  /// Opens the agent menu; shells have none.
+  /// Opens the agent peek; shells have none.
   final VoidCallback? onHold;
 
   @override

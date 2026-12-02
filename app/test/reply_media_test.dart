@@ -4,7 +4,7 @@ import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/markdown_view.dart';
 import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/terminal.dart';
@@ -23,7 +23,7 @@ const _zenFleet = r'''{"type":"fleet","revision":3,"workspaces":[
  {"id":"w1","label":"datfit","repo":"datfit","linked_worktree":false,"panes":[
    {"id":"w1:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"idle","completion_seq":12,"state_change_seq":40},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}]}]}''';
 
-const _channelFleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+const _boardFleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
     '"linked_worktree":false,"path":"/home/aguxez/workspace/nails-development","panes":['
     '{"id":"w17:p38","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working",'
     '"completion_seq":12,"state_change_seq":40},"title":"Lead","size":{"cols":120,"rows":40},'
@@ -76,38 +76,42 @@ Widget _zen(AppState state) => MaterialApp(
       ),
     );
 
-AppState _channelState(List<String> entries) {
+AppState _goalState(List<String> entries) {
   var state = reduce(const AppState(), ServerEvent(ServerMsg.fromJson(jsonObject(_welcome))));
-  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_channelFleet))));
+  state = reduce(state, ServerEvent(ServerMsg.fromJson(jsonObject(_boardFleet))));
   state = reduce(
     state,
     ServerEvent(ServerMsg.fromJson(jsonObject(
-        '{"type":"channel","channel":"nails","from":0,"entries":[${entries.join(',')}]}'))),
+        '{"type":"channel","channel":"nails","from":0,"entries":[${[_goal, ...entries].join(',')}]}'))),
   );
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-String _message(String id, String by, String text, {String media = '[]', String? thread}) =>
-    '{"kind":"message","id":"$id","by":$by,"at":1795340040,"text":${jsonEncode(text)}'
-    '${thread == null ? '' : ',"thread":"$thread"'}${media == '[]' ? '' : ',"media":$media'}}';
+const _goal = '{"kind":"goal","id":"2","by":{"kind":"you"},"at":1795340030,"text":"Send the reminder",'
+    '"state":"working","tasks":1,"lead":$_agent}';
+
+String _message(String id, String by, String text, {String media = '[]', String thread = '2'}) =>
+    '{"kind":"message","id":"$id","by":$by,"at":1795340040,"text":${jsonEncode(text)},'
+    '"thread":"$thread"${media == '[]' ? '' : ',"media":$media'}}';
 
 const _agent = '{"kind":"agent","pane":"w17:p38","profile":"hermes"}';
 const _ada = '{"kind":"someone","handle":"ada"}';
 
-Widget _channel(AppState state, {String? focusTask}) => MaterialApp(
+Widget _board(AppState state) => MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
         color: AtColors.bg,
-        child: ChannelScreen(
+        child: GoalScreen(
           state: state,
           workspaceId: 'w17',
-          focusTask: focusTask,
+          goalId: '2',
           onBack: () {},
           onOpenAgent: (_) {},
-          onWatch: () {},
-          onUnwatch: () {},
-          onPost: (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
-          onResume: (_) => true,
+          onOpenTerminal: (_) {},
+          onWatch: (_) {},
+          onUnwatch: (_) {},
+          onPost: (_, _, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) => true,
+          onResume: (_, _) => true,
           onRetryPost: (_) {},
           onDeletePost: (_) {},
           onRetry: () {},
@@ -275,14 +279,14 @@ void main() {
     });
   });
 
-  group('channel', () {
+  group("a goal's conversation", () {
     testWidgets('an agent message draws its photos under its text, as zen does', (tester) async {
       phone(tester);
       final ids = [for (var i = 1; i <= 3; i++) _id(i)];
       for (final id in ids) {
         mediaPreviews[id] = _picture();
       }
-      await tester.pumpWidget(_channel(_channelState([
+      await tester.pumpWidget(_board(_goalState([
         _message('3', _agent, 'Saved the shots.', media: _media([for (final id in ids) (id, 'photo')])),
       ])));
       await tester.pumpAndSettle();
@@ -298,7 +302,7 @@ void main() {
         mediaPreviews[id] = _picture();
       }
       mediaPreviews[_id(9)] = _picture(seconds: 75);
-      await tester.pumpWidget(_channel(_channelState([
+      await tester.pumpWidget(_board(_goalState([
         _message('3', _agent, 'Photos.', media: _media([for (final id in ids) (id, 'photo')])),
         _message('4', _agent, 'Clip.', media: _media([(_id(9), 'video')])),
       ])));
@@ -314,7 +318,7 @@ void main() {
         asked.add(id);
         return true;
       };
-      await tester.pumpWidget(_channel(_channelState([
+      await tester.pumpWidget(_board(_goalState([
         _message('3', _agent, 'From the agent.', media: _media([(_id(1), 'photo')])),
         _message('4', _ada, 'From ada.', media: _media([(_id(2), 'photo')])),
       ])));
@@ -329,21 +333,22 @@ void main() {
       expect(find.text('photo'), findsOneWidget);
     });
 
-    testWidgets('an agent reply in a task thread draws its media too', (tester) async {
+    testWidgets("a task's note draws its media in the plan", (tester) async {
       phone(tester);
       mediaPreviews[_id(1)] = _picture();
-      const task = '{"kind":"task","id":"8","by":$_agent,"at":1795340051,"title":"Send the reminder","state":"working",'
-          '"holder":$_agent}';
-      await tester.pumpWidget(_channel(_channelState([
-        task.replaceAll(r'$_agent', _agent),
+      const task = '{"kind":"task","id":"8","goal":"2","by":$_agent,"at":1795340035,"title":"The template",'
+          '"state":"working","holder":$_agent}';
+      await tester.pumpWidget(_board(_goalState([
+        task,
         _message('14', _agent, 'Shot of the template.', thread: '8', media: _media([(_id(1), 'photo')])),
       ])));
       await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('Send the reminder'));
+      expect(find.byType(MediaTile), findsNothing);
+      await tester.tap(find.textContaining('// tasks', findRichText: true));
       await tester.pumpAndSettle();
-      expect(find.text('Shot of the template.'), findsOneWidget);
-      expect(find.text('Send the reminder'), findsWidgets, reason: 'the thread is open');
-      expect(find.byType(MediaTile), findsOneWidget, reason: 'the log under the thread is not drawn');
+      await tester.tap(find.text('The template'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile), findsOneWidget);
       expect(tester.widget<MediaTile>(find.byType(MediaTile)).bytes, _png);
     });
   });

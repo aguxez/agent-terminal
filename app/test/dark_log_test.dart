@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/long_log.dart';
 import 'support/theme_switch.dart';
 
-/// Zen and a channel in dark (decision BZ), the same in both (decision BI).
+/// Zen and a goal in dark (decision BZ), the same in both (decision BI).
 void main() {
   setUp(forgetMarkdown);
 
@@ -16,9 +16,9 @@ void main() {
     await switchesWhileOpen(tester, () => zenScreen(state), darkPath: '../docs/screens/terminal-zen-dark.png');
   });
 
-  testWidgets('a channel switches while open, inline code and all', (tester) async {
-    final state = channelState(8, inOrder: true);
-    await switchesWhileOpen(tester, () => channelScreen(state), darkPath: '../docs/screens/channel-dark.png');
+  testWidgets('a goal switches while open, inline code and all', (tester) async {
+    final state = goalState(8);
+    await switchesWhileOpen(tester, () => goalScreen(state), darkPath: '../docs/screens/goal-dark.png');
   });
 
   testWidgets('a switch parses each row shown once again, and a rebuild after it parses nothing', (tester) async {

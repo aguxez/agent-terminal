@@ -178,9 +178,10 @@ fn workspace_path(runtime: &RuntimeFleet, workspace: &RuntimeWorkspace) -> Optio
 /// label), so a workspace with no member still shows the row the menu opens.
 pub fn apply_board(fleet: &mut Fleet, view: &crate::board::channels::View) {
     for workspace in &mut fleet.workspaces {
-        let channel = crate::board::channel::of(workspace.repo.as_deref(), &workspace.label, workspace.path.as_deref());
+        let channel = crate::board::channel::of_workspace(workspace);
         let counts = view.counts.get(&channel).copied().unwrap_or_default();
-        workspace.channel = Some(counts.summary(&channel));
+        let goals = view.goals.get(&channel).cloned().unwrap_or_default();
+        workspace.channel = Some(counts.summary(&channel, goals));
     }
     for pane in fleet.workspaces.iter_mut().flat_map(|workspace| workspace.panes.iter_mut()) {
         pane.member = view.members.get(&pane.id).cloned();
@@ -190,7 +191,7 @@ pub fn apply_board(fleet: &mut Fleet, view: &crate::board::channels::View) {
 /// What changed between two fleets, as gateway messages worth sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delta {
-    Changed { workspace: WorkspaceId, pane: Pane },
+    Changed { workspace: WorkspaceId, pane: Box<Pane> },
     Gone { pane: PaneId },
 }
 
@@ -210,7 +211,7 @@ pub fn diff(old: &Fleet, new: &Fleet, revision: Revision) -> Vec<Delta> {
     for (key, pane) in &new_panes {
         match old_panes.get(key) {
             Some(previous) if *previous == *pane => {}
-            _ => deltas.push(Delta::Changed { workspace: key.0.clone(), pane: (*pane).clone() }),
+            _ => deltas.push(Delta::Changed { workspace: key.0.clone(), pane: Box::new((*pane).clone()) }),
         }
     }
     for (_, pane_id) in old_panes.keys() {
@@ -396,16 +397,16 @@ mod tests {
         let snapshot = pi_snapshot();
         let mut fleet = build(&snapshot, &Seen::default(), Revision(1));
         let pane = fleet.workspaces[0].panes[0].id.clone();
-        let member = at_proto::Member { lead: true, worker_of: None, hold: None };
+        let member = at_proto::Member { lead: true, worker_of: None, hold: None, goal: None, tells: None };
         let mut members = std::collections::BTreeMap::new();
         members.insert(pane.clone(), member);
-        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+        apply_board(&mut fleet, &crate::board::channels::View { members, ..Default::default() });
         let before = fleet.clone();
 
-        let held = at_proto::Member { lead: true, worker_of: None, hold: Some(at_proto::TaskId("6".into())) };
+        let held = at_proto::Member { lead: true, worker_of: None, hold: Some(at_proto::TaskId("6".into())), goal: None, tells: None };
         let mut members = std::collections::BTreeMap::new();
         members.insert(pane.clone(), held.clone());
-        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+        apply_board(&mut fleet, &crate::board::channels::View { members, ..Default::default() });
 
         let deltas = diff(&before, &fleet, Revision(2));
         assert_eq!(deltas.len(), 1, "only the held pane moved: {deltas:?}");
@@ -456,7 +457,7 @@ mod tests {
             "nails".to_owned(),
             crate::board::channels::Counts { on_hold: 1, in_play: 3 },
         );
-        let view = crate::board::channels::View { counts, members: Default::default() };
+        let view = crate::board::channels::View { counts, ..Default::default() };
         apply_board(&mut fleet, &view);
         for workspace in &fleet.workspaces {
             let channel = workspace.channel.as_ref().expect("every workspace has a channel");
@@ -475,10 +476,10 @@ mod tests {
         let snapshot = pi_snapshot();
         let mut fleet = build(&snapshot, &Seen::default(), Revision(1));
         let pane = fleet.workspaces[0].panes[0].id.clone();
-        let member = at_proto::Member { lead: true, worker_of: None, hold: None };
+        let member = at_proto::Member { lead: true, worker_of: None, hold: None, goal: None, tells: None };
         let mut members = std::collections::BTreeMap::new();
         members.insert(pane.clone(), member.clone());
-        apply_board(&mut fleet, &crate::board::channels::View { counts: Default::default(), members });
+        apply_board(&mut fleet, &crate::board::channels::View { members, ..Default::default() });
         assert_eq!(fleet.workspaces[0].panes[0].member, Some(member));
         assert!(fleet.workspaces[0].panes[1..].iter().all(|pane| pane.member.is_none()));
     }

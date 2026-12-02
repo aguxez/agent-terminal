@@ -1,8 +1,8 @@
 /// The workspace menu: the folder, the agents the host can start in it, a new
 /// worktree of a main checkout, the Priority switch and closing it. Opened by
 /// holding a workspace name on Home or in the pane switcher. Opened on
-/// [WorkspaceMenu.startAt] 5 it is the channel's settings sheet instead, which
-/// the channel's head opens (decision BU).
+/// [WorkspaceMenu.startAt] 5 it is the workspace's settings sheet instead, which
+/// a goal's head opens (decision BU).
 library;
 
 import 'dart:async';
@@ -24,7 +24,6 @@ class WorkspaceMenu extends StatefulWidget {
     required this.onStart,
     this.startedPane,
     required this.onClose,
-    this.onChannel,
     this.onReadSettings,
     this.onReadModels,
     this.onSetRole,
@@ -38,9 +37,6 @@ class WorkspaceMenu extends StatefulWidget {
   final AppState state;
   final VoidCallback onClose;
   final Workspace workspace;
-
-  /// Opens the workspace's channel; nothing when the host runs no board there.
-  final VoidCallback? onChannel;
 
   /// Asks the host what the channel's roles start on (decision BO), as the
   /// settings level opens.
@@ -71,7 +67,7 @@ class WorkspaceMenu extends StatefulWidget {
   /// The form's pick changed; the app remembers it for next time.
   final ValueChanged<String>? onWorktreeStart;
 
-  /// 4 opens straight on the New worktree form, 5 on Channel settings, whose
+  /// 4 opens straight on the New worktree form, 5 on Workspace settings, whose
   /// back leaves the sheet. 6 is a role's model list, 7 its harness list and
   /// 8 its effort list.
   final int startAt;
@@ -133,7 +129,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   }
 
   /// Reads models (and with them, efforts) for each role's harness once when
-  /// Channel settings opens, if the app does not hold them yet (decision CE).
+  /// Workspace settings opens, if the app does not hold them yet (decision CE).
   void _readMissingModels() {
     final roles = _roles;
     if (roles == null || widget.state.connection != Connection.live) return;
@@ -248,14 +244,6 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         if (path != null) Lbl(shortFolder(path)),
         MenuRows(
           children: [
-            if (widget.workspace.channel case final channel? when widget.onChannel != null)
-              MenuRow(
-                name: 'Channel',
-                action: '',
-                trailing: ChannelStatus(onHold: channel.onHold, inPlay: channel.inPlay),
-                semanticsLabel: 'Channel, ${ChannelStatus.word(channel.onHold, channel.inPlay)}',
-                onTap: widget.onChannel,
-              ),
             MenuRow(
               name: 'New agent',
               action: '›',
@@ -329,7 +317,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
   }
 
   /// The back chevron over a level, with the folder beside it. Level 0 is
-  /// the sheet's own end: Channel settings goes back to the channel.
+  /// the sheet's own end: Workspace settings goes back to the workspace.
   Widget _backRow(int to, {bool enabled = true}) {
     final path = widget.workspace.path;
     final settings = _level >= 5 && _level <= 8;
@@ -338,8 +326,8 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         Semantics(
           button: true,
           label: switch (_level) {
-            5 => 'Back to the channel',
-            6 || 7 || 8 => 'Back to Channel settings',
+            5 => 'Back to the workspace',
+            6 || 7 || 8 => 'Back to Workspace settings',
             _ => 'Back to ${widget.workspace.label}',
           },
           child: GestureDetector(
@@ -357,7 +345,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
           ),
         ),
         if (settings)
-          Expanded(child: Lbl('${widget.workspace.label} › channel', maxLines: 1))
+          Expanded(child: Lbl('${widget.workspace.label} › workspace', maxLines: 1))
         else if (path != null)
           Expanded(child: Lbl(shortFolder(path), maxLines: 1)),
       ],
@@ -399,7 +387,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
     return effort;
   }
 
-  /// Channel settings (decisions BO, CE): each role a harness row, its model
+  /// Workspace settings (decisions BO, CE): each role a harness row, its model
   /// row, and its effort row when the harness takes one.
   Widget _settings() {
     final roles = _roles;
@@ -411,7 +399,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
       children: [
         _backRow(0),
         const SizedBox(height: 8),
-        Text('Channel settings', style: AtText.display),
+        Text('Workspace settings', style: AtText.display),
         if (unread != null) ...[
           const MenuNote("// the settings didn't load", alert: true),
           const SizedBox(height: AtSpace.space2),
@@ -450,7 +438,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
           ),
           MenuRow(
             name: model,
-            detail: setting.own ? 'set for this channel' : 'host default',
+            detail: setting.own ? 'set for this workspace' : 'host default',
             action: '›',
             semanticsLabel: '${role.json} model, $model',
             onTap: widget.onReadModels == null ? null : () => _openModels(role, choice.harness),
@@ -537,7 +525,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
 
   /// Choose an effort (decision CE): `harness default` first, then the levels
   /// the harness takes for this role's model, the one in force marked
-  /// `current`. A pick sets it and returns to Channel settings.
+  /// `current`. A pick sets it and returns to Workspace settings.
   Widget _efforts() {
     final choice = _roles?.of(_role).choice;
     final harness = choice?.harness ?? '';

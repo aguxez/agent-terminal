@@ -3,6 +3,13 @@ library;
 
 import 'package:flutter/widgets.dart';
 
+/// How long Hold to terminate is held before it fires (decision CJ); the fill
+/// runs linearly over it, so it reads as a timer.
+const tTerminate = Duration(milliseconds: 1000);
+
+/// The same hold where the system asks for less motion: nothing fills, so the
+/// finger waits less.
+const tTerminateStill = Duration(milliseconds: 600);
 
 /// Decision AE's light, in full: `sheet.html` runs `row-glow` for 1800 ms after
 /// a 160 ms wait, the selected-row surface rising, holding and settling. A row

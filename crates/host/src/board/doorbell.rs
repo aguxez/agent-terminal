@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::board::direct;
 use crate::runtime::Status;
 
 /// A terminal bound to a board profile, as the fleet reports it.
@@ -117,6 +118,10 @@ pub enum Note {
     /// `thread` is `<id>/stuck`, so a lead told about the task before hears
     /// this too.
     Stuck { id: String, thread: String, channel: String, lead: String, worker: String, holder: String, tail: Vec<String>, goal: Option<String> },
+    /// The person typed `words` to `worker` while it held task `id` of `goal`
+    /// (decision CN): the goal's lead is told, as a notice. `notice` is the
+    /// host's record of it, and `thread` names it, so each message is told.
+    Direct { id: String, notice: String, thread: String, channel: String, goal: String, worker: String, at: i64, words: String },
 }
 
 impl Note {
@@ -144,6 +149,19 @@ impl Note {
         }
     }
 
+    pub fn direct(notice: &direct::Notice) -> Self {
+        Note::Direct {
+            id: notice.task.clone(),
+            notice: notice.id.clone(),
+            thread: direct::thread(&notice.id),
+            channel: notice.channel.clone(),
+            goal: notice.goal.clone(),
+            worker: notice.profile.clone(),
+            at: notice.at,
+            words: notice.words().to_owned(),
+        }
+    }
+
     /// The goal the note belongs to; `None` for a thread from before goals,
     /// and for a mention, which names its actor.
     pub fn goal(&self) -> Option<&str> {
@@ -151,7 +169,7 @@ impl Note {
             Note::Ready { goal, .. } | Note::Said { goal, .. } | Note::Done { goal, .. } | Note::Nudge { goal, .. } | Note::Stuck { goal, .. } => {
                 goal.as_deref()
             }
-            Note::Opened { goal, .. } => Some(goal),
+            Note::Opened { goal, .. } | Note::Direct { goal, .. } => Some(goal),
             Note::Mention { .. } => None,
         }
     }
@@ -161,7 +179,7 @@ impl Note {
         match self {
             Note::Ready { id, .. } => id,
             Note::Mention { root, .. } => root,
-            Note::Said { thread, .. } | Note::Done { thread, .. } | Note::Stuck { thread, .. } => thread,
+            Note::Said { thread, .. } | Note::Done { thread, .. } | Note::Stuck { thread, .. } | Note::Direct { thread, .. } => thread,
             Note::Opened { goal, .. } => goal,
             Note::Nudge { id, .. } => id,
         }
@@ -175,7 +193,8 @@ impl Note {
             | Note::Done { channel, .. }
             | Note::Opened { channel, .. }
             | Note::Nudge { channel, .. }
-            | Note::Stuck { channel, .. } => channel,
+            | Note::Stuck { channel, .. }
+            | Note::Direct { channel, .. } => channel,
         }
     }
 
@@ -223,6 +242,13 @@ impl Note {
                     crate::board::stuck::STUCK / 60
                 )
             }
+            Note::Direct { id, channel, goal, worker, at, words, .. } => format!(
+                "board: a notice for you, the lead of goal #{goal} in channel {channel}: at {} the person wrote to {worker} \
+                 directly, while it holds task #{id}. {worker} already has the message. Their words in full: \"{words}\". \
+                 Treat them as a new instruction from the person for task #{id}, and replan if they conflict with your plan. \
+                 This is not a task or a question: there is nothing to claim or answer",
+                direct::when(*at)
+            ),
             Note::Done { id, channel, worker, branch, .. } => format!(
                 "board: {worker} completed task #{id} in channel {channel} on branch {branch}; \
                  review it and bring it into your branch"
@@ -311,14 +337,16 @@ impl Doorbell {
             // A reply, like a worker's done line, is held for its lead: the
             // goal's lead starts again while its goal is open, and the person
             // is waiting to be heard.
-            Note::Said { channel, goal, .. } | Note::Done { channel, goal, .. } => match crate::board::workers::lead_for(channel, goal.as_deref(), terminals) {
-                Some(lead) => Some(lead.actor.as_str()),
-                None => {
-                    let to = To::Lead { channel: channel.clone(), goal: goal.clone() };
-                    self.wait(note, to);
-                    return None;
+            Note::Said { channel, .. } | Note::Done { channel, .. } | Note::Direct { channel, .. } => {
+                match crate::board::workers::lead_for(channel, note.goal(), terminals) {
+                    Some(lead) => Some(lead.actor.as_str()),
+                    None => {
+                        let to = To::Lead { channel: channel.clone(), goal: note.goal().map(str::to_owned) };
+                        self.wait(note, to);
+                        return None;
+                    }
                 }
-            },
+            }
             Note::Opened { channel, goal, .. } => Some(crate::board::workers::lead_for(channel, Some(goal), terminals)?.actor.as_str()),
             Note::Nudge { actor, .. } | Note::Stuck { lead: actor, .. } => Some(actor.as_str()),
         };
@@ -350,7 +378,8 @@ impl Doorbell {
                         | Note::Done { .. }
                         | Note::Opened { .. }
                         | Note::Nudge { .. }
-                        | Note::Stuck { .. } => return None,
+                        | Note::Stuck { .. }
+                        | Note::Direct { .. } => return None,
                     };
                     self.wait(note, To::Channel(channel));
                     return None;
@@ -359,7 +388,8 @@ impl Doorbell {
         };
         let terminal = only(&profile, terminals)?;
         if terminal.busy() {
-            self.wait(note, To::Profile(profile));
+            let to = waits_for(&note, profile);
+            self.wait(note, to);
             return None;
         }
         self.ring(note, terminal)
@@ -427,7 +457,13 @@ impl Doorbell {
     /// that profile is next idle.
     pub fn hold(&mut self, note: Note, profile: &str) {
         self.rung.remove(&(profile.to_owned(), note.thread().to_owned()));
-        self.wait(note, To::Profile(profile.to_owned()));
+        let to = waits_for(&note, profile.to_owned());
+        self.wait(note, to);
+    }
+
+    /// Drop what waits about `thread`: it is no longer to be told.
+    pub fn withdraw(&mut self, thread: &str) {
+        self.waiting.retain(|(note, _)| note.thread() != thread);
     }
 
     /// Forget a ring that no longer matters (the task was claimed meanwhile, the
@@ -501,6 +537,15 @@ impl Doorbell {
     }
 }
 
+/// Where a note a busy `profile` cannot take waits. A notice of a direct
+/// message is for whoever leads its goal by then.
+fn waits_for(note: &Note, profile: String) -> To {
+    match note {
+        Note::Direct { channel, goal, .. } => To::Lead { channel: channel.clone(), goal: Some(goal.clone()) },
+        _ => To::Profile(profile),
+    }
+}
+
 /// A terminal that is mid-turn or on a question takes no line.
 fn busy(status: Status) -> bool {
     matches!(status, Status::Working | Status::Blocked)
@@ -510,7 +555,7 @@ fn busy(status: Status) -> bool {
 fn wanted(note: &Note) -> Option<&str> {
     match note {
         Note::Ready { wanted, .. } => wanted.as_deref(),
-        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } | Note::Nudge { .. } | Note::Stuck { .. } => None,
+        Note::Mention { .. } | Note::Said { .. } | Note::Done { .. } | Note::Opened { .. } | Note::Nudge { .. } | Note::Stuck { .. } | Note::Direct { .. } => None,
     }
 }
 

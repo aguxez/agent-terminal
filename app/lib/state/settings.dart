@@ -39,7 +39,6 @@ final class Settings {
     this.channelReads = const {},
     Set<NotifyKind>? notifyKinds,
     this.answerWhileLocked = true,
-    this.channelNudged = false,
     this.goalTerms = const {},
   }) : _kinds = notifyKinds;
 
@@ -90,14 +89,8 @@ final class Settings {
   /// seconds, by [channelReadKey].
   final Map<String, int> channelReads;
 
-  /// Home's first channel row has shown its swipe once (decision BU).
-  final bool channelNudged;
-
   /// The goal terms last picked in each workspace (decision BX), by channel.
   final Map<String, TermsChoice> goalTerms;
-
-  /// The terms a new goal in [channel] starts on.
-  TermsChoice termsFor(String channel) => goalTerms[channel] ?? const TermsChoice();
 
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
@@ -128,7 +121,6 @@ final class Settings {
     Map<String, int>? channelReads,
     Set<NotifyKind>? notifyKinds,
     bool? answerWhileLocked,
-    bool? channelNudged,
     Map<String, TermsChoice>? goalTerms,
   }) =>
       Settings(
@@ -146,7 +138,6 @@ final class Settings {
         channelReads: channelReads ?? this.channelReads,
         notifyKinds: notifyKinds ?? _kinds,
         answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
-        channelNudged: channelNudged ?? this.channelNudged,
         goalTerms: goalTerms ?? this.goalTerms,
       );
 
@@ -174,7 +165,6 @@ final class Settings {
         'channel_reads': channelReads,
         'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
         'answer_while_locked': answerWhileLocked,
-        'channel_nudged': channelNudged,
         'goal_terms': {for (final MapEntry(:key, :value) in goalTerms.entries) key: value.toJson()},
       };
 
@@ -196,7 +186,6 @@ final class Settings {
         captureArmed: m['capture_armed'] == true,
         captureRaw: m['capture_raw'] != false,
         switcherActive: m['switcher_active'] == true,
-        channelNudged: m['channel_nudged'] == true,
         channelReads: switch (m['channel_reads']) {
           final Map<String, Object?> raw => {
               for (final MapEntry(:key, :value) in raw.entries)

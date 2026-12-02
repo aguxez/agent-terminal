@@ -1,5 +1,5 @@
-/// The app: Home, the agent sheet, Terminal, Connect and Settings, wired to one
-/// controller. Every screen is a plain widget so it can be screenshot-tested.
+/// The app: Home, Workspace, Goal, the agent peek, Terminal, Connect and
+/// Settings, wired to one controller. Every screen is a plain widget so it can be screenshot-tested.
 library;
 
 import 'dart:async';
@@ -12,7 +12,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_controller.dart';
-import 'design/layout.dart';
 import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/theme.dart';
@@ -25,28 +24,33 @@ import 'notify/permission.dart';
 import 'notify/post.dart';
 import 'notify/registrar.dart';
 import 'pairing/pair_store.dart';
-import 'pairing/saved_pairing.dart';
 import 'pairing/pairing_service.dart';
+import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
 import 'screen_awake.dart';
-import 'state/preview_cache.dart';
-import 'screens/agent_menu.dart';
-import 'screens/agent_sheet.dart';
-import 'screens/channel.dart';
+import 'screens/agent_peek.dart';
+import 'screens/agent_peek_of.dart';
+import 'screens/conversation.dart' show SlowSends;
 import 'screens/connect.dart';
 import 'screens/goal_menu.dart';
+import 'screens/goal_view.dart';
 import 'screens/home.dart';
 import 'screens/home_menu.dart';
+import 'screens/level_route.dart';
 import 'screens/menu_parts.dart';
+import 'screens/pending_post.dart';
+import 'screens/question_block.dart';
 import 'screens/sessions_sheet.dart';
 import 'screens/settings.dart';
-import 'screens/surface.dart';
 import 'screens/terminal.dart';
-import 'screens/workspace_drawer.dart';
 import 'screens/workspace_menu.dart';
+import 'screens/workspace_view.dart';
 import 'state/app_state.dart';
+import 'state/channel_reads.dart';
 import 'state/derive.dart';
+import 'state/preview_cache.dart';
 import 'state/settings.dart';
+import 'state/workspace_goals.dart';
 import 'voice/model_shelf.dart';
 import 'voice/voice_engine.dart';
 import 'voice/voice_input.dart';
@@ -63,6 +67,7 @@ class AgentTerminalApp extends StatefulWidget {
     this.notificationKeys,
     this.pushTokens = const NoPushTokens(),
     this.pushNotes = const Stream.empty(),
+    this.poster,
     super.key,
   });
 
@@ -75,6 +80,9 @@ class AgentTerminalApp extends StatefulWidget {
 
   /// The sealed envelopes the push service hands over while the app is open.
   final Stream<String> pushNotes;
+
+  /// The shade; the platform's unless a test hands in its own.
+  final NotificationPoster? poster;
 
   /// Keeps the screen on; the platform's unless a test hands in its own.
   final ScreenLight? screenLight;
@@ -123,7 +131,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   /// The shade: one plugin behind the poster and the OS's permission, and the
   /// one consumer every push receiver (FCM today, APNs later) hands a note to.
   final _plugin = FlutterLocalNotificationsPlugin();
-  late final _poster = PluginPoster(plugin: _plugin, answerHandler: notifyActionMain);
+  late final NotificationPoster _poster = widget.poster ?? PluginPoster(plugin: _plugin, answerHandler: notifyActionMain);
   late final _notifications = AppNotifications(plugin: _plugin);
   late final _inbox = NotifyInbox(
     keys: widget.notificationKeys ?? SecureNotificationKeyStore(),
@@ -184,8 +192,9 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     return outcome;
   }
 
-  /// A tapped notification opens Home on that agent's sheet (the design's
-  /// `open=<pane id>`), whether the app was running or the tap launched it.
+  /// A tapped notification opens what it is about, whether the app was running
+  /// or the tap launched it: a goal's question on that goal with the question
+  /// docked (decision CK), an agent's own on Home with its peek.
   void _openNotified(NotifyPayload tapped) => unawaited(_openNotifiedPane(tapped));
 
   Future<void> _openNotifiedPane(NotifyPayload tapped) async {
@@ -196,7 +205,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         (tapped.host == null || _controller.state.host == tapped.host) &&
         (tapped.session == null || _controller.state.session == tapped.session) &&
         _controller.state.connection == Connection.live;
-    // A hold or a failed goal opens its channel at the task, as Next does.
+    // A hold or a failed goal opens its goal.
     if (tapped.channel case final channel?) {
       Workspace? owner() => here()
           ? _controller.state.workspaces.where((workspace) => workspace.channel?.id == channel).firstOrNull
@@ -210,7 +219,15 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       if (workspace == null || !mounted) return;
       _navigator.currentState?.popUntil((route) => route.isFirst);
       if (_settingsOpen) setState(() => _settingsOpen = false);
-      _openChannel(workspace, focusTask: tapped.task);
+      switch (tapped.task) {
+        // A failed goal is no longer among the open ones; its note names it.
+        case final goal? when tapped.kind == NotifyKind.failed:
+          _openGoal(workspace.id, goal);
+        case final task?:
+          _openQuestion(workspace, task);
+        case null:
+          _openWorkspace(workspace);
+      }
       return;
     }
     var pane = here() ? _controller.state.paneById(paneId) : null;
@@ -224,7 +241,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     // Home, not whatever terminal was open when the phone was put down.
     _navigator.currentState?.popUntil((route) => route.isFirst);
     if (_settingsOpen) setState(() => _settingsOpen = false);
-    await _openAgent(pane);
+    await _showAgent(pane);
   }
 
   void _onLink(Uri uri) {
@@ -289,8 +306,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       ),
       navigatorKey: _navigator,
       navigatorObservers: [_pages],
-      home: SurfaceBeside(
-        child: Builder(
+      home: Builder(
         builder: (context) => Material(
           color: AtColors.bg,
           child: Padding(
@@ -308,44 +324,38 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
                   )
                 : _settingsOpen
                 ? _settingsScreen(onBack: () => setState(() => _settingsOpen = false))
-                : HomeScreen(
-                    key: ValueKey(_controller.pairing?.id),
-                    state: state,
-                    settings: _controller.settings,
-                    onOpenAgent: _openAgent,
-                    onOpenWorkspace: _openWorkspaceMenu,
-                    onOpenDrawer: _openWorkspaceDrawer,
-                    onAgentMenu: _openAgentMenu,
-                    onHomeMenu: _openHomeMenu,
-                    onSessions: _openSessions,
-                    onHosts: _openHosts,
-                    freshWorkspace: _freshWorkspace,
-                    voice: _controller.voice,
-                    onSettings: () => setState(() => _settingsOpen = true),
-                    channelSwipe: ChannelSwipe(
-                      begin: _swipeIntoChannel,
-                      open: (workspace) => _openChannel(workspace),
-                      nudge: !_controller.settings.channelNudged,
-                      onNudged: () => unawaited(_controller.setChannelNudged()),
+                : LevelUnder(
+                    child: HomeScreen(
+                      key: ValueKey(_controller.pairing?.id),
+                      state: state,
+                      onOpenWorkspace: _openWorkspace,
+                      onWorkspaceMenu: _openWorkspaceMenu,
+                      onOpenQuestion: _openQuestion,
+                      onOpenAgent: _showAgent,
+                      onHomeMenu: _openHomeMenu,
+                      onSessions: _openSessions,
+                      onHosts: _openHosts,
+                      freshWorkspace: _freshWorkspace,
+                      voice: _controller.voice,
+                      onSettings: () => setState(() => _settingsOpen = true),
+                      onRetry: _controller.retry,
+                      onPairAgain: () {
+                        _push(
+                          ConnectScreen(
+                            pair: _pair,
+                            initial: ConnectState.lost,
+                            lastHost: _controller.pairing?.host,
+                            lastSession: _controller.pairing?.session,
+                            onBack: () => _navigator.currentState?.maybePop(),
+                            onPaired: _returnHome,
+                          ),
+                        );
+                      },
                     ),
-                    onRetry: _controller.retry,
-                    onPairAgain: () {
-                      _push(
-                        ConnectScreen(
-                          pair: _pair,
-                          initial: ConnectState.lost,
-                          lastHost: _controller.pairing?.host,
-                          lastSession: _controller.pairing?.session,
-                          onBack: () => _navigator.currentState?.maybePop(),
-                          onPaired: _returnHome,
-                        ),
-                      );
-                    },
                   ),
           ),
         ),
         ),
-      ),
       ),
     );
   }
@@ -436,72 +446,254 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     return route;
   }
 
-  /// Channels with a screen in the stack: opening one again goes back to it,
-  /// because a second screen's unwatch would stop the first one's log.
-  final Set<String> _channelRoutes = {};
-
-  Future<void> _openAgent(Pane pane) async {
-    _controller.setOpenPane(pane.id);
-    _controller.noteOpened(pane);
-    await atSheet<void>(
-      context: _navigator.currentContext!,
-      backgroundColor: const Color(0x00000000),
-      barrierColor: AtColors.scrim,
-      isScrollControlled: true,
-      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
-      builder: (_) => ListenableBuilder(
-        listenable: _controller,
-        builder: (_, _) {
-          final current = _controller.state.paneById(pane.id);
-          if (current == null) return const SizedBox.shrink();
-          return AgentSheet(
-            state: _controller.state,
-            pane: current,
-            onAnswer: (answer) => _controller.answer(pane.id, answer),
-            onOpenTerminal: () {
-              Navigator.of(_navigator.currentContext!).pop();
-              _openTerminal(current, since: isReady(pane));
-            },
-          );
-        },
-      ),
-    );
-    _controller.setOpenPane(null);
+  /// An agent named outside its workspace's own screens: its peek. A shell
+  /// has none, so it opens.
+  Future<void> _showAgent(Pane pane) async {
+    final workspace = _controller.state.workspaceOf(pane.id);
+    if (workspace == null) return;
+    if (pane.agent == null) {
+      _openTerminal(pane, since: false);
+      return;
+    }
+    await _openPeek(workspace.id, pane);
   }
 
-  /// Tapping a workspace row: its agents and shells by name. A row's
-  /// terminal opens once the drawer is gone.
-  Future<void> _openWorkspaceDrawer(Workspace workspace) async {
-    final context = _navigator.currentContext!;
-    final terminal = await atSheet<Pane>(
-      context: context,
-      backgroundColor: const Color(0x00000000),
-      barrierColor: AtColors.scrim,
-      isScrollControlled: true,
-      sheetAnimationStyle: sheetMotion(context),
+  /// Tapping a workspace row (decision CH): its agents, its goals and the box
+  /// that sends a new one. [under] puts it there with a goal about to cover it.
+  void _openWorkspace(Workspace workspace, {bool under = false}) {
+    final id = workspace.id;
+    ChannelPlace place(String channel) =>
+        (host: _controller.state.host, session: _controller.state.session, channel: channel);
+    final screen = ListenableBuilder(
+      listenable: _controller,
+      builder: (_, _) => WorkspaceScreen(
+        state: _controller.state,
+        workspaceId: id,
+        onBack: () => _navigator.currentState?.maybePop(),
+        onOpenGoal: (goal) => _openGoal(id, goal),
+        onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
+        onWatch: _controller.watchChannel,
+        onUnwatch: _controller.unwatchChannel,
+        onPost: (channel, text, {mentions = const [], media = const [], terms}) =>
+            _controller.post(channel, text, mentions: mentions, media: media, terms: terms),
+        onRetryPost: _controller.retryPost,
+        onDeletePost: _controller.deletePost,
+        onRetry: _controller.retry,
+        terms: (channel) => _controller.settings.goalTerms[channel],
+        onTerms: (channel, choice) => unawaited(_controller.setGoalTerms(channel, choice)),
+        voice: _controller.settings.dictation ? _voice : null,
+        onVoiceSettings: _openSettingsOver,
+        readAt: (channel, goal) => _controller.channelReadAt(place(channel), thread: goal),
+        onRead: (channel, at) => unawaited(_controller.markChannelRead(place(channel), at: at)),
+        onReadOlder: _controller.readOlder,
+        onRetryOlder: _controller.retryOlder,
+      ),
+    );
+    final route = LevelRoute(
+      settings: RouteSettings(name: 'workspace:$id'),
+      still: MediaQuery.disableAnimationsOf(_navigator.currentContext!),
+      instant: under || keyboardMove(),
+      page: (context) => _level(context, screen),
+    );
+    unawaited(_navigator.currentState?.push(route));
+  }
+
+  /// No Scaffold here, so a level is lifted above the keyboard by hand.
+  static Widget _level(BuildContext context, Widget screen) => Material(
+        color: AtColors.bg,
+        child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom), child: screen),
+      );
+
+  /// The question a workspace's yellow square or a notification named: its
+  /// goal, where it is docked, or for a task of no goal the peek of the agent
+  /// that holds it; the workspace when neither is on the phone.
+  void _openQuestion(Workspace workspace, String task) {
+    final state = _controller.state;
+    if (goalOfTask(state, workspace.id, task) case final goal?) {
+      _openGoal(workspace.id, goal, asked: task);
+      return;
+    }
+    final channel = workspace.channel?.id;
+    for (final each in state.workspaces) {
+      if (each.channel?.id != channel) continue;
+      if (each.panes.where((pane) => pane.heldTask == task).firstOrNull case final holder?) {
+        unawaited(_openPeek(each.id, holder));
+        return;
+      }
+    }
+    _openWorkspace(workspace);
+  }
+
+  /// A goal's view (decision CK). It always sits on its workspace, so Back
+  /// leads there; another goal of the same workspace takes its place.
+  void _openGoal(String workspaceId, String goal, {String? asked}) {
+    final navigator = _navigator.currentState;
+    final workspace = _controller.state.workspaceById(workspaceId);
+    if (navigator == null || workspace == null) return;
+    // A goal is a level above any terminal: Back from it leads to its
+    // workspace, never to an agent's screen.
+    navigator.popUntil((route) => route.settings.name != terminalRoute);
+    String? top;
+    navigator.popUntil((route) {
+      top = route.settings.name;
+      return true;
+    });
+    final name = 'goal:$workspaceId#$goal';
+    if (top == name) return;
+    final beside = top?.startsWith('goal:$workspaceId#') ?? false;
+    if (!beside && top != 'workspace:$workspaceId') _openWorkspace(workspace, under: true);
+    final route = _goalRoute(workspaceId, goal, name, asked: asked);
+    unawaited(beside ? navigator.pushReplacement(route) : navigator.push(route));
+  }
+
+  LevelRoute _goalRoute(String workspaceId, String goal, String name, {String? asked}) {
+    ChannelPlace place(String channel) =>
+        (host: _controller.state.host, session: _controller.state.session, channel: channel);
+    final screen = ListenableBuilder(
+      listenable: _controller,
+      builder: (_, _) => GoalScreen(
+        state: _controller.state,
+        workspaceId: workspaceId,
+        goalId: goal,
+        asked: asked,
+        onBack: () => _navigator.currentState?.maybePop(),
+        onOpenAgent: (pane) => unawaited(_openPeek(workspaceId, pane)),
+        onOpenTerminal: (pane) {
+          _controller.noteOpened(pane);
+          _openTerminal(pane, since: isReady(pane));
+        },
+        onWatch: _controller.watchChannel,
+        onUnwatch: _controller.unwatchChannel,
+        onPost: (channel, text,
+                {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) =>
+            _controller.post(channel, text,
+                thread: thread, mentions: mentions, media: media, resume: resume, agrees: agrees, hardline: hardline),
+        onResume: _controller.resumeHold,
+        onRetryPost: _controller.retryPost,
+        onDeletePost: _controller.deletePost,
+        onRetry: _controller.retry,
+        onGoalMenu: (held) {
+          final channel = _controller.state.channelOf(workspaceId)?.id;
+          return channel == null ? null : _openGoalMenu(channel, held);
+        },
+        onSettings: () => _openChannelSettings(workspaceId),
+        voice: _controller.settings.dictation ? _voice : null,
+        onVoiceSettings: _openSettingsOver,
+        readAt: (channel, thread) => _controller.channelReadAt(place(channel), thread: thread),
+        onRead: (channel, thread, at) => unawaited(_controller.markChannelRead(place(channel), thread: thread, at: at)),
+        onReadOlder: _controller.readOlder,
+        onRetryOlder: _controller.retryOlder,
+      ),
+    );
+    return LevelRoute(
+      settings: RouteSettings(name: name),
+      still: MediaQuery.disableAnimationsOf(_navigator.currentContext!),
+      instant: keyboardMove(),
+      page: (context) => _level(context, screen),
+    );
+  }
+
+  /// A tap on an agent's tile, row or name (decision CJ): its peek. Held in
+  /// the pane switcher of [from]'s terminal, Open terminal takes that one's
+  /// place; true when it asked for [from] itself.
+  Future<bool> _openPeek(String workspaceId, Pane pane, {String? from}) async {
+    var here = false;
+    // A hold on a task of no goal is asked here, and only the log says what it asks.
+    final held = pane.heldTask == null ? null : _controller.state.channelOf(workspaceId)?.id;
+    if (held != null) _controller.watchChannel(held);
+    final slow = SlowSends();
+    _controller.setOpenPane(pane.id);
+    _controller.noteOpened(pane);
+    _controller.clearTermination();
+    await showAgentPeek(
+      context: _navigator.currentContext!,
       builder: (sheet) => ListenableBuilder(
         listenable: _controller,
         builder: (_, _) {
-          final current = _controller.state.workspaceById(workspace.id);
-          if (current == null) {
-            // Closed while open, on the desk or from another phone.
+          final state = _controller.state;
+          final workspace = state.workspaceById(workspaceId);
+          final current = state.paneById(pane.id);
+          if (workspace == null || current == null) {
+            // Terminated, or its workspace closed, while open.
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (sheet.mounted && (ModalRoute.of(sheet)?.isCurrent ?? false)) Navigator.of(sheet).pop();
             });
+            return const SizedBox.shrink();
           }
-          return WorkspaceDrawer(
-            state: _controller.state,
-            workspace: current ?? workspace,
-            onOpenTerminal: (pane) => Navigator.of(sheet).pop(pane),
-            onAgentMenu: _openAgentMenu,
+          final agent = peekAgent(state, workspace, workspaceModel(state, workspaceId), current);
+          final termination = state.termination;
+          if (held != null) _readBackTo(held, current.heldTask);
+          final loose = looseHold(state, workspace, current);
+          final task = current.heldTask;
+          final replies = [
+            if (held != null && task != null)
+              for (final post in state.pendingPosts(held))
+                if (post.thread == task) post,
+          ];
+          slow.keep({for (final post in replies) post.request});
+          return AgentPeek(
+            agent: agent,
+            onOpenGoal: () {
+              final goal = agent.goal;
+              if (goal == null) return;
+              Navigator.of(sheet).pop();
+              _openGoal(workspaceId, goal.id);
+            },
+            onOpenTerminal: () {
+              Navigator.of(sheet).pop();
+              if (current.id == from) {
+                here = true;
+                return;
+              }
+              // Read before opening cleared it, so it starts at what you missed.
+              _openTerminal(current, since: isReady(pane), replace: from != null);
+            },
+            onTerminate: () => _controller.terminate(current.id, agent.tile.name),
+            terminating: termination?.pane == current.id && termination is TerminateSent,
+            refused: switch (termination) {
+              TerminateRefused(pane: final of, :final reason) when of == current.id => reason,
+              _ => null,
+            },
+            onAnswer: (answer) {
+              if (agent.question?.ask is! LooseHoldAsk) {
+                _controller.answer(current.id, answer);
+              } else if (loose != null && answer is ReplyAnswer) {
+                _controller.post(loose.channel, answer.text, thread: loose.task.id, resume: true);
+              }
+            },
+            onResume: loose == null ? null : () => _controller.resumeHold(loose.channel, loose.task.id),
+            replies: [
+              for (final post in replies)
+                PendingPostBlock(
+                  key: ValueKey('reply ${post.request}'),
+                  state: state,
+                  post: post,
+                  slow: slow,
+                  arriving: false,
+                  onRetry: _controller.retryPost,
+                  onDelete: _controller.deletePost,
+                ),
+            ],
           );
         },
       ),
     );
-    if (terminal == null || !mounted) return;
-    final pane = _controller.state.paneById(terminal.id) ?? terminal;
-    _controller.noteOpened(pane);
-    _openTerminal(pane, since: isReady(pane));
+    if (held != null) _controller.unwatchChannel(held);
+    slow.dispose();
+    _controller.setOpenPane(null);
+    // Terminated from over its own terminal: there is nothing left to show.
+    if (from == pane.id && _controller.state.termination?.pane == pane.id && _controller.state.paneById(pane.id) == null) {
+      _navigator.currentState?.pop();
+    }
+    if (_controller.state.termination is! TerminateSent) _controller.clearTermination();
+    return here;
+  }
+
+  /// Reads older pages of [channel]'s log until it holds [task].
+  void _readBackTo(String channel, String? task) {
+    final log = _controller.state.channelById(channel);
+    if (task == null || log == null || log.held.any((entry) => entry is ChannelTask && entry.id == task)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _controller.readOlder(channel));
   }
 
   /// Holding a workspace name: what the host can start there, and starting it.
@@ -511,7 +703,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     _controller.clearStartNotes();
     _controller.clearWorkspaceClosure();
     _controller.clearWorktree();
-    var channel = false;
     final pane = await atSheet<String>(
       context: _navigator.currentContext!,
       backgroundColor: const Color(0x00000000),
@@ -527,12 +718,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             state: _controller.state,
             workspace: shown,
             onClose: () => _controller.closeWorkspace(shown),
-            onChannel: shown.channel == null
-                ? null
-                : () {
-                    channel = true;
-                    Navigator.of(sheet).pop();
-                  },
             onStart: (launcher) => _controller.startAgent(shown.id, launcher),
             startedPane: _controller.state.startedPane,
             onCreateWorktree: (branch, base, start) =>
@@ -543,10 +728,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         },
       ),
     );
-    if (channel && mounted) {
-      _openChannel(_controller.state.workspaceById(workspace.id) ?? workspace);
-      return;
-    }
     if (_controller.state.workspaceClosure is! CloseWorkspaceSent) _controller.clearWorkspaceClosure();
     final worktree = _controller.state.worktree;
     if (worktree is! WorktreeSent) _controller.clearWorktree();
@@ -559,101 +740,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     }
   }
 
-  /// The workspace's channel (decision BG): its agents' log, the holds waiting
-  /// on you, and zen's box. The host streams it only while it is open.
-  ///
-  /// [focusTask] is the hold a notification opened on: the log brings that task's
-  /// question into view instead of landing at the end.
-  void _openChannel(Workspace workspace, {String? focusTask}) {
-    final channel = _controller.state.channelOf(workspace.id);
-    if (channel == null) return;
-    final name = 'channel:${channel.id}';
-    if (focusTask == null && _channelRoutes.contains(channel.id)) {
-      _navigator.currentState?.popUntil((route) => route.settings.name == name || route.isFirst);
-      return;
-    }
-    final route = _channelRoute(workspace, focusTask: focusTask);
-    if (route != null) unawaited(_navigator.currentState?.push(route));
-  }
-
-  /// A swipe left on Home's row (decision BU): the channel comes in under the
-  /// finger. A channel already on the stack is not brought in twice.
-  SurfaceGesture? _swipeIntoChannel(Workspace workspace) {
-    final navigator = _navigator.currentState;
-    final channel = _controller.state.channelOf(workspace.id);
-    if (navigator == null || channel == null || _channelRoutes.contains(channel.id)) return null;
-    final route = _channelRoute(workspace);
-    return route == null ? null : SurfacePeek.enter(navigator, route, onGone: () => _channelRoutes.remove(channel.id));
-  }
-
-  SurfaceRoute? _channelRoute(Workspace workspace, {String? focusTask}) {
-    final channel = _controller.state.channelOf(workspace.id);
-    if (channel == null) return null;
-    final id = channel.id;
-    final place = (host: _controller.state.host, session: _controller.state.session, channel: id);
-    final context = _navigator.currentContext!;
-    final size = MediaQuery.sizeOf(context);
-    final docked = atDocksBeside(size.width, size.height);
-    _channelRoutes.add(id);
-    // One key for the page wherever it sits: the overlay that carries it in, then its route.
-    final pageKey = GlobalKey();
-    final screen = ListenableBuilder(
-      listenable: _controller,
-      builder: (_, _) => ChannelScreen(
-        state: _controller.state,
-        workspaceId: workspace.id,
-        focusTask: focusTask,
-        onBack: () => _navigator.currentState?.maybePop(),
-        onOpenAgent: (pane) {
-          final current = _controller.state.paneById(pane.id) ?? pane;
-          _controller.noteOpened(current);
-          _openTerminal(current, since: isReady(current));
-        },
-        onWatch: () => _controller.watchChannel(id),
-        onUnwatch: () => _controller.unwatchChannel(id),
-        onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => _controller
-            .post(id, text, thread: thread, mentions: mentions, media: media, resume: resume, terms: terms, agrees: agrees),
-        terms: _controller.settings.termsFor(id),
-        onTerms: (choice) => unawaited(_controller.setGoalTerms(id, choice)),
-        onResume: (task) => _controller.resumeHold(id, task),
-        onHardLine: (task, answer) => _controller.post(id, '', thread: task, hardline: answer),
-        onRetryPost: _controller.retryPost,
-        onDeletePost: _controller.deletePost,
-        onRetry: _controller.retry,
-        voice: _controller.settings.dictation ? _voice : null,
-        onVoiceSettings: _openSettingsOver,
-        onWorkspaceMenu: _openWorkspaceMenu,
-        onAgentMenu: _openAgentMenu,
-        switcherActive: _controller.settings.switcherActive,
-        onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
-        readAt: (thread) => _controller.channelReadAt(place, thread: thread),
-        onRead: (thread, at) => unawaited(_controller.markChannelRead(place, thread: thread, at: at)),
-        onReadOlder: () => _controller.readOlder(id),
-        onRetryOlder: () => _controller.retryOlder(id),
-        onGoalMenu: (goal) => _openGoalMenu(id, goal),
-        onSettings: () => _openChannelSettings(workspace.id),
-      ),
-    );
-    final route = SurfaceRoute(
-      settings: RouteSettings(name: 'channel:$id'),
-      docked: docked,
-      width: docked ? atPaneWidth(size.width) : size.width,
-      still: MediaQuery.disableAnimationsOf(context),
-      // No Scaffold here, so lift the screen above the keyboard ourselves.
-      page: (context) => KeyedSubtree(
-        key: pageKey,
-        child: Material(
-          color: AtColors.bg,
-          child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom), child: screen),
-        ),
-      ),
-    );
-    unawaited(route.popped.then((_) => _channelRoutes.remove(id)));
-    return route;
-  }
-
-  /// The channel head's control (decision BU): the settings sheet over the
-  /// channel, which closes back to it.
+  /// The goal head's settings control (decision BU): the sheet over the goal,
+  /// which closes back to it.
   Future<void> _openChannelSettings(String workspaceId) async {
     final workspace = _controller.state.workspaceById(workspaceId);
     final channel = workspace?.channel;
@@ -832,35 +920,6 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     );
   }
 
-  /// Holding an agent icon: its options, for now only Terminate.
-  Future<void> _openAgentMenu(Pane pane) async {
-    _controller.clearTermination();
-    final state = _controller.state;
-    final agent = pane.agent;
-    if (agent == null) return;
-    final name = '${agent.harness.name} ${agentNumbers(state)[pane.id] ?? '01'}';
-    final path = panePath(state, pane);
-    await atSheet<void>(
-      context: _navigator.currentContext!,
-      backgroundColor: const Color(0x00000000),
-      barrierColor: AtColors.scrim,
-      isScrollControlled: true,
-      sheetAnimationStyle: sheetMotion(_navigator.currentContext!),
-      builder: (_) => ListenableBuilder(
-        listenable: _controller,
-        builder: (_, _) => AgentMenu(
-          state: _controller.state,
-          // once terminated the pane leaves the fleet; the menu keeps the one it opened on
-          pane: _controller.state.paneById(pane.id) ?? pane,
-          name: name,
-          path: path,
-          onTerminate: () => _controller.terminate(pane.id, name),
-        ),
-      ),
-    );
-    if (_controller.state.termination is! TerminateSent) _controller.clearTermination();
-  }
-
   /// Opens the terminal of an agent the host just started. The fleet that
   /// holds it comes first, but its change may still be on the way.
   Future<void> _openStarted(String paneId, {String? from}) async {
@@ -873,12 +932,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
     if (pane == null) return;
     final path = _controller.state.workspaceOf(paneId)?.path;
     // Left that terminal while waiting: replacing would replace Home instead.
-    var replace = false;
-    if (from != null && _controller.watches(from)) {
-      replace = true;
-      _controller.unwatch(from);
-      _controller.noteOpened(pane);
-    }
+    final replace = from != null && _controller.watches(from);
+    if (replace) _controller.noteOpened(pane);
     _openTerminal(
       pane,
       since: isReady(pane),
@@ -893,7 +948,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
         ? TerminalView.raw
         : _controller.settings.terminalView;
     _controller.watch(pane.id);
-    _push(
+    final route = _push(
       ListenableBuilder(
         listenable: _controller,
         builder: (_, _) => TerminalScreen(
@@ -913,10 +968,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
           onDelete: _controller.deletePrompt,
           onAnswer: (answer) => _controller.answer(pane.id, answer),
           onStop: () => _controller.stop(pane.id),
-          onBack: () {
-            _controller.unwatch(pane.id);
-            _navigator.currentState?.maybePop();
-          },
+          onBack: () => _navigator.currentState?.maybePop(),
           onRetry: _controller.retry,
           commands: agent == null
               ? const []
@@ -928,14 +980,21 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             if (agent != null) unawaited(_controller.usedCommand(agent.harness.name, name));
           },
           onSwitch: (next) {
-            _controller.unwatch(pane.id);
             // The copy the switcher handed over, before noteOpened marks it seen.
             final since = isReady(next);
             _controller.noteOpened(next);
             _openTerminal(next, since: since, replace: true);
           },
           onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
-          onAgentMenu: _openAgentMenu,
+          onAgentPeek: (held) async {
+            final workspace = _controller.state.workspaceOf(held.id);
+            return workspace != null && await _openPeek(workspace.id, held, from: pane.id);
+          },
+          onOpenGoal: (goal) {
+            final workspace = _controller.state.workspaceOf(pane.id);
+            if (workspace != null) _openGoal(workspace.id, goal);
+          },
+          onTellLead: _controller.tellLead,
           startedIn: startedIn,
           voice: _controller.settings.dictation ? _voice : null,
           onVoiceSettings: _openSettingsOver,
@@ -944,5 +1003,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       replace: replace,
       name: terminalRoute,
     );
+    // However the terminal goes (Back, another pane in its place, the way to
+    // its goal), the host stops streaming it.
+    unawaited(route.popped.then((_) => _controller.unwatch(pane.id)));
   }
 }

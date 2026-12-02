@@ -6,17 +6,17 @@ import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/screen_awake.dart';
-import 'package:agent_terminal/screens/agent_menu.dart';
-import 'package:agent_terminal/screens/agent_sheet.dart';
-import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/agent_peek.dart';
 import 'package:agent_terminal/screens/goal_menu.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/home_menu.dart';
 import 'package:agent_terminal/screens/media_sheet.dart';
+import 'package:agent_terminal/screens/pane_switcher.dart';
 import 'package:agent_terminal/screens/sessions_sheet.dart';
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/screens/workspace_drawer.dart';
 import 'package:agent_terminal/screens/workspace_menu.dart';
+import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -36,7 +36,10 @@ const _fleet = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"
     '"member":{"lead":true}},'
     '{"id":"w17:p39","tab":2,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"blocked",'
     '"completion_seq":1,"state_change_seq":2},"title":"Fix the build","size":{"cols":120,"rows":40},"seen":false}'
-    '],"channel":{"id":"nails","on_hold":0,"in_play":1}}]}';
+    '],"channel":{"id":"nails","on_hold":0,"in_play":1}},'
+    '{"id":"w18","label":"notes","repo":null,"linked_worktree":false,"path":"/home/aguxez/notes","panes":['
+    '{"id":"w18:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"idle",'
+    '"completion_seq":1,"state_change_seq":3},"title":"","size":{"cols":120,"rows":40},"seen":true}]}]}';
 
 final _channel = jsonEncode({
   'type': 'channel',
@@ -50,8 +53,18 @@ final _channel = jsonEncode({
       'at': 1795340120,
       'text': 'Reminder email before each booking\nAdd a reminder email 24 hours before each booking starts.',
       'state': 'working',
-      'tasks': 4,
+      'tasks': 1,
       'lead': {'kind': 'agent', 'pane': 'w17:p38', 'profile': 'hermes'},
+    },
+    {
+      'kind': 'task',
+      'id': '24',
+      'goal': '23',
+      'by': {'kind': 'agent', 'pane': 'w17:p38', 'profile': 'hermes'},
+      'at': 1795340130,
+      'title': 'Write the template',
+      'state': 'working',
+      'holder': {'kind': 'agent', 'pane': 'w17:p39', 'profile': 'claude'},
     },
     for (var n = 1; n <= 6; n++)
       {
@@ -178,8 +191,7 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
   tester.takeException();
 
   await sweep.step('settings', () async {
-    final rail = find.byWidgetPredicate((w) => w is SizedBox && w.width == 44 && w.height == 44);
-    await tester.tap(rail.last);
+    await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.settings));
     await sweep.settle();
     sweep.shows<SettingsScreen>();
   });
@@ -196,15 +208,52 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
   });
   await sweep.back();
 
-  await sweep.step('workspace drawer', () async {
+  await sweep.step('workspace', () async {
     await tester.tap(find.text('nails').first);
     await sweep.settle();
-    sweep.shows<WorkspaceDrawer>();
+    sweep.shows<WorkspaceScreen>();
   });
-  await sweep.back();
+  await sweep.step('workspace: agent peek', () async {
+    await tester.tap(find.bySemanticsLabel('claude 01, needs you'));
+    await sweep.settle();
+    sweep.shows<AgentPeek>();
+  });
+  await sweep.popOne();
+  await sweep.step('workspace: lead peek to its goal', () async {
+    await tester.tap(find.bySemanticsLabel(RegExp('^hermes 01,')));
+    await sweep.settle();
+    sweep.shows<AgentPeek>();
+    await tester.tap(find.bySemanticsLabel(RegExp('^#23 ')));
+    await sweep.settle();
+    expect(find.byType(AgentPeek), findsNothing);
+    sweep.shows<GoalScreen>();
+  });
+  await sweep.step('back from the peeked goal', () async {
+    await tester.tap(find.bySemanticsLabel('Back to the workspace'));
+    await sweep.settle();
+    expect(find.byType(GoalScreen), findsNothing);
+    sweep.shows<WorkspaceScreen>();
+  });
+  await sweep.step('workspace: goal', () async {
+    await tester.tap(find.bySemanticsLabel(RegExp('^goal 23,')));
+    await sweep.settle();
+    sweep.shows<GoalScreen>();
+    expect(find.bySemanticsLabel('Back to the workspace'), findsOneWidget);
+  });
+  await sweep.step('back from the goal', () async {
+    await tester.tap(find.bySemanticsLabel('Back to the workspace'));
+    await sweep.settle();
+    expect(find.byType(GoalScreen), findsNothing);
+    sweep.shows<WorkspaceScreen>();
+  });
+  await sweep.step('back from the workspace', () async {
+    await tester.tap(find.bySemanticsLabel('Back to Home'));
+    await sweep.settle();
+    expect(find.byType(WorkspaceScreen), findsNothing);
+  });
 
   await sweep.step('home menu', () async {
-    await tester.longPressAt(Offset(size.width / 2, size.height - 40));
+    await tester.longPressAt(Offset(size.width / 2, size.height - 120));
     await sweep.settle();
     sweep.shows<HomeMenu>();
   });
@@ -216,26 +265,40 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
     sweep.shows<WorkspaceMenu>();
   });
 
-  await sweep.step('channel', () async {
-    await tester.tap(find.text('Channel'));
+  await sweep.back();
+
+  await sweep.step('goal view', () async {
+    await tester.tap(find.text('nails').first);
     await sweep.settle();
-    sweep.shows<ChannelScreen>();
+    await tester.tap(find.bySemanticsLabel(RegExp('^goal 23,')));
+    await sweep.settle();
+    sweep.shows<GoalScreen>();
   });
-  await sweep.step('channel: settings sheet', () async {
-    await tester.tap(find.bySemanticsLabel('Channel settings'));
+  await sweep.step('goal: settings sheet', () async {
+    await tester.tap(find.bySemanticsLabel('Workspace settings'));
     await sweep.settle();
     sweep.shows<WorkspaceMenu>();
   });
   await sweep.popOne();
-  await sweep.step('channel: goal menu', () async {
-    await tester.longPress(find.textContaining('#23', findRichText: true));
+  await sweep.step('goal: goal menu', () async {
+    await tester.longPress(find.descendant(of: find.byType(GoalScreen), matching: find.text('Reminder email before each booking')));
     await sweep.settle();
     sweep.shows<GoalMenu>();
   });
   await sweep.popOne();
-  await sweep.step('channel: media sheet', () async {
+  await sweep.step('goal: a task to its peek', () async {
+    await tester.tap(find.textContaining('// tasks ·'));
+    await sweep.settle();
+    await tester.tap(find.text('Write the template'));
+    await sweep.settle();
+    await tester.tap(find.text('claude 01 ›'));
+    await sweep.settle();
+    sweep.shows<AgentPeek>();
+  });
+  await sweep.popOne();
+  await sweep.step('goal: media sheet', () async {
     await tester.dragFrom(tester.getCenter(find.byType(EditableText)), const Offset(-80, 0));
-    await tester.pumpAndSettle();
+    await sweep.settle();
     await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last);
     await sweep.settle();
     await tester.tap(find.bySemanticsLabel('Media'));
@@ -244,10 +307,10 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
   });
   await sweep.back();
 
-  await sweep.step('agent sheet', () async {
-    await tester.tap(find.bySemanticsLabel(RegExp('hermes 01')).first);
+  await sweep.step('agent peek from Home', () async {
+    await tester.tap(find.byKey(const ValueKey('waiting')));
     await sweep.settle();
-    sweep.shows<AgentSheet>();
+    sweep.shows<AgentPeek>();
   });
   await sweep.step('terminal', () async {
     await tester.tap(find.bySemanticsLabel('Open terminal'));
@@ -255,10 +318,19 @@ Future<void> _sweep(WidgetTester tester, Size size) async {
     sweep.shows<TerminalScreen>();
   });
   await sweep.back();
-  await sweep.step('agent menu', () async {
-    await tester.longPress(find.bySemanticsLabel(RegExp('^claude 01')).first);
+  await sweep.step('agent peek from the switcher', () async {
+    await tester.tap(find.byKey(const ValueKey('waiting')));
     await sweep.settle();
-    sweep.shows<AgentMenu>();
+    await tester.tap(find.bySemanticsLabel('Open terminal'));
+    await sweep.settle();
+    // An expanded window already holds the switcher beside the terminal.
+    if (find.byType(PaneSwitcher).evaluate().isEmpty) {
+      tester.semantics.tap(find.semantics.byLabel(RegExp(r'^Switch pane\.')));
+      await sweep.settle();
+    }
+    await tester.longPress(find.descendant(of: find.byType(PaneSwitcher), matching: find.bySemanticsLabel(RegExp('^claude 01'))));
+    await sweep.settle();
+    sweep.shows<AgentPeek>();
   });
   await sweep.back();
 

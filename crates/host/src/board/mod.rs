@@ -16,6 +16,7 @@ pub mod channel;
 pub mod channels;
 pub mod client;
 pub mod cursor;
+pub mod direct;
 pub mod doorbell;
 pub mod drivers;
 pub mod ended;
@@ -29,6 +30,7 @@ pub mod terms;
 #[cfg(test)]
 pub mod served;
 pub mod stuck;
+pub mod summary;
 pub mod workers;
 pub mod worktree;
 

@@ -13,11 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use at_proto::{ChannelEntry, ChannelId, ChannelSummary, HostDid, Member, PaneId, TaskId};
+use at_proto::{ChannelEntry, ChannelId, ChannelSummary, GoalSummary, HostDid, Member, PaneId, TaskId};
 use tokio::sync::watch;
 
 use crate::board::client::TaskThread;
-use crate::board::binding_of;
+use crate::board::log::Faces;
+use crate::board::{binding_of, direct, summary};
 #[cfg(test)]
 use crate::board::{CHANNEL_LABEL, PROFILE_LABEL};
 use crate::runtime::RuntimeFleet;
@@ -56,11 +57,12 @@ impl Counts {
         counts
     }
 
-    pub fn summary(self, channel: &str) -> ChannelSummary {
+    pub fn summary(self, channel: &str, goals: Vec<GoalSummary>) -> ChannelSummary {
         ChannelSummary {
             id: ChannelId(channel.to_owned()),
             on_hold: self.on_hold,
             in_play: self.in_play,
+            goals,
         }
     }
 }
@@ -72,11 +74,12 @@ struct Cached {
     read_at: Instant,
 }
 
-/// A task on hold: who put it there, and the unix second the board recorded it.
+/// A task on hold: who put it there, and the unix second the board recorded
+/// it, when its history says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
     pub actor: String,
-    pub at: i64,
+    pub at: Option<i64>,
 }
 
 /// The tasks of every channel this host serves, who put a task on hold, and
@@ -249,8 +252,8 @@ impl Shared {
         self.write().histories.insert(task.to_owned(), (seen, history));
     }
 
-    pub fn remember_blocked(&self, task: &str, actor: &str, at: i64) {
-        self.write().blocks.insert(task.to_owned(), Hold { actor: actor.to_owned(), at });
+    pub fn remember_blocked(&self, task: &str, actor: &str, at: impl Into<Option<i64>>) {
+        self.write().blocks.insert(task.to_owned(), Hold { actor: actor.to_owned(), at: at.into() });
         self.bump();
     }
 
@@ -337,8 +340,8 @@ impl Shared {
     }
 
     /// What the fleet needs to show this board, from the cache now.
-    pub fn view(&self, principal: &str, bound: &[Bound]) -> View {
-        view(&self.read(), principal, bound)
+    pub fn view(&self, principal: &str, handle: &str, bound: &[Bound]) -> View {
+        view(&self.read(), principal, handle, bound)
     }
 }
 
@@ -390,20 +393,32 @@ pub fn lead_of<'a>(channel: &str, terminals: &'a [Bound]) -> Option<&'a Bound> {
         .min_by_key(|terminal| crate::board::workers::pane_rank(&terminal.pane.0))
 }
 
-/// What a fleet needs from the board: each channel's counts, and each bound
-/// terminal's place in its channel.
+/// What a fleet needs from the board: each channel's counts and open goals,
+/// and each bound terminal's place in its channel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct View {
     pub counts: BTreeMap<String, Counts>,
+    pub goals: BTreeMap<String, Vec<GoalSummary>>,
     pub members: BTreeMap<PaneId, Member>,
 }
 
 /// The fleet's view of the board, from the cache and the bound terminals.
-pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
+pub fn view(directory: &Directory, principal: &str, handle: &str, bound: &[Bound]) -> View {
     let mut view = View::default();
+    let faces = Faces {
+        principal: principal.to_owned(),
+        handle: handle.to_owned(),
+        panes: bound.iter().map(|terminal| (terminal.profile.clone(), terminal.pane.clone())).collect(),
+    };
+    let makers: BTreeMap<String, String> = bound
+        .iter()
+        .filter_map(|terminal| Some((format!("{principal}+{}", terminal.profile), terminal.goal.clone()?)))
+        .collect();
     for (channel, cached) in &directory.channels {
         let parked = directory.parked.get(channel).cloned().unwrap_or_default();
         view.counts.insert(channel.clone(), Counts::of(&cached.tasks, &parked));
+        let facts = summary::Facts { holds: &directory.blocks, unstarted: &directory.unstarted, parked: &parked, faces: &faces, makers: &makers };
+        view.goals.insert(channel.clone(), summary::goals(&cached.tasks, &facts));
     }
     for terminal in bound {
         view.counts.entry(terminal.channel.clone()).or_default();
@@ -421,9 +436,13 @@ pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
                     })
             })
             .map(|thread| TaskId(thread.message.id.clone()));
+        let tasks = directory.channels.get(&terminal.channel).map(|cached| cached.tasks.as_slice()).unwrap_or_default();
+        let heard = direct::heard(&terminal.pane, bound, tasks, principal, |id| directory.blocks.get(id).map(|hold| hold.actor.clone()));
         view.members.insert(
             terminal.pane.clone(),
             Member {
+                goal: direct::goal_of_agent(terminal, tasks, heard.as_ref()).map(TaskId),
+                tells: heard.and_then(|heard| heard.lead),
                 // Every goal's lead leads, beside the channel's own lead.
                 lead: leader == Some(&terminal.pane) || (terminal.parent.is_none() && terminal.goal.is_some()),
                 worker_of: terminal.parent.clone(),
@@ -432,24 +451,6 @@ pub fn view(directory: &Directory, principal: &str, bound: &[Bound]) -> View {
         );
     }
     view
-}
-
-/// Every channel the fleet's workspaces serve, whether anybody is bound in one
-/// or not.
-pub fn channels(runtime: &RuntimeFleet) -> Vec<String> {
-    runtime
-        .workspaces
-        .iter()
-        .map(|workspace| {
-            let repo = workspace.worktree.as_ref().map(|worktree| worktree.repo_key.as_str());
-            let path = workspace
-                .worktree
-                .as_ref()
-                .map(|worktree| worktree.checkout_path.as_str())
-                .filter(|path| !path.is_empty());
-            crate::board::channel::of(repo, &workspace.label, path)
-        })
-        .collect()
 }
 
 /// One worker the host started, in the order it came up.
@@ -602,7 +603,7 @@ mod tests {
         format!("{started} {at} {name}")
     }
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace};
-    use crate::runtime::{Episode, RuntimeAgent, RuntimeWorktree, RuntimeWorkspace, Status};
+    use crate::runtime::{Episode, RuntimeAgent, RuntimeWorkspace, RuntimeWorktree, Status};
 
     fn agent(pane: &str) -> RuntimeAgent {
         RuntimeAgent {
@@ -685,7 +686,7 @@ mod tests {
             },
         ];
         assert_eq!(lead_of("nails", &bound).map(|lead| lead.pane.0.as_str()), Some("t2"), "a goal's lead is not the channel's");
-        let view = view(&Directory::default(), "local:user:ada", &bound);
+        let view = view(&Directory::default(), "local:user:ada", "ada", &bound);
         let leads: Vec<&str> = view.members.iter().filter(|(_, member)| member.lead).map(|(pane, _)| pane.0.as_str()).collect();
         assert_eq!(leads, ["t1", "t2"], "the worker under the goal's lead is a worker");
     }
@@ -715,19 +716,19 @@ mod tests {
                 read_at: Instant::now(),
             },
         );
-        directory.blocks.insert("6".into(), Hold { actor: "local:user:ada+codex-2".into(), at: 0 });
-        directory.blocks.insert("8".into(), Hold { actor: "local:user:ada+claude".into(), at: 0 });
+        directory.blocks.insert("6".into(), Hold { actor: "local:user:ada+codex-2".into(), at: None });
+        directory.blocks.insert("8".into(), Hold { actor: "local:user:ada+claude".into(), at: None });
         let bound = vec![
             Bound { pane: PaneId("t4".into()), profile: "codex-2".into(), channel: "nails".into(), parent: Some(PaneId("t2".into())), lead: None, goal: None },
             Bound { pane: PaneId("t6".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
         ];
-        let view = view(&directory, "local:user:ada", &bound);
+        let view = view(&directory, "local:user:ada", "ada", &bound);
         assert_eq!(view.members[&PaneId("t4".into())].hold, Some(TaskId("6".into())));
         assert_eq!(view.members[&PaneId("t6".into())].hold, None, "hermes holds nothing");
         assert_eq!(view.counts["nails"], Counts { on_hold: 2, in_play: 2 });
 
         directory.parked.insert("nails".into(), BTreeSet::from(["6".to_owned()]));
-        let parked = super::view(&directory, "local:user:ada", &bound);
+        let parked = super::view(&directory, "local:user:ada", "ada", &bound);
         assert_eq!(parked.members[&PaneId("t4".into())].hold, None, "a parked hard-line question is not in Next before the check-back");
         assert_eq!(parked.counts["nails"], Counts { on_hold: 1, in_play: 2 });
     }
@@ -832,7 +833,7 @@ mod tests {
             Bound { pane: PaneId("t9".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: None, goal: None },
             Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false), goal: None },
         ];
-        let view = view(&Directory::default(), "local:user:ada", &bound);
+        let view = view(&Directory::default(), "local:user:ada", "ada", &bound);
         assert!(view.members[&PaneId("t9".into())].lead, "the older agent keeps the lead");
         assert!(!view.members[&PaneId("t5".into())].lead, "the joiner is a member, not the lead");
     }
@@ -843,13 +844,13 @@ mod tests {
             Bound { pane: PaneId("t5".into()), profile: "codex".into(), channel: "nails".into(), parent: None, lead: Some(false), goal: None },
             Bound { pane: PaneId("t7".into()), profile: "hermes".into(), channel: "nails".into(), parent: None, lead: Some(true), goal: None },
         ];
-        let view = view(&Directory::default(), "local:user:ada", &bound);
+        let view = view(&Directory::default(), "local:user:ada", "ada", &bound);
         assert!(view.members[&PaneId("t7".into())].lead);
         assert!(!view.members[&PaneId("t5".into())].lead, "a mark left from a lead that is gone still means not the lead");
     }
 
     #[test]
-    fn a_workspace_channel_comes_from_its_checkout_even_with_nobody_bound() {
+    fn a_workspace_channel_comes_from_its_checkout_or_folder_even_with_nobody_bound() {
         let fleet = fleet_with(
             vec![
                 RuntimeWorkspace {
@@ -861,12 +862,17 @@ mod tests {
                         linked: false,
                     }),
                 },
-                fake_workspace("w2", "notes", None),
+                fake_workspace("w2", "Notes", None),
             ],
-            Vec::new(),
+            vec![fake_pane("w2:p1", "w2", Some("/home/u/scratch"))],
             Vec::new(),
         );
-        assert_eq!(channels(&fleet), vec!["agent-terminal".to_owned(), "notes".to_owned()]);
+        let built = crate::fleet::build(&fleet, &crate::fleet::Seen::default(), at_proto::Revision(1));
+        assert_eq!(
+            crate::board::channel::served(&built.workspaces).into_iter().collect::<Vec<_>>(),
+            ["agent-terminal", "scratch"],
+            "a workspace herdr names no repo for takes its folder, as the phone is told"
+        );
     }
 
     #[test]

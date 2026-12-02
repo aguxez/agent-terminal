@@ -2,9 +2,11 @@ import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/native/fake_at_native.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_sheet.dart';
+import 'package:agent_terminal/screens/agent_peek.dart';
+import 'package:agent_terminal/screens/agent_peek_of.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/workspace_goals.dart';
 import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -89,11 +91,17 @@ Future<List<Answer>> _pumpSheet(WidgetTester tester, Question question, {double 
       color: AtColors.bg,
       child: Align(
         alignment: Alignment.bottomCenter,
-        child: AgentSheet(
-          state: state,
-          pane: state.paneById(_paneId)!,
-          onAnswer: answers.add,
+        child: AgentPeek(
+          agent: peekAgent(
+            state,
+            state.workspaceOf(_paneId)!,
+            workspaceModel(state, state.workspaceOf(_paneId)!.id),
+            state.paneById(_paneId)!,
+          ),
+          onOpenGoal: () {},
           onOpenTerminal: () {},
+          onTerminate: () {},
+          onAnswer: answers.add,
         ),
       ),
     ),
@@ -268,8 +276,11 @@ void main() {
     await _expectReplyInReach(tester, answers);
   });
 
-  testWidgets('the agent sheet rides on the keyboard with its reply field in reach', (tester) async {
-    final answers = await _pumpSheet(tester, _typedAnswer, keyboard: _keyboard);
+  testWidgets('the agent peek rides on the keyboard with its reply field in reach', (tester) async {
+    final answers = await _pumpSheet(tester, _typedAnswer);
+    await tester.showKeyboard(find.byType(TextField).last);
+    tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+    await tester.pumpAndSettle();
     await _expectReplyInReach(tester, answers);
   });
 

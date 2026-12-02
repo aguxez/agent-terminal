@@ -99,15 +99,34 @@ fn main() -> serde_json::Result<()> {
                 repo: Some("nails".into()),
                 linked_worktree: false,
                 path: Some("/home/u/src/nails".into()),
-                channel: Some(ChannelSummary { id: ChannelId("nails".into()), on_hold: 1, in_play: 4 }),
+                channel: Some(ChannelSummary {
+                    id: ChannelId("nails".into()),
+                    on_hold: 1,
+                    in_play: 4,
+                    goals: vec![
+                        GoalSummary {
+                            id: TaskId("23".into()),
+                            title: "Send booking reminder emails the day before".into(),
+                            state: TaskState::Blocked,
+                            lead: Some(Author::Agent { pane: Some(PaneId("t2".into())), profile: "hermes".into() }),
+                            done: 1,
+                            tasks: 4,
+                            questions: vec![
+                                GoalQuestion { task: TaskId("6".into()), by: Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex".into() }, text: "Can I apply the pending migrations on staging?".into(), at: Some(1_795_340_050) },
+                                GoalQuestion { task: TaskId("23".into()), by: Author::Agent { pane: None, profile: "hermes".into() }, text: "May I send one test email?".into(), at: None },
+                            ],
+                        },
+                        GoalSummary { id: TaskId("24".into()), title: "Cut the gallery's first load".into(), state: TaskState::Ready, lead: None, done: 0, tasks: 0, questions: Vec::new() },
+                    ],
+                }),
                 panes: vec![
-                    Pane { member: Some(Member { lead: true, worker_of: None, hold: None }), ..pane("t2", agent(AgentStatus::Working)) },
+                    Pane { member: Some(Member { lead: true, worker_of: None, hold: None, goal: Some(TaskId("23".into())), tells: None }), ..pane("t2", agent(AgentStatus::Working)) },
                     Pane {
-                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())) }),
+                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())), goal: Some(TaskId("23".into())), tells: Some(PaneId("t2".into())) }),
                         ..pane("t4", PaneKind::Agent { harness: Harness::Codex, status: AgentStatus::Idle, completion_seq: 1, state_change_seq: 3 })
                     },
                     Pane {
-                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: None }),
+                        member: Some(Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: None, goal: None, tells: None }),
                         ..pane("t5", PaneKind::Agent { harness: Harness::Claude, status: AgentStatus::Working, completion_seq: 0, state_change_seq: 2 })
                     },
                 ],
@@ -123,12 +142,12 @@ fn main() -> serde_json::Result<()> {
                 vec![
                     ChannelEntry::Message { id: "2".into(), by: Author::You, at: 1_795_340_000, text: "@[t2] add a reminder email 24 h before each booking.".into(), thread: None, media: Vec::new() },
                     ChannelEntry::Message { id: "3".into(), by: lead(), at: 1_795_340_040, text: "Planned four tasks.".into(), thread: None, media: Vec::new() },
-                    ChannelEntry::Task { id: TaskId("6".into()), by: lead(), at: 1_795_340_050, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Blocked, holder: Some(codex()), needs: Vec::new(), hold: Some(Hold { by: codex(), text: "Can you commit migrations/0042_reminder_at.sql and tell me the sha?".into(), answered: false }), result: None, finished_at: None, goal: None },
+                    ChannelEntry::Task { id: TaskId("6".into()), by: lead(), at: 1_795_340_050, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Blocked, holder: Some(codex()), needs: Vec::new(), hold: Some(Hold { by: codex(), text: "Can you commit migrations/0042_reminder_at.sql and tell me the sha?".into(), answered: false, at: Some(1_795_340_200) }), result: None, finished_at: None, goal: None },
                     ChannelEntry::Task { id: TaskId("8".into()), by: lead(), at: 1_795_340_051, title: "Send the reminder 24 h before".into(), detail: "Queues the mail from the existing job runner.".into(), state: TaskState::Working, holder: Some(claude()), needs: Vec::new(), hold: None, result: None, finished_at: None, goal: None },
                     ChannelEntry::Task { id: TaskId("10".into()), by: lead(), at: 1_795_340_052, title: "Tests for the reminder job".into(), detail: String::new(), state: TaskState::Waiting, holder: None, needs: vec![TaskId("8".into())], hold: None, result: None, finished_at: None, goal: None },
                     ChannelEntry::Host { at: 1_795_340_060, did: HostDid::Started { lead: PaneId("t2".into()), workers: vec![PaneId("t4".into()), PaneId("t5".into())] } },
                     ChannelEntry::Message { id: "14".into(), by: claude(), at: 1_795_340_300, text: "Job scheduled; writing the template now.".into(), thread: Some("8".into()), media: Vec::new() },
-                    ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000), goal: None },
+                    ChannelEntry::Task { id: TaskId("12".into()), by: lead(), at: 1_795_340_053, title: "Review".into(), detail: String::new(), state: TaskState::Done, holder: Some(lead()), needs: vec![TaskId("8".into()), TaskId("10".into())], hold: Some(Hold { by: lead(), text: "ok?".into(), answered: true, at: None }), result: Some("reviewed · a1c9e3".into()), finished_at: Some(1_795_341_000), goal: None },
                     ChannelEntry::Message { id: "16".into(), by: Author::Someone { handle: "ada".into() }, at: 1_795_341_100, text: "nice".into(), thread: None, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }] },
                     ChannelEntry::Host { at: 1_795_341_200, did: HostDid::Ended { lead: PaneId("t2".into()), worker: PaneId("t4".into()), name: "codex 01".into() } },
                 ]
@@ -180,7 +199,7 @@ fn main() -> serde_json::Result<()> {
                     g(ChannelGoal { closed: Some(GoalCloser::You), tasks: 2, finished_at: Some(1_795_340_600), ..goal("20", 1_795_340_010, "Try the reminder at 09:00 instead of 24 h.", TaskState::Canceled) }),
                     g(ChannelGoal { closed: Some(GoalCloser::Itself { commit: "0d41b2e".into() }), tasks: 2, finished_at: Some(1_795_340_700), ..goal("21", 1_795_340_020, "Drop the old cron job once the new one is live.", TaskState::Done) }),
                     g(ChannelGoal { lead: Some(lead()), tasks: 4, media: vec![Media { id: "ab".repeat(32), kind: MediaKind::Photo, file: None }], ..goal("23", 1_795_340_030, "Add a reminder email 24 h before each booking.", TaskState::Working) }),
-                    g(ChannelGoal { lead: Some(lead()), tasks: 1, hold: Some(Hold { by: lead(), text: "48 h for every booking, or only late ones?".into(), answered: false }), ..goal("22", 1_795_340_035, "Widen the window to 48 h for bookings made late.", TaskState::Blocked) }),
+                    g(ChannelGoal { lead: Some(lead()), tasks: 1, hold: Some(Hold { by: lead(), text: "48 h for every booking, or only late ones?".into(), answered: false, at: Some(1_795_340_045) }), ..goal("22", 1_795_340_035, "Widen the window to 48 h for bookings made late.", TaskState::Blocked) }),
                     ChannelEntry::Task { id: TaskId("25".into()), by: lead(), at: 1_795_340_040, title: "Add reminder_at to bookings".into(), detail: String::new(), state: TaskState::Working, holder: None, needs: Vec::new(), hold: None, result: None, finished_at: None, goal: Some(TaskId("23".into())) },
                     g(ChannelGoal {
                         lead: Some(lead()),
@@ -219,6 +238,7 @@ fn main() -> serde_json::Result<()> {
                         ..goal("35", 1_795_340_090, "Clean up the old exports.", TaskState::Blocked)
                     }),
                     g(ChannelGoal { waiting: Some(3), ..goal("29", 1_795_340_050, "Send a digest of the week's bookings every Monday.", TaskState::Waiting) }),
+                    ChannelEntry::Host { at: 1_795_340_950, did: HostDid::Wrote { goal: TaskId("23".into()), task: TaskId("25".into()), worker: PaneId("t4".into()), name: "codex 01".into(), words: "Send it at 09:00,\nnot 24 h before.".into() } },
                 ]
             },
             start: false,
@@ -286,6 +306,11 @@ fn main() -> serde_json::Result<()> {
         },
     ];
     for m in &server { print!("{}", encode_line(m)?); }
+    for state in [NoticeState::Telling, NoticeState::Told, NoticeState::Failed { reason: "goal #23 has no lead: it did not start".into() }] {
+        let lead = (state != NoticeState::Telling).then(|| PaneId("t2".into()));
+        let notice = LeadNotice { id: "18c2-0".into(), pane: PaneId("t4".into()), at: 1_795_340_950, text: "Send it at 09:00,\nnot 24 h before.".into(), goal: TaskId("23".into()), task: TaskId("25".into()), lead, lead_name: Some("hermes 01".into()), state };
+        print!("{}", encode_line(&ServerMsg::LeadNotice(notice))?);
+    }
     for m in [ServerMsg::PushRegistered { request: 14 }, ServerMsg::PushFailed { request: 15, reason: "not a 32-byte X25519 key".into() }] {
         print!("{}", encode_line(&m)?);
     }
@@ -294,6 +319,7 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: None },
         ClientMsg::Hello { proto: PROTO_VERSION, client: "phone".into(), session: Some("at-voice-lab".into()) },
         ClientMsg::ListSessions,
+        ClientMsg::TellLead { notice: "18c2-0".into() },
         ClientMsg::Watch { pane: p() },
         ClientMsg::Unwatch { pane: p() },
         ClientMsg::Answer { pane: p(), episode: 40, answer: Answer::Allow },

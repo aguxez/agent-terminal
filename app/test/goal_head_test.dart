@@ -4,7 +4,7 @@ import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,64 +100,41 @@ void main() {
     });
   });
 
-  testWidgets(
-    'a goal dictated as one long line heads its thread in body type, its detail folded',
-    (tester) async {
-      tester.view.physicalSize = const Size(412, 915);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final state = _state(_spec);
-      await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
-          home: Material(
-            color: AtColors.bg,
-            child: ChannelScreen(
-              state: state,
-              workspaceId: 'w17',
-              onBack: () {},
-              onOpenAgent: (_) {},
-              onWatch: () {},
-              onUnwatch: () {},
-              onPost: (
-                _, {
-                thread,
-                mentions = const [],
-                media = const [],
-                resume = false,
-                terms,
-                agrees,
-              }) => true,
-              onResume: (_) => true,
-              onRetryPost: (_) {},
-              onDeletePost: (_) {},
-              onRetry: () {},
-              pickFiles: () async => null,
-              pickMedia: (_, _) async => null,
-            ),
+  testWidgets('a goal dictated as one long line heads its view in body type, its detail in your message', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(fontFamily: AtFonts.sans, useMaterial3: false),
+        home: Material(
+          color: AtColors.bg,
+          child: GoalScreen(
+            state: _state(_spec),
+            workspaceId: 'w17',
+            goalId: '30',
+            onBack: () {},
+            onOpenAgent: (_) {},
+            onOpenTerminal: (_) {},
+            onWatch: (_) {},
+            onUnwatch: (_) {},
+            onPost: (_, _, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) => true,
+            onResume: (_, _) => true,
+            onRetryPost: (_) {},
+            onDeletePost: (_) {},
+            onRetry: () {},
+            pickFiles: () async => null,
+            pickMedia: (_, _) async => null,
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel(RegExp('^goal 30')));
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      expect(tester.takeException(), isNull);
-      // Decision CC: the head rests folded to one line in body type; tap unfolds full detail.
-      final title = tester.widget<Text>(find.text(_first));
-      expect(title.style?.fontSize, AtText.body.fontSize);
-      expect(title.style?.fontSize, isNot(AtText.title.fontSize));
-      expect(title.maxLines, 1);
-      expect(find.text(_rest), findsNothing);
-
-      await tester.tap(find.text(_first));
-      await tester.pumpAndSettle();
-      final openTitle = tester.widget<Text>(find.text(_first));
-      expect(openTitle.style?.fontSize, AtText.body.fontSize);
-      expect(openTitle.maxLines, isNull);
-      expect(find.text(_rest), findsOneWidget);
-      expect(find.textContaining(RegExp(r'^\+ \d+ more lines$')), findsNothing);
-    },
-  );
+    expect(tester.takeException(), isNull);
+    final title = tester.widget<Text>(find.text(_first));
+    expect(title.style?.fontSize, AtText.body.fontSize);
+    expect(find.textContaining(_rest, findRichText: true), findsOneWidget);
+  });
 }

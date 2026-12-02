@@ -1,5 +1,5 @@
 /// What a message that will not finish sending offers (decision CF): the same
-/// two rows in zen and in a channel, from a tap once it reads `still sending`
+/// two rows in zen and in a goal, from a tap once it reads `still sending`
 /// and from holding a failed or unconfirmed one.
 library;
 

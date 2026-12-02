@@ -1,4 +1,4 @@
-/// A goal's menu (decision BP): opened by holding its line in the channel.
+/// A goal's menu (decision BP): opened by holding the goal's head.
 /// The goal at its top and one row, Close goal, which confirms the way Close
 /// workspace does.
 library;

@@ -1,5 +1,5 @@
 /// Zen's message box, shared: the box, the tray beside Enter, the dictation
-/// row, the attachments above it. The terminal's composer and a channel's are
+/// row, the attachments above it. The terminal's composer and a goal's are
 /// this one widget set (decision BG), so a change to the box lands in both.
 library;
 
@@ -364,10 +364,10 @@ class _KeyboardFocusGuardState extends State<KeyboardFocusGuard> with WidgetsBin
   Widget build(BuildContext context) => widget.child;
 }
 
-/// The composer row as the terminal and a channel draw it: the box, the tray
+/// The composer row as the terminal and a goal draw it: the box, the tray
 /// beside Enter, and — while listening — ✕, the time and the ✓ square.
 ///
-/// [enter] is the screen's [EnterSlot]: zen gives it a stop, a channel does not.
+/// [enter] is the screen's [EnterSlot]: zen gives it a stop, a goal does not.
 /// [wrapper] is applied to the inner row, for
 /// the gestures and focus a screen adds around it.
 class ComposerRow extends StatelessWidget {
@@ -386,6 +386,7 @@ class ComposerRow extends StatelessWidget {
     this.readOnly = false,
     this.textStyle,
     this.wrapper,
+    this.hint = '',
     super.key,
   });
 
@@ -416,6 +417,9 @@ class ComposerRow extends StatelessWidget {
 
   /// Wraps the whole row (the terminal's swipe that opens the switcher).
   final Widget Function(Widget row)? wrapper;
+
+  /// What the empty box asks while it is not listening.
+  final String hint;
 
   @override
   Widget build(BuildContext context) {
@@ -461,7 +465,10 @@ class ComposerRow extends StatelessWidget {
         cursorWidth: 1.5,
         cursorRadius: Radius.zero,
         decoration: InputDecoration.collapsed(
-          hintText: dictation?.hint ?? '',
+          hintText: switch (dictation?.hint) {
+            final listening? when listening.isNotEmpty => listening,
+            _ => hint,
+          },
           hintStyle: base.copyWith(color: AtColors.mu),
         ),
       ),
@@ -568,8 +575,13 @@ class EnterSlot extends StatefulWidget {
     this.stop = false,
     this.name = '',
     this.onStop,
+    this.sendName,
     super.key,
   });
+
+  /// What a screen reader calls ↵ where it sends something with a name of its
+  /// own; without it the key reads as itself.
+  final String? sendName;
 
   /// Stop shows in place of ↵ (zen, while the agent works and the box is empty).
   final bool stop;
@@ -640,6 +652,19 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
     super.dispose();
   }
 
+  Widget _named(Widget key) {
+    final name = widget.sendName;
+    if (name == null) return key;
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: widget.onSend != null,
+      label: name,
+      onTap: widget.onSend,
+      child: key,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final stop = widget.stop;
@@ -680,9 +705,11 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
                 : SweepClip(part: _fill.value, child: fill),
             child: IgnorePointer(
               ignoring: stop || send == null,
-              child: ExcludeSemantics(
-                excluding: stop,
-                child: AtButton(label: '↵', small: true, onPressed: send ?? _drawnSend),
+              child: _named(
+                ExcludeSemantics(
+                  excluding: stop || widget.sendName != null,
+                  child: AtButton(label: '↵', small: true, onPressed: send ?? _drawnSend),
+                ),
               ),
             ),
           ),

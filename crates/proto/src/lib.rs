@@ -100,6 +100,15 @@ pub struct Member {
     /// a question, and Next opens the channel on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<TaskId>,
+    /// The open goal the agent works on: the one it leads, else the one whose
+    /// task it holds, else the one it was started for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<TaskId>,
+    /// The lead of `goal` who is told of a message the app sends this agent
+    /// (decision CN): set while the agent holds a task of that goal and does
+    /// not lead it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells: Option<PaneId>,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -151,6 +160,47 @@ pub struct ChannelSummary {
     pub on_hold: u32,
     /// Tasks not finished: waiting, ready, working or on hold.
     pub in_play: u32,
+    /// The channel's open goals, oldest first, so Home draws the workspace's
+    /// row without reading its log (decisions CH, CI). Workspaces sharing a
+    /// channel carry the same ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<GoalSummary>,
+}
+
+/// An open goal as Home draws it. `title` and a question's `text` carry
+/// mentions as a channel entry's text does (`@[<pane id>]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalSummary {
+    pub id: TaskId,
+    /// The goal's first line.
+    pub title: String,
+    /// As [`ChannelGoal::state`] reads it.
+    pub state: TaskState,
+    /// Its lead while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Author>,
+    /// Its tasks that are done.
+    pub done: u32,
+    /// Its tasks, whatever their state.
+    pub tasks: u32,
+    /// The questions that wait for the person, oldest first. A question the
+    /// host holds back until the check-back time is not one yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<GoalQuestion>,
+}
+
+/// One task of a goal held on a question for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalQuestion {
+    /// The task on hold: the goal itself when its lead asks.
+    pub task: TaskId,
+    /// Who asked.
+    pub by: Author,
+    /// The question's first line.
+    pub text: String,
+    /// When it was asked, unix seconds; None when the host cannot say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 /// Who wrote something in a channel.
@@ -194,6 +244,11 @@ pub struct Hold {
     /// The hold was lifted; the question stays, without its buttons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// When it was asked, unix seconds like `ChannelEntry.at`, so several
+    /// questions order oldest first (decision CK); None when the host cannot
+    /// say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 /// One entry of a channel's log, in the board's order.
@@ -258,6 +313,43 @@ pub enum HostDid {
     /// The host ended `worker` once `lead`'s checkout had its work (decision
     /// BM). Its pane is gone, so `name` is what the strip called it then.
     Ended { lead: PaneId, worker: PaneId, name: String },
+    /// The person sent `words` straight to `worker` while it held `task` of
+    /// `goal` (decision CN). `name` is what the app called the worker then.
+    Wrote { goal: TaskId, task: TaskId, worker: PaneId, name: String, words: String },
+}
+
+/// A message the app sent to a worker, as its goal's lead hears of it
+/// (decision CN). The message itself reaches the worker at once; only this
+/// notice can wait or fail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadNotice {
+    /// Names the notice across updates, and in `ClientMsg::TellLead`.
+    pub id: String,
+    /// The worker the message went to.
+    pub pane: PaneId,
+    /// When the host started sending the message on, unix seconds.
+    pub at: i64,
+    /// The `Send`'s text.
+    pub text: String,
+    pub goal: TaskId,
+    pub task: TaskId,
+    /// The goal's lead, None while the goal has none running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<PaneId>,
+    /// What the app calls `lead`, kept because its pane may be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_name: Option<String>,
+    pub state: NoticeState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum NoticeState {
+    /// Not told yet: the lead is mid-turn, on a question, or not up.
+    Telling,
+    Told,
+    /// The host gave up; `ClientMsg::TellLead` tries again.
+    Failed { reason: String },
 }
 
 /// A goal's entry in a channel's log (decision BO). The app draws the
@@ -992,6 +1084,9 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hardline: Option<HardLineAnswer>,
     },
+    /// Tell the lead again about a `LeadNotice` that failed. Nothing is sent
+    /// to the worker again. Answered by that notice's next `LeadNotice`.
+    TellLead { notice: String },
     /// Lift a task's hold with no words.
     Resume { request: u32, channel: ChannelId, task: TaskId },
     /// Close a goal as the person (decision BO): it reads `canceled`.
@@ -1153,6 +1248,11 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
     },
+    /// A message to a worker and whether its goal's lead has heard of it
+    /// (decision CN): sent when the message went through and on each change,
+    /// and the recent ones after `Fleet` on connect. A later one with the
+    /// same `id` replaces it.
+    LeadNotice(LeadNotice),
     /// The `RegisterPush` or `UnregisterPush` with this `request` is stored.
     PushRegistered { request: u32 },
     PushFailed { request: u32, reason: String },
@@ -1237,6 +1337,36 @@ mod tests {
         let json = serde_json::to_string(&bare).expect("encode");
         assert_eq!(json, r#"{"kind":"agent","text":"see","complete":true}"#);
         assert_eq!(serde_json::from_str::<Turn>(&json).expect("decode"), bare);
+    }
+
+    #[test]
+    fn a_lead_notice_and_its_goal_line_round_trip() {
+        let notice = ServerMsg::LeadNotice(LeadNotice {
+            id: "1-1".into(),
+            pane: PaneId("t4".into()),
+            at: 10,
+            text: "use sqlite".into(),
+            goal: TaskId("23".into()),
+            task: TaskId("25".into()),
+            lead: Some(PaneId("t2".into())),
+            lead_name: Some("hermes 01".into()),
+            state: NoticeState::Failed { reason: "no lead".into() },
+        });
+        let json = serde_json::to_string(&notice).expect("encode");
+        assert!(json.starts_with(r#"{"type":"lead_notice","id":"1-1","pane":"t4""#), "{json}");
+        assert!(json.ends_with(r#""state":{"kind":"failed","reason":"no lead"}}"#), "{json}");
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).expect("decode"), notice);
+        let again = ClientMsg::TellLead { notice: "1-1".into() };
+        let json = serde_json::to_string(&again).expect("encode");
+        assert_eq!(json, r#"{"type":"tell_lead","notice":"1-1"}"#);
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).expect("decode"), again);
+        let line = ChannelEntry::Host {
+            at: 10,
+            did: HostDid::Wrote { goal: TaskId("23".into()), task: TaskId("25".into()), worker: PaneId("t4".into()), name: "codex 01".into(), words: "use sqlite".into() },
+        };
+        let json = serde_json::to_string(&line).expect("encode");
+        assert_eq!(json, r#"{"kind":"host","at":10,"did":{"kind":"wrote","goal":"23","task":"25","worker":"t4","name":"codex 01","words":"use sqlite"}}"#);
+        assert_eq!(serde_json::from_str::<ChannelEntry>(&json).expect("decode"), line);
     }
 
     #[test]
@@ -1386,10 +1516,22 @@ mod tests {
         let ws = r#"{"id":"w1","label":"at","repo":null,"linked_worktree":false,"panes":[]}"#;
         let ws: Workspace = serde_json::from_str(ws).expect("decode");
         assert_eq!(ws.channel, None);
-        let worker = Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())) };
+        let worker = Member { lead: false, worker_of: Some(PaneId("t2".into())), hold: Some(TaskId("6".into())), goal: None, tells: None };
         let json = serde_json::to_string(&worker).expect("encode");
         assert_eq!(json, r#"{"worker_of":"t2","hold":"6"}"#);
         assert_eq!(serde_json::from_str::<Member>(&json).expect("decode"), worker);
+    }
+
+    #[test]
+    fn a_summary_without_goals_and_a_hold_without_a_time_keep_the_old_shape() {
+        let old = r#"{"id":"nails","on_hold":1,"in_play":4}"#;
+        let summary: ChannelSummary = serde_json::from_str(old).expect("decode");
+        assert!(summary.goals.is_empty());
+        assert_eq!(serde_json::to_string(&summary).expect("encode"), old);
+        let old = r#"{"by":{"kind":"you"},"text":"ok?"}"#;
+        let hold: Hold = serde_json::from_str(old).expect("decode");
+        assert_eq!(hold.at, None);
+        assert_eq!(serde_json::to_string(&hold).expect("encode"), old);
     }
 
     #[test]
@@ -1435,7 +1577,7 @@ mod tests {
                     state: TaskState::Blocked,
                     holder: Some(Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }),
                     needs: vec![],
-                    hold: Some(Hold { by: Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }, text: "commit it?".into(), answered: false }),
+                    hold: Some(Hold { by: Author::Agent { pane: Some(PaneId("t4".into())), profile: "codex-2".into() }, text: "commit it?".into(), answered: false, at: Some(1_795_340_050) }),
                     result: None,
                     finished_at: None,
                     goal: None,

@@ -125,13 +125,13 @@ final class PendingPrompt extends Mutation {
   /// older identical prompt ("yes") can leave it as the new one arrives. The
   /// queue dock is read off the screen, clipped to the pane width.
   bool shownIn(List<Turn> turns) {
-    final sent = _squash(text);
+    final sent = squash(text);
     final ids = [for (final m in media) m.id];
     return turns.any((turn) {
       if (turn is! YouTurn) return false;
       if (ids.isNotEmpty && !_sameIds(ids, turn.media)) return false;
       if (turn.queued) return heldAs(text, turn);
-      return (turn.at ?? 0) >= at - clockSlack && _squash(turn.text).contains(sent);
+      return (turn.at ?? 0) >= at - clockSlack && squash(turn.text).contains(sent);
     });
   }
 
@@ -139,18 +139,20 @@ final class PendingPrompt extends Mutation {
   /// the pane width, so it matches by its head. [whole] asks that an unclipped
   /// one (no …) match all of it.
   static bool heldAs(String text, YouTurn queued, {bool whole = false}) {
-    final shown = _squash(queued.text);
+    final shown = squash(queued.text);
     final clipped = shown.endsWith('…');
     final head = clipped ? shown.substring(0, shown.length - 1).trimRight() : shown;
     if (head.isEmpty) return false;
-    final sent = _squash(text);
+    final sent = squash(text);
     return whole && !clipped ? sent == head : sent.startsWith(head);
   }
 
   /// The same prompt across updates: [at] is its identity, as in [withDelivery].
   bool sameAs(PendingPrompt other) => other.at == at && other.text == text;
 
-  static String _squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  /// [text] as your messages are compared: the harness keeps its words, not
+  /// its spacing.
+  static String squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
 
   static bool _sameIds(List<String> ids, List<Media> media) {
     if (ids.length != media.length) return false;
@@ -186,7 +188,7 @@ final class StartFailure {
   final String reason;
 }
 
-/// One terminate from the agent menu. [name] (`hermes 01`) is kept because
+/// One terminate from the agent peek. [name] (`hermes 01`) is kept because
 /// the pane leaves the fleet before the host answers.
 sealed class Termination {
   const Termination({required this.pane, required this.name});
@@ -530,7 +532,9 @@ final class PendingPost extends Mutation {
     final task = thread;
     if (task == null || delivery == Delivery.failed) return state;
     if (agrees case final agreed?) return readBackAgreed(this, state, channel, task, agreed);
-    if (!resume) return state;
+    // A hard-line answer brings the next question at once; one that may not
+    // have arrived puts its question back.
+    if (!resume && (hardline == null || delivery == Delivery.unconfirmed)) return state;
     return holdLifted(this, state, channel, task);
   }
 
@@ -547,6 +551,12 @@ final class PendingPost extends Mutation {
       final shown = entries.any((e) => e is ChannelGoal && e.id == thread && e.readback?.id == agreed.id && e.readback?.agreed != null);
       if (!shown) return false;
     }
+    // A hard-line answer stays drawn until the host has lifted its question,
+    // which it does just after the reply lands.
+    if (hardline != null) {
+      final reply = entries.whereType<ChannelMessage>().where((e) => e.id == id).firstOrNull;
+      return reply != null && !entries.any((e) => _stillAsks(e, reply.at));
+    }
     return entries.any((e) => switch (e) {
           ChannelMessage() => e.id == id,
           ChannelTask() => e.id == id,
@@ -555,18 +565,25 @@ final class PendingPost extends Mutation {
         });
   }
 
+  /// Whether [entry] is [thread] still holding a question older than [answered].
+  bool _stillAsks(ChannelEntry entry, int answered) => switch (entry) {
+        ChannelTask(:final id, :final hold?) || ChannelGoal(:final id, :final hold?) =>
+          id == thread && !hold.answered && (hold.at ?? 0) < answered,
+        _ => false,
+      };
+
   /// An unconfirmed post whose ack was lost may still be on the board: the log
   /// holds your words in this thread, no earlier than it was sent (the same
   /// match a prompt makes of the host's turns).
   bool _shownUnacked(List<ChannelEntry> entries) {
-    final sent = PendingPrompt._squash(text);
+    final sent = PendingPrompt.squash(text);
     if (sent.isEmpty || hardline != null) return false;
     final from = (at ?? 0) - PendingPrompt.clockSlack;
     return entries.any((e) => switch (e) {
           ChannelMessage() =>
-            e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt._squash(e.text) == sent,
+            e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt.squash(e.text) == sent,
           ChannelGoal() =>
-            thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt._squash(e.text) == sent,
+            thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt.squash(e.text) == sent,
           ChannelTask() || ChannelHost() || ChannelUnknown() => false,
         });
   }
@@ -649,6 +666,7 @@ final class AppState {
     this.harnessModels = const {},
     this.settingsRead,
     this.joined = const {},
+    this.notices = const {},
     this.mutations = Mutations.empty,
   });
 
@@ -704,7 +722,7 @@ final class AppState {
   /// The pane a `started` answered, until the app has opened its terminal.
   final String? startedPane;
 
-  /// The agent menu's terminate, until the next menu opens.
+  /// The peek's terminate, until the next peek opens.
   final Termination? termination;
   final WorkspaceClosure? workspaceClosure;
 
@@ -735,12 +753,6 @@ final class AppState {
   /// are the same.
   Map<int, PendingPost> get posts => mutations.derive(#posts, _postsOf, _samePosts);
 
-  /// Holds being lifted with no words that the host has not answered, keyed by channel.
-  Map<String, HoldResume> get resumes => {
-        for (final resume in mutations.of<HoldResume>())
-          if (!resume.acked) resume.channel: resume,
-      };
-
   /// Goals this phone asked to close that the host has not answered, keyed by goal id.
   Map<String, GoalClose> get closes => {
         for (final close in mutations.of<GoalClose>())
@@ -763,6 +775,10 @@ final class AppState {
   /// (decision BG), pane id to the moment each joined: their row takes decision
   /// AE's light once (see `joining` in `derive.dart`).
   final Map<String, DateTime> joined;
+
+  /// Your messages to workers as their goals' leads hear of them (decision
+  /// CN), by notice id, oldest first; read through `directNotices`.
+  final Map<String, LeadNotice> notices;
 
   /// What this phone asked of the host that the host's state does not show
   /// yet. The rest of this state is only ever what the host said; the screens
@@ -873,6 +889,7 @@ final class AppState {
     SettingsRead? settingsRead,
     bool clearSettingsRead = false,
     Map<String, DateTime>? joined,
+    Map<String, LeadNotice>? notices,
     Mutations? mutations,
   }) =>
       AppState(
@@ -910,9 +927,14 @@ final class AppState {
         harnessModels: harnessModels ?? this.harnessModels,
         settingsRead: clearSettingsRead ? null : settingsRead ?? this.settingsRead,
         joined: joined ?? this.joined,
+        notices: notices ?? this.notices,
         mutations: mutations ?? this.mutations,
       );
 }
+
+/// Notices of direct messages held, newest kept; the host replays fewer on
+/// connect.
+const _noticesKept = 500;
 
 /// Opening another herdr session from the sessions sheet (decision AX).
 sealed class SessionSwitch {
@@ -1116,6 +1138,10 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         turns: turns,
         mutations: state.mutations.where((m) => m is! PendingPrompt || m.pane != msg.pane),
         joined: {...state.joined}..remove(msg.pane),
+        notices: {
+          for (final MapEntry(:key, :value) in state.notices.entries)
+            if (value.pane != msg.pane) key: value,
+        },
         synced: {...state.synced}..remove(msg.pane),
         working: {...state.working}..remove(msg.pane),
         subagents: {...state.subagents}..remove(msg.pane),
@@ -1197,6 +1223,10 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return state.copyWith(commands: {...state.commands, msg.harness.name: msg.commands});
     case SessionsMsg():
       return state.copyWith(sessions: msg.sessions);
+    case LeadNoticeMsg(:final notice):
+      final notices = {...state.notices, notice.id: notice};
+      if (notices.length > _noticesKept) notices.remove(notices.keys.first);
+      return state.copyWith(notices: notices);
     case StartFailedMsg():
       final start = state.starting;
       if (start == null || start.request != msg.request) return state;

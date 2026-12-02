@@ -556,7 +556,7 @@ final class AppController extends ChangeNotifier {
     return sent;
   }
 
-  /// Drops what the last agent menu left, before the next one opens.
+  /// Drops what the last terminate left, before the next peek opens.
   void clearTermination() {
     if (_state.termination != null) _update(_state.copyWith(clearTermination: true));
   }
@@ -671,8 +671,8 @@ final class AppController extends ChangeNotifier {
 
   /// Channels the phone has open: the host streams each one's log while the
   /// screen showing it is in front (decision BG).
-  /// Counted, since one channel can be open on two screens (a hold Next opens
-  /// over the channel itself).
+  /// Counted, since one channel can be open on two screens (a goal over its
+  /// workspace).
   final Map<String, int> _channels = {};
 
   void watchChannel(String channel) {
@@ -942,6 +942,10 @@ final class AppController extends ChangeNotifier {
   void stop(String paneId) {
     _gateway?.send(StopMsg(paneId));
   }
+
+  /// Tell a goal's lead again about a notice that failed (decision CN); the
+  /// worker is sent nothing. False when there is no link to ask over.
+  bool tellLead(String notice) => _gateway?.send(TellLeadMsg(notice)) ?? false;
 
   /// False when the prompt never left the phone, so the composer can keep it.
   bool sendPrompt(String paneId, String text) {
@@ -1250,16 +1254,8 @@ final class AppController extends ChangeNotifier {
 
   /// The goal terms [channel]'s next goal starts on (decision BX).
   Future<void> setGoalTerms(String channel, TermsChoice choice) async {
-    if (_settings.termsFor(channel) == choice) return;
+    if (_settings.goalTerms[channel] == choice) return;
     _settings = _settings.copyWith(goalTerms: {..._settings.goalTerms, channel: choice});
-    _notify();
-    await settingsStore.write(_settings);
-  }
-
-  /// Home's first channel row nudged (decision BU); it never does again.
-  Future<void> setChannelNudged() async {
-    if (_settings.channelNudged) return;
-    _settings = _settings.copyWith(channelNudged: true);
     _notify();
     await settingsStore.write(_settings);
   }

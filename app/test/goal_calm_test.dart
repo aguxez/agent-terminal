@@ -1,8 +1,8 @@
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/channel.dart';
 import 'package:agent_terminal/screens/goal_calm.dart';
+import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,31 +51,38 @@ AppState _state(List<String> entries) {
   return reduce(state, const ConnectionEvent(Connection.live));
 }
 
-Widget _screen(AppState state, {ChannelPost? onPost, void Function(Pane)? onOpenAgent}) => MaterialApp(
+typedef _Posted = ({String text, String thread, String? agrees});
+
+Widget _view(AppState state, {List<_Posted>? posted, void Function(Pane)? onOpenTerminal}) => MaterialApp(
       theme: ThemeData(useMaterial3: false, fontFamily: AtFonts.sans),
       home: Material(
         color: AtColors.bg,
-        child: ChannelScreen(
+        child: GoalScreen(
           state: state,
           workspaceId: 'w17',
+          goalId: '40',
           onBack: () {},
-          onOpenAgent: onOpenAgent ?? (_) {},
-          onWatch: () {},
-          onUnwatch: () {},
-          onPost: onPost ?? (_, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) => true,
-          onResume: (_) => true,
+          onOpenAgent: (_) {},
+          onOpenTerminal: onOpenTerminal ?? (_) {},
+          onWatch: (_) {},
+          onUnwatch: (_) {},
+          onPost: (_, text, {required thread, mentions = const [], media = const [], resume = false, agrees, hardline}) {
+            posted?.add((text: text, thread: thread, agrees: agrees));
+            return true;
+          },
+          onResume: (_, _) => true,
           onRetryPost: (_) {},
           onDeletePost: (_) {},
           onRetry: () {},
           pickFiles: () async => null,
           pickMedia: (_, _) async => null,
-          onGoalMenu: (_) {},
         ),
       ),
     );
 
-Future<void> _openGoal(WidgetTester tester) async {
-  await tester.tap(find.bySemanticsLabel(RegExp(r'^goal 40,')));
+Future<void> _mount(WidgetTester tester, Widget screen) async {
+  phone(tester);
+  await tester.pumpWidget(screen);
   await tester.pumpAndSettle();
 }
 
@@ -86,148 +93,66 @@ String _clock(int seconds) {
 
 void main() {
   testWidgets('the read-back waits for Looks right, which names it', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    final posted = <({String text, String? thread, String? agrees})>[];
-    await tester.pumpWidget(_screen(
-      _state([_goal(readback: '{"id":"41"}'), ..._thread]),
-      onPost: (text, {thread, mentions = const [], media = const [], resume = false, terms, agrees}) {
-        posted.add((text: text, thread: thread, agrees: agrees));
-        return true;
-      },
-    ));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
+    final posted = <_Posted>[];
+    await _mount(tester, _view(_state([_goal(readback: '{"id":"41"}'), ..._thread]), posted: posted));
+
     expect(find.textContaining('signed cancel link'), findsOneWidget);
     expect(find.text('Change'), findsOneWidget);
     expect(find.textContaining('Nothing needs you'), findsNothing, reason: 'it does not rest before you agree');
     await tester.tap(find.text('Looks right'));
     await tester.pumpAndSettle();
     expect(posted, [(text: 'Looks right', thread: '40', agrees: '41')]);
-    semantics.dispose();
   });
 
   testWidgets('Change puts you in the box to say what is off', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: '{"id":"41"}'), ..._thread])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
+    await _mount(tester, _view(_state([_goal(readback: '{"id":"41"}'), ..._thread])));
+
     await tester.tap(find.text('Change'));
     await tester.pumpAndSettle();
-    final box = tester.widget<EditableText>(find.byType(EditableText));
-    expect(box.focusNode.hasFocus, isTrue);
-    semantics.dispose();
+    expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
   });
 
-  testWidgets('agreed, the thread rests on one line and keeps the rest behind details', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: '{"id":"41","agreed":1795340080}'), ..._thread])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
+  testWidgets('agreed, the goal rests on one line and keeps the rest behind details', (tester) async {
+    await _mount(tester, _view(_state([_goal(readback: '{"id":"41","agreed":1795340080}'), ..._thread])));
+
     expect(find.text('Nothing needs you. Back at ${_clock(1795344720)}.'), findsOneWidget);
-    expect(find.textContaining('Plan: three tasks'), findsNothing);
+    expect(find.textContaining('Plan: three tasks', findRichText: true), findsNothing);
     expect(find.text('Looks right'), findsNothing);
-    // Decision CC: the head rests folded; tap unfolds the terms and state line.
     expect(find.text('PR for my review · on the branch · back ${_clock(1795344720)} · asks at ${_clock(1795344720)}'),
-        findsNothing);
-    await tester.tap(find.text(_text));
-    await tester.pumpAndSettle();
-    expect(find.text('PR for my review · on the branch · back ${_clock(1795344720)} · asks at ${_clock(1795344720)}'),
-        findsOneWidget, reason: 'the unfolded head carries the terms');
+        findsOneWidget, reason: 'the head carries the terms');
 
     await tester.tap(find.bySemanticsLabel('details'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Plan: three tasks'), findsOneWidget);
-    expect(find.textContaining('signed cancel link'), findsNothing, reason: 'the read-back is folded to its line');
+    expect(find.textContaining('Plan: three tasks', findRichText: true), findsOneWidget);
+    expect(find.textContaining('signed cancel link', findRichText: true), findsNothing, reason: 'the read-back is folded to its line');
     await tester.tap(find.bySemanticsLabel(RegExp(r'^agreed ')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('signed cancel link'), findsOneWidget);
-    semantics.dispose();
+    expect(find.textContaining('signed cancel link', findRichText: true), findsOneWidget);
   });
 
-  String task(String state, {String goal = '40'}) =>
-      '{"kind":"task","id":"44","by":$_lead,"at":1795340110,"title":"The cancel link","state":"$state",'
-      '"holder":{"kind":"agent","pane":"w17:pZ1","profile":"codex"},"goal":"$goal"}';
-  const agreed = '{"id":"41","agreed":1795340080}';
-  final leadAlone = RegExp(r'^Members\nhermes 01, lead, working$');
-  final lead = RegExp(r'^hermes 01, lead, working$');
-  final withWorker = RegExp(r'^codex 01, working$');
-
-  testWidgets('a calm goal whose task a worker holds shows the worker in the strip', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working')])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
-    expect(find.bySemanticsLabel(lead), findsOneWidget);
-    expect(find.bySemanticsLabel(withWorker), findsOneWidget);
-    semantics.dispose();
-  });
-
-  testWidgets('a worker whose task in the goal is done leaves the strip', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('done')])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
-    expect(find.bySemanticsLabel(withWorker), findsNothing);
-    expect(find.bySemanticsLabel(leadAlone), findsOneWidget);
-    semantics.dispose();
-  });
-
-  testWidgets("another goal's worker is not in the strip", (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([_goal(readback: agreed), _thread[0], _thread[1], task('working', goal: '99')])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
-    expect(find.bySemanticsLabel(withWorker), findsNothing);
-    expect(find.bySemanticsLabel(leadAlone), findsOneWidget);
-    semantics.dispose();
-  });
-
-  testWidgets('stalled: on the channel line, in the head, and the way to the terminal', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
+  testWidgets('stalled: said in the goal, with the way to the terminal', (tester) async {
+    final state = _state([_goal(readback: '{"id":"41","agreed":1795340080}', stalled: true), ..._thread]);
     Pane? opened;
-    await tester.pumpWidget(_screen(
-      _state([_goal(readback: '{"id":"41","agreed":1795340080}', stalled: true), ..._thread]),
-      onOpenAgent: (pane) => opened = pane,
-    ));
-    await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel(RegExp(r'^goal 40, .*stalled')), findsOneWidget);
-    expect(find.textContaining('stopped without finishing'), findsOneWidget);
-    await _openGoal(tester);
+    await _mount(tester, _view(state, onOpenTerminal: (pane) => opened = pane));
+    expect(find.text('stalled · lead hermes 01'), findsOneWidget);
     expect(find.text('hermes 01 stopped without finishing.'), findsOneWidget);
-    // Decision CC: the folded head announces stalled; tapping unfolds the state line.
-    expect(find.bySemanticsLabel(RegExp(r'stalled · ')), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel(RegExp(r'stalled · ')));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('stalled · '), findsOneWidget);
     await tester.tap(find.text('Open the terminal'));
     expect(opened?.id, 'w17:p3G');
-    semantics.dispose();
   });
 
   testWidgets('the receipt: the outcome, then only the checks the host found', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
     const receipt = '{"pr":{"number":212,"url":"https://forge/acme/nails/pulls/212","state":"merged"},'
         '"tests":"passed","diff":{"files":6,"added":184,"removed":21},"commit":"9f2c1aa0b1"}';
-    await tester.pumpWidget(_screen(_state([
+    await _mount(tester, _view(_state([
       _goal(state: 'done', readback: '{"id":"41","agreed":1795340080}', receipt: receipt, result: 'done'),
       ..._thread,
     ])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
+
     expect(find.text('PR #212 is merged.'), findsOneWidget);
     expect(find.text('Merged into main'), findsOneWidget);
     expect(find.text('9f2c1aa · 6 files · +184 −21'), findsOneWidget);
     expect(find.text('Tests pass'), findsOneWidget);
     expect(find.text('Open PR #212'), findsOneWidget);
-    semantics.dispose();
   });
 
   test('a check the host could not find is left out', () {
@@ -241,18 +166,14 @@ void main() {
     expect(receiptChecks(goal), [(line: 'Not merged', fact: '1 file · +2 −0')]);
   });
 
-  testWidgets('a done goal without a receipt keeps today\'s thread', (tester) async {
-    phone(tester);
-    final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(_screen(_state([
+  testWidgets('a done goal without a receipt keeps its conversation', (tester) async {
+    await _mount(tester, _view(_state([
       _goal(state: 'done', readback: '{"id":"41","agreed":1795340080}', result: 'done'),
       ..._thread,
     ])));
-    await tester.pumpAndSettle();
-    await _openGoal(tester);
+
     expect(find.byType(ReceiptCard), findsNothing);
-    expect(find.textContaining('Plan: three tasks'), findsOneWidget);
-    semantics.dispose();
+    expect(find.textContaining('Plan: three tasks', findRichText: true), findsOneWidget);
   });
 
   group('drawn before the host says so', () {

@@ -496,8 +496,8 @@ class LinkOpener extends InheritedWidget {
   bool updateShouldNotify(LinkOpener oldWidget) => open != oldWidget.open;
 }
 
-/// What a tap on an `@name` does (decision BW): the channel opens that agent's
-/// terminal. Where nothing is above the text, as in zen, a mention is plain text.
+/// What a tap on an `@name` does (decision BW): a goal opens that agent. Where
+/// nothing is above the text, as in zen, a mention is plain text.
 class MentionOpener extends InheritedWidget {
   const MentionOpener({required this.open, required super.child, super.key});
 

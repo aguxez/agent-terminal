@@ -1,4 +1,4 @@
-/// What a zen conversation and a channel's log share (decision BI): how the
+/// What a zen conversation and a goal's conversation share (decision BI): how the
 /// log follows, remembers and rises for your message, `new below ↓`, your
 /// message's block and its ink, and the connection line's `connected` beat.
 /// Both screens build from these, so a change here reaches both.
@@ -16,7 +16,9 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/app_state.dart';
+import '../state/derive.dart' show LeadHeard;
 import 'connection_line.dart';
+import 'focus_ring.dart';
 import 'markdown_view.dart';
 import 'media_tiles.dart';
 import 'send_options.dart';
@@ -304,15 +306,6 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     _anchorMemory[key] = follow ? null : centerAnchor;
   }
 
-  /// The screen shows another log in this one's place (a channel's thread):
-  /// what the last one owed its reader does not carry over.
-  void switchLog() {
-    centerAnchor = null;
-    follow = true;
-    gliding = false;
-    newBelow = false;
-  }
-
   /// Back where this log was left, or at its end.
   void restoreScroll() {
     final key = scrollKey;
@@ -417,21 +410,6 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
       if (more != newBelow) setState(() => newBelow = more);
       follow = !more;
     });
-  }
-
-  /// Jumps to [target], a row that may not be laid out yet, and keeps jumping
-  /// until it is, then calls [onSettled] with it placed at [alignment].
-  void seekRow(
-    GlobalKey target, {
-    required int index,
-    required int count,
-    double alignment = 0,
-    VoidCallback? onSettled,
-  }) {
-    settle(
-      (position) => _revealOffset(target, position, index: index, count: count, alignment: alignment),
-      onSettled: onSettled,
-    );
   }
 
   static double _revealOffset(
@@ -602,6 +580,49 @@ class FoldLink extends StatelessWidget {
   );
 }
 
+/// An agent's reply, folded past 12 lines once a newer one follows it
+/// (decision O). Zen and a goal's conversation draw replies with this.
+class ReplyText extends StatefulWidget {
+  const ReplyText({required this.text, required this.foldable, this.media = const [], super.key});
+
+  final String text;
+  final bool foldable;
+  final List<Media> media;
+
+  @override
+  State<ReplyText> createState() => _ReplyTextState();
+}
+
+class _ReplyTextState extends State<ReplyText> {
+  bool _open = false;
+
+  static const _capLines = 12;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      // Only a foldable reply is measured: the one streaming at the end
+      // never folds, and measuring it laid its text out on every update.
+      final lines = widget.foldable ? estimateMarkdownLines(widget.text, constraints.maxWidth) : 0;
+      final long = widget.foldable && lines > _capLines + 3;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (long && !_open)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: AtType.textBody * AtType.leadingBody * _capLines),
+              child: ClipRect(child: MarkdownView(widget.text)),
+            )
+          else if (widget.text.isNotEmpty)
+            MarkdownView(widget.text),
+          if (long) FoldLink(open: _open, more: lines - _capLines, onTap: () => setState(() => _open = !_open)),
+          if (widget.media.isNotEmpty) ReplyMedia(media: widget.media, hasText: widget.text.trim().isNotEmpty),
+        ],
+      );
+    },
+  );
+}
+
 /// `since you left · 52 min` between two hairlines, where catching up starts
 /// (decisions AH, BK). A divider, not a card.
 class SinceLine extends StatelessWidget {
@@ -748,6 +769,25 @@ Widget? connectionLineFor(AppState state, ConnectionBeat beat, VoidCallback onRe
     padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
     child: ConnectionLine(connection: state.connection, nextTry: state.nextTry, onRetry: onRetry),
   );
+}
+
+/// The page before what a log holds did not come (decision BN).
+class OlderFailedLine extends StatelessWidget {
+  const OlderFailedLine({required this.onRetry, super.key});
+
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 11),
+        child: Row(
+          children: [
+            Flexible(child: Text("earlier messages didn't load · ", style: AtText.monoSmall.copyWith(color: AtColors.mu))),
+            const SizedBox(width: 8),
+            AtButton(label: 'retry', small: true, expand: false, look: ButtonLook.ghost, onPressed: onRetry),
+          ],
+        ),
+      );
 }
 
 /// The shortest sideways swipe on the box that slides its tray (the design's).
@@ -904,8 +944,54 @@ class YouBlock extends StatelessWidget {
   );
 }
 
+/// Under your message to a worker (decision CN): `hermes 01 was told`, or that
+/// it wasn't, where a tap tells it again. The worker is sent nothing.
+class LeadHeardLine extends StatelessWidget {
+  const LeadHeardLine({required this.heard, required this.onRetry, super.key});
+
+  final LeadHeard heard;
+
+  /// Null while there is no link to ask over.
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!heard.failed) {
+      return Padding(
+        padding: const EdgeInsets.only(top: AtSpace.space2),
+        child: Align(alignment: Alignment.centerRight, child: Lbl('${heard.lead} was told', maxLines: 2)),
+      );
+    }
+    final words = "${heard.lead} wasn't told · retry";
+    return Align(
+      alignment: Alignment.centerRight,
+      // Its own press, never part of a selection over the log.
+      child: SelectionContainer.disabled(
+        child: Semantics(
+          container: true,
+          button: true,
+          enabled: onRetry != null,
+          label: words,
+          onTap: onRetry,
+          excludeSemantics: true,
+          child: FocusRing(
+            onActivate: onRetry,
+            child: Pressable(
+              onTap: onRetry,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: AtSizes.hit),
+                child: Align(widthFactor: 1, heightFactor: 1, child: Lbl(words, maxLines: 2, color: AtColors.ink)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The photos and videos an agent's reply names, drawn as a sent message's are
-/// (decision BF) and 10px under the reply's text, in zen and in a channel
+/// (decision BF) and 10px under the reply's text, in zen and in a goal
 /// alike. They are not part of the text, so a folded reply keeps them.
 class ReplyMedia extends StatelessWidget {
   const ReplyMedia({required this.media, required this.hasText, super.key});

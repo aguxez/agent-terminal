@@ -4,7 +4,6 @@ import 'package:agent_terminal/screens/home.dart';
 import 'package:agent_terminal/screens/home_menu.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/derive.dart';
-import 'package:agent_terminal/state/settings.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,15 +56,14 @@ Widget _home(
   AppState state, {
   VoidCallback? onHome,
   void Function(Workspace)? onWorkspace,
-  void Function(Pane)? onAgent,
   String? fresh,
 }) =>
     HomeScreen(
       state: state,
-      settings: const Settings(),
       onOpenAgent: (_) {},
-      onOpenWorkspace: onWorkspace ?? (_) {},
-      onAgentMenu: onAgent ?? (_) {},
+      onOpenWorkspace: (_) {},
+      onWorkspaceMenu: onWorkspace ?? (_) {},
+      onOpenQuestion: (_, _) {},
       onHomeMenu: onHome ?? () {},
       onSettings: () {},
       onRetry: () {},
@@ -189,31 +187,6 @@ void main() {
       }
       expect(workspaces, ['w3', 'w3']);
       expect(home, 0);
-    });
-
-    testWidgets('a held agent icon opens its own menu, not the workspace menu', (tester) async {
-      final agents = <String>[];
-      final workspaces = <String>[];
-      await tester.pumpWidget(frame(_home(
-        _state(),
-        onWorkspace: (w) => workspaces.add(w.id),
-        onAgent: (p) => agents.add(p.id),
-      )));
-      final tile = find.descendant(
-        of: find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)),
-        matching: find.byType(AgentTile),
-      );
-      final gesture = await tester.startGesture(tester.getCenter(tile));
-      await tester.pump(const Duration(milliseconds: 300));
-      final row = tester.widget<AnimatedScale>(
-        find.descendant(of: find.ancestor(of: find.text('nails'), matching: find.byType(HoldRow)), matching: find.byType(AnimatedScale)).first,
-      );
-      expect(row.scale, 1, reason: 'the icon presses in, not the row');
-      await tester.pump(const Duration(milliseconds: 200));
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(agents, ['w3:p1']);
-      expect(workspaces, isEmpty);
     });
 
     testWidgets('screen readers get a Home menu action', (tester) async {

@@ -12,6 +12,19 @@ pub fn of(repo: Option<&str>, label: &str, path: Option<&str>) -> String {
     slug(name.unwrap_or(label))
 }
 
+/// The channel of a workspace as the gateway fleet holds it, which is the one
+/// the phone posts to. Everything that reads a workspace's channel reads it
+/// here: herdr alone does not say which folder or repo a workspace is.
+pub fn of_workspace(workspace: &at_proto::Workspace) -> String {
+    of(workspace.repo.as_deref(), &workspace.label, workspace.path.as_deref())
+}
+
+/// Every channel a fleet's workspaces serve, whether anybody is bound in one
+/// or not.
+pub fn served(workspaces: &[at_proto::Workspace]) -> std::collections::BTreeSet<String> {
+    workspaces.iter().map(of_workspace).collect()
+}
+
 /// The name a checkout goes by. A `repo_key` is the common git dir, and its own
 /// name is `.git`, so the repo is the folder holding it.
 fn name_of(path: &str) -> Option<&str> {

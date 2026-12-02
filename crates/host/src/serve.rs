@@ -21,7 +21,7 @@ use crate::state::lock;
 use crate::adapters;
 use crate::attachments;
 use crate::asked::Asked;
-use crate::board::{channels, client, goals, log, worktree};
+use crate::board::{channels, client, direct, goals, log, worktree};
 pub use crate::board::drivers::DriverKinds;
 use crate::checkout::Checkouts;
 use crate::fleet::{self, Seen};
@@ -51,6 +51,8 @@ const CHANNEL_PAGE: u32 = 500;
 
 /// What the board keeps as the reason a goal closed from the phone was
 /// canceled, and each of its open tasks with it.
+/// Notices of direct messages a connecting phone is sent, newest kept.
+const NOTICES_ON_CONNECT: usize = 200;
 const CLOSED_GOAL: &str = "closed from the phone";
 const CLOSED_WITH_GOAL: &str = "its goal was closed from the phone";
 
@@ -241,6 +243,7 @@ pub struct Host {
     agents: Option<Arc<crate::agents::AgentsConfig>>,
     /// The workers the host ended, per channel, for the log's `ended` lines.
     ended: Arc<crate::board::ended::Ended>,
+    notices: Arc<direct::Store>,
     /// Each channel's own lead and workers harness and model (decision BO).
     channel_settings: Arc<crate::channel_settings::Store>,
     /// Each goal's grants the guard reads, which the host alone writes.
@@ -333,6 +336,7 @@ impl Host {
             introductions: Mutex::new(BTreeSet::new()),
             agents: None,
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
+            notices: Arc::new(direct::Store::in_memory()),
             channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
             grants: Arc::new(crate::board::hardline::Store::none()),
             model_lists: Arc::default(),
@@ -410,6 +414,23 @@ impl Host {
     #[cfg(test)]
     pub(crate) fn ended(&self) -> &crate::board::ended::Ended {
         &self.ended
+    }
+
+    /// Keep the notices of direct messages in `notices`, which outlives this run.
+    pub(crate) fn with_notices(mut self, notices: Arc<direct::Store>) -> Self {
+        self.notices = notices;
+        self
+    }
+
+    /// What every connected phone is told from now on.
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ServerMsg> {
+        self.events.subscribe()
+    }
+
+    /// The notices of direct messages, for the glue to deliver.
+    pub(crate) fn notices(&self) -> Arc<direct::Store> {
+        self.notices.clone()
     }
 
     /// Keep the ended workers in `ended`, which outlives this run.
@@ -550,6 +571,7 @@ impl Host {
         .sharing(self.directory.clone())
         .with_agents(self.agents.clone())
         .with_ended(self.ended.clone())
+        .with_notices(self.notices.clone())
         .with_channel_settings(self.channel_settings.clone())
         .with_grants(self.grants.clone())
         .with_model_lists(self.model_lists.clone())
@@ -585,6 +607,88 @@ impl Host {
     /// it starts).
     pub(crate) async fn ring(&self, pane: &str, line: &str) -> Result<()> {
         self.send(&PaneId(pane.to_owned()), line, &[], &[]).await
+    }
+
+    /// A message the person typed in the app. It goes to the agent as any
+    /// other line does, and when the agent holds a task of a goal it does not
+    /// lead, that goal's lead is told of it and the goal records it
+    /// (decision CN). Who hears is read before the send, which is what the
+    /// phone said as the message was typed.
+    async fn send_from_app(&self, pane: &PaneId, text: &str, media: &[String], files: &[SentFile]) -> Result<()> {
+        let heard = self.heard(pane).await;
+        // Before the send, so the harness stores the message no earlier.
+        let at = crate::board::glue::unix_now();
+        self.send(pane, text, media, files).await?;
+        if let Some((heard, profile)) = heard {
+            let with_files = match attachments::attached(&self.uploads, media, files) {
+                Ok(attached) => (!attached.is_empty()).then(|| with_hints(text, &attached)),
+                Err(reason) => {
+                    eprintln!("a direct message's attachments are not named to its goal's lead: {reason}");
+                    None
+                }
+            };
+            let (name, lead_name) = {
+                let state = self.state.read().await;
+                let name = |pane: &PaneId| fleet::agent_name(&state.fleet, pane);
+                (name(pane).unwrap_or_else(|| profile.clone()), heard.lead.as_ref().and_then(name))
+            };
+            let notice = self.notices.add(direct::Draft {
+                at,
+                heard,
+                worker: pane.clone(),
+                profile,
+                name,
+                text: text.to_owned(),
+                with_files,
+                lead_name,
+            });
+            self.publish(ServerMsg::LeadNotice(notice.wire()));
+            self.directory.bump();
+        }
+        Ok(())
+    }
+
+    /// Who is told of a message to `pane`, and the board profile it writes as.
+    async fn heard(&self, pane: &PaneId) -> Option<(direct::Heard, String)> {
+        let board = self.board.as_ref()?;
+        let bound = channels::bound(&self.state.read().await.snapshot, board.url());
+        let terminal = bound.iter().find(|terminal| &terminal.pane == pane)?;
+        let tasks = self.directory.tasks(&terminal.channel);
+        let heard = direct::heard(pane, &bound, &tasks, board.principal(), |id| self.directory.blocked_by(id))?;
+        Some((heard, terminal.profile.clone()))
+    }
+
+    /// The goal's lead in `pane` has the notice `id`.
+    pub(crate) async fn notice_told(&self, id: &str, pane: &str) {
+        let pane = PaneId(pane.to_owned());
+        let name = fleet::agent_name(&self.state.read().await.fleet, &pane);
+        if let Some(notice) = self.notices.told(id, pane, name) {
+            self.publish(ServerMsg::LeadNotice(notice.wire()));
+        }
+    }
+
+    /// The notice `id` will not reach a lead.
+    pub(crate) fn notice_failed(&self, id: &str, reason: &str) {
+        if let Some(notice) = self.notices.failed(id, reason) {
+            eprintln!("board: a direct message to {} was not told to its lead: {reason}", notice.profile);
+            self.publish(ServerMsg::LeadNotice(notice.wire()));
+        }
+    }
+
+    /// Try a failed notice again. The worker is sent nothing.
+    fn tell_again(&self, id: &str) -> Result<(), String> {
+        let notice = self.notices.again(id).ok_or_else(|| "that notice did not fail, or this host no longer holds it".to_owned())?;
+        self.publish(ServerMsg::LeadNotice(notice.wire()));
+        Ok(())
+    }
+
+    /// Whether `pane`'s agent is mid-turn or on a question as the runtime has
+    /// it now.
+    pub(crate) async fn busy(&self, pane: &str) -> bool {
+        matches!(
+            self.live_kind(&PaneId(pane.to_owned())).await,
+            Ok(PaneKind::Agent { status: AgentStatus::Working | AgentStatus::Blocked, .. })
+        )
     }
 
     /// Keep a board mark on a terminal as a label, so it outlives the host.
@@ -691,7 +795,7 @@ impl Host {
         for delta in deltas {
             match delta {
                 fleet::Delta::Changed { workspace, pane } => {
-                    self.publish(ServerMsg::Changed { revision, workspace: workspace.clone(), pane: pane.clone() });
+                    self.publish(ServerMsg::Changed { revision, workspace: workspace.clone(), pane: (**pane).clone() });
                 }
                 fleet::Delta::Gone { pane } => self.publish(ServerMsg::Gone { revision, pane: pane.clone() }),
             }
@@ -721,7 +825,7 @@ impl Host {
         let view = {
             let state = self.state.read().await;
             let bound = channels::bound(&state.snapshot, board.url());
-            self.directory.view(board.principal(), &bound)
+            self.directory.view(board.principal(), board.handle(), &bound)
         };
         let revision = self.next_revision();
         let (deltas, renamed, rechanneled, built) = {
@@ -774,7 +878,8 @@ impl Host {
             }
         };
         let starts = channels::all_starts(self.lock_started(), carried);
-        let host = channels::host_entries(&starts, &ends, channel);
+        let mut host = channels::host_entries(&starts, &ends, channel);
+        host.extend(self.notices.of(channel).iter().map(direct::Notice::entry));
         let entries = self.log_entries(board, channel, &messages, &host).await?;
         Ok(LogPage { entries, start })
     }
@@ -922,7 +1027,7 @@ impl Host {
         let held = task.blocked.as_ref().map(|note| note.reason.clone());
         // The glue sees the hold's own event first; the history can lag it.
         if let (Some(text), Some(hold)) = (&held, self.directory.hold_of(id)) {
-            return History { ask: Some(log::Ask { actor: hold.actor, text: text.clone(), at: Some(hold.at) }), finished: None, closer: None };
+            return History { ask: Some(log::Ask { actor: hold.actor, text: text.clone(), at: hold.at }), finished: None, closer: None };
         }
         if task.epoch == 0 && held.is_none() && !channels::finished(&task.state) {
             return History::default();
@@ -1294,7 +1399,7 @@ impl Host {
         apply_subagents(&mut built, &lock(&self.subagents));
         if let Some(board) = self.board.as_ref() {
             let bound = channels::bound(&snapshot, board.url());
-            fleet::apply_board(&mut built, &self.directory.view(board.principal(), &bound));
+            fleet::apply_board(&mut built, &self.directory.view(board.principal(), board.handle(), &bound));
         }
 
         let (deltas, renamed, rechanneled, resolved, blocked, asked_by_fallback) = {
@@ -2118,6 +2223,11 @@ impl Host {
         Ok(GoalLead { pane: launched.pane, profile: launched.name, folder: cwd })
     }
 
+    /// Every channel the workspaces of the fleet as last read serve.
+    pub(crate) async fn served_channels(&self) -> BTreeSet<String> {
+        crate::board::channel::served(&self.state.read().await.fleet.workspaces)
+    }
+
     /// The workspace that serves `channel` and its folder: the project's main
     /// checkout over a linked worktree of it.
     pub(crate) async fn checkout_of(&self, channel: &str) -> Option<(String, String)> {
@@ -2126,7 +2236,7 @@ impl Host {
             .fleet
             .workspaces
             .iter()
-            .filter(|workspace| crate::board::channel::of(workspace.repo.as_deref(), &workspace.label, workspace.path.as_deref()) == channel)
+            .filter(|workspace| crate::board::channel::of_workspace(workspace) == channel)
             .filter_map(|workspace| Some((workspace.linked_worktree, workspace.id.0.clone(), workspace.path.clone()?)))
             .min_by_key(|(linked, _, _)| *linked)
             .map(|(_, workspace, folder)| (workspace, folder))
@@ -2225,7 +2335,7 @@ impl Host {
         self.board.as_ref()?;
         let state = self.state.read().await;
         let found = state.fleet.workspaces.iter().find(|candidate| &candidate.id == workspace)?;
-        Some(crate::board::channel::of(found.repo.as_deref(), &found.label, found.path.as_deref()))
+        Some(crate::board::channel::of_workspace(found))
     }
 
     /// A new tab's shell needs a moment to reach its prompt, so herdr answers
@@ -3265,6 +3375,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
     )
     .with_agents(agents.clone())
     .with_ended(Arc::new(crate::board::ended::Ended::open(crate::board::ended::Ended::default_path()?)))
+    .with_notices(Arc::new(direct::Store::open(direct::Store::default_path()?)))
     .with_channel_settings(channel_settings.clone())
     .with_grants(Arc::new(crate::board::hardline::Store::at(crate::board::hardline::Store::default_path()?)))
     .with_launch_roots(match crate::launch::Roots::discover(options.hermes_home.as_ref().map(|own| own.home.as_path())) {
@@ -3678,6 +3789,10 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
     }
 
     let mut events = host.events.subscribe();
+    // after the subscribe, so a change between the two is not lost
+    for notice in host.notices.recent(NOTICES_ON_CONNECT) {
+        write_message(&mut write, &ServerMsg::LeadNotice(notice.wire())).await?;
+    }
     // starts run off this loop: an agent takes seconds to come up, and turns must keep flowing meanwhile
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<PaneId, String>)>();
     let (worktree_tx, mut worktree_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<WorktreeMade, String>)>();
@@ -3789,6 +3904,11 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                             Err(reason) => write_message(&mut write, &ServerMsg::PostFailed { request, reason }).await?,
                         }
                     }
+                    ClientMsg::TellLead { notice } => {
+                        if let Err(reason) = host.tell_again(&notice) {
+                            write_message(&mut write, &ServerMsg::Refused { reason }).await?;
+                        }
+                    }
                     ClientMsg::Resume { request, channel: _, task } => match host.resume(&task).await {
                         Ok(()) => write_message(&mut write, &ServerMsg::Resumed { request }).await?,
                         Err(reason) => write_message(&mut write, &ServerMsg::ResumeFailed { request, reason }).await?,
@@ -3857,7 +3977,7 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         });
                     }
                     ClientMsg::Send { pane, text, media, files, request } => {
-                        if let Err(error) = host.send(&pane, &text, &media, &files).await {
+                        if let Err(error) = host.send_from_app(&pane, &text, &media, &files).await {
                             // the reason only: the text is the user's message
                             eprintln!("send to {} failed: {error:#}", pane.0);
                             let reason = format!("{error:#}");
@@ -4082,6 +4202,7 @@ mod tests {
         assert!(!serves_leads(true, false));
         assert!(!serves_leads(false, false));
     }
+    use at_proto::{HostDid, NoticeState};
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, Call, FakeRuntime};
     use crate::runtime::tui::fake_herdr::{FakeHerdr, Reply};
     use crate::runtime::{Episode, RuntimeAgent, RuntimePane, RuntimeWorkspace, RuntimeWorktree};
@@ -4218,7 +4339,7 @@ mod tests {
     fn a_channel_needs_its_open_holds_and_failed_goals_and_nothing_else() {
         use at_proto::{ChannelGoal, Hold};
         let agent = Author::Agent { pane: Some(PaneId("t4".into())), profile: "hermes-8".into() };
-        let hold = |text: &str, answered| Hold { by: agent.clone(), text: text.into(), answered };
+        let hold = |text: &str, answered| Hold { by: agent.clone(), text: text.into(), answered, at: None };
         let task = |id: &str, state, hold| ChannelEntry::Task {
             id: TaskId(id.into()),
             by: Author::You,
@@ -4412,7 +4533,7 @@ mod tests {
                 state,
                 holder: None,
                 needs: Vec::new(),
-                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false }),
+                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false, at: None }),
                 result: None,
                 finished_at: None,
                 goal: None,
@@ -4430,7 +4551,7 @@ mod tests {
                 lead: Some(agent()),
                 tasks: 0,
                 waiting: None,
-                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false }),
+                hold: text.map(|text| Hold { by: agent(), text: text.into(), answered: false, at: None }),
                 result: result.map(str::to_owned),
                 closed: None,
                 finished_at: None,
@@ -4518,7 +4639,7 @@ mod tests {
         lead.hardline = asking("25", true);
         assert!(look(&mut notifier, &phones, false, &[ChannelEntry::Goal(lead.clone())]).is_empty());
         lead.state = TaskState::Blocked;
-        lead.hold = Some(Hold { by: agent(), text: "may I push?".into(), answered: false });
+        lead.hold = Some(Hold { by: agent(), text: "may I push?".into(), answered: false, at: None });
         lead.hardline = asking("25", false);
         let out = look(&mut notifier, &phones, false, &[ChannelEntry::Goal(lead)]);
         assert!(matches!(&out[..], [Outgoing { note: PushNote::Held { task, goal: true, .. }, .. }] if task.0 == "25"));
@@ -6339,6 +6460,91 @@ mod tests {
         runtime.set_agent(turned);
         assert!(!host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the host answers"), "a turn started between the read and the close");
         assert!(!runtime.calls().iter().any(|call| matches!(call, Call::ClosePane(_))), "{:?}", runtime.calls());
+    }
+
+    const TEAM_TASKS: &str = r#"{"tasks":[
+        {"message":{"id":"23","channel":"agent-terminal","text":"remind","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+hermes-7","until":"2026-12-02T11:00:00.000Z"}}},"replies":0},
+        {"message":{"id":"25","channel":"agent-terminal","text":"column","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+codex-2","until":"2026-12-02T11:00:00.000Z"}}},"replies":0}
+    ],"cursor":"9"}"#;
+
+    /// Goal #23: `hermes-7` leads it in `w1:p1` and `codex-2` in `w1:p2` holds
+    /// its task #25.
+    async fn goal_team(url: &str) -> (Arc<Host>, Arc<FakeRuntime>) {
+        let member = |pane: &str, profile: &str, parent: Option<&str>| {
+            let mut made = fake_pane(pane, "w1", Some("/home/u/src/agent-terminal"));
+            made.parent = parent.map(str::to_owned);
+            made.labels = channels::labels(profile, "agent-terminal");
+            made.labels.insert(goals::GOAL_LABEL.to_owned(), "23".to_owned());
+            made
+        };
+        let fleet = channel_fleet(
+            vec![member("w1:p1", "hermes-7", None), member("w1:p2", "codex-2", Some("w1:p1"))],
+            vec![runtime_agent("w1:p1", "hermes", Some("hermes-7")), runtime_agent("w1:p2", "codex", Some("codex-2"))],
+        );
+        let (host, runtime) = host_over(url, fleet).await;
+        let tasks = serde_json::from_str::<serde_json::Value>(TEAM_TASKS).expect("tasks");
+        host.directory.put("agent-terminal", serde_json::from_value(tasks["tasks"].clone()).expect("task threads"));
+        (host, runtime)
+    }
+
+    #[tokio::test]
+    async fn a_message_from_the_app_to_a_worker_goes_through_and_is_recorded_for_its_lead() {
+        let (url, _) = board_pages(vec![
+            Page::ok("GET", "/api/board/messages", r#"{"messages":[],"cursor":"9"}"#),
+            Page::ok("GET", "/api/board/tasks", TEAM_TASKS),
+        ])
+        .await;
+        let (host, runtime) = goal_team(&url).await;
+        let mut first = phone(host.clone()).await;
+        let say = |pane: &str, text: &str| ClientMsg::Send { pane: PaneId(pane.into()), text: text.into(), media: Vec::new(), files: Vec::new(), request: None };
+
+        first.say(&say("w1:p2", "use sqlite")).await;
+        let heard = first.until(|message| matches!(message, ServerMsg::LeadNotice(_))).await;
+        let ServerMsg::LeadNotice(notice) = heard else { panic!("expected a notice, got {heard:?}") };
+        assert_eq!(prompts_to(&runtime, "w1:p2"), ["use sqlite"], "the worker has it at once, unchanged");
+        assert!(prompts_to(&runtime, "w1:p1").is_empty(), "the doorbell tells the lead, not the send");
+        assert_eq!(
+            (notice.pane.0.as_str(), notice.text.as_str(), notice.goal.0.as_str(), notice.task.0.as_str(), notice.state.clone()),
+            ("w1:p2", "use sqlite", "23", "25", NoticeState::Telling),
+        );
+        assert_eq!(notice.lead, Some(PaneId("w1:p1".into())));
+        assert_eq!(notice.lead_name.as_deref(), Some("hermes 01"));
+
+        let log = host.channel_log("agent-terminal").await.expect("the log");
+        let lines: Vec<&HostDid> = log.entries.iter().filter_map(|entry| match entry {
+            ChannelEntry::Host { did: did @ HostDid::Wrote { .. }, .. } => Some(did),
+            _ => None,
+        }).collect();
+        assert_eq!(lines, [&HostDid::Wrote { goal: TaskId("23".into()), task: TaskId("25".into()), worker: PaneId("w1:p2".into()), name: "codex 01".into(), words: "use sqlite".into() }]);
+
+        host.notice_failed(&notice.id, "its lead has gone");
+        let mut late = phone(host.clone()).await;
+        let replayed = late.until(|message| matches!(message, ServerMsg::LeadNotice(_))).await;
+        assert!(matches!(&replayed, ServerMsg::LeadNotice(again) if again.id == notice.id && matches!(again.state, NoticeState::Failed { .. })), "{replayed:?}");
+
+        late.say(&ClientMsg::TellLead { notice: notice.id.clone() }).await;
+        late.until(|message| matches!(message, ServerMsg::LeadNotice(again) if again.state == NoticeState::Telling)).await;
+        assert_eq!(prompts_to(&runtime, "w1:p2"), ["use sqlite"], "a retry sends the worker nothing");
+        assert_eq!(host.notices.of("agent-terminal").len(), 1, "and records no second line");
+        late.say(&ClientMsg::TellLead { notice: "nope".into() }).await;
+        late.until(|message| matches!(message, ServerMsg::Refused { .. })).await;
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_goals_lead_and_a_line_the_host_types_tell_nobody() {
+        let (host, runtime) = goal_team("http://127.0.0.1:9/api/board").await;
+        host.send_from_app(&PaneId("w1:p1".into()), "how is it going", &[], &[]).await.expect("sent");
+        host.ring("w1:p2", "board: task #25 is ready").await.expect("rung");
+        assert_eq!(prompts_to(&runtime, "w1:p2").len(), 1);
+        assert!(host.notices.of("agent-terminal").is_empty());
+        host.refresh().await.expect("the fleet");
+        let state = host.state.read().await;
+        let tells = |pane: &str| {
+            let found = state.fleet.workspaces.iter().flat_map(|workspace| &workspace.panes).find(|candidate| candidate.id.0 == pane);
+            found.and_then(|found| found.member.as_ref()).map(|member| (member.goal.clone(), member.tells.clone()))
+        };
+        assert_eq!(tells("w1:p2"), Some((Some(TaskId("23".into())), Some(PaneId("w1:p1".into())))));
+        assert_eq!(tells("w1:p1"), Some((Some(TaskId("23".into())), None)), "a lead is on its goal and nobody is told for it");
     }
 
     #[tokio::test]
