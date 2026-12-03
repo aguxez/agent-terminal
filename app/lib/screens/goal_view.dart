@@ -1151,6 +1151,7 @@ class _GoalScreenState extends State<GoalScreen>
     final live = _live && _boardFailure == null;
     final held = hard == null ? null : heldFor(goal);
     return QuestionBlock(
+      arrivalKey: task,
       agent: _asker(question.by),
       task: (id: task, title: channelText(widget.state, title)),
       waiting: read.questions.length,
@@ -1208,7 +1209,7 @@ class _GoalScreenState extends State<GoalScreen>
         children: [
           FoldSlot(
             key: const ValueKey('dock'),
-            row: question == null || docked == null ? null : _Dock(task: docked.task, child: question),
+            row: question == null ? null : _Dock(child: question),
           ),
           // Keyed, so a line coming or going above the box never rebuilds it.
           if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
@@ -1588,34 +1589,11 @@ class _AgentLink extends StatelessWidget {
       );
 }
 
-/// The docked block. A question that takes another's place does not answer for
-/// a moment, so a second tap meant for the first cannot answer it.
-class _Dock extends StatefulWidget {
-  const _Dock({required this.task, required this.child});
+/// The docked block, at most half of what the keyboard leaves.
+class _Dock extends StatelessWidget {
+  const _Dock({required this.child});
 
-  final String task;
   final Widget child;
-
-  @override
-  State<_Dock> createState() => _DockState();
-}
-
-class _DockState extends State<_Dock> {
-  Timer? _deaf;
-
-  @override
-  void didUpdateWidget(_Dock old) {
-    super.didUpdateWidget(old);
-    if (old.task == widget.task) return;
-    _deaf?.cancel();
-    _deaf = Timer(AtMotion.tEnter, () => setState(() => _deaf = null));
-  }
-
-  @override
-  void dispose() {
-    _deaf?.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1626,7 +1604,7 @@ class _DockState extends State<_Dock> {
         constraints: BoxConstraints(maxHeight: (media.size.height - media.viewInsets.bottom) * 0.5),
         child: SingleChildScrollView(
           primary: false,
-          child: IgnorePointer(ignoring: _deaf != null, child: widget.child),
+          child: child,
         ),
       ),
     );

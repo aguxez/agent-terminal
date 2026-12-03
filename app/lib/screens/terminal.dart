@@ -1303,6 +1303,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   bottomGap(context),
                 ),
                 child: QuestionBlock(
+                  arrivalKey: (question.episode, question.text),
                   agent: _agentName(pane),
                   ask: PaneAsk(question),
                   task: askTaskOf(widget.state, pane),

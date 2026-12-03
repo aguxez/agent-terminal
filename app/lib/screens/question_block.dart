@@ -3,12 +3,15 @@
 /// which task, the question, what it is about, and its answers.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import 'markdown_view.dart';
+import 'menu_parts.dart' show BlurIn;
 import 'question_controls.dart';
 
 /// What is being asked.
@@ -79,8 +82,13 @@ class QuestionBlock extends StatelessWidget {
     this.onResume,
     this.ground,
     this.framed = true,
+    this.arrivalKey,
     super.key,
   });
+
+  /// Which question this is, where another can take its place while the block
+  /// stays up (decision 96): the goal's dock and zen's foot. Null where none does.
+  final Object? arrivalKey;
 
   final String agent;
   final BlockAsk ask;
@@ -148,34 +156,79 @@ class QuestionBlock extends StatelessWidget {
         decoration: framed
             ? BoxDecoration(color: surface ?? AtColors.paper, border: Border.all(color: AtColors.line))
             : null,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ExcludeSemantics(child: Lbl(header, maxLines: 3)),
-            const SizedBox(height: AtSpace.space3),
-            if (ground case final ground?) ...[ground, const SizedBox(height: AtSpace.space3)],
-            Flexible(
-              child: switch (ask) {
-                PaneAsk(:final question) => _controls(question),
-                HoldAsk(:final text, :final code, :final more) =>
-                  _controls(Question(pane: '', episode: 0, text: text, kind: ApproveQuestion(code, more: more))),
-                final OpenHoldAsk hold => _openHold(hold),
-                LooseHoldAsk(:final text) => _LooseHold(
-                    key: ValueKey(task?.id),
-                    text: text,
-                    live: live,
-                    onResume: onResume,
-                    onReply: (words) => onAnswer(ReplyAnswer(words)),
-                  ),
-              },
-            ),
-            if (trailing case final trailing?) ...[const SizedBox(height: AtSpace.space3), trailing],
-          ],
+        child: _Arrival(
+          arrivalKey: arrivalKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ExcludeSemantics(child: Lbl(header, maxLines: 3)),
+              const SizedBox(height: AtSpace.space3),
+              if (ground case final ground?) ...[ground, const SizedBox(height: AtSpace.space3)],
+              Flexible(
+                child: switch (ask) {
+                  PaneAsk(:final question) => _controls(question),
+                  HoldAsk(:final text, :final code, :final more) =>
+                    _controls(Question(pane: '', episode: 0, text: text, kind: ApproveQuestion(code, more: more))),
+                  final OpenHoldAsk hold => _openHold(hold),
+                  LooseHoldAsk(:final text) => _LooseHold(
+                      key: ValueKey(task?.id),
+                      text: text,
+                      live: live,
+                      onResume: onResume,
+                      onReply: (words) => onAnswer(ReplyAnswer(words)),
+                    ),
+                },
+              ),
+              if (trailing case final trailing?) ...[const SizedBox(height: AtSpace.space3), trailing],
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// A block's contents where one question takes another's place: the frame
+/// stays and the new ones come out of a blur. They take no tap for a moment, so
+/// a second tap meant for the old cannot answer them. The first are simply there.
+class _Arrival extends StatefulWidget {
+  const _Arrival({required this.arrivalKey, required this.child});
+
+  final Object? arrivalKey;
+  final Widget child;
+
+  @override
+  State<_Arrival> createState() => _ArrivalState();
+}
+
+class _ArrivalState extends State<_Arrival> {
+  bool _swapped = false;
+  Timer? _deaf;
+
+  @override
+  void didUpdateWidget(_Arrival old) {
+    super.didUpdateWidget(old);
+    if (old.arrivalKey == widget.arrivalKey) return;
+    _swapped = true;
+    _deaf?.cancel();
+    _deaf = Timer(AtMotion.tEnter, () => setState(() => _deaf = null));
+  }
+
+  @override
+  void dispose() {
+    _deaf?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        ignoring: _deaf != null,
+        child: KeyedSubtree(
+          key: ValueKey(widget.arrivalKey),
+          child: _swapped ? BlurIn(child: widget.child) : widget.child,
+        ),
+      );
 }
 
 class _HoldButtons extends StatelessWidget {

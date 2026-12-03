@@ -12,6 +12,7 @@ import 'package:at_native/at_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/arrival.dart';
 import 'support/frame.dart';
 import 'support/screen_helpers.dart';
 
@@ -241,5 +242,81 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(QuestionBlock), findsNothing);
     expect(_said(tester), 'to codex 01');
+  });
+
+  group('a question taking another\'s place', () {
+    // A batch of questions is walked inside one blocked episode.
+    AppState asking(String command) => _on(_state(workerStatus: 'blocked'), {
+          'type': 'asked',
+          'pane': 'worker',
+          'episode': 1,
+          'text': 'Run $command?',
+          'kind': {'kind': 'approve', 'command': command},
+        });
+
+    Future<void> allow(WidgetTester tester) => tester.tap(find.text('Allow'), warnIfMissed: false);
+
+    Future<_Calls> open(WidgetTester tester, AppState state) async {
+      phone(tester);
+      final calls = _Calls();
+      await tester.pumpWidget(_terminal(state, calls));
+      await tester.pumpAndSettle();
+      return calls;
+    }
+
+    testWidgets('comes out of a blur inside the same frame, deaf for a moment', (tester) async {
+      final calls = await open(tester, asking('npm test'));
+      expect(arrived(tester), isNull, reason: 'a terminal opened onto a question draws it plain');
+
+      await tester.pumpWidget(_terminal(asking('npm publish'), calls));
+      expect(find.text('Run npm test?'), findsNothing);
+      expect(arrived(tester), 0);
+      expect(frameAroundArrival, findsOneWidget);
+      await allow(tester);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(arrived(tester), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(arrived(tester), 1);
+      await allow(tester);
+      expect(calls.answers, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 20));
+      await allow(tester);
+      expect(calls.answers, [const AllowAnswer()]);
+    });
+
+    testWidgets('under reduced motion is there at once, still deaf for a moment', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final calls = await open(tester, asking('npm test'));
+
+      await tester.pumpWidget(_terminal(asking('npm publish'), calls));
+      expect(arrived(tester), 1);
+      await allow(tester);
+      expect(calls.answers, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 270));
+      await allow(tester);
+      expect(calls.answers, [const AllowAnswer()]);
+    });
+
+    testWidgets("the box giving way to a question, and coming back, stays as it was", (tester) async {
+      final calls = await open(tester, _state(workerStatus: 'blocked'));
+      expect(_receiver, findsOneWidget);
+
+      await tester.pumpWidget(_terminal(asking('npm test'), calls));
+      expect(arrived(tester), isNull);
+      await allow(tester);
+      expect(calls.answers, [const AllowAnswer()]);
+
+      await tester.pumpWidget(_terminal(_state(workerStatus: 'blocked'), calls));
+      expect(find.byType(QuestionBlock), findsNothing);
+      expect(_receiver, findsOneWidget);
+
+      await tester.pumpWidget(_terminal(asking('npm publish'), calls));
+      expect(arrived(tester), isNull, reason: 'what came before the box is not what it takes the place of');
+      await tester.pumpAndSettle();
+    });
   });
 }

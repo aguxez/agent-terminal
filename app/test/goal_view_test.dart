@@ -11,6 +11,7 @@ import 'package:agent_terminal/state/goal_conversation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/arrival.dart';
 import 'support/screen_helpers.dart';
 
 const _welcome =
@@ -357,6 +358,74 @@ void main() {
       await tester.pumpWidget(_view(_state(entries: _entries(tasks: answered), questions: [questions.first]), calls, asked: '7'));
       await tester.pumpAndSettle();
       expect(_text('codex 01 asks · #6 Add reminder_at'), findsOneWidget);
+    });
+
+    final two = [
+      _task('6', 'blocked', more: {'hold': _hold('Can I commit the migration?', 130)}),
+      _task('7', 'blocked', title: 'Schedule it', more: {'hold': _hold('Which hour?', 135)}),
+    ];
+    final both = [_question('6', 'Can I commit the migration?', 130), _question('7', 'Which hour?', 135)];
+    final secondOnly = [two.last];
+
+    Future<void> answerFirst(WidgetTester tester, _Calls calls) =>
+        tester.pumpWidget(_view(_state(entries: _entries(tasks: secondOnly), questions: [both.last]), calls));
+
+    Future<void> resume(WidgetTester tester) => tester.tap(find.text('Resume'), warnIfMissed: false);
+
+    testWidgets('the next question comes out of a blur in the same frame, deaf for a moment', (tester) async {
+      final calls = await _mount(tester, _state(entries: _entries(tasks: two), questions: both));
+      expect(_text('1 of 2 · codex 01 asks · #6 Add reminder_at'), findsOneWidget);
+      expect(arrived(tester), isNull, reason: 'the first is simply there');
+
+      await answerFirst(tester, calls);
+      expect(_text('codex 01 asks · #7 Schedule it'), findsOneWidget);
+      expect(_text('Can I commit the migration?'), findsNothing, reason: 'the old words leave at once');
+      expect(arrived(tester), 0);
+      expect(frameAroundArrival, findsOneWidget);
+      final height = tester.getSize(find.byType(QuestionBlock)).height;
+      await resume(tester);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(arrived(tester), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(arrived(tester), 1);
+      expect(tester.getSize(find.byType(QuestionBlock)).height, height, reason: 'the height snaps');
+      await resume(tester);
+      expect(calls.resumed, isEmpty, reason: 'a second tap meant for the first');
+
+      await tester.pump(const Duration(milliseconds: 20));
+      await resume(tester);
+      expect(calls.resumed, ['7']);
+    });
+
+    testWidgets('a first question grows in with no blur-in of its own', (tester) async {
+      final calls = await _mount(
+        tester,
+        _state(questions: [], entries: _entries(tasks: [_task('6', 'working')])),
+      );
+
+      await tester.pumpWidget(_view(_state(), calls));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(QuestionBlock), findsOneWidget);
+      expect(arrived(tester), isNull);
+      await tester.pumpAndSettle();
+      await resume(tester);
+      expect(calls.resumed, ['6']);
+    });
+
+    testWidgets('under reduced motion the next question is there at once, still deaf for a moment', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final calls = await _mount(tester, _state(entries: _entries(tasks: two), questions: both));
+
+      await answerFirst(tester, calls);
+      expect(arrived(tester), 1);
+      await resume(tester);
+      expect(calls.resumed, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 270));
+      await resume(tester);
+      expect(calls.resumed, ['7']);
     });
 
     testWidgets('the dock closes once nothing waits', (tester) async {
