@@ -1054,17 +1054,17 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     ];
     Widget arriving(String key, Widget child) =>
         _Arrive(delay: _arriving[key], onDone: () => _arriving.remove(key), child: child);
-    void region(String id, Widget Function() build) {
+    void region(String id, Widget Function() build, {List<CanvasTask> tasks = const []}) {
       final key = _goalKey(id);
       final rect = _layout.regions[id];
       if (rect == null || !_shown.contains(key)) return;
       final drawn = _regions[key] = build();
       children.add(CanvasItem(key: ValueKey(key), rect: rect, from: _from[key], child: arriving(key, drawn)));
-      if (_spine(id, rect) case final spine?) children.add(spine);
+      if (_spine(id, rect, tasks) case final spine?) children.add(spine);
     }
 
     for (final goal in widget.model.goals) {
-      region(goal.id, () => _region(goal));
+      region(goal.id, () => _region(goal), tasks: goal.tasks);
     }
     for (final goal in widget.model.starting) {
       region(goal.id, () => _starting(goal));
@@ -1146,12 +1146,19 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     return children..addAll(on);
   }
 
-  /// The hairline down a region from its lead to what was handed to it.
-  Widget? _spine(String goal, Rect region) {
+  /// The hairline down a region from its lead to what was handed to it, broken
+  /// around its steps' agent tiles so it never runs through one.
+  Widget? _spine(String goal, Rect region, List<CanvasTask> tasks) {
     final notes = [for (final card in widget.aside.handed[goal] ?? const <NoteCard>[]) ?_layout.notes[card.id]];
     if (notes.isEmpty) return null;
     final metrics = _layout.metrics;
     final key = _spineKey(goal);
+    final from = metrics.headHeight + metrics.leadHeight;
+    final ties = [for (final note in notes) note.top - region.top + math.min(note.height / 2, 24)];
+    final holders = [
+      for (final (i, task) in tasks.indexed)
+        if (task.agent != null) metrics.row(i).center.dy - AtSizes.hit / 2,
+    ];
     final rect = Rect.fromLTWH(region.left, region.top, metrics.inset, region.height);
     return CanvasItem(
       key: ValueKey(key),
@@ -1167,8 +1174,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
             painter: _Spine(
               color: AtColors.dim,
               x: metrics.tileX + AtSizes.tileSize / 2,
-              from: metrics.headHeight + metrics.leadHeight,
-              ties: [for (final note in notes) note.top - region.top + math.min(note.height / 2, 24)],
+              runs: spineRuns(from, ties.last, holders, tall: AtSizes.hit),
+              ties: ties,
             ),
           ),
         ),
@@ -1356,11 +1363,13 @@ class _Pile extends StatelessWidget {
 }
 
 class _Spine extends CustomPainter {
-  _Spine({required this.color, required this.x, required this.from, required this.ties});
+  _Spine({required this.color, required this.x, required this.runs, required this.ties});
 
   final Color color;
   final double x;
-  final double from;
+
+  /// The stretches of the hairline drawn, from top to bottom.
+  final List<(double, double)> runs;
 
   /// How far down each note's tie reaches.
   final List<double> ties;
@@ -1368,7 +1377,9 @@ class _Spine extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = color;
-    canvas.drawRect(Rect.fromLTWH(x, from, 1, ties.last - from), paint);
+    for (final (top, bottom) in runs) {
+      canvas.drawRect(Rect.fromLTRB(x, top, x + 1, bottom), paint);
+    }
     for (final y in ties) {
       canvas.drawRect(Rect.fromLTWH(x, y, size.width - x, 1), paint);
     }
@@ -1376,7 +1387,7 @@ class _Spine extends CustomPainter {
 
   @override
   bool shouldRepaint(_Spine old) =>
-      old.color != color || old.x != x || old.from != from || !listEquals(old.ties, ties);
+      old.color != color || old.x != x || !listEquals(old.runs, runs) || !listEquals(old.ties, ties);
 }
 
 /// The rectangle a resting finger gathers with, over the canvas.

@@ -76,6 +76,22 @@ final class CanvasMetrics {
   int get hashCode => textScale.hashCode;
 }
 
+/// The stretches of a goal's hairline from [from] down to [to] that stay clear
+/// of its steps' agent tiles: each starts at a top in [tiles], is [tall] high,
+/// and keeps [air] free above and below it.
+List<(double, double)> spineRuns(double from, double to, Iterable<double> tiles, {required double tall, double air = 4}) {
+  final runs = <(double, double)>[];
+  var at = from;
+  for (final top in tiles.toList()..sort()) {
+    final start = top - air;
+    if (start >= to) break;
+    if (start > at) runs.add((at, start));
+    at = math.max(at, top + tall + air);
+  }
+  if (at < to) runs.add((at, to));
+  return runs;
+}
+
 const canvasColumns = 2;
 const _agentsAcross = 14;
 const _notesAcross = 4;
