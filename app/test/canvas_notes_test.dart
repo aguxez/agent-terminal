@@ -8,9 +8,12 @@ import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/canvas/attention_dock.dart';
+import 'package:agent_terminal/screens/canvas/canvas_brought.dart';
 import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
 import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
 import 'package:agent_terminal/screens/canvas/canvas_gesture.dart';
+import 'package:agent_terminal/screens/canvas/canvas_hold_ring.dart';
+import 'package:agent_terminal/screens/canvas/canvas_over.dart';
 import 'package:agent_terminal/screens/canvas/dock_panel.dart';
 import 'package:agent_terminal/screens/canvas/canvas_head.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
@@ -19,6 +22,7 @@ import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/canvas/draw_pad.dart';
 import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/composer.dart';
+import 'package:agent_terminal/screens/connection_line.dart';
 import 'package:agent_terminal/screens/level_route.dart';
 import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
@@ -201,8 +205,10 @@ final class _Asks implements CanvasAsks {
   @override
   void goalAct(String goal, GoalAct act) => goals.add((goal: goal, act: act));
 
+  final dismissed = <int>[];
+
   @override
-  void dismissRefusal(int request) {}
+  void dismissRefusal(int request) => dismissed.add(request);
 }
 
 typedef _Sent = ({String text, List<String> notes, List<String> mentions, GoalTerms? terms});
@@ -237,6 +243,10 @@ final class _Screen {
   final remembered = <TermsChoice>[];
   bool accepts = true;
   TermsChoice? last;
+
+  /// Whether the phone has the canvas's gestures still to learn.
+  bool teach = false;
+  int taught = 0;
 
   /// What the media sheet and Android's file picker give back.
   List<Attachment>? photos;
@@ -286,6 +296,8 @@ final class _Screen {
           onDeletePost: (_) {},
           onRetry: () {},
           voice: voice,
+          teach: teach,
+          onTaught: () => taught++,
         ),
       );
 
@@ -308,11 +320,19 @@ final class _Screen {
   }
 }
 
-Future<_Screen> _mount(WidgetTester tester, AppState state, {Size size = const Size(412, 915)}) async {
+Future<_Screen> _mount(
+  WidgetTester tester,
+  AppState state, {
+  Size size = const Size(412, 915),
+  bool teach = false,
+  VoiceInput? voice,
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final screen = _Screen();
+  final screen = _Screen()
+    ..teach = teach
+    ..voice = voice;
   await tester.pumpWidget(screen.app(state));
   await tester.pumpAndSettle();
   return screen;
@@ -338,6 +358,12 @@ Future<void> _toNotes(WidgetTester tester) async {
     await tester.tap(find.text('// loose'));
     await tester.pumpAndSettle();
   }
+}
+
+/// The key a keyboard or a screen reader adds a note with.
+Future<void> _addNote(WidgetTester tester) async {
+  tester.widget<TextKey>(find.widgetWithText(TextKey, 'Add a note')).onTap!();
+  await tester.pumpAndSettle();
 }
 
 /// Long enough for a resting finger to take hold.
@@ -390,10 +416,15 @@ Offset _bareSpot(WidgetTester tester, {double? over}) {
   final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
   final layout = surface.controller.layout;
   final camera = surface.controller.camera.value;
-  final taken = [...layout.notes.values, ...layout.regions.values, ...layout.agents.values, ...layout.thoughts.values];
+  final taken = [...layout.notes.values, ...layout.regions.values, ...layout.agents.values, ...layout.thoughts.values, ?layout.pileRect];
+  final floating = [
+    for (final type in [CanvasCard, BroughtButton, ShelfButton])
+      for (final element in find.byType(type).evaluate()) tester.getRect(find.byElementPredicate((it) => it == element)),
+  ];
   for (var down = canvas.height - 60; down > 80; down -= 20) {
     for (var across = canvas.width - 40; across > 40; across -= 20) {
       if (over != null && canvas.top + down > over - 20) continue;
+      if (floating.any((rect) => rect.inflate(30).contains(canvas.topLeft + Offset(across, down)))) continue;
       final world = camera.toWorld(Offset(across, down));
       if (!taken.any((rect) => rect.inflate(30).contains(world))) return canvas.topLeft + Offset(across, down);
     }
@@ -466,8 +497,7 @@ void main() {
     final screen = await _mount(tester, _state(_canvas(notes: _three)));
     await _toNotes(tester);
 
-    await tester.tap(find.text('Add a note'));
-    await tester.pumpAndSettle();
+    await _addNote(tester);
     await tester.enterText(find.descendant(of: _tile(draftNote), matching: find.byType(EditableText)), 'Waitlist');
     await tester.pump();
     FocusManager.instance.primaryFocus!.unfocus();
@@ -491,8 +521,7 @@ void main() {
       surface.controller.jump(far ? const Camera(scale: 0.5) : const Camera(offset: Offset(150, 0)));
       await tester.pump();
 
-      await tester.tap(find.text('Add a note'));
-      await tester.pumpAndSettle();
+      await _addNote(tester);
 
       final canvas = tester.getRect(find.byType(CanvasSurface));
       final note = tester.getRect(_tile(draftNote));
@@ -514,45 +543,102 @@ void main() {
     expect(screen.asks.added.single, (text: 'Gift cards by email', fileInto: null, replaces: '62'));
   });
 
-  for (final width in [360.0, 412.0]) {
-    testWidgets('at ${width.toInt()} wide the foot says its hint in at most two lines beside sort and undo', (tester) async {
-      final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
-      await _mount(tester, _state(_canvas(notes: notes)), size: Size(width, 780));
+  group('the canvas line (goal #9379)', () {
+    for (final width in [360.0, 412.0]) {
+      testWidgets('at ${width.toInt()} wide it floats over the corners with sort and undo, and goes after 6 s', (tester) async {
+        final goals = [..._goals, _standing('19', 'Fix the double booking', state: 'done', finished: 1795340210)];
+        final notes = [
+          for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page'),
+          _note('90', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true}),
+        ];
+        final screen = await _mount(
+          tester,
+          _state(_canvas(notes: notes, goals: goals)),
+          size: Size(width, 780),
+          teach: true,
+          voice: _Voice(),
+        );
 
-      void reads(String line) {
-        final said = find.text(line);
-        final paragraph = tester.renderObject<RenderParagraph>(said);
-        final tall = paragraph.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: line.length));
-        expect({for (final box in tall) box.top}.length, lessThanOrEqualTo(2), reason: line);
-        final words = tester.getRect(said);
-        for (final key in [find.byType(CanvasFoot), find.text('Add a note'), find.bySemanticsLabel('Hold to say a thought')]) {
-          final at = tester.getRect(key);
-          expect(at.left, greaterThanOrEqualTo(0));
-          expect(at.right, lessThanOrEqualTo(width));
-        }
-        expect(words.width, greaterThan(width * 0.8), reason: 'the line has the foot to itself');
-        expect(words.bottom, lessThanOrEqualTo(tester.getRect(find.text('Add a note')).top));
+        expect(find.text(canvasHint), findsOneWidget);
+        expect(screen.taught, 1);
+        expect(find.byType(CanvasFoot), findsNothing);
+        final canvas = tester.getRect(find.byType(CanvasSurface));
+        expect(canvas.bottom, 780, reason: 'nothing stands under the canvas');
+        final shelf = tester.getRect(find.byType(ShelfButton));
+        final brought = tester.getRect(find.byType(BroughtButton));
+        expect(shelf.left, AtSpace.space3);
+        expect(brought.right, width - AtSpace.space3);
+        expect(brought.bottom, shelf.bottom);
+        expect(brought.bottom, lessThanOrEqualTo(780 - 28));
+        expect(tester.getRect(find.text(canvasHint)).bottom, lessThan(shelf.top));
         expect(tester.takeException(), isNull);
-      }
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-line-${width.toInt()}.png'));
 
-      await _toNotes(tester);
-      expect(find.text('sort these 15'), findsOneWidget);
-      reads(canvasHint);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-foot-${width.toInt()}.png'));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        expect(find.text(canvasHint), findsNothing);
 
-      await _hold(tester, '40');
-      await tester.tap(find.text('discard'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('undo'), findsOneWidget);
-      final desk = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk;
-      desk.offerSort(true);
-      await tester.pump();
-      expect(find.textContaining('sort these'), findsOneWidget);
-      reads(desk.line!.text);
-      await tester.pump(const Duration(seconds: 10));
+        await _toNotes(tester);
+        await _hold(tester, '40');
+        await tester.tap(find.text('discard'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        desk(tester).offerSort(true);
+        await tester.pump();
+        for (final word in ['discarded 1', 'undo']) {
+          final at = tester.getRect(find.text(word));
+          expect(at.left, greaterThanOrEqualTo(0), reason: word);
+          expect(at.right, lessThanOrEqualTo(width), reason: word);
+          expect(at.bottom, lessThan(tester.getRect(find.byType(BroughtButton)).top), reason: word);
+        }
+        expect(tester.getRect(find.textContaining('sort these')).right, lessThanOrEqualTo(width));
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        expect(find.text('discarded 1'), findsNothing);
+        expect(find.text('undo'), findsNothing);
+        expect(screen.taught, 1);
+      });
+    }
+
+    testWidgets('offline floats at the top of the canvas, clear of the lens', (tester) async {
+      await _mount(tester, viewOf(_state(_canvas(notes: _three)).copyWith(connection: Connection.offline)));
+
+      final canvas = tester.getRect(find.byType(CanvasSurface));
+      final line = tester.getRect(find.byType(ConnectionLine));
+      expect(line.top, closeTo(canvas.top + AtSpace.space3 + 1, 1));
+      expect(canvas.bottom, 915);
+      expect(tester.getRect(find.text('needs you')).top, greaterThan(line.bottom));
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-offline.png'));
+      await tester.pumpWidget(const SizedBox());
     });
-  }
+
+    testWidgets('a phone that was taught hears nothing', (tester) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+
+      expect(find.text(canvasHint), findsNothing);
+      expect(screen.taught, 0);
+    });
+
+    testWidgets('a refused request floats there until a tap puts it away', (tester) async {
+      var state = _state(_canvas(notes: _three));
+      state = state.copyWith(
+        mutations: state.mutations.add(GoalActing(id: 5, channel: 'nails', goal: '21', act: GoalAct.unpark, at: 1795347300, sent: true)),
+      );
+      state = reduce(state, const ServerEvent(CanvasActFailedMsg(request: 5, reason: 'goal #21 is not parked')));
+      final screen = await _mount(tester, viewOf(state));
+
+      final reason = find.text('goal #21 is not parked');
+      expect(tester.getRect(reason).bottom, lessThan(915));
+      expect(tester.getRect(find.byType(CanvasSurface)).bottom, 915);
+      await tester.pump(const Duration(seconds: 20));
+      expect(reason, findsOneWidget);
+      await tester.tap(reason);
+      await tester.pump();
+      expect(screen.asks.dismissed, [5]);
+    });
+  });
 
   testWidgets('holding notes gathers them; the bar fits a 360px phone', (tester) async {
     await _mount(tester, _state(_canvas(notes: _three)), size: const Size(360, 740));
@@ -1009,8 +1095,7 @@ void main() {
     Future<_Screen> begun(WidgetTester tester, {String words = ''}) async {
       final screen = await _mount(tester, _state(_canvas(notes: _three)));
       await _toNotes(tester);
-      await tester.tap(find.text('Add a note'));
-      await tester.pumpAndSettle();
+      await _addNote(tester);
       if (words.isNotEmpty) await tester.enterText(draft(find.byType(EditableText)), words);
       await tester.pumpAndSettle();
       return screen;
@@ -1058,8 +1143,7 @@ void main() {
       expect(screen.asks.added.single.text, '');
       expect(screen.asks.carried.single, [_photo]);
 
-      await tester.tap(find.text('Add a note'));
-      await tester.pumpAndSettle();
+      await _addNote(tester);
       await tapAway(tester);
       expect(screen.asks.added, hasLength(1));
     });
@@ -1375,8 +1459,7 @@ void main() {
       screen.photos = [
         Attachment(id: id(1), ext: 'jpg', kind: MediaKind.photo, size: 1, read: () async => Uint8List(1), preview: bytes),
       ];
-      await tester.tap(find.text('Add a note'));
-      await tester.pumpAndSettle();
+      await _addNote(tester);
       tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
       await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel('Attach a photo or file'));
@@ -1432,8 +1515,7 @@ void main() {
     Future<_Screen> begun(WidgetTester tester, {String words = ''}) async {
       final screen = await _mount(tester, _state(_canvas(notes: _three)));
       await _toNotes(tester);
-      await tester.tap(find.text('Add a note'));
-      await tester.pumpAndSettle();
+      await _addNote(tester);
       if (words.isNotEmpty) await tester.enterText(draft(find.byType(EditableText)), words);
       await tester.pumpAndSettle();
       return screen;
@@ -1675,7 +1757,7 @@ void main() {
       expect(find.text('// agents · 1'), findsOneWidget);
     });
 
-    testWidgets('the mic held there keeps its finger as the canvas comes, and its words open as a note', (tester) async {
+    testWidgets('the mic held there stays under the finger, and its words open as a note on the canvas', (tester) async {
       final voice = _Voice();
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
@@ -1687,7 +1769,8 @@ void main() {
       final finger = await tester.startGesture(tester.getCenter(find.bySemanticsLabel(RegExp('^Hold'))));
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byType(CanvasSurface), findsOneWidget);
+      expect(find.byType(CanvasSurface), findsNothing, reason: 'nothing changes places under the finger');
+      expect(find.text('listening · let go to check the words'), findsOneWidget);
       await finger.up();
       voice.words.complete('Reviews after each visit');
       await tester.pumpAndSettle();
@@ -1774,64 +1857,101 @@ void main() {
     expect(screen.asks.acted.single.act, isA<FileNotes>().having((act) => act.goal, 'goal', '23'));
   });
 
-  testWidgets('a brought-in thing files where it was suggested, and a stalled suggestion opens the stall', (tester) async {
-    final screen = await _mount(
-      tester,
-      _state(_canvas(notes: [
-        _note('70', 'stripe.com · Apple Pay', brought: {'kind': 'link', 'waiting': true, 'suggested': '23'}),
-        _note('71', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true, 'suggested': '24'}),
-      ])),
-    );
+  group('brought in (goal #9379)', () {
+    AppState shared() => _state(_canvas(notes: [
+          _note('70', 'stripe.com · Apple Pay', brought: {'kind': 'link', 'waiting': true, 'suggested': '23'}),
+          _note('71', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true, 'suggested': '24'}),
+        ]));
 
-    expect(find.text('// brought in · 2'), findsOneWidget);
-    final first = find.bySemanticsLabel('File it in Reminder email before each booking, goal 23');
-    await tester.ensureVisible(first);
-    await tester.pumpAndSettle();
-    await tester.tap(first);
-    await tester.pumpAndSettle();
-    expect(screen.asks.acted.single.notes, ['70']);
-    expect(screen.asks.acted.single.act, isA<FileNotes>());
-    expect(find.textContaining('filed in #23 Reminder email before each booking'), findsOneWidget);
+    Future<_Screen> opened(WidgetTester tester) async {
+      final screen = await _mount(tester, shared());
+      await tester.tap(find.text('brought in · 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('// brought in · 2'), findsOneWidget);
+      return screen;
+    }
 
-    final second = find.bySemanticsLabel('Fix the footer, goal 24, is stalled. Open it first.');
-    await tester.scrollUntilVisible(second, 200, scrollable: find.descendant(of: find.byType(BroughtTray), matching: find.byType(Scrollable)));
-    await tester.pumpAndSettle();
-    await tester.tap(second);
-    await tester.pumpAndSettle();
-    expect(find.text('hermes 01 stopped without finishing or asking.'), findsOneWidget);
-    expect(screen.opened, isEmpty);
-    expect(screen.asks.acted, hasLength(1));
-  });
+    testWidgets('with nothing waiting there is no button', (tester) async {
+      await _mount(tester, _state(_canvas(notes: _three)));
 
-  testWidgets('a brought-in thing let go outside the canvas can be caught on its way home', (tester) async {
-    final screen = await _mount(tester, _state(_canvas(notes: [_note('71', 'Footer screenshot', brought: {'kind': 'text', 'waiting': true})])));
-    final chip = find.text('Footer screenshot');
-    final stood = tester.getCenter(chip);
+      expect(find.byType(BroughtButton), findsNothing);
+      expect(find.textContaining('brought in'), findsNothing);
+      expect(find.textContaining('share to Redil'), findsNothing);
+    });
 
-    final first = await tester.startGesture(stood);
-    await first.moveBy(const Offset(0, -30));
-    await tester.pump();
-    expect(DefaultTextStyle.of(tester.element(chip.last)).style.decoration, isNot(TextDecoration.underline));
-    final lifted = tester.getTopLeft(chip.last);
-    await first.moveBy(const Offset(60, 50));
-    await tester.pump();
-    expect(tester.getTopLeft(chip.last), lifted + const Offset(60, 50), reason: 'the ghost goes wherever the finger does');
-    await first.up();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 40));
-    expect(chip, findsNWidgets(2), reason: 'the ghost is still on its way');
+    testWidgets('a suggestion files in one tap and the sheet closes', (tester) async {
+      final screen = await opened(tester);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-brought.png'));
 
-    final second = await tester.startGesture(stood);
-    await second.moveBy(const Offset(0, -30));
-    await tester.pump();
-    final caught = tester.getTopLeft(chip.last);
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(tester.getTopLeft(chip.last), caught, reason: 'it stays under the finger');
+      await tester.tap(find.bySemanticsLabel('File it in Reminder email before each booking, goal 23'));
+      await tester.pumpAndSettle();
 
-    await second.moveTo(tester.getCenter(find.byType(CanvasSurface)));
-    await second.up();
-    await tester.pumpAndSettle();
-    expect(screen.asks.acted.single.act, isA<PlaceNotes>());
+      expect(find.byType(BroughtItem), findsNothing);
+      expect(screen.asks.acted.single.notes, ['70']);
+      expect(screen.asks.acted.single.act, isA<FileNotes>());
+      expect(find.textContaining('filed in #23 Reminder email before each booking'), findsOneWidget);
+    });
+
+    testWidgets('a suggestion for a stalled goal opens the stall', (tester) async {
+      final screen = await opened(tester);
+
+      await tester.tap(find.bySemanticsLabel('Fix the footer, goal 24, is stalled. Open it first.'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(BroughtItem), findsNothing);
+      expect(find.text('hermes 01 stopped without finishing or asking.'), findsOneWidget);
+      expect(screen.opened, isEmpty);
+      expect(screen.asks.acted, isEmpty);
+    });
+
+    testWidgets('a tap on an item puts it on the canvas', (tester) async {
+      final screen = await opened(tester);
+
+      await tester.tap(find.text('Footer screenshot'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(BroughtItem), findsNothing);
+      expect(screen.asks.acted.single.notes, ['71']);
+      expect(screen.asks.acted.single.act, isA<PlaceNotes>());
+    });
+
+    testWidgets('an item pulled out closes the sheet and drops where it is let go', (tester) async {
+      final screen = await opened(tester);
+      final words = find.text('Footer screenshot');
+      final target = tester.getTopLeft(find.byType(CanvasSurface)) + const Offset(200, 200);
+
+      final finger = await tester.startGesture(tester.getCenter(words));
+      await finger.moveBy(const Offset(0, -30));
+      await tester.pumpAndSettle();
+      expect(find.byType(BroughtItem), findsNothing, reason: 'the sheet left');
+      expect(words, findsOneWidget, reason: 'the ghost stays under the finger');
+      final lifted = tester.getTopLeft(words);
+      await finger.moveBy(const Offset(40, -50));
+      await tester.pump();
+      expect(tester.getTopLeft(words), lifted + const Offset(40, -50));
+      await finger.moveTo(target);
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(words, findsNothing);
+      expect(screen.asks.acted.single.act, isA<PlaceNotes>());
+      final world = _camera(tester).toWorld(const Offset(200, 200));
+      expect(screen.memory.places['71'], world - const Offset(84, 24));
+    });
+
+    testWidgets('one let go off the canvas stays waiting', (tester) async {
+      final screen = await opened(tester);
+
+      final finger = await tester.startGesture(tester.getCenter(find.text('Footer screenshot')));
+      await finger.moveBy(const Offset(0, -30));
+      await tester.pumpAndSettle();
+      await finger.moveTo(const Offset(200, 10));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.acted, isEmpty);
+      expect(find.text('brought in · 2'), findsOneWidget);
+    });
   });
 
   testWidgets('words that change under you never lie over the ones they replace', (tester) async {
@@ -1851,12 +1971,6 @@ void main() {
     expect(find.text('queued').evaluate().isEmpty || seen('queued') == 0, isTrue);
     expect(seen('working'), greaterThan(0));
     await tester.pumpAndSettle();
-  });
-
-  testWidgets('an empty tray says how to fill it', (tester) async {
-    await _mount(tester, _state(_canvas()));
-
-    expect(find.text('// share to Redil from any app and it waits here'), findsOneWidget);
   });
 
   testWidgets('the shelf lists what waits on you first; putting away takes only the news', (tester) async {
@@ -2576,11 +2690,9 @@ void main() {
   });
 
   group('writing on bare canvas', () {
-    testWidgets('a single tap writes nothing, and the foot says to double-tap', (tester) async {
+    testWidgets('a single tap writes nothing', (tester) async {
       final screen = await _pushed(tester, _state(_canvas(notes: _three)));
       final before = _camera(tester);
-      expect(find.text('double-tap to type a thought · hold and drag to gather'), findsOneWidget);
-
       await tester.tapAt(_bareSpot(tester));
       await tester.pumpAndSettle();
 
@@ -3048,78 +3160,6 @@ void main() {
       expect(screen.left, 1);
     });
 
-    /// A canvas seen from far enough that a spoken note is flown to, and a
-    /// finger down on its mic.
-    Future<(_Screen, _Voice, Camera, TestGesture)> onTheMic(WidgetTester tester) async {
-      final voice = _Voice();
-      final screen = await _pushed(tester, _state(_canvas(notes: _three)), voice: voice);
-      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
-      surface.controller.jump(const Camera(scale: 0.75));
-      await tester.pumpAndSettle();
-      final before = _camera(tester);
-      final finger = await tester.startGesture(tester.getCenter(find.bySemanticsLabel('Hold to say a thought')));
-      await tester.pump();
-      return (screen, voice, before, finger);
-    }
-
-    testWidgets('a brush of the mic drafts nothing and moves nothing', (tester) async {
-      final (screen, voice, before, finger) = await onTheMic(tester);
-      expect(voice.started, 1, reason: 'it records from the touch');
-      desk(tester).say('discarded 1', undo: () {});
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(_tile(draftNote), findsNothing);
-      expect(_camera(tester), before);
-
-      await finger.up();
-      await tester.pumpAndSettle();
-
-      expect(voice.cancelled, 1);
-      expect(_tile(draftNote), findsNothing);
-      expect(_camera(tester), before);
-      expect(desk(tester).line?.text, 'discarded 1');
-      expect(screen.asks.added, isEmpty);
-      await tester.pump(const Duration(seconds: 10));
-    });
-
-    testWidgets('a mic held long enough drafts the note, and letting go opens its words', (tester) async {
-      final (_, voice, before, finger) = await onTheMic(tester);
-      await tester.pump(const Duration(milliseconds: 320));
-      await tester.pump(const Duration(seconds: 1));
-      expect(_tile(draftNote), findsOneWidget);
-      expect(_camera(tester), isNot(before));
-      // A finger that only shifts on the key keeps talking.
-      await finger.moveBy(const Offset(0, -40));
-      await tester.pump();
-      expect(desk(tester).listening, isNotNull);
-
-      await finger.up();
-      await tester.pump(const Duration(seconds: 1));
-      voice.words.complete('Ask about parking');
-      await tester.pumpAndSettle();
-
-      expect(voice.cancelled, 0);
-      expect(desk(tester).text.text, 'Ask about parking');
-      expect(desk(tester).typing, isNotNull);
-    });
-
-    for (final after in [100, 900]) {
-      testWidgets('sliding off the mic after $after ms drops what was being said', (tester) async {
-        final (screen, voice, _, finger) = await onTheMic(tester);
-        await tester.pump(Duration(milliseconds: after));
-        await finger.moveBy(const Offset(0, -70));
-        await tester.pumpAndSettle();
-
-        expect(voice.cancelled, 1);
-        expect(desk(tester).listening, isNull);
-        expect(_tile(draftNote), findsNothing);
-        await finger.moveBy(const Offset(0, 70));
-        await finger.up();
-        await tester.pumpAndSettle();
-        expect(desk(tester).typing, isNull);
-        expect(screen.asks.added, isEmpty);
-      });
-    }
-
     testWidgets('a tap on the canvas while a box beside it has the keyboard only closes it', (tester) async {
       tester.view.physicalSize = const Size(900, 915);
       tester.view.devicePixelRatio = 1;
@@ -3146,6 +3186,197 @@ void main() {
         expect(_keyboardAsked(tester), isFalse);
       }
       expect(screen.asks.added, isEmpty);
+    });
+  });
+
+  group('a rest on open canvas says a note (goal #9379)', () {
+    /// A canvas near enough to hold but far enough that a said note is flown
+    /// to, and a finger down on a bare spot of it.
+    Future<(_Screen, _Voice, Offset, TestGesture)> resting(WidgetTester tester, {double scale = 0.75}) async {
+      final voice = _Voice();
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)), voice: voice);
+      tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.jump(Camera(scale: scale));
+      await tester.pumpAndSettle();
+      final spot = _bareSpot(tester);
+      return (screen, voice, spot, await tester.startGesture(spot));
+    }
+
+    double ring(WidgetTester tester) =>
+        tester.widget<FadeTransition>(find.descendant(of: find.byType(HoldRing), matching: find.byType(FadeTransition))).opacity.value;
+
+    /// The mic's wave never settles: time is let by instead.
+    Future<void> later(WidgetTester tester, [int ms = 600]) async {
+      await tester.pump(Duration(milliseconds: ms));
+      await tester.pump(Duration(milliseconds: ms));
+    }
+
+    testWidgets('after a second it listens at the finger, and letting go opens the words there', (tester) async {
+      final (screen, voice, spot, finger) = await resting(tester);
+      final before = _camera(tester);
+      final world = before.toWorld(spot - tester.getTopLeft(find.byType(CanvasSurface)));
+
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(ring(tester), 0, reason: 'not before the hold');
+      await tester.pump(const Duration(milliseconds: 170));
+      await tester.pump(AtMotion.tFade);
+      expect(ring(tester), 1);
+      expect(tester.getCenter(find.descendant(of: find.byType(HoldRing), matching: find.byType(FadeTransition))), spot);
+      expect(voice.started, 0);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-hold-ring.png'));
+
+      await later(tester, 400);
+      expect(voice.started, 1);
+      expect(ring(tester), 0);
+      expect(desk(tester).listening, world - const Offset(84, 0));
+      expect(_tile(draftNote), findsOneWidget);
+      expect(_camera(tester).scale, greaterThan(before.scale), reason: 'the camera comes in');
+      expect(find.text('listening · let go to check the words'), findsOneWidget);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-listening.png'));
+
+      // A finger that wanders now neither pans nor gathers.
+      await later(tester, 1000);
+      final stood = _camera(tester);
+      await finger.moveBy(const Offset(-80, -120));
+      await later(tester);
+      expect(_camera(tester), stood);
+      expect(desk(tester).listening, isNotNull);
+
+      await finger.up();
+      await later(tester);
+      voice.words.complete('Ask about parking');
+      await tester.pumpAndSettle();
+
+      expect(voice.cancelled, 0);
+      expect(desk(tester).text.text, 'Ask about parking');
+      expect(desk(tester).typing?.at, world - const Offset(84, 0));
+      expect(desk(tester).gathered, isEmpty);
+      expect(screen.asks.added, isEmpty, reason: 'it opens to be checked first');
+    });
+
+    testWidgets('a rest that then moves gathers by rectangle and nothing is said', (tester) async {
+      final (screen, voice, _, finger) = await resting(tester, scale: 1);
+      await tester.pump(_held);
+      await finger.moveTo(tester.getRect(find.byType(CanvasSurface)).topLeft + const Offset(2, 2));
+      await tester.pump(AtMotion.tFade);
+      expect(ring(tester), 0);
+      await tester.pump(const Duration(seconds: 1));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, isNotEmpty);
+      expect(voice.started, 0);
+      expect(screen.asks.added, isEmpty);
+      expect(tester.getRect(find.byType(CanvasFoot)).top, greaterThanOrEqualTo(tester.getRect(find.byType(CanvasSurface)).bottom));
+    });
+
+    testWidgets('a rest let go before the second does nothing', (tester) async {
+      final (screen, voice, _, finger) = await resting(tester, scale: 1);
+      await tester.pump(const Duration(milliseconds: 800));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(voice.started, 0);
+      expect(ring(tester), 0);
+      expect(desk(tester).typing, isNull);
+      expect(desk(tester).gathered, isEmpty);
+      expect(screen.asks.added, isEmpty);
+    });
+
+    for (final lost in ['a second finger', 'the system taking the touch']) {
+      testWidgets('$lost drops what was being said', (tester) async {
+        final (screen, voice, spot, finger) = await resting(tester, scale: 1);
+        await later(tester);
+        expect(desk(tester).listening, isNotNull);
+
+        if (lost == 'a second finger') {
+          final other = await tester.startGesture(spot - const Offset(100, 0));
+          await later(tester);
+          await other.up();
+          await finger.up();
+        } else {
+          await finger.cancel();
+        }
+        await tester.pumpAndSettle();
+
+        expect(voice.cancelled, 1);
+        expect(desk(tester).listening, isNull);
+        expect(desk(tester).typing, isNull);
+        expect(_tile(draftNote), findsNothing);
+        expect(screen.asks.added, isEmpty);
+      });
+    }
+
+    testWidgets('from far, over the loose pile of a workspace, a rest still listens and comes in', (tester) async {
+      final voice = _Voice();
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final screen = _Screen()..voice = voice;
+      final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
+      await tester.pumpWidget(screen.app(_state(_canvas(notes: notes))));
+      await tester.pumpAndSettle();
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      expect(surface.controller.handover.value.isFar, isTrue);
+
+      final finger = await tester.startGesture(_bareSpot(tester));
+      await later(tester);
+      await later(tester);
+
+      expect(voice.started, 1);
+      expect(_camera(tester).scale, 1);
+      expect(_tile(draftNote), findsOneWidget);
+      await finger.up();
+      await later(tester);
+      voice.words.complete('From far away');
+      await tester.pumpAndSettle();
+      expect(desk(tester).text.text, 'From far away');
+    });
+
+    testWidgets('with voice input off a rest only gathers, with no ring', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final finger = await tester.startGesture(_bareSpot(tester));
+      await tester.pump(_held);
+      await tester.pump(AtMotion.tFade);
+      expect(ring(tester), 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(desk(tester).listening, isNull);
+      await finger.moveTo(tester.getRect(find.byType(CanvasSurface)).topLeft + const Offset(2, 2));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, isNotEmpty);
+      expect(find.text('Say a note'), findsNothing);
+    });
+
+    testWidgets('a screen reader or a keyboard says one with a key that takes no touch', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final voice = _Voice();
+      await _pushed(tester, _state(_canvas(notes: _three)), voice: voice);
+      double seen() => tester
+          .widget<Opacity>(find.ancestor(of: find.text('Say a note'), matching: find.byType(Opacity)).first)
+          .opacity;
+      expect(seen(), 0);
+
+      await tester.tapAt(tester.getCenter(find.text('Say a note')));
+      await tester.pumpAndSettle();
+      expect(voice.started, 0);
+
+      void press(Pattern label) => tester.semantics.tap(find.semantics.byLabel(label));
+
+      press('Say a note');
+      await later(tester);
+      expect(desk(tester).listening, isNotNull);
+      expect(find.text('listening · press again to stop'), findsOneWidget);
+      press(RegExp('^Say a note, listening'));
+      await later(tester);
+      voice.words.complete('Said by a key');
+      await tester.pumpAndSettle();
+      expect(desk(tester).text.text, 'Said by a key');
+
+      Focus.of(tester.element(find.text('Say a note'))).requestFocus();
+      await tester.pumpAndSettle();
+      expect(seen(), 1);
+      semantics.dispose();
     });
   });
 }

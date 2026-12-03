@@ -1530,6 +1530,14 @@ final class AppController extends ChangeNotifier {
     await settingsStore.write(_settings);
   }
 
+  /// The canvas said its gestures: it does not say them again on this phone.
+  Future<void> setCanvasTaught() async {
+    if (_settings.canvasTaught) return;
+    _settings = _settings.copyWith(canvasTaught: true);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
   /// The pane switcher's filter (decision AZ), which it opens on next time.
   Future<void> setSwitcherActive({required bool on}) async {
     if (_settings.switcherActive == on) return;

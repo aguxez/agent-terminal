@@ -37,10 +37,13 @@ import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
 import 'canvas/attention_dock.dart';
 import 'canvas/canvas_controller.dart';
+import 'canvas/canvas_brought.dart';
 import 'canvas/canvas_desk.dart';
 import 'canvas/canvas_foot.dart';
+import 'canvas/canvas_over.dart';
 import 'canvas/canvas_head.dart';
 import 'canvas/canvas_sheets.dart';
+import 'canvas/dock_panel.dart';
 import 'canvas/canvas_surface.dart';
 import 'canvas/goal_beside.dart' show BesideBack;
 import 'canvas/new_goal_sheet.dart';
@@ -88,6 +91,8 @@ class WorkspaceScreen extends StatefulWidget {
     this.memory,
     this.asks,
     this.shareNotes,
+    this.teach = false,
+    this.onTaught,
     this.terms,
     this.onTerms,
     this.pickMedia = sheetMedia,
@@ -129,6 +134,11 @@ class WorkspaceScreen extends StatefulWidget {
 
   /// A line about something shared into the app, said under the canvas once.
   final ValueNotifier<String?>? shareNotes;
+
+  /// Whether this phone has yet to be taught the canvas's gestures, and what
+  /// to call once it has been.
+  final bool teach;
+  final VoidCallback? onTaught;
 
   /// An agent's tile or row: its peek (decision CJ).
   final ValueChanged<Pane> onOpenAgent;
@@ -240,7 +250,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// The foot moves between the list and the canvas as a note starts there; a
   /// finger holding its mic stays on it.
-  final _footKey = GlobalKey();
 
   /// The canvas as the open sheets read it.
   final _aside = ValueNotifier<CanvasAside>(const CanvasAside());
@@ -264,6 +273,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// The return from offline the foot has finished saying.
   int? _seenBack;
+  Timer? _leftTimer;
+  bool _wasListed = false;
+  bool _taught = false;
+
+  /// The brought-in panel is open.
+  bool _bringing = false;
   Timer? _backTimer;
 
   /// The card the dock shows, by key.
@@ -329,6 +344,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     )..addListener(_deskChanged);
     _desk.dictation.addListener(_deskChanged);
     _seenBack = widget.state.sentBack?.seq;
+    if (_queue.done) _sayLeft();
     _watch();
     widget.shareNotes?.addListener(_shareNoted);
     WidgetsBinding.instance.addPostFrameCallback((_) => _shareNoted());
@@ -398,6 +414,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _lifecycle.dispose();
     _beat.dispose();
     _backTimer?.cancel();
+    _leftTimer?.cancel();
     _desk.dispose();
     _aside.dispose();
     _goalFacts.dispose();
@@ -495,7 +512,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   }
 
   /// Something stands open over the canvas, for Back to close before it leaves.
-  bool get _layered => _desk.typing != null || _desk.gathered.isNotEmpty || _docked;
+  bool get _layered => _desk.typing != null || _desk.gathered.isNotEmpty || _docked || _bringing;
 
   /// Closes the topmost thing open over the canvas; false when nothing is.
   bool _stepOut() {
@@ -505,6 +522,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       _desk.clear();
     } else if (_docked) {
       _closeDock();
+    } else if (_bringing) {
+      _closeBrought();
     } else {
       return false;
     }
@@ -603,11 +622,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       ..clear();
     setState(() {
       _leaveCard();
+      _bringing = false;
       _card = item.key;
       _offer = null;
       _queue.done = false;
     });
     _aim(item);
+  }
+
+  void _openBrought() {
+    _desk.commit();
+    _closeDock();
+    setState(() => _bringing = true);
+  }
+
+  void _closeBrought() {
+    if (_bringing) setState(() => _bringing = false);
   }
 
   void _openDock() {
@@ -623,6 +653,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       _offer = null;
       if (done) _queue.done = true;
     });
+    if (done) _sayLeft();
   }
 
   /// The camera goes to what the card is about, above the dock.
@@ -819,15 +850,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     final aside = read.aside;
     // Something brought in or shelved shows the canvas even before a lead does,
     // and so does a note being typed or said: it needs somewhere to stand.
-    final listed = !read.model.led &&
-        !read.model.loading &&
-        aside.loose.isEmpty &&
-        aside.thoughts.isEmpty &&
-        read.canvas.starting.isEmpty &&
-        aside.tray.isEmpty &&
-        aside.shelf.isEmpty &&
-        _desk.typing == null &&
-        _desk.listening == null;
+    // While something is being said nothing changes places: the finger that
+    // says it rests on the canvas, or on the mic under the list.
+    final listed = _desk.listening != null
+        ? _wasListed
+        : !read.model.led &&
+            !read.model.loading &&
+            aside.loose.isEmpty &&
+            aside.thoughts.isEmpty &&
+            read.canvas.starting.isEmpty &&
+            aside.tray.isEmpty &&
+            aside.shelf.isEmpty &&
+            _desk.typing == null;
+    _wasListed = listed;
+    // It closes once nothing waits.
+    if (aside.tray.isEmpty) _bringing = false;
+    if (!listed) _teach();
     final canvas = read.canvas;
     final attention = _readQueue(canvas);
     _publishFacts(workspace, read.model);
@@ -845,20 +883,27 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       onFit: listed ? null : () => _canvas.fit(still: MediaQuery.disableAnimationsOf(context)),
       onSettings: _channel == null ? null : widget.onSettings,
     );
-    final body = listed
-        ? _back(_list(workspace, read))
+    final foot = _channel == null ? null : _foot(read, attention, listed: listed);
+    // The canvas runs to the screen's edge unless the gathered bar is under it.
+    final bottom = foot == null ? bottomGap(context) : AtSpace.space3;
+    final top = listed ? const <Widget>[] : _topLines();
+    final cornered = !aside.shelf.isEmpty || aside.tray.isNotEmpty;
+    final surface = listed
+        ? null
         : CanvasSurface(
             state: widget.state,
             model: canvas,
             aside: aside,
             desk: _desk,
-            corner: aside.shelf.isEmpty ? null : ShelfButton(shelf: aside.shelf, onTap: () => unawaited(_shelf())),
+            under: bottom - AtSpace.space3 + (cornered ? AtSizes.hit + AtSpace.space3 : 0),
+            over: top.length * (AtSizes.hit + AtSpace.space2),
             logged: read.log != null,
             controller: _canvas,
             memory: _memory,
             closeDock: () {
-              if (!_docked) return false;
+              if (!_docked && !_bringing) return false;
               _closeDock();
+              _closeBrought();
               return true;
             },
             unread: _unread,
@@ -870,7 +915,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             onRetryPost: widget.onRetryPost,
             onDeletePost: widget.onDeletePost,
           );
-    final foot = _channel == null ? null : KeyedSubtree(key: _footKey, child: _foot(read, attention, listed: listed));
+    final body = surface == null
+        ? _back(_list(workspace, read))
+        : Stack(
+            fit: StackFit.expand,
+            children: [surface, _over(read, attention, top: top, bottom: bottom)],
+          );
     final column = AtColumn(
       child: SafeArea(
         bottom: false,
@@ -901,6 +951,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                           onNext: _show,
                           onDone: () => _closeDock(done: true),
                           onDismiss: _closeDock,
+                        ),
+                        DockPanel(
+                          label: 'Brought in',
+                          onDismiss: _closeBrought,
+                          child: _bringing ? BroughtList(items: aside.tray, desk: _desk, onClose: _closeBrought) : null,
                         ),
                       ],
                     ),
@@ -1030,10 +1085,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         ),
       );
 
-  Widget _foot(_Read read, Attention attention, {required bool listed}) {
-    final channel = _channel!;
+  /// Under the canvas only the gathered notes. Under the agent list of a
+  /// workspace with no lead, the lines and the way to start a note.
+  Widget? _foot(_Read read, Attention attention, {required bool listed}) {
     // A note being typed has the keyboard.
-    final typing = _desk.typing != null;
+    final acts = _desk.typing == null && widget.asks != null;
+    if (!listed && !(acts && _desk.gathered.isNotEmpty)) return null;
     return Container(
       decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
       padding: EdgeInsets.only(bottom: bottomGap(context)),
@@ -1041,80 +1098,167 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Keyed, so a line coming or going above the box never rebuilds it.
-          if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
-            KeyedSubtree(key: const ValueKey('line'), child: line),
-          FoldSlot(
-            key: const ValueKey('board'),
-            grow: false,
-            row: switch (_boardFailure) {
-              final reason? when !_beat.showing(widget.state.connection) => Padding(
-                  padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
-                  child: BoardLine(reason: reason, onRetry: () => widget.onWatch(channel)),
-                ),
-              _ => null,
-            },
-          ),
-          FoldSlot(
-            key: const ValueKey('older'),
-            grow: false,
-            row: read.log?.olderFailure == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
-                    child: OlderFailedLine(onRetry: () => widget.onRetryOlder?.call(channel)),
-                  ),
-          ),
-          FoldSlot(
-            key: const ValueKey('left'),
-            grow: false,
-            row: _leftRow(read, attention),
-          ),
-          if (typing)
-            if (_desk.leftOut case final note?)
-              Padding(
-                key: const ValueKey('left out'),
-                padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
-                child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
-              ),
-          if (!typing && widget.asks != null)
+          if (listed) ..._listLines(read, attention),
+          if (acts)
             Padding(
               key: const ValueKey('canvas foot'),
               padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
-              child: CanvasFoot(
-                desk: _desk,
-                refusals: widget.state.canvasRefusals(channel),
-                onAddToGoal: () => unawaited(_addToGoal()),
-                onSort: () => unawaited(_sort()),
-                onSettings: widget.onVoiceSettings,
-                surface: !listed,
-              ),
+              child: listed
+                  ? ListStart(
+                      desk: _desk,
+                      refusals: widget.state.canvasRefusals(_channel!),
+                      onSettings: widget.onVoiceSettings,
+                    )
+                  : CanvasFoot(desk: _desk, onAddToGoal: () => unawaited(_addToGoal())),
             ),
         ],
       ),
     );
   }
 
+  List<Widget> _listLines(_Read read, Attention attention) {
+    final channel = _channel!;
+    return [
+      // Keyed, so a line coming or going above the box never rebuilds it.
+      if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
+        KeyedSubtree(key: const ValueKey('line'), child: line),
+      FoldSlot(
+        key: const ValueKey('board'),
+        grow: false,
+        row: switch (_boardFailure) {
+          final reason? when !_beat.showing(widget.state.connection) => Padding(
+              padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, 6, AtSpace.edgeInput, 0),
+              child: BoardLine(reason: reason, onRetry: () => widget.onWatch(channel)),
+            ),
+          _ => null,
+        },
+      ),
+      FoldSlot(
+        key: const ValueKey('older'),
+        grow: false,
+        row: read.log?.olderFailure == null
+            ? null
+            : Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeInput),
+                child: OlderFailedLine(onRetry: () => widget.onRetryOlder?.call(channel)),
+              ),
+      ),
+      FoldSlot(
+        key: const ValueKey('left'),
+        grow: false,
+        row: switch (_leftSaid(read, attention)) {
+          final said? => Padding(
+              padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space2, AtSpace.edgeSheet, 0),
+              child: _LeftLine(said),
+            ),
+          _ => null,
+        },
+      ),
+    ];
+  }
+
+  /// The lines over the head of the canvas: the connection, then the board.
+  List<Widget> _topLines() {
+    final channel = _channel;
+    if (channel == null) return const [];
+    const inset = EdgeInsets.symmetric(horizontal: AtSpace.space3);
+    return [
+      // The line itself: a card has its own edges, not the foot's.
+      if (_beat.showing(widget.state.connection))
+        CanvasCard(
+          key: const ValueKey('line'),
+          // `Retry` stands on the card's right edge, as the design draws it.
+          padding: const EdgeInsets.only(left: AtSpace.space3),
+          child: ConnectionLine(connection: widget.state.connection, nextTry: widget.state.nextTry, onRetry: widget.onRetry),
+        ),
+      if (_boardFailure case final reason? when !_beat.showing(widget.state.connection))
+        CanvasCard(
+          key: const ValueKey('board'),
+          padding: inset,
+          child: BoardLine(reason: reason, onRetry: () => widget.onWatch(channel)),
+        ),
+      if (_read?.log?.olderFailure != null)
+        CanvasCard(
+          key: const ValueKey('older'),
+          // The line stands 11px under what is over it, and here in the middle.
+          padding: inset.copyWith(bottom: 11),
+          child: OlderFailedLine(onRetry: () => widget.onRetryOlder?.call(channel)),
+        ),
+    ];
+  }
+
+  Widget _over(_Read read, Attention attention, {required List<Widget> top, required double bottom}) {
+    final channel = _channel;
+    final shelf = read.aside.shelf;
+    return CanvasOver(
+      desk: _desk,
+      // A canvas that only shows asked for nothing that could be refused.
+      refusals: channel == null || widget.asks == null ? const [] : widget.state.canvasRefusals(channel),
+      onBrought: _openBrought,
+      onSort: () => unawaited(_sort()),
+      onSettings: widget.onVoiceSettings,
+      bottom: bottom,
+      top: top,
+      shelf: shelf.isEmpty ? null : ShelfButton(shelf: shelf, onTap: () => unawaited(_shelf())),
+      said: [
+        if (_desk.typing != null)
+          if (_desk.leftOut case final note?)
+            CanvasCard(
+              key: const ValueKey('left out'),
+              padding: const EdgeInsets.all(AtSpace.space3),
+              child: BlurIn(key: ValueKey(note), child: FileNote(text: note)),
+            ),
+        if (channel != null)
+          if (_leftSaid(read, attention) case final said?)
+            CanvasCard(key: const ValueKey('left'), padding: const EdgeInsets.all(AtSpace.space3), child: _LeftLine(said)),
+      ],
+    );
+  }
+
+  /// The first canvas a writer sees teaches its gestures, once.
+  void _teach() {
+    if (!widget.teach || _taught || widget.asks == null || _channel == null || _desk.typing != null) return;
+    _taught = true;
+    _afterFrame(() {
+      if (_desk.line != null) return;
+      _desk.say(_desk.teaching);
+      widget.onTaught?.call();
+    });
+  }
+
+  /// The line about what is left lasts as any other does.
+  void _sayLeft() {
+    _leftTimer?.cancel();
+    _leftTimer = Timer(backSaidFor, () {
+      if (mounted) setState(() => _leftTimer = null);
+    });
+  }
+
   /// What is left once you said you were done, and how what waited on the
   /// phone went when devbox came back.
-  Widget? _leftRow(_Read read, Attention attention) {
+  String? _leftSaid(_Read read, Attention attention) {
     final back = widget.state.sentBack;
     final returned = back != null && back.seq != _seenBack;
-    final said = returned
+    return returned
         ? [
             'back online',
             if (back.sent > 0) '${back.sent} sent',
             if (back.stale > 0) '${back.stale} no longer asked',
           ].join(' · ')
-        : _queue.done && !_docked
+        : _queue.done && !_docked && _leftTimer != null
             ? leftLine(widget.state, _channel, read.canvas, attention)
             : null;
-    if (said == null) return null;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space2, AtSpace.edgeSheet, 0),
-      child: Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 2)),
-    );
   }
+}
+
+class _LeftLine extends StatelessWidget {
+  const _LeftLine(this.said);
+
+  final String said;
+
+  @override
+  Widget build(BuildContext context) =>
+      Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 2));
 }
 
 /// An agent by name, in a workspace with no lead yet (decision CN).

@@ -6,14 +6,16 @@
 /// A finger that moves pans, wherever it came down. What it rests on first says
 /// what else it does: resting on a note lifts it, and moving then carries it.
 /// The note is gathered once, by letting go of it or by resting on to
-/// [canvasGather] with the finger still down. Resting on bare ground gathers
-/// with a rectangle. A second finger puts back whatever the first held and
-/// pinches.
+/// [canvasGather] with the finger still down. Resting on bare ground and then
+/// moving gathers with a rectangle; resting on to [canvasVoice] without moving
+/// is listened to until the finger lifts. A second finger puts back whatever
+/// the first held and pinches.
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 
 const canvasSlop = 8.0;
@@ -21,11 +23,15 @@ const canvasSlop = 8.0;
 /// How long after it came down a finger still resting on a note gathers it.
 const canvasGather = Duration(milliseconds: 1000);
 
-/// What a finger that lands somewhere may do there: [none] leaves the touch to
-/// what is under it, [canvas] only moves the canvas.
-enum CanvasGrab { none, canvas, note, ground }
+/// How long a finger rests on open canvas before it is listened to.
+const canvasVoice = Duration(milliseconds: 1000);
 
-enum _Mode { idle, pan, carry, held, gathered }
+/// What a finger that lands somewhere may do there: [none] leaves the touch to
+/// what is under it, [canvas] only moves the canvas, and [open] is open canvas
+/// seen from far, where resting is listened to but gathers nothing.
+enum CanvasGrab { none, canvas, note, ground, open }
+
+enum _Mode { idle, pan, carry, held, gathered, armed, voice }
 
 class CanvasGesture extends OneSequenceGestureRecognizer {
   CanvasGesture({super.debugOwner});
@@ -42,6 +48,17 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   /// How long a finger rests before it takes hold.
   Duration hold = kLongPressTimeout;
   Duration gather = canvasGather;
+  Duration voice = canvasVoice;
+
+  /// Whether a finger resting on open canvas would be listened to.
+  bool Function() speaks = _never;
+
+  /// A finger rested on open canvas at [at] without moving: it is listened to.
+  ValueChanged<Offset> onVoice = _none;
+
+  /// The finger that was listened to lifted; [kept] is false when the touch
+  /// was taken away or a second finger came down.
+  ValueChanged<bool> onSaid = _unheard;
 
   /// The fingers changed: what follows is measured from [focal] and the camera
   /// as it is now.
@@ -53,8 +70,8 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   /// away.
   void Function(Offset focal, Offset velocity, bool kept) onRelease = _released;
 
-  /// A finger rested at [from] and takes hold: of the note under it, or of the
-  /// corner of a rectangle on bare ground.
+  /// A finger rested at [from] and takes hold: of the note under it, or of
+  /// open canvas, where what it does next says what it meant.
   void Function(Offset from, CanvasGrab grab) onLift = _nothing;
   void Function(Offset at) onCarry = _none;
 
@@ -68,6 +85,8 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   void Function(Offset at, Offset velocity, bool kept) onDrop = _dropped;
 
   static bool _no(PointerDownEvent event) => false;
+  static bool _never() => false;
+  static void _unheard(bool kept) {}
   static CanvasGrab _canvas(Offset at) => CanvasGrab.canvas;
   static bool _spendsNothing(Offset at) => false;
   static void _none(Offset focal) {}
@@ -123,7 +142,11 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
     } else {
       startTrackingPointer(event.pointer, event.transform);
       _unrest();
-      if (_mode case _Mode.carry || _Mode.held || _Mode.gathered) onDrop(_focal, Offset.zero, false);
+      if (_mode == _Mode.voice) {
+        onSaid(false);
+      } else if (_mode case _Mode.carry || _Mode.held || _Mode.gathered || _Mode.armed) {
+        onDrop(_focal, Offset.zero, false);
+      }
       _fingers[event.pointer] = event.localPosition;
       _mode = _Mode.pan;
       _anchor(event.timeStamp);
@@ -139,14 +162,26 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   void _rest() {
     _resting = null;
     if (_mode != _Mode.idle || _fingers.length != 1) return;
+    final heard = (_grab == CanvasGrab.ground || _grab == CanvasGrab.open) && speaks();
+    // Far out and with nothing to listen, a rest is still the canvas's.
+    if (_grab == CanvasGrab.open && !heard) return;
     _claim();
-    if (_grab == CanvasGrab.ground) {
+    if (heard) {
+      _mode = _Mode.armed;
+      _resting = Timer(voice - hold, _listen);
+    } else if (_grab == CanvasGrab.ground) {
       _mode = _Mode.carry;
     } else {
       _mode = _Mode.held;
       _resting = Timer(gather - hold, _restOn);
     }
     onLift(_from, _grab);
+  }
+
+  void _listen() {
+    _resting = null;
+    _mode = _Mode.voice;
+    onVoice(_from);
   }
 
   void _restOn() {
@@ -175,6 +210,18 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
         if ((event.localPosition - _from).distance <= canvasSlop) return;
         _unrest();
         _mode = _Mode.carry;
+      } else if (_mode == _Mode.armed) {
+        if ((event.localPosition - _from).distance <= canvasSlop) return;
+        _unrest();
+        if (_grab == CanvasGrab.ground) {
+          _mode = _Mode.carry;
+        } else {
+          onDrop(_from, Offset.zero, false);
+          _mode = _Mode.pan;
+        }
+      } else if (_mode == _Mode.voice) {
+        // What is being said stays where it was begun.
+        return;
       }
       final focal = _focal;
       _samples.add((event.timeStamp, focal));
@@ -205,8 +252,10 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
         case _Mode.held:
           if (kept) onGather(focal, false);
           onDrop(focal, Offset.zero, false);
-        case _Mode.gathered:
+        case _Mode.gathered || _Mode.armed:
           onDrop(focal, Offset.zero, false);
+        case _Mode.voice:
+          onSaid(kept);
         case _Mode.idle || _Mode.pan:
           if (_claimed) {
             onRelease(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);

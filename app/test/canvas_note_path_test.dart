@@ -9,6 +9,8 @@ import 'package:agent_terminal/pairing/pair_store.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screen_awake.dart';
 import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
+import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
+import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -187,8 +189,24 @@ Future<FakeGateway> _inWorkspace(WidgetTester tester, void Function(FakeGateway 
   return gw;
 }
 
+/// A point of the canvas with nothing on it, to rest a finger on.
+Offset _bare(WidgetTester tester) {
+  final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+  final canvas = tester.getRect(find.byType(CanvasSurface));
+  final layout = surface.controller.layout;
+  final taken = [...layout.notes.values, ...layout.regions.values, ...layout.agents.values, ...layout.thoughts.values, ?layout.pileRect];
+  for (var down = canvas.height / 2; down > 80; down -= 20) {
+    for (var across = canvas.width / 2; across > 40; across -= 20) {
+      final world = surface.controller.camera.value.toWorld(Offset(across, down));
+      if (!taken.any((rect) => rect.inflate(30).contains(world))) return canvas.topLeft + Offset(across, down);
+    }
+  }
+  throw StateError('no bare canvas');
+}
+
 Future<void> _type(WidgetTester tester, String words) async {
-  await tester.tap(find.text('Add a note'));
+  // The canvas's key, which only a keyboard or a screen reader presses.
+  tester.widget<TextKey>(find.widgetWithText(TextKey, 'Add a note')).onTap!();
   await _settle(tester);
   await tester.enterText(find.descendant(of: find.byType(NoteTile), matching: find.byType(EditableText)), words);
   await tester.pump();
@@ -280,9 +298,10 @@ void main() {
         ),
       ),
     ));
-    await _until(tester, find.bySemanticsLabel('Hold to say a thought'));
+    await _until(tester, find.byType(CanvasSurface));
+    await _settle(tester);
 
-    final hold = await tester.startGesture(tester.getCenter(find.bySemanticsLabel('Hold to say a thought')));
+    final hold = await tester.startGesture(_bare(tester));
     await _settle(tester);
     await hold.up();
     await _until(tester, find.descendant(of: find.byType(NoteTile), matching: find.text('ask about the gift cards')));

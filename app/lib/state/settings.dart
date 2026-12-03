@@ -40,6 +40,7 @@ final class Settings {
     Set<NotifyKind>? notifyKinds,
     this.answerWhileLocked = true,
     this.goalTerms = const {},
+    this.canvasTaught = false,
   }) : _kinds = notifyKinds;
 
   final Set<NotifyKind>? _kinds;
@@ -92,6 +93,9 @@ final class Settings {
   /// The goal terms last picked in each workspace (decision BX), by channel.
   final Map<String, TermsChoice> goalTerms;
 
+  /// The canvas has said its gestures on this phone.
+  final bool canvasTaught;
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -122,6 +126,7 @@ final class Settings {
     Set<NotifyKind>? notifyKinds,
     bool? answerWhileLocked,
     Map<String, TermsChoice>? goalTerms,
+    bool? canvasTaught,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -139,6 +144,7 @@ final class Settings {
         notifyKinds: notifyKinds ?? _kinds,
         answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
         goalTerms: goalTerms ?? this.goalTerms,
+        canvasTaught: canvasTaught ?? this.canvasTaught,
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -166,6 +172,7 @@ final class Settings {
         'notify': [for (final kind in NotifyKind.values) if (notifyKinds.contains(kind)) kind.name],
         'answer_while_locked': answerWhileLocked,
         'goal_terms': {for (final MapEntry(:key, :value) in goalTerms.entries) key: value.toJson()},
+        'canvas_taught': canvasTaught,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -195,6 +202,7 @@ final class Settings {
         },
         notifyKinds: _kindsOf(m['notify']),
         answerWhileLocked: m['answer_while_locked'] != false,
+        canvasTaught: m['canvas_taught'] == true,
         goalTerms: switch (m['goal_terms']) {
           final Map<String, Object?> raw => {
               for (final MapEntry(:key, :value) in raw.entries)

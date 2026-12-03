@@ -365,7 +365,7 @@ void main() {
       expect(find.text('// agents · 3'), findsOneWidget);
       expect(find.byType(StripTile), findsNothing);
       expect(find.text('// 1 shell\n// no lead here yet. your first goal starts one.'), findsOneWidget);
-      expect(find.byType(CanvasFoot), findsOneWidget, reason: 'its first goal starts from a note');
+      expect(find.byType(ListStart), findsOneWidget, reason: 'its first goal starts from a note');
       expect(find.text('Add a note'), findsOneWidget);
       expect(find.text(canvasHint), findsNothing, reason: 'nothing here to double-tap or drag');
       expect(find.byType(TextField), findsNothing);
@@ -379,7 +379,7 @@ void main() {
 
       expect(find.text('// agents · 3'), findsOneWidget);
       expect(find.text('// 1 shell'), findsOneWidget);
-      expect(find.byType(CanvasFoot), findsNothing);
+      expect(find.byType(ListStart), findsNothing);
     });
 
     testWidgets('while the log is on its way it claims nothing about a lead', (tester) async {

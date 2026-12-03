@@ -1,6 +1,6 @@
 /// What your hands are doing with the canvas's notes: what is gathered, the
-/// note being typed or said, the line under the canvas with its undo, and the
-/// goal a drop lights. The surface and the foot both read it.
+/// note being typed or said, the canvas line with its undo, and the
+/// goal a drop lights. The surface and what stands over and under it read it.
 library;
 
 import 'dart:async';
@@ -38,12 +38,16 @@ abstract interface class CanvasAsks {
   void dismissRefusal(int request);
 }
 
-/// What the hint bar says while there is nothing else to say.
-const canvasHint = 'double-tap to type a thought · hold and drag to gather';
+/// What the canvas line teaches on a first look.
+const canvasHint = 'double-tap to type a note · hold 1 s to say one · hold and drag to gather';
+
+/// The same on a phone with voice input off.
+const canvasQuietHint = 'double-tap to type a note · hold and drag to gather';
 
 const _listeningHint = 'listening · let go to check the words';
+const _listeningKeyHint = 'listening · press again to stop';
 
-/// How long the bar keeps a line before the hint is back.
+/// How long the canvas keeps a line.
 const _sayFor = Duration(milliseconds: 6000);
 
 /// A finger on the mic for less than this brushed it: nothing was said.
@@ -187,6 +191,14 @@ class CanvasDesk extends ChangeNotifier {
   DeskLine? get line => _line;
   bool get sortOffered => _sortOffered;
 
+  /// Whether this phone can be talked to.
+  bool get hears => dictation.voice() != null;
+
+  /// Whether something said now would be taken.
+  bool get canListen => asks() != null && hears && _typing == null && !_speaking && dictation.idle;
+
+  String get teaching => hears ? canvasHint : canvasQuietHint;
+
   /// How long the line being typed is: the canvas measures again when it grows.
   int get lines => _lines;
 
@@ -319,10 +331,14 @@ class CanvasDesk extends ChangeNotifier {
   void startNote(Offset at, {bool still = false, String words = ''}) {
     if (asks() == null) return;
     commit();
+    dictation.clearNote();
     _comeTo(at, still: still);
     _typing = (card: null, at: at, since: _now());
     _open(words);
   }
+
+  /// A new note where you are looking, for what has no spot to double-tap.
+  void addHere({bool still = false}) => startNote(inView(0.5, 0.4, const Offset(-84, -24)), still: still);
 
   void edit(NoteCard card, Offset at) {
     if (asks() == null || _typing != null || !(card.editable || card.unsent)) return;
@@ -439,17 +455,18 @@ class CanvasDesk extends ChangeNotifier {
     if (note != null) places[note] = at;
   }
 
-  /// The mic is pressed and records from now. A note fills where you are
-  /// looking at once, or under a [held] finger once that has stayed on.
-  Future<void> listen({bool still = false, bool held = false}) async {
+  /// Records from now. The note fills at [at], under the finger that rested
+  /// there, or else where you are looking: at once, or under a [held] mic once
+  /// the finger has stayed on it.
+  Future<void> listen({bool still = false, bool held = false, Offset? at}) async {
     if (asks() == null || _typing != null || _speaking || !dictation.idle) return;
     _speaking = true;
     _released = false;
     _spoken.clear();
     if (held) {
-      _brushing = Timer(_micMeant, () => _fill(still: still));
+      _brushing = Timer(_micMeant, () => _fill(still: still, held: true));
     } else {
-      _fill(still: still);
+      _fill(still: still, at: at);
     }
     await dictation.start();
     if (_disposed) return;
@@ -462,12 +479,13 @@ class CanvasDesk extends ChangeNotifier {
     }
   }
 
-  void _fill({required bool still}) {
+  void _fill({required bool still, bool held = false, Offset? at}) {
     _brushing = null;
-    final at = inView(0.5, 0.4, const Offset(-84, -40));
-    _comeTo(at, still: still);
-    _listening = at;
-    say(_listeningHint, stays: true);
+    // A note said under a finger hangs centred from it.
+    final spot = at == null ? inView(0.5, 0.4, const Offset(-84, -40)) : at - const Offset(84, 0);
+    _comeTo(at ?? spot, still: still);
+    _listening = spot;
+    say(held || at != null ? _listeningHint : _listeningKeyHint, stays: true);
   }
 
   /// Nothing is being said any more.

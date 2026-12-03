@@ -29,6 +29,7 @@ import 'canvas_controller.dart';
 import 'canvas_desk.dart';
 import 'draw_pad.dart';
 import 'canvas_gesture.dart';
+import 'canvas_hold_ring.dart';
 import 'canvas_note.dart';
 import 'canvas_world.dart';
 import 'goal_region.dart';
@@ -70,7 +71,8 @@ class CanvasSurface extends StatefulWidget {
     required this.onRetryPost,
     required this.onDeletePost,
     this.lit,
-    this.corner,
+    this.under = 0,
+    this.over = 0,
     super.key,
   });
 
@@ -91,8 +93,9 @@ class CanvasSurface extends StatefulWidget {
   /// A goal just sent from this screen, while its light is on it.
   final String? lit;
 
-  /// What stands over the canvas's bottom left corner.
-  final Widget? corner;
+  /// How much of the canvas's foot and head stands under what floats there.
+  final double under;
+  final double over;
   final ValueChanged<String> onOpenGoal;
   final void Function(String goal, String task) onAsk;
   final void Function(CanvasGoal goal, CanvasTask task) onSteer;
@@ -162,6 +165,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
 
   final _carry = ValueNotifier<Offset>(Offset.zero);
   final _marquee = ValueNotifier<Rect?>(null);
+
+  /// Where a finger rests on open canvas and has not yet said what it means.
+  final _resting = ValueNotifier<Offset?>(null);
+
+  /// The corner of a rectangle a finger resting on bare ground may draw.
+  Offset? _corner;
   _Carried? _carried;
 
   /// The camera has been put somewhere.
@@ -250,6 +259,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _settle.dispose();
     _carry.dispose();
     _marquee.dispose();
+    _resting.dispose();
     super.dispose();
   }
 
@@ -521,7 +531,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final rect = _typedRect;
     if (rect == null) return;
     final still = _still;
-    final foot = AtSpace.space3 + (widget.corner == null ? 0 : AtSizes.hit + AtSpace.space3);
+    final foot = AtSpace.space3 + widget.under;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _fingers.isNotEmpty) return;
       final camera = _controller.restingAt;
@@ -649,8 +659,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       !_layout.agents.values.followedBy(_layout.thoughts.values).any((rect) => rect.contains(world));
 
   CanvasGrab _grabs(Offset at) {
-    if (_controller.handover.value.isFar || _desk.asks() == null) return CanvasGrab.canvas;
+    if (_desk.asks() == null) return CanvasGrab.canvas;
     final world = _world(at);
+    if (_controller.handover.value.isFar) {
+      final open = _bare(world) && !(_layout.pileRect?.contains(world) ?? false);
+      return !_fromEdge && open ? CanvasGrab.open : CanvasGrab.canvas;
+    }
     final card = _cards[_noteAt(world)];
     if (card != null) {
       if (_typingIn(card) != null) return CanvasGrab.none;
@@ -679,6 +693,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   Offset? _dropAt(Offset global) {
+    if (!mounted) return null;
     final box = context.findRenderObject();
     if (!_placed || box is! RenderBox) return null;
     final local = box.globalToLocal(global);
@@ -723,14 +738,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     }
   }
 
-  Offset _marqueeFrom = Offset.zero;
-
   void _lift(Offset from, CanvasGrab grab) {
     _provisional = false;
     unawaited(HapticFeedback.selectionClick());
-    if (grab == CanvasGrab.ground) {
-      _marqueeFrom = from;
-      _marquee.value = Rect.fromPoints(from, from);
+    if (grab == CanvasGrab.ground || grab == CanvasGrab.open) {
+      _corner = grab == CanvasGrab.ground ? from : null;
+      if (_desk.canListen) _resting.value = from;
       return;
     }
     final card = _cards[_noteAt(_world(from))];
@@ -748,9 +761,20 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _desk.toggle(carried.held);
   }
 
+  void _speak(Offset at) {
+    _resting.value = null;
+    _corner = null;
+    _dismisses();
+    unawaited(HapticFeedback.selectionClick());
+    unawaited(_desk.listen(at: _world(at), still: _still));
+  }
+
+  void _said(bool kept) => unawaited(_desk.heard(kept: kept));
+
   void _carryTo(Offset at) {
-    if (_marquee.value != null) {
-      _marquee.value = Rect.fromPoints(_marqueeFrom, at);
+    if (_corner case final corner?) {
+      _resting.value = null;
+      _marquee.value = Rect.fromPoints(corner, at);
       return;
     }
     final carried = _carried;
@@ -765,6 +789,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   void _drop(Offset at, Offset velocity, bool kept) {
+    _resting.value = null;
+    _corner = null;
     if (_marquee.value case final drawn?) {
       _marquee.value = null;
       if (!kept) return;
@@ -1227,7 +1253,10 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                                   ..onGather = _gatherHeld
                                   ..onLift = _lift
                                   ..onCarry = _carryTo
-                                  ..onDrop = _drop,
+                                  ..onDrop = _drop
+                                  ..speaks = (() => _desk.canListen)
+                                  ..onVoice = _speak
+                                  ..onSaid = _said,
                               ),
                               TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
                                 TapGestureRecognizer.new,
@@ -1251,14 +1280,13 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                           ),
                         ),
                         IgnorePointer(child: CustomPaint(painter: _Marquee(_marquee, AtColors.ink))),
+                        IgnorePointer(child: ExcludeSemantics(child: HoldRing(at: _resting))),
                         Positioned(
-                          top: AtSpace.space3,
+                          top: AtSpace.space3 + widget.over,
                           left: 0,
                           right: 0,
                           child: Center(child: _Lens(controller: _controller)),
                         ),
-                        if (widget.corner case final corner?)
-                          Positioned(left: AtSpace.space3, bottom: AtSpace.space3, child: corner),
                       ],
                     ),
             ),

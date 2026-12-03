@@ -524,6 +524,8 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
             onSettings: () => _openChannelSettings(id),
             memory: memory,
             shareNotes: _shareNote,
+            teach: !_controller.settings.canvasTaught,
+            onTaught: () => unawaited(_controller.setCanvasTaught()),
             onWatch: _controller.watchChannel,
             onUnwatch: _controller.unwatchChannel,
             asks: (channel) => _ChannelAsks(_controller, channel),
