@@ -60,6 +60,49 @@ List<String> _taken(AddNoteMsg note) => [
       }),
     ];
 
+final _photo = 'ab' * 32;
+
+/// A canvas holding one note of yours, as the host named it 90, with a photo
+/// when [pictured].
+String _holding(String words, {bool pictured = false}) => jsonEncode({
+      'type': 'canvas',
+      'channel': 'nails',
+      'canvas': {
+        'notes': [
+          {
+            'id': '90',
+            'by': {'kind': 'you'},
+            'at': 1795340100,
+            'text': words,
+            if (pictured)
+              'media': [
+                {'id': _photo, 'kind': 'photo'},
+              ],
+          },
+        ],
+      },
+    });
+
+/// The host's answers to new words it puts on the note: its id, then the
+/// canvas holding them.
+List<String> _reworded(EditNoteMsg edit, {bool pictured = false}) => [
+      jsonEncode({'type': 'canvas_acted', 'request': edit.request, 'id': edit.note}),
+      _holding(edit.text, pictured: pictured),
+    ];
+
+/// Writes [words] over the note that reads [over]: a tap picks a note up and a
+/// second writes in it, unless it did not go, when one does.
+Future<void> _rewrite(WidgetTester tester, String over, String words, {int taps = 2}) async {
+  for (var i = 0; i < taps; i++) {
+    await tester.tap(_note(over));
+    await _settle(tester);
+  }
+  await tester.enterText(find.descendant(of: find.byType(NoteTile), matching: find.byType(EditableText)), words);
+  await tester.pump();
+  FocusManager.instance.primaryFocus!.unfocus();
+  await _settle(tester);
+}
+
 final class _Light implements ScreenLight {
   @override
   Future<void> keepOn({required bool on}) async {}
@@ -88,8 +131,8 @@ final class _Asks implements CanvasAsks {
   final AppController controller;
 
   @override
-  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) =>
-      controller.addNote('nails', text, media: media, brought: brought, fileInto: fileInto, replaces: replaces);
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto}) =>
+      controller.addNote('nails', text, media: media, brought: brought, fileInto: fileInto);
 
   @override
   void forgetNote(String note) => controller.forgetNote(note);
@@ -255,6 +298,83 @@ void main() {
 
     expect([for (final asked in gw.received.whereType<AddNoteMsg>()) asked.text], ['Waitlist', 'Waitlist']);
     expect(_card(tester, 'Waitlist').unsent, isFalse);
+  });
+
+  for (final pictured in [false, true]) {
+    testWidgets('editing a note ${pictured ? 'with a photo' : 'of words'} changes that card where it stands and makes no other',
+        (tester) async {
+      // What it draws asks for a preview, which no later test should send.
+      addTearDown(mediaPreviews.clear);
+      final gw = await _inWorkspace(tester, (gw) {
+        gw.channelFor = (_) => [_log, _holding('Waitlist', pictured: pictured)];
+        gw.editFor = (edit) => _reworded(edit, pictured: pictured);
+      });
+      await _until(tester, _note('Waitlist'));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final stood = surface.controller.layout.notes['90']!.topLeft;
+
+      await _rewrite(tester, 'Waitlist', 'Waitlist by text');
+      await _wait(tester, () => _drawnAs(tester, 'Waitlist by text', '90'));
+
+      final asked = gw.received.whereType<EditNoteMsg>().single;
+      expect((asked.channel, asked.note, asked.text), ('nails', '90', 'Waitlist by text'));
+      expect(asked.keep, [if (pictured) _photo]);
+      expect(asked.media, isEmpty);
+      expect(gw.received.whereType<AddNoteMsg>(), isEmpty);
+      expect(gw.received.whereType<NoteActMsg>(), isEmpty);
+      expect(find.byType(NoteTile), findsOneWidget);
+      expect(surface.controller.layout.notes.keys, ['90']);
+      expect(surface.controller.layout.notes['90']!.topLeft, stood);
+      expect(_card(tester, 'Waitlist by text').unsent, isFalse);
+    });
+  }
+
+  testWidgets('new words a host too old for them refuses stay on the one card, and go again from it', (tester) async {
+    final gw = await _inWorkspace(tester, (gw) {
+      gw.channelFor = (_) => [_log, _holding('Waitlist')];
+      gw.editFor = (_) => [_tooOld.replaceFirst('`add_note`', '`edit_note`')];
+    });
+    await _until(tester, _note('Waitlist'));
+
+    await _rewrite(tester, 'Waitlist', 'Waitlist by text');
+    await _until(tester, find.text('// not sent · text kept'));
+    expect(find.byType(NoteTile), findsOneWidget);
+    expect(_card(tester, 'Waitlist by text').id, '90');
+
+    gw.editFor = _reworded;
+    await _rewrite(tester, 'Waitlist by text', 'Waitlist by post', taps: 1);
+    await _wait(tester, () => _drawnAs(tester, 'Waitlist by post', '90'));
+
+    expect([for (final asked in gw.received.whereType<EditNoteMsg>()) (asked.note, asked.text)],
+        [('90', 'Waitlist by text'), ('90', 'Waitlist by post')]);
+    expect(gw.received.whereType<AddNoteMsg>(), isEmpty);
+    expect(gw.received.whereType<NoteActMsg>(), isEmpty);
+    expect(find.byType(NoteTile), findsOneWidget);
+    expect(_card(tester, 'Waitlist by post').unsent, isFalse);
+  });
+
+  test('words typed over a note that has not left the phone go with it, as one note', () async {
+    final gw = await FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet);
+    gw.channelFor = (_) => [_log, _empty];
+    gw.noteFor = _taken;
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(native: native, pairStore: MemoryPairStore(pairing(gw.port)), settingsStore: MemorySettingsStore());
+    addTearDown(() async {
+      controller.dispose();
+      native.dispose();
+      await gw.stop();
+    });
+    await controller.boot();
+    controller.watchChannel('nails');
+
+    final note = controller.addNote('nails', 'Waitlist')!;
+    expect(controller.editNote('nails', note, 'Waitlist by text'), note);
+    expect(controller.state.canvases['nails']?.notes.single.text, 'Waitlist by text');
+
+    await until(() => gw.received.whereType<AddNoteMsg>().isNotEmpty, ms: 20000);
+    // A send the link dropped under goes again, with the same words.
+    expect({for (final asked in gw.received.whereType<AddNoteMsg>()) asked.text}, {'Waitlist by text'});
+    expect(gw.received.whereType<EditNoteMsg>(), isEmpty);
   });
 
   testWidgets('a spoken note opens to be checked, is asked of the host and drawn', (tester) async {

@@ -227,8 +227,10 @@ impl Host {
         Ok(id)
     }
 
-    /// Rewrite a loose note: post a new one with the new words, the files kept
-    /// and those added, then discard the old one, which can still be restored.
+    /// Rewrite a loose note, answering the id that holds the new words. With
+    /// every file kept and none added the note takes them where it is. The board
+    /// edits text only and takes no blank one, so any other edit posts a new
+    /// note, then discards the old one, which can still be restored.
     pub(crate) async fn edit_note(&self, channel: &ChannelId, edit: NoteEdit<'_>) -> Result<String, String> {
         let board = self.served_board()?;
         let NoteEdit { note, text, keep, media, files } = edit;
@@ -238,12 +240,18 @@ impl Host {
         }
         let old = self.note_in(board, channel, note).await?;
         notes::editable(&old)?;
-        let discard = notes::change(&old, &NoteAct::Discard, unix_now())?;
         let carried = if keep.is_empty() {
             Vec::new()
         } else {
             notes::kept(&old, &self.media_by_file(board, old.attachments.iter()).await, keep)?
         };
+        if !text.trim().is_empty() && attached.is_empty() && carried.len() == old.attachments.len() {
+            board.edit(note, text).await.map_err(|error| format!("editing #{note} failed: {error}"))?;
+            self.directory.bump();
+            self.directory.wake();
+            return Ok(old.id);
+        }
+        let discard = notes::change(&old, &NoteAct::Discard, unix_now())?;
         let draft = Draft { text, carried, media, attached: &attached, labels: notes::new_labels(None) };
         let id = self.post_note(board, channel, draft).await?;
         // The new note is on the board by now: failing the edit here would have
@@ -415,7 +423,6 @@ mod tests {
     async fn a_goal_gathered_from_notes_carries_their_files_and_leaves_what_did_not_fit_to_be_told() {
         const PHOTOS: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"","labels":{"note":"1"},"attachments":[{"id":"a1"},{"id":"a2"}]},"replies":[]}"#;
         const MANY: &str = r#"{"message":{"id":"62","channel":"agent-terminal","text":"the rest","labels":{"note":"1"},"attachments":[{"id":"b1"},{"id":"b2"},{"id":"b3"},{"id":"b4"},{"id":"b5"},{"id":"b6"},{"id":"b7"},{"id":"b8"},{"id":"b9"}]},"replies":[]}"#;
-        const PLAIN: &str = r#"{"message":{"id":"63","channel":"agent-terminal","text":"words","labels":{"note":"1"}},"replies":[]}"#;
         let (url, seen) = recording_board(vec![
             ("GET", "/messages/61", 200, PHOTOS),
             ("GET", "/messages/62", 200, MANY),
@@ -477,6 +484,8 @@ mod tests {
     const FIRST_PHOTO: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const SECOND_PHOTO: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
+    const PLAIN: &str = r#"{"message":{"id":"63","channel":"agent-terminal","text":"words","labels":{"note":"1"}},"replies":[]}"#;
+
     fn sha(bytes: &[u8]) -> String {
         use sha2::Digest as _;
         format!("{:x}", sha2::Sha256::digest(bytes))
@@ -511,6 +520,66 @@ mod tests {
         assert!(upload.starts_with("POST /attachments"), "{upload}");
         assert_eq!(posted, r#"POST /messages {"attachments":["a2","a3","a9"],"channel":"agent-terminal","labels":{"note":"1"},"text":"new prices"}"#);
         assert!(discarded.starts_with(r#"POST /messages/61/labels {"set":{"note.discarded":"#), "{discarded}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_keeps_every_file_rewrites_the_note_where_it_is() {
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, CARRYING),
+            ("GET", "/messages/63", 200, PLAIN),
+            ("GET", "/attachments/a2", 200, "log"),
+            ("POST", "/messages/61/edit", 200, r#"{"ok":true}"#),
+            ("POST", "/messages/63/edit", 200, r#"{"ok":true}"#),
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let mut feed = host.directory().subscribe();
+        feed.mark_unchanged();
+        let all = [SECOND_PHOTO.to_owned(), sha(b"log"), FIRST_PHOTO.to_owned()];
+        assert_eq!(host.edit_note(&channel(), edit("61", "new prices", &all, &[])).await, Ok("61".to_owned()));
+        assert!(feed.has_changed().expect("the feed"), "the canvas is read again");
+        assert_eq!(writes(&seen), [r#"POST /messages/61/edit {"text":"new prices"}"#]);
+        assert_eq!(host.edit_note(&channel(), edit("63", "words alone", &[], &[])).await, Ok("63".to_owned()));
+        assert_eq!(writes(&seen).last().map(String::as_str), Some(r#"POST /messages/63/edit {"text":"words alone"}"#));
+        assert_eq!(writes(&seen).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_edit_the_board_refuses_posts_and_discards_nothing() {
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/63", 200, PLAIN),
+            ("POST", "/messages/63/edit", 403, r#"{"error":{"code":"forbidden","message":"not yours"}}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let refused = host.edit_note(&channel(), edit("63", "words", &[], &[])).await.expect_err("refused");
+        assert!(refused.starts_with("editing #63 failed:"), "{refused}");
+        assert_eq!(writes(&seen), [r#"POST /messages/63/edit {"text":"words"}"#]);
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_changes_files_or_leaves_no_words_is_a_new_note() {
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, CARRYING),
+            ("GET", "/attachments/a2", 200, "log"),
+            ("POST", "/attachments", 200, r#"{"attachment":{"id":"a9"}}"#),
+            ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let all = [FIRST_PHOTO.to_owned(), sha(b"log"), SECOND_PHOTO.to_owned()];
+        let added = [format!("{}.jpg", sha(b"photo"))];
+        host.uploads.write(&added[0], 0, "cGhvdG8=", true).await.expect("an upload");
+        for (text, keep, media) in [("words", &all[..], &added[..]), ("words", &all[1..], &[][..]), (" ", &all[..], &[][..])] {
+            let before = writes(&seen).len();
+            assert_eq!(host.edit_note(&channel(), edit("61", text, keep, media)).await, Ok("70".to_owned()));
+            let written = writes(&seen).split_off(before);
+            assert!(written.iter().any(|line| line.starts_with("POST /messages {")), "{written:?}");
+            assert!(written.iter().any(|line| line.starts_with(r#"POST /messages/61/labels {"set":{"note.discarded":"#)), "{written:?}");
+            assert!(!written.iter().any(|line| line.starts_with("POST /messages/61/edit")), "{written:?}");
+        }
     }
 
     #[tokio::test]

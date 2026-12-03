@@ -155,7 +155,7 @@ final _three = [_note('61', 'Staff photos on the team page'), _note('62', 'Gift 
 typedef _Acted = ({List<String> notes, NoteAct act});
 
 final class _Asks implements CanvasAsks {
-  final added = <({String text, String? fileInto, String? replaces})>[];
+  final added = <({String text, String? fileInto})>[];
 
   /// What each of [added] carried, and what a retry added.
   final carried = <List<Attachment>>[];
@@ -167,8 +167,8 @@ final class _Asks implements CanvasAsks {
   int _next = 0;
 
   @override
-  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) {
-    added.add((text: text, fileInto: fileInto, replaces: replaces));
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto}) {
+    added.add((text: text, fileInto: fileInto));
     carried.add(media);
     return 'p${++_next}';
   }
@@ -179,7 +179,7 @@ final class _Asks implements CanvasAsks {
   String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) {
     edited.add((note: note, text: text, keep: [for (final item in keep) item.id]));
     carried.add(media);
-    return 'p${++_next}';
+    return media.isEmpty ? note : 'p${++_next}';
   }
 
   @override
@@ -547,7 +547,7 @@ void main() {
     }
   });
 
-  testWidgets('a second tap on your note edits it and the new words replace it', (tester) async {
+  testWidgets('a second tap on your note edits it where it is', (tester) async {
     final screen = await _mount(tester, _state(_canvas(notes: _three)));
     await _toNotes(tester);
 
@@ -556,7 +556,10 @@ void main() {
     FocusManager.instance.primaryFocus!.unfocus();
     await tester.pumpAndSettle();
 
-    expect(screen.asks.added.single, (text: 'Gift cards by email', fileInto: null, replaces: '62'));
+    final asked = screen.asks.edited.single;
+    expect((asked.note, asked.text), ('62', 'Gift cards by email'));
+    expect(asked.keep, isEmpty);
+    expect(screen.asks.added, isEmpty);
   });
 
   group('the canvas line (goal #9379)', () {
@@ -1108,7 +1111,18 @@ void main() {
     final old = _note('61', 'Old words', media: [_photoMedia, _pdfMedia]);
     final kept = Media(id: _photoMedia['id']!, kind: MediaKind.photo);
     NoteEdit edit({bool sent = true}) =>
-        NoteEdit(id: 7, channel: 'nails', note: '61', text: 'New words', at: 1795340400, kept: [kept], media: [_photo], before: const {'61', '62'}, sent: sent);
+        NoteEdit(
+          id: 7,
+          channel: 'nails',
+          note: '61',
+          text: 'New words',
+          at: 1795340400,
+          held: [kept, Media.fromJson(_pdfMedia)],
+          kept: [kept],
+          media: [_photo],
+          before: const {'61', '62'},
+          sent: sent,
+        );
 
     AppState asked([NoteEdit? change]) {
       final state = _state(_canvas(notes: [old, _note('62', 'Gift cards')]));
@@ -1133,10 +1147,10 @@ void main() {
         'keep': [kept.id],
         'media': [_photo.name],
       });
-      final bare = NoteEdit(id: 8, channel: 'nails', note: '61', text: 'Just words', at: 1);
+      final bare = NoteEdit(id: 8, channel: 'nails', note: '61', text: 'Just words', at: 1, held: const []);
       expect(bare.message().toJson(), {'type': 'edit_note', 'request': 8, 'channel': 'nails', 'note': '61', 'text': 'Just words'});
       final file = Attachment(id: '22' * 32, ext: 'pdf', kind: MediaKind.file, size: 3, read: () async => Uint8List(3), file: const FileInfo(name: 'menu.pdf', bytes: 3));
-      final line = NoteEdit(id: 9, channel: 'nails', note: '61', text: '', at: 1, media: [file]).message().toJson();
+      final line = NoteEdit(id: 9, channel: 'nails', note: '61', text: '', at: 1, held: const [], media: [file]).message().toJson();
       expect(line['files'], [{'upload': file.name, 'name': 'menu.pdf'}]);
       expect(ClientMsg.fromJson(line).toJson(), line);
     });
@@ -1264,7 +1278,7 @@ void main() {
       expect(screen.asks.added, hasLength(1));
     });
 
-    testWidgets('attaching to your note on the board replaces it, carrying what was picked', (tester) async {
+    testWidgets('attaching to your note on the board edits it, carrying what was picked', (tester) async {
       final screen = await _mount(tester, _state(_canvas(notes: _three)));
       await _toNotes(tester);
       screen.photos = [_photo];
@@ -1272,7 +1286,9 @@ void main() {
       await attach(tester, 'Media');
       await tapAway(tester);
 
-      expect(screen.asks.added.single, (text: 'Gift cards', fileInto: null, replaces: '62'));
+      final asked = screen.asks.edited.single;
+      expect((asked.note, asked.text), ('62', 'Gift cards'));
+      expect(screen.asks.added, isEmpty);
       expect(screen.asks.carried.single, [_photo]);
       expect(screen.asks.acted, isEmpty);
     });
@@ -1889,6 +1905,7 @@ void main() {
           note: '61',
           text: 'Newer',
           at: 1795340400,
+          held: [Media(id: id(1), kind: MediaKind.photo)],
           kept: [Media(id: id(1), kind: MediaKind.photo)],
           media: [picked(3)],
         ).withDelivery(Delivery.failed);
@@ -2710,7 +2727,7 @@ void main() {
       await finger.up();
       await tester.pumpAndSettle();
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).typing, isNull);
       expect(_keyboardAsked(tester), isFalse);
     });
@@ -2749,7 +2766,7 @@ void main() {
       await tester.tap(_tile('61'));
       await tester.pumpAndSettle();
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).typing, isNull);
       expect(desk(tester).gathered, ['61']);
       expect(_keyboardAsked(tester), isFalse);
@@ -2766,7 +2783,7 @@ void main() {
 
       await _hold(tester, '61');
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).typing, isNull);
       expect(find.text('1 gathered'), findsOneWidget);
       expect(_keyboardAsked(tester), isFalse);
@@ -2789,7 +2806,7 @@ void main() {
 
       expect(_camera(tester).scale, lessThan(0.85));
       expect(desk(tester).typing, isNull);
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
     });
 
     testWidgets('the keyboard moving under a finger leaves the canvas to the finger', (tester) async {
@@ -2839,7 +2856,7 @@ void main() {
 
       await _keyboardAway(tester);
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).typing, isNull);
       expect(screen.left, 0);
       await _back(tester);
@@ -2876,7 +2893,7 @@ void main() {
         await out();
         expect(desk(tester).typing, isNull);
         // Escape is the one way out that puts the note back as it was.
-        expect(screen.asks.added.map((note) => note.replaces), way == 'Escape' ? isEmpty : ['62']);
+        expect(screen.asks.edited.map((note) => note.note), way == 'Escape' ? isEmpty : ['62']);
         expect(desk(tester).gathered, ['61']);
         await out();
         expect(desk(tester).gathered, isEmpty);
@@ -2896,7 +2913,7 @@ void main() {
       screen.navigator.currentState!.pop();
       await tester.pumpAndSettle();
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(tester.takeException(), isNull);
     });
 
@@ -2913,7 +2930,7 @@ void main() {
       }
       await tester.pumpAndSettle();
 
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).typing, isNull);
       expect(_keyboardAsked(tester), isFalse);
     });
@@ -3577,7 +3594,7 @@ void main() {
       await finger.up();
       await tester.pumpAndSettle();
       expect(desk(tester).typing, isNull);
-      expect(screen.asks.added.single.replaces, '62');
+      expect(screen.asks.edited.single.note, '62');
       expect(desk(tester).gathered, ['61']);
 
       await swipe(280);

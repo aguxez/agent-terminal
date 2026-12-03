@@ -401,6 +401,12 @@ impl Client {
         self.post_ok(&path_of("messages", message, Some("labels"))?, &json!({ "set": labels })).await
     }
 
+    /// Replace a message's text, which keeps its labels and files. The board
+    /// lets only its author, and takes no blank text.
+    pub async fn edit(&self, message: &str, text: &str) -> Result<()> {
+        self.post_ok(&path_of("messages", message, Some("edit"))?, &json!({ "text": text })).await
+    }
+
     /// Unset labels on a message.
     pub async fn unlabel(&self, message: &str, keys: &[&str]) -> Result<()> {
         self.post_ok(&path_of("messages", message, Some("labels"))?, &json!({ "unset": keys })).await

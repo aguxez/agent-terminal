@@ -99,8 +99,9 @@ void main() {
     expect(_aside(server).loose.map((card) => card.id), ['61', '62']);
   });
 
-  test('a note that did not go keeps its words and what it was typed over', () {
-    var server = _asked(_server(), NoteAdd(id: 7, channel: 'nails', text: 'Staff pictures', at: 600, replaces: '61'));
+  test('a new note over an old one that did not go keeps its words and leaves the old one', () {
+    final taken = Media(id: 'ab' * 32, kind: MediaKind.photo);
+    var server = _asked(_server(), NoteEdit(id: 7, channel: 'nails', note: '61', text: 'Staff pictures', at: 600, held: [taken]));
     expect(_aside(server).loose.map((card) => card.id), ['p7']);
 
     server = _reduce(server, '{"type":"canvas_act_failed","request":7,"reason":"no board here"}');
@@ -110,6 +111,129 @@ void main() {
     expect(cards.last.label, '// not sent · text kept');
     expect(cards.last.unsent, isTrue);
     expect(viewOf(server).canvasRefusals('nails'), isEmpty);
+  });
+
+  NoteEdit edit({bool sent = true, String text = 'Staff pictures', Set<String> was = const {'Staff photos'}}) => NoteEdit(
+        id: 7,
+        channel: 'nails',
+        note: '61',
+        text: text,
+        at: 600,
+        held: const [],
+        was: was,
+        before: const {'61'},
+        sent: sent,
+      );
+
+  String canvasWith(String words, {String id = '61'}) => _canvas.replaceFirst('Staff photos', words).replaceFirst('"61"', '"$id"');
+
+  List<(String, String)> loose(AppState server) => [for (final card in _aside(server).loose) (card.id, card.text)];
+
+  test('new words are drawn on their note, which says it waits while devbox is away', () {
+    final server = _asked(_server(connection: Connection.reconnecting), edit(sent: false));
+
+    final card = _aside(server).loose.single;
+    expect((card.id, card.text), ('61', 'Staff pictures'));
+    expect(card.label, endsWith('· sends when back'));
+    expect(server.canvasWaiting('nails'), {'61'});
+    expect(card.gatherable, isFalse);
+  });
+
+  test('an answer with the same id settles in place once the host shows the new words', () {
+    var server = _reduce(_asked(_server(), edit()), '{"type":"canvas_acted","request":7,"id":"61"}');
+
+    expect(server.canvasNames, isEmpty);
+    expect(server.canvasWaiting('nails'), isEmpty);
+    expect(loose(server), [('61', 'Staff pictures')]);
+    server = _reduce(server, _canvas);
+    expect(loose(server), [('61', 'Staff pictures')]);
+    expect(server.mutations.of<NoteEdit>(), hasLength(1));
+
+    server = _reduce(server, canvasWith('Staff pictures'));
+    expect(server.mutations.of<CanvasMutation>(), isEmpty);
+    expect(loose(server), [('61', 'Staff pictures')]);
+  });
+
+  test('an answered edit gives way to whatever else the host then holds', () {
+    var server = _reduce(_asked(_server(), edit()), '{"type":"canvas_acted","request":7,"id":"61"}');
+    server = _reduce(server, canvasWith('Staff portraits'));
+
+    expect(server.mutations.of<CanvasMutation>(), isEmpty);
+    expect(loose(server), [('61', 'Staff portraits')]);
+  });
+
+  test('words typed over an edit the host has not shown yet outlast the earlier words arriving', () {
+    var server = _asked(_server(), edit(text: 'Staff portraits', was: {'Staff photos', 'Staff pictures'}));
+    server = _reduce(server, '{"type":"canvas_acted","request":7,"id":"61"}');
+    server = _reduce(server, canvasWith('Staff pictures'));
+
+    expect(loose(server), [('61', 'Staff portraits')]);
+    server = _reduce(server, canvasWith('Staff portraits'));
+    expect(server.mutations.of<CanvasMutation>(), isEmpty);
+  });
+
+  test('an older host that answers with a new note leaves the words drawn until it shows that one', () {
+    var server = _reduce(_asked(_server(), edit()), '{"type":"canvas_acted","request":7,"id":"90"}');
+
+    expect(server.canvasNames, {'p7': '90'});
+    expect(loose(server), [('61', 'Staff pictures')]);
+    server = _reduce(server, canvasWith('Staff pictures', id: '90'));
+    expect(server.mutations.of<CanvasMutation>(), isEmpty);
+    expect(loose(server), [('90', 'Staff pictures')]);
+  });
+
+  for (final (way, refusal) in [
+    ('the host refuses', '{"type":"canvas_act_failed","request":7,"reason":"no board here"}'),
+    (
+      'a host too old for it refuses',
+      jsonEncode({
+        'type': 'refused',
+        'reason': 'unreadable message: unknown variant `edit_note`, expected one of `hello`, `add_note` at line 1 column 19',
+      }),
+    ),
+  ]) {
+    test('new words $way stay on the same note, unsent, and a note on its way is left alone', () {
+      var server = _asked(_server(), edit());
+      server = _asked(server, NoteAdd(id: 8, channel: 'nails', text: 'Waitlist', at: 600, sent: true));
+      server = _reduce(server, refusal);
+      server = _reduce(server, _canvas);
+
+      final card = _aside(server).loose.first;
+      expect((card.id, card.text, card.label), ('61', 'Staff pictures', '// not sent · text kept'));
+      expect((card.unsent, card.unsentEdit, card.replaces), (true, true, null));
+      expect([for (final each in _aside(server).loose) each.text], ['Staff pictures', 'Waitlist']);
+      expect(server.canvasUnsent('nails'), contains('61'));
+      expect(viewOf(server).canvasRefusals('nails'), isEmpty);
+    });
+  }
+
+  test('new words that did not go are kept when their note is gone', () {
+    var server = _reduce(_asked(_server(), edit()), '{"type":"canvas_act_failed","request":7,"reason":"#61 was discarded"}');
+    server = _reduce(server, '{"type":"canvas","channel":"nails","canvas":{}}');
+
+    expect(loose(server), [('61', 'Staff pictures')]);
+  });
+
+  test('an edit the link dropped under is asked again unless the host already shows it', () {
+    var server = reduce(_asked(_server(), edit()), const ConnectionEvent(Connection.reconnecting));
+    final waiting = server.mutations.of<NoteEdit>().single;
+    expect((waiting.unsent, waiting.delivery), (true, Delivery.unconfirmed));
+
+    server = _reduce(server, _canvas);
+    expect(server.mutations.of<NoteEdit>(), hasLength(1));
+    server = _reduce(server, canvasWith('Staff pictures'));
+    expect(server.mutations.of<NoteEdit>(), isEmpty);
+  });
+
+  test('a note keeps its id only with words and every file it had', () {
+    final photo = Media(id: 'ab' * 32, kind: MediaKind.photo);
+    final other = Media(id: 'cd' * 32, kind: MediaKind.photo);
+    NoteEdit carrying(String text, List<Media> kept) =>
+        NoteEdit(id: 7, channel: 'nails', note: '61', text: text, at: 600, held: [photo, other], kept: kept);
+
+    expect(carrying('Both', [photo, other]).noteId, '61');
+    expect(carrying('One', [photo]).noteId, 'p7');
+    expect(carrying(' ', [photo, other]).noteId, 'p7');
   });
 
   test('a refused act reads as what did not happen, over the reason', () {

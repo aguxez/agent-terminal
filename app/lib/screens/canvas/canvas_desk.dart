@@ -25,14 +25,15 @@ import 'canvas_controller.dart';
 abstract interface class CanvasAsks {
   /// Returns the name the canvas draws the note under until the host's own,
   /// or null when nothing was asked.
-  String? addNote(String text, {List<Attachment> media, BroughtIn? brought, String? fileInto, String? replaces});
+  String? addNote(String text, {List<Attachment> media, BroughtIn? brought, String? fileInto});
 
-  /// Types over [note], which carries something: the new one keeps [keep] of
-  /// it and adds [media]. Returns what [addNote] would.
+  /// Types over [note], keeping [keep] of what it carries and adding [media].
+  /// Returns the name the words are drawn under: [note] when it changes where
+  /// it is. Null when nothing was asked.
   String? editNote(String note, String text, {List<Media> keep, List<Attachment> media});
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept});
 
-  /// Drops a note that never reached the host.
+  /// Drops what never reached the host: a note, or new words for one.
   void forgetNote(String note);
 
   /// Sends such a note again with what it carries, [more] besides and without
@@ -506,8 +507,8 @@ class CanvasDesk extends ChangeNotifier {
     final empty = words.isEmpty && kept.isEmpty && added.isEmpty;
     if (card.unsent) {
       if (empty) {
-        asks.forgetNote(card.id);
-      } else if (card.media.isNotEmpty || card.replaces != null || card.note?.brought != null) {
+        card.unsentEdit ? _discard([card]) : asks.forgetNote(card.id);
+      } else if (card.unsentEdit || card.media.isNotEmpty || card.replaces != null || card.note?.brought != null) {
         // Words left as they were are its own, as it holds them.
         asks.retryNote(card.id, text: words == card.text ? null : words, more: added, without: removed);
       } else {
@@ -517,11 +518,9 @@ class CanvasDesk extends ChangeNotifier {
     } else if (empty) {
       _discard([card]);
     } else if (words != card.text || added.isNotEmpty || removed.isNotEmpty) {
-      // A host too old to edit still takes new words over a note of words alone.
-      final note = card.media.isEmpty
-          ? asks.addNote(words, media: added, replaces: card.id)
-          : asks.editNote(card.id, words == card.text ? card.note?.text ?? words : words, keep: kept, media: added);
-      _keep(note, places[card.id] ?? typing.at);
+      final note = asks.editNote(card.id, words == card.text ? card.note?.text ?? words : words, keep: kept, media: added);
+      // One changed where it is stands as it did; a new one takes its spot.
+      if (note != card.id) _keep(note, places[card.id] ?? typing.at);
     }
     notifyListeners();
   }
@@ -649,7 +648,7 @@ class CanvasDesk extends ChangeNotifier {
   void _discard(List<NoteCard> cards) {
     final asks = this.asks();
     if (asks == null || cards.isEmpty) return;
-    final notes = [for (final card in cards) if (!card.unsent) ?card.note];
+    final notes = [for (final card in cards) if (!card.unsent || card.unsentEdit) ?card.note];
     final thoughts = {for (final card in cards) ?card.said?.thought};
     for (final card in cards) {
       if (card.unsent) asks.forgetNote(card.id);

@@ -1406,7 +1406,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return state.copyWith(canvases: {...state.canvases, msg.channel: msg.canvas});
     case CanvasActedMsg():
       final asked = state.mutations[msg.request];
-      final named = msg.id != null && (asked is PendingNote || asked is ThinkAsking)
+      // A note changed where it is answers its own id: nothing new to name.
+      final made = asked is PendingNote && !(asked is NoteEdit && asked.note == msg.id) || asked is ThinkAsking;
+      final named = msg.id != null && made
           ? state.copyWith(canvasNames: {...state.canvasNames, 'p${msg.request}': msg.id!})
           : state;
       return _updateMutation<CanvasMutation>(named, msg.request, (asked) => asked.acked(msg.id));

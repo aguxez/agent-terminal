@@ -116,7 +116,7 @@ final class _Calls {
 /// The foot asks nothing of a host in these tests.
 final class _Asks implements CanvasAsks {
   @override
-  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) => null;
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto}) => null;
 
   @override
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {}

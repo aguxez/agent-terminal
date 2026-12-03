@@ -1111,8 +1111,8 @@ final class _ChannelAsks implements CanvasAsks {
   final String channel;
 
   @override
-  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto, String? replaces}) =>
-      controller.addNote(channel, text, media: media, brought: brought, fileInto: fileInto, replaces: replaces);
+  String? addNote(String text, {List<Attachment> media = const [], BroughtIn? brought, String? fileInto}) =>
+      controller.addNote(channel, text, media: media, brought: brought, fileInto: fileInto);
 
   @override
   String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) =>

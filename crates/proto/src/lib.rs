@@ -1367,10 +1367,12 @@ pub enum ClientMsg {
     },
     /// Rewrite the loose note `note`: the new words, its files named in `keep`
     /// (`Media::id`s of its `CanvasNote::media`) and new uploads in
-    /// `media`/`files` as in `Send`. The host posts a new note and discards the
-    /// old one. Answered by `CanvasActed` with the new note's id, or
-    /// `CanvasActFailed`. Not fields on `AddNote`: an older host has to refuse
-    /// it, or the old note would be discarded for an edit that lost its files.
+    /// `media`/`files` as in `Send`. With words, every file kept and none added,
+    /// the note is changed in place; otherwise the host posts a new note and
+    /// discards the old one. Answered by `CanvasActed` with the id of the note
+    /// that holds the words, or `CanvasActFailed`. Not fields on `AddNote`: an
+    /// older host has to refuse it, or the old note would be discarded for an
+    /// edit that lost its files.
     EditNote {
         request: u32,
         channel: ChannelId,

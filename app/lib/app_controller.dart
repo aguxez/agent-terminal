@@ -886,18 +886,16 @@ final class AppController extends ChangeNotifier {
   /// it if it already has it.
   void deletePost(PendingPost stuck) => _update(dropPost(_state, stuck.request));
 
-  /// Keeps a note in [channel]; with [brought] it waits in the tray, with
-  /// [fileInto] it goes on that goal once the host has it, and [replaces] is
-  /// the note it was typed over. Offline it waits for the link. Returns the
-  /// name the canvas knows it by until the host's own, or null with nothing
-  /// to keep.
+  /// Keeps a note in [channel]; with [brought] it waits in the tray, and with
+  /// [fileInto] it goes on that goal once the host has it. Offline it waits for
+  /// the link. Returns the name the canvas knows it by until the host's own, or
+  /// null with nothing to keep.
   String? addNote(
     String channel,
     String text, {
     List<Attachment> media = const [],
     BroughtIn? brought,
     String? fileInto,
-    String? replaces,
   }) {
     if (_gateway == null || text.trim().isEmpty && media.isEmpty) return null;
     _rememberMedia(media);
@@ -910,16 +908,17 @@ final class AppController extends ChangeNotifier {
       brought: brought,
       before: {for (final note in _state.canvases[channel]?.notes ?? const <CanvasNote>[]) note.id},
       fileInto: fileInto,
-      replaces: replaces,
     );
     _ask(add);
     return add.localId;
   }
 
-  /// Types over [note], which carries something: the new one keeps [keep] of
-  /// it and adds [media]. Offline it waits for the link. Returns the name the
-  /// canvas knows the new one by until the host's own, or null with nothing
-  /// to keep.
+  /// Types over [note], keeping [keep] of what it carries and adding [media].
+  /// With words and the same files it changes where it is; otherwise a new note
+  /// takes its place. A note not on the board yet is its pending add, which
+  /// takes the words unless it is already on its way. Offline it waits for the
+  /// link. Returns the name the canvas draws the words under, or null with
+  /// nothing to keep.
   String? editNote(
     String channel,
     String note,
@@ -929,18 +928,47 @@ final class AppController extends ChangeNotifier {
   }) {
     if (_gateway == null || text.trim().isEmpty && keep.isEmpty && media.isEmpty) return null;
     _rememberMedia(media);
+    final id = _state.canvasNames[note] ?? note;
+    final add = _state.mutations.of<NoteAdd>().where((each) => !each.done && each.noteId == id).firstOrNull;
+    if (add != null) {
+      if (add.delivery != Delivery.failed && !(add.unsent && add.delivery != Delivery.unconfirmed)) return null;
+      final without = {
+        for (final (i, item) in add.carried.indexed)
+          if (!keep.any((kept) => kept.id == item.id)) i,
+      };
+      _update(_state.copyWith(mutations: _state.mutations.update(add.id, (_) => add.again(text, media, without))));
+      _sendCanvas(add.id);
+      return add.localId;
+    }
+    final server = _state.canvases[channel]?.notes ?? const <CanvasNote>[];
+    final shown = viewOf(_state).canvases[channel]?.notes.where((each) => each.id == id).firstOrNull;
+    final earlier = [
+      for (final each in _state.mutations.of<NoteEdit>())
+        if (each.channel == channel && each.note == id && each.inPlace) each,
+    ];
     final edit = NoteEdit(
       id: ++_mutationId,
       channel: channel,
-      note: note,
+      note: id,
       text: text,
       at: _now(),
+      held: shown?.media ?? keep,
       kept: keep,
+      was: {
+        for (final each in server)
+          if (each.id == id) each.text,
+        ?shown?.text,
+        for (final each in earlier) ...[...each.was, each.text],
+      },
       media: media,
-      before: {for (final each in _state.canvases[channel]?.notes ?? const <CanvasNote>[]) each.id},
+      before: {for (final each in server) each.id},
     );
+    // New words typed where earlier ones stand take their place.
+    if (edit.inPlace) {
+      _state = _state.copyWith(mutations: _state.mutations.where((each) => !earlier.contains(each)));
+    }
     _ask(edit);
-    return edit.localId;
+    return edit.noteId;
   }
 
   /// Moves or discards [notes] of [channel]; [kept] are the notes as they
@@ -953,8 +981,8 @@ final class AppController extends ChangeNotifier {
   /// Asks again for a note that did not go, keeping what it carries; [text]
   /// is its words when they were typed over, [more] what was picked since and
   /// [without] where the media taken off it stood.
-  void retryNote(String localId, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) {
-    final note = _pendingNote(localId);
+  void retryNote(String name, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) {
+    final note = _pendingNote(name);
     if (note == null || note.delivery != Delivery.failed) return;
     _rememberMedia(more);
     final again = note.again(text ?? note.text, more, without);
@@ -962,12 +990,14 @@ final class AppController extends ChangeNotifier {
     _sendCanvas(note.id);
   }
 
-  PendingNote? _pendingNote(String localId) =>
-      _state.mutations.of<PendingNote>().where((each) => each.localId == localId).firstOrNull;
+  /// What is still to reach the host of the note the canvas draws as [name].
+  PendingNote? _pendingNote(String name) =>
+      _state.mutations.of<PendingNote>().where((each) => !each.done && each.noteId == name).firstOrNull;
 
-  /// A note that never reached the host leaves with nothing to tell it.
-  void forgetNote(String localId) {
-    final note = _pendingNote(localId);
+  /// What never reached the host leaves with nothing to tell it: a note, or
+  /// new words for one.
+  void forgetNote(String name) {
+    final note = _pendingNote(name);
     if (note != null) _update(_state.copyWith(mutations: _state.mutations.drop(note.id)));
   }
 
@@ -1100,7 +1130,6 @@ final class AppController extends ChangeNotifier {
   void _afterNote(NoteAdd note, String? id) {
     if (id == null) return;
     if (note.fileInto case final goal?) noteAct(note.channel, [id], FileNotes(goal));
-    if (note.replaces case final old?) noteAct(note.channel, [old], const DiscardNotes());
   }
 
   /// Lifts [task]'s hold with no words. False when the link cannot carry it.
