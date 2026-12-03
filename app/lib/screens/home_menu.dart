@@ -242,7 +242,7 @@ class _HomeMenuState extends State<HomeMenu> {
                   onSubmitted: _create,
                 ),
                 const SizedBox(height: 18),
-                ExcludeSemantics(child: Lbl('// ${createCommand(_cwd.text, _label.text)}', maxLines: 3)),
+                ExcludeSemantics(child: Lbl('// ${createCommand(_cwd.text, _label.text)}', maxLines: null)),
                 if (state.connection == Connection.offline)
                   MenuNote('// ${state.host} is offline, so nothing can start'),
                 if (state.connection == Connection.reconnecting || state.connection == Connection.connecting)
@@ -302,11 +302,17 @@ class _Chip extends StatelessWidget {
                 width: selected ? 1.5 : 1,
               ),
             ),
-            child: Text(
-              label,
-              style: AtText.mono.copyWith(
-                fontSize: AtType.textMono,
-                color: onTap == null ? AtColors.mu : (selected ? AtColors.ink : AtColors.ink2),
+            // One long folder name leaves the next chips in reach.
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 200),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AtText.mono.copyWith(
+                  fontSize: AtType.textMono,
+                  color: onTap == null ? AtColors.mu : (selected ? AtColors.ink : AtColors.ink2),
+                ),
               ),
             ),
           ),

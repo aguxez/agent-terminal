@@ -993,10 +993,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                         dot,
                         const SizedBox(width: 7),
                         Expanded(
-                          child: Text(
-                            panePath(widget.state, pane),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          child: HeadCut(
+                            head: widget.state.workspaceOf(pane.id)?.label ?? '',
+                            tail: TextSpan(text: paneTail(widget.state, pane)),
                             style: AtText.mono.copyWith(fontSize: 12.5),
                           ),
                         ),
@@ -1026,18 +1025,28 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     );
   }
 
-  Widget _head(Pane pane) => Container(
-    padding: const EdgeInsets.fromLTRB(
-      AtSpace.edgeSheet,
-      10,
-      AtSpace.edgeSheet,
-      14,
-    ),
-    decoration: BoxDecoration(
-      border: Border(bottom: BorderSide(color: AtColors.line)),
-    ),
-    child: Text(pane.displayTitle, style: AtText.title),
-  );
+  /// The title is the harness's own and has no limit: past its share of the
+  /// room above the keyboard it scrolls inside, as a long thread head does
+  /// (decision BL), and the log and the box keep theirs.
+  Widget _head(Pane pane) {
+    final room = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom;
+    return Container(
+      constraints: BoxConstraints(maxHeight: math.max(0, room * 0.25)),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: AtColors.line)),
+      ),
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.fromLTRB(
+          AtSpace.edgeSheet,
+          10,
+          AtSpace.edgeSheet,
+          14,
+        ),
+        child: SizedBox(width: double.infinity, child: Text(pane.displayTitle, style: AtText.title)),
+      ),
+    );
+  }
 
   Widget _zen(Pane pane) {
     final turns = _turns(widget.state);
@@ -1447,16 +1456,19 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?lead,
+          // With the keyboard up the list gives way, never the box under it.
           if (rows != null)
-            Padding(
+            Flexible(
               key: const ValueKey('slash'),
-              padding: EdgeInsets.only(top: lead == null ? 0 : 8),
-              child: SlashList(
-                rows: rows,
-                query: slashQuery(_input.text) ?? '',
-                selected: _slashSel.clamp(0, rows.length - 1),
-                onPick: _pickSlash,
-                ruleAbove: lead != null,
+              child: Padding(
+                padding: EdgeInsets.only(top: lead == null ? 0 : 8),
+                child: SlashList(
+                  rows: rows,
+                  query: slashQuery(_input.text) ?? '',
+                  selected: _slashSel.clamp(0, rows.length - 1),
+                  onPick: _pickSlash,
+                  ruleAbove: lead != null,
+                ),
               ),
             ),
           Padding(
@@ -1534,13 +1546,14 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                     opacity: _keysCurve,
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: Wrap(
+                      child: LayoutBuilder(builder: (context, box) => Wrap(
                         spacing: 4,
                         runSpacing: 4,
                         children: [
                           for (final (label, key) in keys)
                             SizedBox(
-                              width: (412 - 24 - 12) / 4,
+                              // Four to a row, never wider than the design's.
+                              width: math.min((412 - 24 - 12) / 4, (box.maxWidth - 12) / 4),
                               height: AtSizes.keyH,
                               child: Pressable(
                                 onTap: trouble
@@ -1573,7 +1586,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                               ),
                             ),
                         ],
-                      ),
+                      )),
                     ),
                   ),
                 ),
@@ -1733,7 +1746,9 @@ class _BackgroundStrip extends StatelessWidget {
           ),
           if (open && rows.isNotEmpty)
             ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.34),
+              constraints: BoxConstraints(
+                maxHeight: math.max(0, (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom) * 0.34),
+              ),
               child: ListView.separated(
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
@@ -1875,20 +1890,34 @@ class _WorkingLineState extends State<_WorkingLine> {
       excludeSemantics: true,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
-        child: Row(
-          children: [
-            StatusDot(color: AtColors.stWorking),
-            const SizedBox(width: 8),
-            Lbl(working?.busy.verb ?? 'working', color: AtColors.ink),
-            if (elapsed != null) ...[
-              const SizedBox(width: 8),
-              const Lbl('·'),
-              const SizedBox(width: 8),
-              Lbl(workingClock(elapsed)),
-            ],
-            const SizedBox(width: 12),
-            Expanded(child: Lbl(extras.join(' · '), align: TextAlign.right)),
-          ],
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final clock = elapsed == null ? null : workingClock(elapsed);
+            // The dot, the two gaps beside the clock and the one before the extras.
+            final held = clock == null
+                ? 28.0
+                : 44 + lineWidth(context, '·', AtText.label) + lineWidth(context, clock, AtText.label);
+            return Row(
+              children: [
+                StatusDot(color: AtColors.stWorking),
+                const SizedBox(width: 8),
+                // The harness's own word has no limit: it gets half the line at
+                // most, so the clock beside it is never pushed off.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: math.max(0, math.min(box.maxWidth / 2, box.maxWidth - held))),
+                  child: Lbl(working?.busy.verb ?? 'working', color: AtColors.ink),
+                ),
+                if (clock != null) ...[
+                  const SizedBox(width: 8),
+                  const Lbl('·'),
+                  const SizedBox(width: 8),
+                  Lbl(clock),
+                ],
+                const SizedBox(width: 12),
+                Expanded(child: Lbl(extras.join(' · '), align: TextAlign.right)),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1918,13 +1947,7 @@ class _NoteLine extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 52,
-          child: Text(
-            'note',
-            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
-          ),
-        ),
+        _Verb('note', AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -1952,20 +1975,37 @@ class _CompactedMark extends StatelessWidget {
         : ' · ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(at * 1000)).format(context)}';
     return Padding(
       padding: const EdgeInsets.only(top: 24, bottom: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: Divider(height: 1, thickness: 1, color: AtColors.line),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Lbl('// context compacted$time'),
-          ),
-          Expanded(
-            child: Divider(height: 1, thickness: 1, color: AtColors.line),
-          ),
-        ],
-      ),
+      child: RuledLabel('// context compacted$time'),
+    );
+  }
+}
+
+/// The tool line's verb column: the design's `6ch` track at the phone's text
+/// size. A verb up to eight columns runs into the gap as drawn; a longer one,
+/// such as a tool no adapter names, takes its own room rather than break.
+class _Verb extends StatelessWidget {
+  const _Verb(this.verb, this.style);
+
+  static const _columns = 52.0;
+  static const _intoGap = 8;
+
+  final String verb;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final track = MediaQuery.textScalerOf(context).scale(12) / 12 * _columns;
+    final text = Text(
+      verb,
+      maxLines: 1,
+      softWrap: false,
+      overflow: verb.length <= _intoGap ? TextOverflow.visible : TextOverflow.ellipsis,
+      style: style,
+    );
+    if (verb.length <= _intoGap) return SizedBox(width: track, child: text);
+    return ConstrainedBox(
+      constraints: BoxConstraints(minWidth: track, maxWidth: track * 2),
+      child: text,
     );
   }
 }
@@ -1981,13 +2021,7 @@ class _ToolLine extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 52,
-          child: Text(
-            turn.verb,
-            style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu),
-          ),
-        ),
+        _Verb(turn.verb, AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -2088,10 +2122,7 @@ class _FoldedRunState extends State<_FoldedRun> with SingleTickerProviderStateMi
                 padding: const EdgeInsets.only(top: 14),
                 child: Row(
                   children: [
-                    SizedBox(
-                      width: 52,
-                      child: Text('did', style: style.copyWith(color: AtColors.mu)),
-                    ),
+                    _Verb('did', style.copyWith(color: AtColors.mu)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(

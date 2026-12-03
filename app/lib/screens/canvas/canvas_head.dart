@@ -2,6 +2,8 @@
 /// for you, `fit`, and the channel's settings (decision BU).
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../../design/style.dart';
@@ -54,26 +56,28 @@ class CanvasHead extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 56),
       padding: const EdgeInsets.fromLTRB(AtSpace.space1, 0, AtSpace.space2, 0),
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
-      child: Row(
-        children: [
+      child: LayoutBuilder(builder: (context, box) {
+        final back = TextFieldTapRegion(
           // Back closes what is open a layer at a time, so its tap must not
           // also count as a tap away from the note being typed.
-          TextFieldTapRegion(child: _Key(label: 'Back to Home', onTap: onBack, child: const Glyph(GlyphShape.back))),
-          const SizedBox(width: AtSpace.space1),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Lbl(where, color: AtColors.accText),
-                const SizedBox(height: AtSpace.spaceHalf),
-                Semantics(
-                  header: true,
-                  child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
-                ),
-              ],
-            ),
+          child: _Key(label: 'Back to Home', onTap: onBack, child: const Glyph(GlyphShape.back)),
+        );
+        final title = Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Lbl(where, color: AtColors.accText),
+              const SizedBox(height: AtSpace.spaceHalf),
+              Semantics(
+                header: true,
+                child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
+              ),
+            ],
           ),
+        );
+        final count = waiting > 0 ? '$waiting' : '$moved moved';
+        final keys = [
           if (waiting + moved > 0 && onWaiting != null)
             _Key(
               label: '$said. Go through them, questions first.',
@@ -89,7 +93,7 @@ class CanvasHead extends StatelessWidget {
                     const QuietMark(),
                     const SizedBox(width: AtSpace.space2),
                   ],
-                  Text(waiting > 0 ? '$waiting' : '$moved moved', style: AtText.mono.copyWith(color: AtColors.ink)),
+                  Text(count, style: AtText.mono.copyWith(color: AtColors.ink)),
                 ],
               ),
             ),
@@ -100,15 +104,34 @@ class CanvasHead extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
               child: Text('fit', style: AtText.mono.copyWith(color: AtColors.mu)),
             ),
-          if (onSettings case final open?)
-            _Key(label: 'Channel settings', onTap: open, child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu))
-          else
-            const SizedBox.square(dimension: AtSizes.hit),
-        ],
-      ),
+        ];
+        final settings = onSettings == null
+            ? const SizedBox.square(dimension: AtSizes.hit)
+            : _Key(label: 'Channel settings', onTap: onSettings!, child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu));
+        var taken = 2 * AtSizes.hit + AtSpace.space1;
+        if (waiting + moved > 0 && onWaiting != null) {
+          taken += lineWidth(context, count, AtText.mono) + 2 * AtSpace.space3;
+          if (waiting > 0) taken += StatusDot.size + AtSpace.space2;
+        }
+        if (onFit != null) taken += math.max(AtSizes.hit, lineWidth(context, 'fit', AtText.mono) + 2 * AtSpace.space3);
+        final start = [back, const SizedBox(width: AtSpace.space1), title];
+        // At large text on a narrow phone the keys take a line of their own
+        // rather than squeeze the workspace's name away.
+        return box.maxWidth - taken >= _nameRoom
+            ? Row(children: [...start, ...keys, settings])
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(children: [...start, settings]),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: keys),
+                ],
+              );
+      }),
     );
   }
 
+  /// The least of the name worth keeping beside the keys.
+  static const _nameRoom = 96.0;
 }
 
 /// A control in the head, at least 44px both ways.

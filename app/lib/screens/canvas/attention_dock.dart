@@ -205,12 +205,7 @@ List<Widget> _refusal(String goal, GoalAct act, String reason) => [
     ];
 
 /// Two buttons side by side.
-Widget _pair(Widget one, Widget? other) => Row(
-      children: [
-        Expanded(child: one),
-        if (other != null) ...[const SizedBox(width: AtSpace.space2), Expanded(child: other)],
-      ],
-    );
+Widget _pair(AtButton one, AtButton? other) => other == null ? one : ButtonPair(first: one, second: other);
 
 AtButton _ghost(String label, VoidCallback? onPressed, {bool small = false}) =>
     AtButton(label: label, look: ButtonLook.ghost, small: small, onPressed: onPressed);
@@ -418,9 +413,11 @@ class _StallCard extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Lbl(
-          '${_count(place)}#${goal.id} ${goal.title} stalled${quiet == null ? '' : ' · quiet ${ago(_now() - quiet)}'}',
+        HeadCut(
+          head: '${_count(place)}#${goal.id} ${goal.title}',
+          tail: TextSpan(text: ' stalled${quiet == null ? '' : ' · quiet ${ago(_now() - quiet)}'}'),
           maxLines: 3,
+          style: AtText.label.copyWith(color: AtColors.mu),
         ),
         _gap(),
         _Ground([

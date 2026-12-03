@@ -87,7 +87,11 @@ class _SteerSheetState extends State<SteerSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: AtSpace.space3),
-                Lbl('${task.label} · in #${goal.id}'),
+                HeadCut(
+                  head: task.label,
+                  tail: TextSpan(text: ' · in #${goal.id}'),
+                  style: AtText.label.copyWith(color: AtColors.mu),
+                ),
                 const SizedBox(height: AtSpace.space1),
                 Text(task.title, style: AtText.question),
                 const SizedBox(height: AtSpace.space4),

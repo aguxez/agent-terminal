@@ -327,7 +327,9 @@ class _MediaSheetState extends State<MediaSheet> {
     final still = MediaQuery.disableAnimationsOf(context);
     final shown = picked > 0;
     final byId = {for (final item in _items) item.id: item};
-    final videos = _picked.where((id) => byId[id]?.type == AssetType.video).length;
+    // One picked earlier may sit past the pages loaded so far: its attachment says what it is.
+    final attached = {for (final item in widget.attached) ?item.assetId: item.kind};
+    final videos = _picked.where((id) => byId[id]?.type == AssetType.video || attached[id] == MediaKind.video).length;
     final detail = _note ??
         (videos > 0 ? '${picked - videos} photo${picked - videos == 1 ? '' : 's'} · $videos video${videos == 1 ? '' : 's'}' : '');
     return IgnorePointer(

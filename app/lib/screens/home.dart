@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
@@ -253,12 +254,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   border: Border(top: BorderSide(color: AtColors.line)),
                 ),
                 padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, AtSpace.edgeHome, 20),
-                child: Row(
-                  children: [
-                    Expanded(child: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: widget.onPairAgain)),
-                    const SizedBox(width: AtSpace.space2),
-                    Expanded(child: AtButton(label: 'Retry', look: ButtonLook.ghost, onPressed: widget.onRetry)),
-                  ],
+                child: ButtonPair(
+                  first: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: widget.onPairAgain),
+                  second: AtButton(label: 'Retry', look: ButtonLook.ghost, onPressed: widget.onRetry),
                 ),
               )
             else
@@ -357,14 +355,16 @@ class _Rail extends StatelessWidget {
     final trouble = state.connection == Connection.offline || state.connection == Connection.reconnecting;
     final Widget host;
     if (state.connection == Connection.offline) {
-      host = Text('// offline', style: AtText.label.copyWith(color: AtColors.ink));
+      host = Text('// offline', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.label.copyWith(color: AtColors.ink));
     } else if (state.connection == Connection.reconnecting) {
       host = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           const StatusDot(hollow: true),
           const SizedBox(width: 6),
-          Text('// reconnecting …', style: AtText.label.copyWith(color: AtColors.ink)),
+          Flexible(
+            child: Text('// reconnecting …', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.label.copyWith(color: AtColors.ink)),
+          ),
         ],
       );
     } else {
@@ -377,61 +377,77 @@ class _Rail extends StatelessWidget {
     }
     return Padding(
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, 8, 0),
-      child: Row(
-        children: [
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Semantics(
-                button: onHosts != null,
-                label: 'Host ${state.host}, switch host',
-                onTap: onHosts,
-                child: Pressable(
+      child: LayoutBuilder(builder: (context, box) {
+        // The host and the session share what Settings leaves. A long host name
+        // keeps a third; `// offline` keeps all it needs.
+        final shared = math.max(0.0, box.maxWidth - AtSizes.hit);
+        final sessionMost = switch (state.connection) {
+          Connection.offline => math.max(shared * 0.25, shared - lineWidth(context, '// offline', AtText.label)),
+          Connection.reconnecting => shared * 0.25,
+          _ => shared * 0.65,
+        };
+        return Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Semantics(
+                  button: onHosts != null,
+                  label: 'Host ${state.host}, switch host',
                   onTap: onHosts,
-                  child: SizedBox(
-                    height: 44,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      widthFactor: 1,
-                      child: host,
+                  child: Pressable(
+                    onTap: onHosts,
+                    child: SizedBox(
+                      height: 44,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: 1,
+                        child: host,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          Semantics(
-            button: true,
-            label: 'Session ${state.session}, switch session',
-            excludeSemantics: true,
-            child: SizedBox(
+            Semantics(
+              button: true,
+              label: 'Session ${state.session}, switch session',
+              excludeSemantics: true,
+              // A long session name is cut before it can push Settings off the rail.
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: sessionMost),
+                child: SizedBox(
+                  height: 44,
+                  child: Pressable(
+                    onTap: onSessions,
+                    // left only: the label keeps its place against the settings control
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Center(
+                        widthFactor: 1,
+                        child: Text(
+                          '[ ${state.session} ]',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AtText.label.copyWith(color: trouble ? AtColors.ink : AtColors.mu),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 44,
               height: 44,
               child: Pressable(
-                onTap: onSessions,
-                // left only: the label keeps its place against the settings control
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 12),
-                  child: Center(
-                    widthFactor: 1,
-                    child: Text(
-                      '[ ${state.session} ]',
-                      style: AtText.label.copyWith(color: trouble ? AtColors.ink : AtColors.mu),
-                    ),
-                  ),
-                ),
+                onTap: onSettings,
+                child: Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
               ),
             ),
-          ),
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: Pressable(
-              onTap: onSettings,
-              child: Center(child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu)),
-            ),
-          ),
-        ],
-      ),
+          ],
+        );
+      }),
     );
   }
 }

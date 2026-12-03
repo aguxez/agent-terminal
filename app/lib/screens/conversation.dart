@@ -9,7 +9,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderProxyBox, RenderProxySliver, ScrollDirection, SliverGeometry;
+    show OverflowBoxFit, RenderAbstractViewport, RenderProxyBox, RenderProxySliver, ScrollDirection, SliverGeometry;
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
@@ -603,15 +603,24 @@ class _ReplyTextState extends State<ReplyText> {
     builder: (context, constraints) {
       // Only a foldable reply is measured: the one streaming at the end
       // never folds, and measuring it laid its text out on every update.
-      final lines = widget.foldable ? estimateMarkdownLines(widget.text, constraints.maxWidth) : 0;
+      final scaler = MediaQuery.textScalerOf(context);
+      final lines = widget.foldable ? estimateMarkdownLines(widget.text, constraints.maxWidth, scaler) : 0;
       final long = widget.foldable && lines > _capLines + 3;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (long && !_open)
             ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: AtType.textBody * AtType.leadingBody * _capLines),
-              child: ClipRect(child: MarkdownView(widget.text)),
+              constraints: BoxConstraints(maxHeight: scaler.scale(AtType.textBody) * AtType.leadingBody * _capLines),
+              // Laid out whole and cut here: a column squeezed into the fold would report an overflow.
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  fit: OverflowBoxFit.deferToChild,
+                  maxHeight: double.infinity,
+                  child: MarkdownView(widget.text),
+                ),
+              ),
             )
           else if (widget.text.isNotEmpty)
             MarkdownView(widget.text),
@@ -638,19 +647,38 @@ class SinceLine extends StatelessWidget {
       child: Semantics(
         excludeSemantics: true,
         label: ago == null ? 'Since you left' : 'Since you left, $ago ago',
-        child: Row(
-          children: [
-            const Expanded(child: Rule()),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Lbl(ago == null ? 'since you left' : 'since you left · $ago'),
-            ),
-            const Expanded(child: Rule()),
-          ],
-        ),
+        child: RuledLabel(ago == null ? 'since you left' : 'since you left · $ago'),
       ),
     );
   }
+}
+
+/// A divider's words between two hairlines. Words too long for the line wrap,
+/// the rules keeping a stub each, so a time is never cut off.
+class RuledLabel extends StatelessWidget {
+  const RuledLabel(this.text, {super.key});
+
+  static const _stub = 16.0;
+  static const _gap = 10.0;
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => Row(
+      children: [
+        const Expanded(child: Rule()),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: math.max(0, box.maxWidth - 2 * _stub)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: _gap),
+            child: Lbl(text, maxLines: 2, align: TextAlign.center),
+          ),
+        ),
+        const Expanded(child: Rule()),
+      ],
+    ),
+  );
 }
 
 /// Decision AN's `connected`: once the link comes back the line stays a
@@ -1064,9 +1092,11 @@ class InkWipe extends CustomClipper<Rect> {
   bool shouldReclip(InkWipe oldClipper) => oldClipper.progress != progress;
 }
 
+final _leadingCommand = RegExp(r'^/\S+');
+
 /// A message that starts with a slash command shows the command in mono.
 Widget _withCommand(String text, TextStyle style) {
-  final command = RegExp(r'^/\S+').firstMatch(text);
+  final command = _leadingCommand.firstMatch(text);
   return InlineText(
     style: style,
     runs: [

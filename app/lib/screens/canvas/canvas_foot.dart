@@ -85,36 +85,35 @@ class CanvasFoot extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        // The count and its keys share a line; where they cannot, the keys go
+        // under it, and onto more lines at large text, none of them cut.
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Expanded(
-              child: Semantics(
-                liveRegion: true,
-                child: Text('$count gathered', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
-              ),
+            Semantics(
+              liveRegion: true,
+              child: Text('$count gathered', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
             ),
-            // At 360 wide the count keeps what these leave.
-            TextKey('add to goal…', onTap: desk.aside.homes.isEmpty ? null : onAddToGoal, ink: true, padding: 6),
-            const SizedBox(width: AtSpace.space1),
-            TextKey('discard', onTap: desk.discard, ink: true, padding: 6),
-            const SizedBox(width: AtSpace.space1),
-            TextKey('clear', onTap: desk.clear, ink: true, padding: 6),
+            Wrap(
+              spacing: AtSpace.space1,
+              children: [
+                TextKey('add to goal…', onTap: desk.aside.homes.isEmpty ? null : onAddToGoal, ink: true, padding: 6),
+                TextKey('discard', onTap: desk.discard, ink: true, padding: 6),
+                TextKey('clear', onTap: desk.clear, ink: true, padding: 6),
+              ],
+            ),
           ],
         ),
         const SizedBox(height: AtSpace.space2),
-        Row(
-          children: [
-            Expanded(
-              child: AtButton(
-                label: 'Think it through',
-                look: ButtonLook.ghost,
-                small: true,
-                onPressed: desk.picked.any((card) => card.note != null) ? desk.think : null,
-              ),
-            ),
-            const SizedBox(width: AtSpace.space2),
-            Expanded(child: AtButton(label: 'Make a goal', small: true, onPressed: desk.makeGoal)),
-          ],
+        ButtonPair(
+          first: AtButton(
+            label: 'Think it through',
+            look: ButtonLook.ghost,
+            small: true,
+            onPressed: desk.picked.any((card) => card.note != null) ? desk.think : null,
+          ),
+          second: AtButton(label: 'Make a goal', small: true, onPressed: desk.makeGoal),
         ),
       ],
     );

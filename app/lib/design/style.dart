@@ -118,7 +118,8 @@ class Lbl extends StatelessWidget {
   final Color? color;
   final double? size;
   final double? letterSpacing;
-  final int maxLines;
+  /// Null draws the whole of it, wrapped.
+  final int? maxLines;
   final TextAlign? align;
 
   @override
@@ -127,7 +128,7 @@ class Lbl extends StatelessWidget {
     return Text(
       text,
       maxLines: maxLines,
-      overflow: maxLines == 1 ? TextOverflow.ellipsis : null,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
       textAlign: align,
       style: base.copyWith(
         color: color ?? AtColors.mu,
@@ -135,6 +136,86 @@ class Lbl extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How wide [text] draws on one line, at the phone's text size.
+double lineWidth(BuildContext context, String text, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
+/// Words whose end tells two apart or says what state they are in (`› #23`,
+/// `› tab 2 › claude 01`, `stalled · quiet 2 h`): when they are too long for
+/// [maxLines], [head] is cut and [tail] stays whole.
+class HeadCut extends StatelessWidget {
+  const HeadCut({required this.head, required this.tail, required this.style, this.maxLines = 1, super.key});
+
+  final String head;
+  final TextSpan tail;
+  final TextStyle style;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        final drawn = DefaultTextStyle.of(context).style.merge(style);
+        final scaler = MediaQuery.textScalerOf(context);
+        bool fits(String start) {
+          final painter = TextPainter(
+            text: TextSpan(style: drawn, children: [TextSpan(text: start), tail]),
+            textDirection: TextDirection.ltr,
+            textScaler: scaler,
+            maxLines: maxLines,
+          )..layout(maxWidth: box.maxWidth);
+          final held = !painter.didExceedMaxLines;
+          painter.dispose();
+          return held;
+        }
+
+        var start = head;
+        // A tail with no room of its own is cut with the rest.
+        if (!fits(start) && fits('…')) {
+          final letters = head.characters;
+          var low = 0, high = letters.length - 1;
+          while (low < high) {
+            final middle = (low + high + 1) ~/ 2;
+            fits('${letters.take(middle)}…') ? low = middle : high = middle - 1;
+          }
+          start = '${letters.take(low)}…';
+        }
+        return Text.rich(
+          TextSpan(children: [TextSpan(text: start), tail]),
+          maxLines: maxLines,
+          overflow: TextOverflow.ellipsis,
+          semanticsLabel: start == head ? null : '$head${tail.toPlainText()}',
+          style: style,
+        );
+      });
+}
+
+/// The design's `.acts`: two buttons side by side, each half the width, and one
+/// under the other when a label would be cut in its half.
+class ButtonPair extends StatelessWidget {
+  const ButtonPair({required this.first, required this.second, super.key});
+
+  final AtButton first;
+  final AtButton second;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        final half = (box.maxWidth - AtSpace.space2) / 2;
+        final fits = [first, second]
+            .every((button) => lineWidth(context, button.label, button.labelStyle) <= half - button.padding * 2);
+        return fits
+            ? Row(children: [Expanded(child: first), const SizedBox(width: AtSpace.space2), Expanded(child: second)])
+            : Column(mainAxisSize: MainAxisSize.min, children: [first, const SizedBox(height: AtSpace.space2), second]);
+      });
 }
 
 /// A 1px hairline; the design has no shadows, only these.
@@ -206,6 +287,11 @@ class AtButton extends StatelessWidget {
   final bool small;
   final bool expand;
 
+  /// The room the button keeps either side of its label.
+  double get padding => small ? 16 : 18;
+
+  TextStyle get labelStyle => (small ? AtText.small : AtText.ui).copyWith(fontWeight: FontWeight.w400);
+
   @override
   Widget build(BuildContext context) {
     final look = onPressed == null ? ButtonLook.disabled : this.look;
@@ -217,19 +303,19 @@ class AtButton extends StatelessWidget {
     };
     final button = Container(
       height: small ? 44 : AtSizes.btnH,
-      alignment: Alignment.center,
-      padding: EdgeInsets.symmetric(horizontal: small ? 16 : 18),
+      padding: EdgeInsets.symmetric(horizontal: padding),
       decoration: BoxDecoration(
         color: background,
         border: ring == null ? null : Border.all(color: ring),
       ),
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: (small ? AtText.small : AtText.ui).copyWith(
-          color: foreground,
-          fontWeight: FontWeight.w400,
+      // A button that does not expand takes its label's width wherever it stands.
+      child: Center(
+        widthFactor: expand ? null : 1,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: labelStyle.copyWith(color: foreground),
         ),
       ),
     );

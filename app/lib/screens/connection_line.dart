@@ -31,35 +31,42 @@ class ConnectionLine extends StatelessWidget {
       Connection.offline => 'offline',
     };
     final next = nextTry;
-    return SizedBox(
-      height: AtSizes.hit,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AtSizes.hit),
       child: Row(
         children: [
           // The working line's own 2px inset, so both lines start on one edge.
-          Padding(
-            padding: const EdgeInsets.only(left: 2),
-            child: Semantics(
-              liveRegion: true,
-              label: waiting && next != null ? 'Offline. Next try in ${next.inSeconds} seconds' : word,
-              excludeSemantics: true,
-              child: Row(
-                children: [
-                  connection == Connection.live
-                      ? StatusDot(color: AtColors.stDone)
-                      : const StatusDot(hollow: true),
-                  const SizedBox(width: 8),
-                  Lbl(word, color: AtColors.ink),
-                  if (waiting && next != null) ...[
-                    const SizedBox(width: 8),
-                    const Lbl('·'),
-                    const SizedBox(width: 8),
-                    Lbl('next try ${next.inSeconds}s'),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 2),
+              child: Semantics(
+                liveRegion: true,
+                label: waiting && next != null ? 'Offline. Next try in ${next.inSeconds} seconds' : word,
+                excludeSemantics: true,
+                // At large text the countdown takes a second line, so Retry keeps its place.
+                child: Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        connection == Connection.live
+                            ? StatusDot(color: AtColors.stDone)
+                            : const StatusDot(hollow: true),
+                        const SizedBox(width: 8),
+                        Flexible(child: Lbl(word, color: AtColors.ink)),
+                      ],
+                    ),
+                    if (waiting && next != null) ...[
+                      const Lbl('·'),
+                      Lbl('next try ${next.inSeconds}s'),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
-          const Spacer(),
           Visibility(
             visible: waiting,
             maintainSize: true,

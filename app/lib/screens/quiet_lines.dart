@@ -3,6 +3,8 @@
 /// a tap. It does not move: the log is not animated by it.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../design/style.dart';
@@ -83,13 +85,17 @@ class _QuietResultState extends State<QuietResult> {
     final textStyle = AtText.mono.copyWith(fontSize: 12, color: _open ? AtColors.inkSoft : AtColors.mu);
     return LayoutBuilder(
       builder: (context, box) {
-        const verbWidth = 6 * AtType.textMono * 0.6;
+        // Six mono columns at the size the phone draws them, so `result`
+        // and `reason` never wrap.
+        final scaler = MediaQuery.textScalerOf(context);
+        final verbWidth = 6 * scaler.scale(AtType.textMono) * 0.6;
         final room = box.maxWidth - verbWidth - 8 - 8 - 16;
         final line = TextPainter(
           text: TextSpan(text: widget.text, style: textStyle),
           maxLines: 1,
           textDirection: TextDirection.ltr,
-        )..layout(maxWidth: room);
+          textScaler: scaler,
+        )..layout(maxWidth: math.max(0, room));
         final fits = !_open && !line.didExceedMaxLines;
         line.dispose();
         final body = Row(

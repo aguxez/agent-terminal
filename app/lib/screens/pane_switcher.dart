@@ -155,47 +155,53 @@ class _PaneSwitcherState extends State<PaneSwitcher> {
               12,
               8,
             ),
-            child: Row(
+            // One line where it fits; large text puts the controls under the title.
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      'Switch pane',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AtText.title.copyWith(fontSize: 20),
-                    ),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'Switch pane',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtText.title.copyWith(fontSize: 20),
                   ),
                 ),
-                if (filter != null) ...[
-                  AtSegmented<bool>(
-                    options: [
-                      (value: false, text: 'all', label: 'All panes', enabled: true),
-                      (
-                        value: true,
-                        text: 'active · $active',
-                        label: 'Active, $active agent${active == 1 ? '' : 's'}',
-                        enabled: active > 0,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (filter != null)
+                      AtSegmented<bool>(
+                        options: [
+                          (value: false, text: 'all', label: 'All panes', enabled: true),
+                          (
+                            value: true,
+                            text: 'active · $active',
+                            label: 'Active, $active agent${active == 1 ? '' : 's'}',
+                            enabled: active > 0,
+                          ),
+                        ],
+                        value: only,
+                        onChanged: (on) {
+                          if (on != only) _pick(on);
+                        },
                       ),
-                    ],
-                    value: only,
-                    onChanged: (on) {
-                      if (on != only) _pick(on);
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                if (!docked)
-                  // A supporting pane is not modal, so it has nothing to close:
-                  // Back and the header glyph do that (decision BD).
-                  AtButton(
-                    label: 'Close',
-                    look: ButtonLook.ghost,
-                    small: true,
-                    expand: false,
-                    onPressed: widget.onClose,
-                  ),
+                    if (!docked)
+                      // A supporting pane is not modal, so it has nothing to close:
+                      // Back and the header glyph do that (decision BD).
+                      AtButton(
+                        label: 'Close',
+                        look: ButtonLook.ghost,
+                        small: true,
+                        expand: false,
+                        onPressed: widget.onClose,
+                      ),
+                  ],
+                ),
               ],
             ),
           ),

@@ -187,24 +187,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ],
                               ),
                             ),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: AtButton(
-                                    label: 'Pair again',
-                                    look: ButtonLook.ghost,
-                                    onPressed: widget.onPairAgain,
-                                  ),
-                                ),
-                                const SizedBox(width: AtSpace.space2),
-                                Expanded(
-                                  child: AtButton(
-                                    label: 'Forget this machine',
-                                    look: ButtonLook.ghost,
-                                    onPressed: () => _confirmForget(pairing.host),
-                                  ),
-                                ),
-                              ],
+                            ButtonPair(
+                              first: AtButton(
+                                label: 'Pair again',
+                                look: ButtonLook.ghost,
+                                onPressed: widget.onPairAgain,
+                              ),
+                              second: AtButton(
+                                label: 'Forget this machine',
+                                look: ButtonLook.ghost,
+                                onPressed: () => _confirmForget(pairing.host),
+                              ),
                             ),
                             const SizedBox(height: 16),
                           ],
@@ -215,6 +208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           _row(
                             name: 'Appearance',
+                            wide: true,
                             control: AtSegmented<ThemeChoice>(
                               options: [
                                 for (final theme in ThemeChoice.values)
@@ -391,37 +385,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
 
+  /// [wide] is a control that large text pushes past a narrow row: it then
+  /// stands under its name.
   Widget _row({
     required String name,
     String? help,
     required Widget control,
     bool rule = true,
-  }) =>
-      Container(
-        constraints: const BoxConstraints(minHeight: 64),
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: BoxDecoration(
-          border: rule ? Border(bottom: BorderSide(color: AtColors.line)) : null,
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
+    bool wide = false,
+  }) {
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(name, style: AtText.ui),
+        if (help != null && help.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(help, style: AtText.small.copyWith(color: AtColors.mu)),
+        ],
+      ],
+    );
+    return Container(
+      constraints: const BoxConstraints(minHeight: 64),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        border: rule ? Border(bottom: BorderSide(color: AtColors.line)) : null,
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) => wide && box.maxWidth < MediaQuery.textScalerOf(context).scale(220)
+            ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(name, style: AtText.ui),
-                  if (help != null && help.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(help, style: AtText.small.copyWith(color: AtColors.mu)),
-                  ],
+                  words,
+                  const SizedBox(height: AtSpace.space2),
+                  FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: control),
                 ],
-              ),
-            ),
-            const SizedBox(width: 16),
-            control,
-          ],
-        ),
-      );
+              )
+            : Row(children: [Expanded(child: words), const SizedBox(width: 16), control]),
+      ),
+    );
+  }
 
   /// One kind's row: the channel's name, and what its switch does.
   Widget _kindRow(NotifyKind kind) {

@@ -594,24 +594,34 @@ class _GoalScreenState extends State<GoalScreen>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _rail(workspace),
+            // As in zen, the foot gets at most the view under the rail, so a
+            // tall question shrinks to fit rather than push the box off.
             Expanded(
-              child: Stack(
+              child: LayoutBuilder(builder: (context, box) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Positioned.fill(child: _conversation(rows)),
-                  // Over the list, so its swipe is first in the arena; every
-                  // other touch goes through.
-                  Positioned.fill(
-                    child: SurfaceZone(
-                      dir: 1,
-                      begin: () => SurfaceHandle.of(context)?.swipeAway(),
-                      allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
-                      child: const SizedBox.expand(),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        Positioned.fill(child: _conversation(rows)),
+                        // Over the list, so its swipe is first in the arena; every
+                        // other touch goes through.
+                        Positioned.fill(
+                          child: SurfaceZone(
+                            dir: 1,
+                            begin: () => SurfaceHandle.of(context)?.swipeAway(),
+                            allow: (at) => !scrollsBack(at, viewId: View.of(context).viewId),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                  if (_channel != null)
+                    ConstrainedBox(constraints: BoxConstraints(maxHeight: box.maxHeight), child: _foot(workspace, read)),
                 ],
-              ),
+              )),
             ),
-            if (_channel != null) _foot(workspace, read),
           ],
         ),
       ),
@@ -631,7 +641,14 @@ class _GoalScreenState extends State<GoalScreen>
           children: [
             _RailKey(label: 'Back to the workspace', glyph: GlyphShape.back, onTap: widget.onBack),
             const SizedBox(width: AtSpace.space1),
-            Expanded(child: Lbl('${workspace.label} › #${widget.goalId}')),
+            // The number is what tells two goals apart: only the name is cut.
+            Expanded(
+              child: HeadCut(
+                head: workspace.label,
+                tail: TextSpan(text: ' › #${widget.goalId}'),
+                style: AtText.label.copyWith(color: AtColors.mu),
+              ),
+            ),
             if (widget.onSettings case final open? when _channel != null)
               _RailKey(label: 'Workspace settings', glyph: GlyphShape.settings, onTap: open),
           ],
@@ -1039,16 +1056,36 @@ class _GoalScreenState extends State<GoalScreen>
         ),
         _Fold(
           open: open,
-          child: () => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [for (final task in read.plan) _task(task, read)],
+          child: () => Builder(
+            builder: (context) {
+              final ids = _idColumn(context, read.plan);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (final task in read.plan) _task(task, read, ids)],
+              );
+            },
           ),
         ),
       ],
     );
   }
 
-  Widget _task(GoalTask held, _Read read) {
+  /// The `#N` column every task of the plan starts after: the design's 36, and
+  /// wider when the board's longest number or the phone's text needs it.
+  static double _idColumn(BuildContext context, List<GoalTask> plan) {
+    final longest = plan.fold('', (held, t) => t.task.id.length > held.length ? t.task.id : held);
+    final painter = TextPainter(
+      text: TextSpan(text: '#$longest', style: AtText.label),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width.ceilToDouble();
+    painter.dispose();
+    return width.clamp(36, 96);
+  }
+
+  Widget _task(GoalTask held, _Read read, double ids) {
     final task = held.task;
     final key = 'task ${task.id}';
     final open = _unfolded.contains(key);
@@ -1072,9 +1109,17 @@ class _GoalScreenState extends State<GoalScreen>
               padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
               child: Row(
                 children: [
-                  SizedBox(width: 36, child: Lbl('#${task.id}')),
+                  SizedBox(width: ids, child: Lbl('#${task.id}')),
                   const SizedBox(width: AtSpace.space2),
-                  Expanded(child: Text(title, style: AtText.ui)),
+                  // One line as drawn; the task unfolded says all of it.
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: AtText.ui,
+                      maxLines: open ? null : 1,
+                      overflow: open ? null : TextOverflow.ellipsis,
+                    ),
+                  ),
                   const SizedBox(width: AtSpace.space2),
                   _dot(state),
                   const SizedBox(width: AtSpace.space2),
@@ -1088,7 +1133,7 @@ class _GoalScreenState extends State<GoalScreen>
           _Fold(
             open: open,
             child: () => Padding(
-              padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet + 36 + AtSpace.space2, 0, AtSpace.edgeSheet, AtSpace.space4),
+              padding: EdgeInsets.fromLTRB(AtSpace.edgeSheet + ids + AtSpace.space2, 0, AtSpace.edgeSheet, AtSpace.space4),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1207,9 +1252,12 @@ class _GoalScreenState extends State<GoalScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          FoldSlot(
+          // The question gives way to a short view, and the mention list does
+          // while it is open; the box under them never does.
+          Flexible(
             key: const ValueKey('dock'),
-            row: question == null ? null : _Dock(child: question),
+            flex: mention == null ? 1 : 0,
+            child: FoldSlot(row: question == null ? null : _Dock(child: question)),
           ),
           // Keyed, so a line coming or going above the box never rebuilds it.
           if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
@@ -1227,15 +1275,17 @@ class _GoalScreenState extends State<GoalScreen>
           ),
           _notes(read),
           if (mention != null)
-            RiseIn(
+            Flexible(
               key: const ValueKey('mention'),
-              child: MentionList(
-                state: widget.state,
-                rows: mention.rows,
-                query: mention.query,
-                selected: _mentions.selected(mention),
-                onPick: (pane) => _mentions.pick(widget.state, pane),
-                stale: !_live,
+              child: RiseIn(
+                child: MentionList(
+                  state: widget.state,
+                  rows: mention.rows,
+                  query: mention.query,
+                  selected: _mentions.selected(mention),
+                  onPick: (pane) => _mentions.pick(widget.state, pane),
+                  stale: !_live,
+                ),
               ),
             ),
           Padding(
@@ -1601,7 +1651,7 @@ class _Dock extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(AtSpace.edgeInput, AtSpace.space2, AtSpace.edgeInput, 0),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: (media.size.height - media.viewInsets.bottom) * 0.5),
+        constraints: BoxConstraints(maxHeight: math.max(0, (media.size.height - media.viewInsets.bottom) * 0.5)),
         child: SingleChildScrollView(
           primary: false,
           child: child,

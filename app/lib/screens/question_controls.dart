@@ -96,108 +96,126 @@ class _QuestionControlsState extends State<QuestionControls> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (kind is UnreadableQuestion)
-            _Unreadable(tail: kind.tail, framed: widget.framed)
+            Flexible(
+              child: SingleChildScrollView(primary: false, child: _Unreadable(tail: kind.tail, framed: widget.framed)),
+            )
           else
             Flexible(
               child: Container(
-              padding: EdgeInsets.only(top: widget.framed ? 16 : 0),
-              decoration: widget.framed ? _rule() : null,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Only the question gives way when space runs short (the
-                  // keyboard is up): the field and Send stay whole.
-                  Flexible(
-                    child: _QuestionBody(
-                    children: [
-                      Text(
-                        kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
-                        style: AtText.question,
-                      ),
-                      if (kind is SecretQuestion) ...[
-                        const SizedBox(height: 12),
-                        CodeTile(kind.lines.join('\n'), textStyle: AtText.monoSmall),
-                      ],
-                      if (kind is ApproveQuestion && kind.command != null) ...[
-                        const SizedBox(height: 12),
-                        CodeTile(kind.command!),
-                      ],
-                    ],
-                  )),
-                  SizedBox(height: widget.framed ? AtSpace.space4 : AtSpace.space3),
-                  switch (kind) {
-                    ApproveQuestion(:final more) => Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: AtButton(
-                                  label: 'Deny',
-                                  look: ButtonLook.ghost,
-                                  onPressed: widget.live ? () => widget.onAnswer(const DenyAnswer()) : null,
-                                ),
-                              ),
-                              const SizedBox(width: AtSpace.space2),
-                              Expanded(
-                                child: AtButton(
-                                  label: 'Allow',
-                                  onPressed: widget.live ? () => widget.onAnswer(const AllowAnswer()) : null,
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (more.isNotEmpty && !_moreOpen) ...[
-                            const SizedBox(height: AtSpace.space2),
-                            AtButton(
-                              label: 'More ways to allow',
-                              look: ButtonLook.ghost,
-                              onPressed: widget.live ? () => setState(() => _moreOpen = true) : null,
-                            ),
-                          ],
-                          if (_moreOpen)
-                            for (var i = 0; i < more.length; i++)
-                              Padding(
-                                padding: const EdgeInsets.only(top: AtSpace.space2),
-                                child: _OptionRow(
-                                  text: more[i],
-                                  onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
-                                ),
-                              ),
-                        ],
-                      ),
-                    ChooseQuestion(:final options) => Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (var i = 0; i < options.length; i++)
-                            Padding(
-                              padding: EdgeInsets.only(top: i == 0 ? 0 : AtSpace.space2),
-                              child: _OptionRow(
-                                number: i + 1,
-                                text: options[i],
-                                onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
-                              ),
-                            ),
-                        ],
-                      ),
-                    TextQuestion() => ReplyField(
-                        controller: _reply,
-                        focus: _focus,
-                        live: widget.live,
-                        onSend: (_) => _sendReply(),
-                      ),
-                    SecretQuestion(:final need) => widget.typeSecret
-                        ? _secretField(need)
-                        : const Lbl('// type it in the terminal'),
-                    UnreadableQuestion() => const SizedBox.shrink(),
-                  },
-                ],
+                padding: EdgeInsets.only(top: widget.framed ? 16 : 0),
+                decoration: widget.framed ? _rule() : null,
+                child: _asked(kind),
               ),
-            )),
+            ),
         ],
       ),
     );
+  }
+
+  Widget _asked(QuestionKind kind) {
+    final body = _QuestionBody(
+      children: [
+        Text(
+          kind is SecretQuestion ? '${widget.agent} needs ${kind.need}.' : widget.question.text,
+          style: AtText.question,
+        ),
+        if (kind is SecretQuestion) ...[
+          const SizedBox(height: 12),
+          CodeTile(kind.lines.join('\n'), textStyle: AtText.monoSmall),
+        ],
+        if (kind is ApproveQuestion && kind.command != null) ...[
+          const SizedBox(height: 12),
+          CodeTile(kind.command!),
+        ],
+      ],
+    );
+    final gap = SizedBox(height: widget.framed ? AtSpace.space4 : AtSpace.space3);
+    // A list of answers has no limit: past the room, it scrolls under its question.
+    if (kind is ChooseQuestion || (kind is ApproveQuestion && _moreOpen)) {
+      return SingleChildScrollView(
+        primary: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [body, gap, _answers(kind)],
+        ),
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      // Only the question gives way when space runs short (the keyboard is
+      // up): the field and Send stay whole.
+      children: [Flexible(child: body), gap, _answers(kind)],
+    );
+  }
+
+  Widget _answers(QuestionKind kind) {
+    return switch (kind) {
+      ApproveQuestion(:final more) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: AtButton(
+                    label: 'Deny',
+                    look: ButtonLook.ghost,
+                    onPressed: widget.live ? () => widget.onAnswer(const DenyAnswer()) : null,
+                  ),
+                ),
+                const SizedBox(width: AtSpace.space2),
+                Expanded(
+                  child: AtButton(
+                    label: 'Allow',
+                    onPressed: widget.live ? () => widget.onAnswer(const AllowAnswer()) : null,
+                  ),
+                ),
+              ],
+            ),
+            if (more.isNotEmpty && !_moreOpen) ...[
+              const SizedBox(height: AtSpace.space2),
+              AtButton(
+                label: 'More ways to allow',
+                look: ButtonLook.ghost,
+                onPressed: widget.live ? () => setState(() => _moreOpen = true) : null,
+              ),
+            ],
+            if (_moreOpen)
+              for (var i = 0; i < more.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(top: AtSpace.space2),
+                  child: _OptionRow(
+                    text: more[i],
+                    onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
+                  ),
+                ),
+          ],
+        ),
+      ChooseQuestion(:final options) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < options.length; i++)
+              Padding(
+                padding: EdgeInsets.only(top: i == 0 ? 0 : AtSpace.space2),
+                child: _OptionRow(
+                  number: i + 1,
+                  text: options[i],
+                  onTap: widget.live ? () => widget.onAnswer(PickAnswer(i)) : null,
+                ),
+              ),
+          ],
+        ),
+      TextQuestion() => ReplyField(
+          controller: _reply,
+          focus: _focus,
+          live: widget.live,
+          onSend: (_) => _sendReply(),
+        ),
+      SecretQuestion(:final need) => widget.typeSecret
+          ? _secretField(need)
+          : const Lbl('// type it in the terminal'),
+      UnreadableQuestion() => const SizedBox.shrink(),
+    };
   }
 
   /// Hidden as typed; the value goes to the host once and nowhere else.
@@ -419,8 +437,8 @@ class _OptionRow extends StatelessWidget {
             children: [
               if (number case final number?)
                 SizedBox(
-                  width: 28,
-                  child: Text('$number', style: AtText.mono.copyWith(color: AtColors.mu)),
+                  width: MediaQuery.textScalerOf(context).scale(AtType.textMono) / AtType.textMono * 28,
+                  child: Text('$number', maxLines: 1, style: AtText.mono.copyWith(color: AtColors.mu)),
                 ),
               Expanded(child: Text(text, style: onTap == null ? AtText.ui.copyWith(color: AtColors.mu) : AtText.ui)),
             ],

@@ -247,32 +247,38 @@ class _SlashRowView extends StatelessWidget {
       selected: selected,
       semanticsLabel: '/$name, ${command.description}',
       onTap: onTap,
-      child: Row(
-        children: [
-          Text.rich(
-            TextSpan(style: base, children: [
-              const TextSpan(text: '/'),
-              if (at < 0)
-                TextSpan(text: name)
-              else ...[
-                TextSpan(text: name.substring(0, at)),
-                TextSpan(text: query, style: hit),
-                TextSpan(text: name.substring(at + query.length)),
-              ],
-            ]),
-            maxLines: 1,
-            softWrap: false,
-          ),
-          const SizedBox(width: AtSpace.space3),
-          Expanded(
-            child: Text(
-              command.description,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AtText.small.copyWith(color: AtColors.mu),
+      child: LayoutBuilder(
+        builder: (context, box) => Row(
+          children: [
+            // A skill's name has no limit: it leaves its description a share.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: box.maxWidth * 0.7),
+              child: Text.rich(
+                TextSpan(style: base, children: [
+                  const TextSpan(text: '/'),
+                  if (at < 0)
+                    TextSpan(text: name)
+                  else ...[
+                    TextSpan(text: name.substring(0, at)),
+                    TextSpan(text: query, style: hit),
+                    TextSpan(text: name.substring(at + query.length)),
+                  ],
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: AtSpace.space3),
+            Expanded(
+              child: Text(
+                command.description,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AtText.small.copyWith(color: AtColors.mu),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

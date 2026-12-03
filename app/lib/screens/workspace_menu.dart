@@ -297,7 +297,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         Text("// stops every agent and shell. can't be undone.", style: AtText.label),
         const SizedBox(height: AtSpace.space5),
         if (done)
-          SizedBox(height: 56, child: Semantics(liveRegion: true, child: Row(children: [
+          ConstrainedBox(constraints: const BoxConstraints(minHeight: 56), child: Semantics(liveRegion: true, child: Row(children: [
             Text('✓', style: AtText.mono),
             const SizedBox(width: 8),
             Expanded(child: Text('${widget.workspace.label} closed', style: AtText.ui)),
@@ -811,13 +811,13 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                   ],
                 ),
                 const SizedBox(height: 18),
-                ExcludeSemantics(child: Lbl('// ${worktreeCommand(workspace, _branch.text, _base.text)}', maxLines: 4)),
+                ExcludeSemantics(child: Lbl('// ${worktreeCommand(workspace, _branch.text, _base.text)}', maxLines: null)),
                 if (launcher != null) ...[
                   const SizedBox(height: 6),
                   ExcludeSemantics(
                     child: Lbl(
                       '// then herdr agent start ${launcher.kind} --kind ${launcher.kind} --pane <its first pane> -- ${launcher.args.join(' ')}',
-                      maxLines: 3,
+                      maxLines: null,
                     ),
                   ),
                 ],

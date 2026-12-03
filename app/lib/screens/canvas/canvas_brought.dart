@@ -173,14 +173,13 @@ class _BroughtItemState extends State<BroughtItem> {
                       decoration: BoxDecoration(border: Border(left: BorderSide(color: AtColors.line))),
                       child: Center(
                         widthFactor: 1,
-                        child: Text.rich(
-                          TextSpan(children: [
-                            TextSpan(text: '→ ${home.name} '),
-                            TextSpan(text: '#${home.id}', style: TextStyle(color: AtColors.mu)),
+                        child: HeadCut(
+                          head: '→ ${home.name}',
+                          tail: TextSpan(children: [
+                            TextSpan(text: ' #${home.id}', style: TextStyle(color: AtColors.mu)),
                             if (home.stalled) const TextSpan(text: ' · stalled'),
                           ]),
                           maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: AtText.mono.copyWith(color: AtColors.ink),
                         ),
                       ),

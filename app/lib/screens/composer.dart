@@ -1079,43 +1079,62 @@ class AttachedStrip extends StatelessWidget {
   static const _overhang = 11.0;
   static const _cell = _side + _overhang;
 
+  /// The most of the room above the keyboard the cells take before they scroll,
+  /// so many files never push the box off the screen. Large text needs the room
+  /// for its words, but a row and a peek of the next always show.
+  static const _share = 0.2;
+  static const _least = _cell * 1.3;
+
   @override
-  Widget build(BuildContext context) => Semantics(
-        container: true,
-        label: 'Attached to your message',
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Wrap(
-            children: [
-              for (final item in media) _thumb(item),
-              SizedBox.square(
-                dimension: _cell,
-                child: Align(
-                  alignment: Alignment.bottomLeft,
-                  child: Semantics(
-                    button: true,
-                    label: 'Add more media or files',
-                    excludeSemantics: true,
-                    child: Pressable(
-                      onTap: onAdd,
-                      child: Container(
-                        width: _side,
-                        height: _side,
-                        decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-                        child: Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
+  Widget build(BuildContext context) {
+    final room = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom;
+    final large = math.max(1, MediaQuery.textScalerOf(context).scale(14) / 14);
+    return Semantics(
+      container: true,
+      label: 'Attached to your message',
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: math.max(_least, room * _share / large)),
+          child: SingleChildScrollView(
+            primary: false,
+            reverse: true,
+            child: Wrap(
+              // A file's tile grows with large text; the thumbnails stand level with its foot.
+              crossAxisAlignment: WrapCrossAlignment.end,
+              children: [
+                for (final item in media) _thumb(context, item),
+                SizedBox.square(
+                  dimension: _cell,
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Semantics(
+                      button: true,
+                      label: 'Add more media or files',
+                      excludeSemantics: true,
+                      child: Pressable(
+                        onTap: onAdd,
+                        child: Container(
+                          width: _side,
+                          height: _side,
+                          decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+                          child: Center(child: Glyph(GlyphShape.plus, size: 22, color: AtColors.mu)),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      );
+      ),
+    );
+  }
 
-  Widget _thumb(Attachment item) {
+  Widget _thumb(BuildContext context, Attachment item) {
     final file = item.file;
-    if (file != null) return _fileThumb(item, file);
+    if (file != null) return _fileThumb(item, file, FileTile.heightFor(MediaQuery.textScalerOf(context)));
     final video = item.kind == MediaKind.video;
     final preview = item.preview;
     return SizedBox.square(
@@ -1139,16 +1158,16 @@ class AttachedStrip extends StatelessWidget {
     );
   }
 
-  Widget _fileThumb(Attachment item, FileInfo file) => SizedBox(
+  Widget _fileThumb(Attachment item, FileInfo file, double height) => SizedBox(
         width: _fileWidth + _overhang,
-        height: _cell,
+        height: height + _overhang,
         child: Stack(
           children: [
             Positioned(
               left: 0,
               bottom: 0,
               width: _fileWidth,
-              height: _side,
+              height: height,
               child: FileTile(file: file, ext: item.ext),
             ),
             _removeButton(label: 'Remove ${file.name}', onTap: () => onRemove(item)),

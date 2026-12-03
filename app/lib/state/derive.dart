@@ -179,12 +179,16 @@ List<Pane> agentsOf(Workspace workspace) => [...workspace.panes.where((p) => p.a
   });
 
 /// `screens › tab 1 › claude 01`, the path the sheet and the breadcrumb share.
-String panePath(AppState state, Pane pane) {
-  final workspace = state.workspaceOf(pane.id);
+String panePath(AppState state, Pane pane) =>
+    '${state.workspaceOf(pane.id)?.label ?? ''}${paneTail(state, pane)}';
+
+/// What follows the workspace's name in [panePath], the part that tells one of
+/// its panes from another.
+String paneTail(AppState state, Pane pane) {
   final agent = pane.agent;
   final number = agentNumbers(state)[pane.id];
   final name = agent == null ? 'shell' : '${agent.harness.name} $number';
-  return '${workspace?.label ?? ''} › tab ${pane.tab} › $name';
+  return ' › tab ${pane.tab} › $name';
 }
 
 /// A folder as the app prints it: `/home/aguxez/workspace` is `~/workspace`.

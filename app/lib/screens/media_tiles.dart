@@ -50,10 +50,10 @@ class MediaTile extends StatelessWidget {
               width: double.infinity,
               height: double.infinity,
               errorBuilder: (_, _, _) =>
-                  Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
+                  _Word(kind),
             )
           else
-            Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
+            _Word(kind),
           if (kind == MediaKind.video && seconds != null)
             if (small)
               Positioned(
@@ -834,6 +834,22 @@ class _AttachmentButtonState extends State<_AttachmentButton> {
   }
 }
 
+/// What stands in for a preview that is not here. A narrow tile at large text
+/// draws it smaller rather than cut.
+class _Word extends StatelessWidget {
+  const _Word(this.kind);
+
+  final MediaKind kind;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv),
+        ),
+      );
+}
+
 /// A file in the message box, as tall as a thumbnail and wider: its type and
 /// size in mono, then its name on up to two lines.
 class FileTile extends StatelessWidget {
@@ -841,6 +857,31 @@ class FileTile extends StatelessWidget {
 
   final FileInfo file;
   final String ext;
+
+  static const _side = 72.0;
+  static const _gap = 4.0;
+
+  /// The padding and hairline above and below the words.
+  static const _frame = 18.0;
+
+  static TextStyle get _name => AtText.small.copyWith(fontSize: 13, height: 1.3, color: AtColors.ink);
+
+  static double _wordsHeight(TextScaler scaler, int nameLines) {
+    double line(TextStyle style) {
+      final painter = TextPainter(text: TextSpan(text: ' ', style: style), textDirection: TextDirection.ltr, textScaler: scaler);
+      final height = painter.preferredLineHeight;
+      painter.dispose();
+      return height;
+    }
+
+    return _frame + line(AtText.label) + _gap + nameLines * line(_name);
+  }
+
+  /// Two lines of name where a thumbnail's height holds them; large text keeps
+  /// one, and the tile grows to hold it whole.
+  static int _nameLines(TextScaler scaler) => _wordsHeight(scaler, 2) <= _side ? 2 : 1;
+
+  static double heightFor(TextScaler scaler) => math.max(_side, _wordsHeight(scaler, _nameLines(scaler)).ceilToDouble());
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -867,13 +908,13 @@ class FileTile extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: _gap),
               Expanded(
                 child: Text(
                   file.name,
-                  maxLines: 2,
+                  maxLines: _nameLines(MediaQuery.textScalerOf(context)),
                   overflow: TextOverflow.ellipsis,
-                  style: AtText.small.copyWith(fontSize: 13, height: 1.3, color: AtColors.ink),
+                  style: _name,
                 ),
               ),
             ],

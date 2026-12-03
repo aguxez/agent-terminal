@@ -9,7 +9,7 @@ import 'package:agent_terminal/pairing/saved_pairing.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/connect.dart';
-import 'package:agent_terminal/screens/conversation.dart' show InkWipe, SlowSends, YouBlock;
+import 'package:agent_terminal/screens/conversation.dart' show InkWipe, LazyLog, SlowSends, YouBlock;
 import 'package:agent_terminal/screens/settings.dart';
 import 'package:agent_terminal/screens/terminal.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -230,7 +230,7 @@ void main() {
   AppState withTurns(AppState state, List<Turn> turns) =>
       reduce(state, ServerEvent(TurnsMsg(pane: 'w1:p1', from: 0, turns: turns)));
   ScrollPosition log(WidgetTester tester) =>
-      tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+      tester.state<ScrollableState>(find.descendant(of: find.byType(LazyLog), matching: find.byType(Scrollable)).first).position;
 
   /// Share of the rise still to go a fifth of the way into a send.
   Future<double> riseLeftAfterAFifth(WidgetTester tester, {required bool still}) async {

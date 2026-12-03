@@ -191,12 +191,20 @@ class _Waiting extends StatelessWidget {
                       child: CustomPaint(size: const Size.square(10), painter: _Corner(AtColors.needInk)),
                     ),
                     Center(
-                      child: Text(
-                        '$count',
-                        style: AtText.mono.copyWith(
-                          fontSize: AtType.textUi,
-                          fontWeight: FontWeight.w500,
-                          color: AtColors.needInk,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        // A count past the square's room shrinks; its digits
+                        // never break onto a second line.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '$count',
+                            style: AtText.mono.copyWith(
+                              fontSize: AtType.textUi,
+                              fontWeight: FontWeight.w500,
+                              color: AtColors.needInk,
+                            ),
+                          ),
                         ),
                       ),
                     ),

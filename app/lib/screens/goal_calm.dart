@@ -150,12 +150,9 @@ class ReadBackAnswers extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(top: 12),
-        child: Row(
-          children: [
-            Expanded(child: AtButton(label: 'Change', look: ButtonLook.ghost, small: true, onPressed: onChange)),
-            const SizedBox(width: 8),
-            Expanded(child: AtButton(label: 'Looks right', small: true, onPressed: onAgree)),
-          ],
+        child: ButtonPair(
+          first: AtButton(label: 'Change', look: ButtonLook.ghost, small: true, onPressed: onChange),
+          second: AtButton(label: 'Looks right', small: true, onPressed: onAgree),
         ),
       );
 }

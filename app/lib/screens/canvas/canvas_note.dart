@@ -107,6 +107,10 @@ double _fileRows(List<Media> files, TextStyle style, double width, TextScaler sc
   return height;
 }
 
+/// The field for your own answer: a finger's height, more once large text needs it.
+double _answerHeight(TextScaler scaler) =>
+    math.max(AtSizes.hit, (_textHeight(' ', AtText.body, double.infinity, scaler) + _gap).ceilToDouble());
+
 /// What [card] takes at [width]. [typing] is the words in its field while it
 /// is edited, and [media] what it carries then; [listening] makes room for the
 /// wave.
@@ -142,6 +146,7 @@ double noteHeight(
   }
   final controls = _controls(card);
   if (controls > 0) height += _gap + controls * (AtSizes.hit + _gap);
+  if (card.failure == null && (card.said?.asking ?? false)) height += _answerHeight(scaler) - AtSizes.hit;
   return height.ceilToDouble();
 }
 
@@ -595,7 +600,7 @@ class _AnswerState extends State<_Answer> {
 
   @override
   Widget build(BuildContext context) => Container(
-        height: AtSizes.hit,
+        height: _answerHeight(MediaQuery.textScalerOf(context)),
         alignment: Alignment.centerLeft,
         padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
         decoration: BoxDecoration(
@@ -654,7 +659,7 @@ class LoosePile extends StatelessWidget {
               children: [
                 Lbl('// loose', color: AtColors.muInv),
                 const SizedBox(height: _gap),
-                Text(said, maxLines: 1, style: AtText.ui.copyWith(color: AtColors.bg)),
+                Text(said, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui.copyWith(color: AtColors.bg)),
               ],
             ),
           ),

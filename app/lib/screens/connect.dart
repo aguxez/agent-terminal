@@ -286,6 +286,7 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
               widget.fromSettings
                   ? '// paired · ${widget.lastHost} [ ${widget.lastSession} ]'
                   : '// last seen · ${widget.lastHost} [ ${widget.lastSession} ]',
+              maxLines: null,
             ),
           ],
         ],

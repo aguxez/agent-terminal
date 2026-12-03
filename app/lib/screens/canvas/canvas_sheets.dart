@@ -138,8 +138,9 @@ class ShelfButton extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
             padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
             decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+            child: Wrap(
+              runAlignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(said, style: AtText.mono.copyWith(color: AtColors.ink)),
                 BlurSwap(
@@ -416,17 +417,16 @@ class _BundleRow extends StatelessWidget {
             style: AtText.small.copyWith(color: AtColors.inkSoft),
           ),
           const SizedBox(height: AtSpace.space2),
-          Row(
-            children: [
-              Expanded(
-                child: AtButton(label: 'Gather', look: ButtonLook.ghost, small: true, onPressed: () => onTake(GatherBundle(ids))),
+          switch ((
+            AtButton(label: 'Gather', look: ButtonLook.ghost, small: true, onPressed: () => onTake(GatherBundle(ids))),
+            choice,
+          )) {
+            (final gather, null) => gather,
+            (final gather, final choice?) => ButtonPair(
+                first: gather,
+                second: AtButton(label: word!, small: true, onPressed: () => onTake(choice)),
               ),
-              if (choice != null) ...[
-                const SizedBox(width: AtSpace.space2),
-                Expanded(child: AtButton(label: word!, small: true, onPressed: () => onTake(choice))),
-              ],
-            ],
-          ),
+          },
         ],
       ),
     );

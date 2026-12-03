@@ -1499,8 +1499,8 @@ class _Lens extends StatelessWidget {
                   label: 'Show',
                   child: Container(
                     decoration: BoxDecoration(color: AtColors.bg, border: Border.all(color: AtColors.line)),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    // Large text takes a second row rather than run past the edge.
+                    child: Wrap(
                       children: [for (final lens in CanvasLens.values) _choice(lens)],
                     ),
                   ),
@@ -1533,13 +1533,16 @@ class _Lens extends StatelessWidget {
             curve: Curves.ease,
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
             color: on ? AtColors.ink : AtColors.bg,
-            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: AnimatedDefaultTextStyle(
-              duration: AtMotion.tFade,
-              curve: Curves.ease,
-              style: AtText.mono.copyWith(color: on ? AtColors.paper : AtColors.ink),
-              child: Text(lens.word),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: AnimatedDefaultTextStyle(
+                duration: AtMotion.tFade,
+                curve: Curves.ease,
+                style: AtText.mono.copyWith(color: on ? AtColors.paper : AtColors.ink),
+                child: Text(lens.word),
+              ),
             ),
           ),
         ),

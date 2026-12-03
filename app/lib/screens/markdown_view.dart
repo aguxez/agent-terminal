@@ -3,6 +3,8 @@
 /// adapter sends markdown, the app draws the parts the design names.
 library;
 
+import 'dart:math' as math;
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -207,25 +209,33 @@ String _shown(List<InlineRun> runs) => runs.map((r) => r.text).join();
 
 /// [estimateMarkdownLines] answers kept by source and width: a reply's fold
 /// asks again each time its row is laid out.
-final _estimated = <(String, double), int>{};
+final _estimated = <(String, double, TextScaler), int>{};
 
-/// Rough line count of a piece of markdown at [width], for the 12-line fold.
-int estimateMarkdownLines(String source, double width) {
-  final key = (source, width);
+/// Rough line count of a piece of markdown at [width], its text drawn through
+/// [scaler], for the 12-line fold.
+int estimateMarkdownLines(String source, double width, [TextScaler scaler = TextScaler.noScaling]) {
+  final key = (source, width, scaler);
   final held = _estimated.remove(key);
   if (held != null) {
     _estimated[key] = held;
     return held;
   }
   markdownMeasures += 1;
-  final lines = _measure(source, width);
+  final lines = _measure(source, width, scaler);
   _estimated[key] = lines;
   if (_estimated.length > _parsedKept) _estimated.remove(_estimated.keys.first);
   return lines;
 }
 
-int _measure(String source, double width) {
-  final painter = TextPainter(textDirection: TextDirection.ltr);
+/// The column a list's markers stand in: the design's 28, and wider when the
+/// last number or the phone's text size needs it.
+double _markerWidth(int items, bool ordered, TextScaler scaler) {
+  final columns = ordered ? '$items.'.length : 1;
+  return math.max(28, columns * scaler.scale(AtType.textMono) * 0.6 + 6);
+}
+
+int _measure(String source, double width, TextScaler scaler) {
+  final painter = TextPainter(textDirection: TextDirection.ltr, textScaler: scaler);
   var count = 0;
   for (final block in _blocksOf(source)) {
     switch (block) {
@@ -237,10 +247,11 @@ int _measure(String source, double width) {
         painter.text = TextSpan(text: _shown(runs), style: AtText.body);
         painter.layout(maxWidth: width);
         count += painter.computeLineMetrics().length;
-      case _Bullets(:final items):
+      case _Bullets(:final items, :final ordered):
+        final marker = _markerWidth(items.length, ordered, scaler);
         for (final item in items) {
           painter.text = TextSpan(text: _shown(item), style: AtText.body);
-          painter.layout(maxWidth: width - 28);
+          painter.layout(maxWidth: math.max(0, width - marker));
           count += painter.computeLineMetrics().length;
         }
       case _Code(:final lines):
@@ -266,13 +277,13 @@ class MarkdownView extends StatelessWidget {
         for (var i = 0; i < blocks.length; i++)
           Padding(
             padding: EdgeInsets.only(top: i == 0 ? 0 : AtSpace.space2 + 2),
-            child: _block(blocks[i]),
+            child: _block(blocks[i], MediaQuery.textScalerOf(context)),
           ),
       ],
     );
   }
 
-  Widget _block(_Block block) => switch (block) {
+  Widget _block(_Block block, TextScaler scaler) => switch (block) {
         _Heading(:final runs) => InlineText(runs: runs, style: _headingStyle),
         _Paragraph(:final runs) => InlineText(runs: runs, style: AtText.body),
         _Bullets(:final items, :final ordered) => Column(
@@ -285,7 +296,7 @@ class MarkdownView extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       SizedBox(
-                        width: 28,
+                        width: _markerWidth(items.length, ordered, scaler),
                         child: Text(
                           ordered ? '${i + 1}.' : '–',
                           style: AtText.mono.copyWith(color: AtColors.mu, height: 1.55),
