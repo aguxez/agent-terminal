@@ -9,6 +9,7 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/canvas/attention_dock.dart';
 import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
 import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
+import 'package:agent_terminal/screens/canvas/canvas_gesture.dart';
 import 'package:agent_terminal/screens/canvas/dock_panel.dart';
 import 'package:agent_terminal/screens/canvas/canvas_head.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
@@ -2215,6 +2216,81 @@ void main() {
       expect(lifted(tester, '62'), isFalse);
       expect(desk(tester).gathered, ['62']);
       expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets('a note held on gathers under the finger with a second tick, and letting go leaves it so', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final tick = ticks(tester);
+
+      final finger = await tester.startGesture(tester.getCenter(_tile('62')));
+      await tester.pump(canvasGather - const Duration(milliseconds: 20));
+      expect(desk(tester).gathered, isEmpty);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(desk(tester).gathered, ['62']);
+      expect(lifted(tester, '62'), isTrue);
+      expect(tick, hasLength(2));
+      await tester.pump(canvasGather);
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, ['62']);
+      expect(lifted(tester, '62'), isFalse);
+      expect(tick, hasLength(2));
+      expect(desk(tester).typing, isNull);
+    });
+
+    testWidgets('a gathered note held on is put down under the finger', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      await _hold(tester, '62');
+
+      final finger = await tester.startGesture(tester.getCenter(_tile('62')));
+      await tester.pump(canvasGather);
+      expect(desk(tester).gathered, isEmpty);
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, isEmpty);
+      expect(lifted(tester, '62'), isFalse);
+    });
+
+    testWidgets('a note gathered under the finger still moves with it and stays gathered', (tester) async {
+      final screen = await _pushed(tester, _state(_canvas(notes: _three)));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final stood = surface.controller.layout.notes['62']!.topLeft;
+      final spot = _bareSpot(tester, over: tester.getRect(find.byType(CanvasSurface)).bottom - 150);
+      final from = tester.getCenter(_tile('62'));
+
+      final finger = await tester.startGesture(from);
+      await tester.pump(canvasGather);
+      await tester.pump(const Duration(milliseconds: 500));
+      final camera = _camera(tester);
+      await finger.moveTo(spot);
+      await tester.pump();
+      expect(lifted(tester, '62'), isTrue);
+      expect(tester.getCenter(_tile('62')), offsetMoreOrLessEquals(spot, epsilon: 2));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(_camera(tester), camera);
+      expect(surface.controller.layout.notes['62']!.topLeft, offsetMoreOrLessEquals(stood + (spot - from) / camera.scale, epsilon: 2));
+      expect(desk(tester).gathered, ['62']);
+      expect(lifted(tester, '62'), isFalse);
+      expect(screen.asks.acted, isEmpty);
+    });
+
+    testWidgets('a note that moves before it gathers is never gathered', (tester) async {
+      await _pushed(tester, _state(_canvas(notes: _three)));
+      final spot = _bareSpot(tester);
+
+      final finger = await tester.startGesture(tester.getCenter(_tile('62')));
+      await tester.pump(_held);
+      await finger.moveTo(spot);
+      await tester.pump(canvasGather);
+      expect(desk(tester).gathered, isEmpty);
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, isEmpty);
     });
 
     testWidgets('a lifted note moves with the finger and is put where it is let go', (tester) async {

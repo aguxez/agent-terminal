@@ -739,10 +739,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     setState(() => _carried = (held: card.id, notes: notes, from: _world(from)));
   }
 
-  void _gatherHeld(Offset at) {
+  void _gatherHeld(Offset at, bool down) {
     final carried = _carried;
     if (carried == null) return;
-    setState(() => _carried = null);
+    // A finger still down saw nothing happen but this: the tick says it did.
+    if (down) unawaited(HapticFeedback.selectionClick());
     _desk.toggle(carried.held);
   }
 

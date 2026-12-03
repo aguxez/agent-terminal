@@ -4,9 +4,11 @@
 /// touch that does neither is left to taps.
 ///
 /// A finger that moves pans, wherever it came down. What it rests on first says
-/// what else it does: resting on a note lifts it, and moving then carries it
-/// while letting go gathers it; resting on bare ground gathers with a
-/// rectangle. A second finger puts back whatever the first held and pinches.
+/// what else it does: resting on a note lifts it, and moving then carries it.
+/// The note is gathered once, by letting go of it or by resting on to
+/// [canvasGather] with the finger still down. Resting on bare ground gathers
+/// with a rectangle. A second finger puts back whatever the first held and
+/// pinches.
 library;
 
 import 'dart:async';
@@ -16,11 +18,14 @@ import 'package:flutter/gestures.dart';
 
 const canvasSlop = 8.0;
 
+/// How long after it came down a finger still resting on a note gathers it.
+const canvasGather = Duration(milliseconds: 1000);
+
 /// What a finger that lands somewhere may do there: [none] leaves the touch to
 /// what is under it, [canvas] only moves the canvas.
 enum CanvasGrab { none, canvas, note, ground }
 
-enum _Mode { idle, pan, carry, held }
+enum _Mode { idle, pan, carry, held, gathered }
 
 class CanvasGesture extends OneSequenceGestureRecognizer {
   CanvasGesture({super.debugOwner});
@@ -36,6 +41,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
 
   /// How long a finger rests before it takes hold.
   Duration hold = kLongPressTimeout;
+  Duration gather = canvasGather;
 
   /// The fingers changed: what follows is measured from [focal] and the camera
   /// as it is now.
@@ -52,11 +58,13 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   void Function(Offset from, CanvasGrab grab) onLift = _nothing;
   void Function(Offset at) onCarry = _none;
 
-  /// The finger let go of a lifted note without having moved it.
-  void Function(Offset at) onGather = _none;
+  /// A lifted note that has not moved is gathered: its finger rested on to
+  /// [gather] and is still [down], or let go before that.
+  void Function(Offset at, bool down) onGather = _gathers;
 
-  /// The carrying finger let go going [velocity]; [kept] is false when the
-  /// touch was taken away or a second finger came down.
+  /// What was held is put down, its finger going [velocity]; [kept] is false
+  /// when it goes back where it was: the touch was taken away, a second finger
+  /// came down, or it was let go where it had already been gathered.
   void Function(Offset at, Offset velocity, bool kept) onDrop = _dropped;
 
   static bool _no(PointerDownEvent event) => false;
@@ -66,6 +74,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   static void _nowhere(Offset focal, double spread) {}
   static void _released(Offset focal, Offset velocity, bool kept) {}
   static void _nothing(Offset from, CanvasGrab grab) {}
+  static void _gathers(Offset at, bool down) {}
   static void _dropped(Offset at, Offset velocity, bool kept) {}
 
   final _fingers = <int, Offset>{};
@@ -114,7 +123,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
     } else {
       startTrackingPointer(event.pointer, event.transform);
       _unrest();
-      if (_mode == _Mode.carry || _mode == _Mode.held) onDrop(_focal, Offset.zero, false);
+      if (_mode case _Mode.carry || _Mode.held || _Mode.gathered) onDrop(_focal, Offset.zero, false);
       _fingers[event.pointer] = event.localPosition;
       _mode = _Mode.pan;
       _anchor(event.timeStamp);
@@ -131,8 +140,19 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
     _resting = null;
     if (_mode != _Mode.idle || _fingers.length != 1) return;
     _claim();
-    _mode = _grab == CanvasGrab.ground ? _Mode.carry : _Mode.held;
+    if (_grab == CanvasGrab.ground) {
+      _mode = _Mode.carry;
+    } else {
+      _mode = _Mode.held;
+      _resting = Timer(gather - hold, _restOn);
+    }
     onLift(_from, _grab);
+  }
+
+  void _restOn() {
+    _resting = null;
+    _mode = _Mode.gathered;
+    onGather(_from, true);
   }
 
   /// Takes every finger tracked so far, each one's arena being its own.
@@ -151,8 +171,9 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
         _unrest();
         _claim();
         _mode = _Mode.pan;
-      } else if (_mode == _Mode.held) {
+      } else if (_mode case _Mode.held || _Mode.gathered) {
         if ((event.localPosition - _from).distance <= canvasSlop) return;
+        _unrest();
         _mode = _Mode.carry;
       }
       final focal = _focal;
@@ -182,11 +203,10 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
         case _Mode.carry:
           onDrop(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
         case _Mode.held:
-          if (kept) {
-            onGather(focal);
-          } else {
-            onDrop(focal, Offset.zero, false);
-          }
+          if (kept) onGather(focal, false);
+          onDrop(focal, Offset.zero, false);
+        case _Mode.gathered:
+          onDrop(focal, Offset.zero, false);
         case _Mode.idle || _Mode.pan:
           if (_claimed) {
             onRelease(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
