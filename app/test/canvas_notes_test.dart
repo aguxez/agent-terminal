@@ -1117,10 +1117,9 @@ void main() {
           note: '61',
           text: 'New words',
           at: 1795340400,
-          held: [kept, Media.fromJson(_pdfMedia)],
           kept: [kept],
+          was: {noteReading('Old words', [kept, Media.fromJson(_pdfMedia)])},
           media: [_photo],
-          before: const {'61', '62'},
           sent: sent,
         );
 
@@ -1135,8 +1134,6 @@ void main() {
 
     AppState hears(AppState state, Map<String, Object?> line) => reduce(state, _event(jsonEncode(line)));
 
-    final held = [_photoMedia['id']!, _pdfMedia['id']! as String];
-
     test('says what it keeps and what it adds', () {
       expect(edit().message().toJson(), {
         'type': 'edit_note',
@@ -1147,38 +1144,41 @@ void main() {
         'keep': [kept.id],
         'media': [_photo.name],
       });
-      final bare = NoteEdit(id: 8, channel: 'nails', note: '61', text: 'Just words', at: 1, held: const []);
+      final bare = NoteEdit(id: 8, channel: 'nails', note: '61', text: 'Just words', at: 1);
       expect(bare.message().toJson(), {'type': 'edit_note', 'request': 8, 'channel': 'nails', 'note': '61', 'text': 'Just words'});
       final file = Attachment(id: '22' * 32, ext: 'pdf', kind: MediaKind.file, size: 3, read: () async => Uint8List(3), file: const FileInfo(name: 'menu.pdf', bytes: 3));
-      final line = NoteEdit(id: 9, channel: 'nails', note: '61', text: '', at: 1, held: const [], media: [file]).message().toJson();
+      final line = NoteEdit(id: 9, channel: 'nails', note: '61', text: '', at: 1, media: [file]).message().toJson();
       expect(line['files'], [{'upload': file.name, 'name': 'menu.pdf'}]);
       expect(ClientMsg.fromJson(line).toJson(), line);
     });
 
-    test('stands in the old one\'s place with what it keeps and adds', () {
+    test('is drawn on its own note with what it keeps and adds', () {
       final state = asked();
-      expect((drawn(state).first.$1, drawn(state).first.$2), ('p7', 'New words'));
+      expect((drawn(state).first.$1, drawn(state).first.$2), ('61', 'New words'));
       expect(drawn(state).first.$3, [kept.id, _photo.id]);
-      expect(drawn(state).map((note) => note.$1), ['p7', '62']);
+      expect(drawn(state).map((note) => note.$1), ['61', '62']);
     });
 
-    test('gives way to the new note the host names', () {
-      var state = hears(asked(), {'type': 'canvas_acted', 'request': 7, 'id': '90'});
-      expect(state.canvasNames['p7'], '90');
-      expect(drawn(state).first.$1, '90');
-      state = reduce(state, _event(_canvas(notes: [_note('90', 'New words', media: [_photoMedia]), _note('62', 'Gift cards')])));
+    final taken = [
+      {'id': kept.id, 'kind': 'photo'},
+      {'id': _photo.id, 'kind': 'photo'},
+    ];
+
+    test('settles on the same note once the host shows it, and names nothing new', () {
+      var state = hears(asked(), {'type': 'canvas_acted', 'request': 7, 'id': '61'});
+      expect(state.canvasNames, isEmpty);
+      state = reduce(state, _event(_canvas(notes: [old, _note('62', 'Gift cards')])));
+      expect(state.mutations.of<NoteEdit>(), hasLength(1));
+      state = reduce(state, _event(_canvas(notes: [_note('61', 'New words', media: taken), _note('62', 'Gift cards')])));
       expect(state.mutations.of<NoteEdit>(), isEmpty);
+      expect(drawn(state).map((note) => note.$1), ['61', '62']);
     });
 
-    test('one whose answer was lost is known by its words and media once the old note is gone', () {
+    test('one whose answer was lost is known by its words and media on its note', () {
       final lost = asked().copyWith(mutations: asked().mutations.dropAll());
-      final taken = [
-        {'id': kept.id, 'kind': 'photo'},
-        {'id': _photo.id, 'kind': 'photo'},
-      ];
-      final other = reduce(lost, _event(_canvas(notes: [old, _note('90', 'New words', media: taken)])));
+      final other = reduce(lost, _event(_canvas(notes: [old])));
       expect(other.mutations.of<NoteEdit>(), hasLength(1));
-      final its = reduce(lost, _event(_canvas(notes: [_note('90', 'New words', media: taken)])));
+      final its = reduce(lost, _event(_canvas(notes: [_note('61', 'New words', media: taken)])));
       expect(its.mutations.of<NoteEdit>(), isEmpty);
     });
 
@@ -1189,26 +1189,26 @@ void main() {
         'reason': 'unreadable message: unknown variant `edit_note`, expected one of `hello`, `add_note` at line 1 column 19',
       }),
     ]) {
-      test('$way leaves the old note as it was and the edit unsent', () {
+      test('$way leaves one card, the note\'s own, with the edit on it unsent', () {
         var state = asked();
         state = state.copyWith(mutations: state.mutations.add(NoteAdd(id: 8, channel: 'nails', text: 'Waitlist', at: 1795340401)));
         state = hears(state, refusal);
 
         final notes = drawn(state);
-        expect((notes.first.$1, notes.first.$2), ('61', 'Old words'));
-        expect(notes.first.$3, held);
-        expect(state.canvasUnsent('nails'), {'p7'});
+        expect([for (final note in notes) note.$1], ['61', '62', 'p8']);
+        expect(notes.first.$2, 'New words');
+        expect(notes.first.$3, [kept.id, _photo.id]);
+        expect(state.canvasUnsent('nails'), {'61'});
         final aside = canvasAside(viewOf(state), 'w17', workspaceModel(viewOf(state), 'w17'));
-        final unsent = aside.card('p7')!;
-        expect((unsent.label, unsent.text, unsent.replaces), ('// not sent · text kept', 'New words', '61'));
+        final unsent = aside.card('61')!;
+        expect((unsent.label, unsent.text, unsent.unsentEdit), ('// not sent · text kept', 'New words', true));
         expect(unsent.media.map((item) => item.id), [kept.id, _photo.id]);
-        expect(aside.card('61')!.editable, isTrue);
       });
     }
 
     test('an old host that cannot read a new note takes no edit either', () {
       final state = hears(asked(), {'type': 'refused', 'reason': 'unreadable message: unknown variant `add_note`, expected one of `hello`'});
-      expect(state.canvasUnsent('nails'), {'p7'});
+      expect(state.canvasUnsent('nails'), {'61'});
     });
 
     test('asked again it drops what was taken off, kept or picked', () {
@@ -1905,7 +1905,6 @@ void main() {
           note: '61',
           text: 'Newer',
           at: 1795340400,
-          held: [Media(id: id(1), kind: MediaKind.photo)],
           kept: [Media(id: id(1), kind: MediaKind.photo)],
           media: [picked(3)],
         ).withDelivery(Delivery.failed);
@@ -1913,16 +1912,16 @@ void main() {
         final screen = await _mount(tester, viewOf(state.copyWith(mutations: state.mutations.add(edit))));
         await _toNotes(tester);
 
-        expect(within('61', find.text('Old')), findsOneWidget);
-        expect(within('p1', find.text('// not sent · text kept')), findsOneWidget);
-        expect(tester.getRect(_tile('p1')).overlaps(tester.getRect(_tile('61'))), isFalse);
+        expect(find.byType(NoteTile), findsOneWidget);
+        expect(within('61', find.text('Newer')), findsOneWidget);
+        expect(within('61', find.text('// not sent · text kept')), findsOneWidget);
 
-        await tester.tapAt(tester.getRect(_tile('p1')).topLeft + const Offset(20, 12));
+        await tester.tapAt(tester.getRect(_tile('61')).topLeft + const Offset(20, 12));
         await tester.pumpAndSettle();
         await remove(tester, 'Photo 1 of 2');
         await leave(tester);
 
-        expect(screen.asks.retriedNotes.single, (note: 'p1', text: null));
+        expect(screen.asks.retriedNotes.single, (note: '61', text: null));
         expect(screen.asks.taken.single, {0});
         expect(screen.asks.forgotten, isEmpty);
         semantics.dispose();

@@ -28,12 +28,11 @@ abstract interface class CanvasAsks {
   String? addNote(String text, {List<Attachment> media, BroughtIn? brought, String? fileInto});
 
   /// Types over [note], keeping [keep] of what it carries and adding [media].
-  /// Returns the name the words are drawn under: [note] when it changes where
-  /// it is. Null when nothing was asked.
+  /// Returns the name the edit is drawn under, or null when nothing was asked.
   String? editNote(String note, String text, {List<Media> keep, List<Attachment> media});
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept});
 
-  /// Drops what never reached the host: a note, or new words for one.
+  /// Drops what never reached the host: a note, or an edit of one.
   void forgetNote(String note);
 
   /// Sends such a note again with what it carries, [more] besides and without
@@ -508,7 +507,7 @@ class CanvasDesk extends ChangeNotifier {
     if (card.unsent) {
       if (empty) {
         card.unsentEdit ? _discard([card]) : asks.forgetNote(card.id);
-      } else if (card.unsentEdit || card.media.isNotEmpty || card.replaces != null || card.note?.brought != null) {
+      } else if (card.unsentEdit || card.media.isNotEmpty || card.note?.brought != null) {
         // Words left as they were are its own, as it holds them.
         asks.retryNote(card.id, text: words == card.text ? null : words, more: added, without: removed);
       } else {
@@ -518,9 +517,7 @@ class CanvasDesk extends ChangeNotifier {
     } else if (empty) {
       _discard([card]);
     } else if (words != card.text || added.isNotEmpty || removed.isNotEmpty) {
-      final note = asks.editNote(card.id, words == card.text ? card.note?.text ?? words : words, keep: kept, media: added);
-      // One changed where it is stands as it did; a new one takes its spot.
-      if (note != card.id) _keep(note, places[card.id] ?? typing.at);
+      asks.editNote(card.id, words == card.text ? card.note?.text ?? words : words, keep: kept, media: added);
     }
     notifyListeners();
   }

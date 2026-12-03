@@ -77,7 +77,6 @@ final class NoteCard {
     this.waiting = false,
     this.unsent = false,
     this.unsentEdit = false,
-    this.replaces,
     this.failure,
   });
 
@@ -109,11 +108,8 @@ final class NoteCard {
   /// A note that did not go; its words are kept for another try.
   final bool unsent;
 
-  /// What did not go is new words: the board holds the note under its old ones.
+  /// What did not go is an edit: the board holds the note as it was.
   final bool unsentEdit;
-
-  /// The note an unsent one was typed over, which stays as it was.
-  final String? replaces;
 
   /// Why a thought failed, on the card that offers it again.
   final String? failure;
@@ -144,7 +140,6 @@ final class NoteCard {
       other.waiting == waiting &&
       other.unsent == unsent &&
       other.unsentEdit == unsentEdit &&
-      other.replaces == replaces &&
       other.failure == failure &&
       other.said == said &&
       other._carried == _carried;
@@ -153,7 +148,7 @@ final class NoteCard {
 
   @override
   int get hashCode =>
-      Object.hash(id, label, text, look, goal, action, waiting, unsent, unsentEdit, replaces, failure, said, _carried);
+      Object.hash(id, label, text, look, goal, action, waiting, unsent, unsentEdit, failure, said, _carried);
 }
 
 /// One line of a thought: which thought, what it said, and for a question
@@ -457,7 +452,6 @@ NoteCard _card(
   required bool waiting,
   required bool unsent,
   required bool unsentEdit,
-  String? replaces,
 }) {
   final agent = note.by is AgentAuthor;
   final who = authorName(state, note.by);
@@ -497,7 +491,6 @@ NoteCard _card(
     waiting: waiting,
     unsent: unsent,
     unsentEdit: unsentEdit,
-    replaces: replaces,
   );
 }
 
@@ -658,9 +651,8 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
   }
   final waiting = state.canvasWaiting(channel);
   final unsent = state.canvasUnsent(channel);
-  final over = state.canvasUnsentOver(channel);
   final unsentEdits = state.canvasUnsentEdits(channel);
-  NoteCard cardOf(CanvasNote note, HomeGoal? goal, [String? replaces]) => _card(
+  NoteCard cardOf(CanvasNote note, HomeGoal? goal) => _card(
         state,
         note,
         at,
@@ -668,7 +660,6 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
         waiting: waiting.contains(note.id),
         unsent: unsent.contains(note.id),
         unsentEdit: unsentEdits.contains(note.id),
-        replaces: replaces,
       );
 
   final loose = <NoteCard>[];
@@ -695,7 +686,7 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
         held: going && state.connection != Connection.live,
       ));
     } else {
-      loose.add(cardOf(note, null, over[note.id]));
+      loose.add(cardOf(note, null));
     }
   }
 

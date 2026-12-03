@@ -2894,8 +2894,8 @@ final class AddNoteMsg extends ClientMsg {
 }
 
 /// A note of yours typed over: the host keeps [note]'s media named in [keep],
-/// adds the uploads, and puts the new note in its place. Answered by
-/// [CanvasActedMsg] with the new note's id, or [CanvasActFailedMsg].
+/// and adds the uploads, and the note keeps its id. Answered by
+/// [CanvasActedMsg] with that id, or [CanvasActFailedMsg].
 final class EditNoteMsg extends ClientMsg {
   const EditNoteMsg({
     required this.request,
@@ -2912,7 +2912,7 @@ final class EditNoteMsg extends ClientMsg {
   final String note;
   final String text;
 
-  /// Media ids of [note] the new note still carries.
+  /// Media ids of [note] it still carries.
   final List<String> keep;
 
   /// Upload names that finished before this message.

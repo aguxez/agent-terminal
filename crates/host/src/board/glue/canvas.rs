@@ -12,6 +12,7 @@ use super::{lock, unix_now, Glue};
 use crate::agents::Role;
 use crate::board::as_profile::Vb;
 use crate::board::channels::finished;
+use crate::board::client::TaskThread;
 use crate::board::doorbell::{Doorbell, Note, Terminal};
 use crate::board::drivers::{read_only_args, think::Question};
 use crate::board::{goals, notes, standing, workers};
@@ -183,7 +184,7 @@ impl Glue {
     /// heard of.
     pub(super) async fn tell_notes(&self, host: &Host, terminals: &[Terminal]) {
         for channel in host.served_channels().await {
-            let threads = match self.client.labelled_threads(&channel, notes::NOTE_LABEL).await {
+            let threads = match self.note_threads(host, &channel).await {
                 Ok(threads) => threads,
                 Err(error) => {
                     eprintln!("board: reading the notes in {channel} failed: {error:#}");
@@ -223,6 +224,12 @@ impl Glue {
                 self.directory.bump();
             }
         }
+    }
+
+    /// A channel's note threads, each note as its edits left it.
+    async fn note_threads(&self, host: &Host, channel: &str) -> Result<Vec<TaskThread>> {
+        let threads = self.client.labelled_threads(channel, notes::NOTE_LABEL).await?;
+        host.current_notes(&self.client, threads).await.map_err(|reason| anyhow!(reason))
     }
 
     /// Start an agent on each thought that owes the person an answer, up to
@@ -276,7 +283,7 @@ impl Glue {
         let drivers = self.drivers.as_ref().context("this host runs no headless agents")?;
         let role = self.thinker(channel).ok_or_else(|| anyhow!("no headless codex, claude or agy to ask"))?;
         let detail = self.client.thread(id).await?;
-        let asked = self.client.labelled_threads(channel, notes::NOTE_LABEL).await?;
+        let asked = self.note_threads(host, channel).await?;
         let open = notes::open_homes(&self.directory.tasks(channel), &host.faces(&self.client));
         let (_, checkout) = host.checkout_of(channel).await.with_context(|| format!("no workspace in this session serves {channel}"))?;
         let reply = drivers
@@ -318,7 +325,7 @@ mod tests {
 
     use super::*;
     use at_harness::models::Model;
-    use crate::board::client::{Client, TaskThread};
+    use crate::board::client::Client;
     use crate::board::drivers::DriverKinds;
     use crate::board::glue::tests::{goal_host, goal_terminals, recording_board};
     use crate::runtime::fake::Call;
@@ -401,6 +408,19 @@ mod tests {
     fn agy_workers_think_on_codex_unless_agy_is_a_driver_kind() {
         assert_eq!(thinker_for(bare("agy")), Some(bare("codex")));
         assert_eq!(thinker_with(DriverKinds::parse("codex,agy").expect("parses"), bare("agy")), Some(bare("agy")));
+    }
+
+    #[tokio::test]
+    async fn a_lead_and_a_thinker_read_a_note_as_its_edits_left_it() {
+        let listed = r#"{"threads":[{"message":{"id":"61","channel":"agent-terminal","text":"old words","labels":{"note":"1","note.blank":"1","note.files":"70"}},"replies":1,
+            "last":{"id":"70","re":"61","text":"files","attachments":[{"id":"a2","name":"prices.pdf"}]}}]}"#;
+        let (url, seen) = recording_board(vec![("GET", "/threads", 200, listed)]).await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), host.directory());
+        let read = glue.note_threads(&host, "agent-terminal").await.expect("the notes");
+        let names: Vec<&str> = read[0].message.attachments.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!((read[0].message.text.as_str(), names), ("", vec!["prices.pdf"]));
+        assert_eq!(lock(&seen).len(), 1, "the listing's last reply holds the files");
     }
 
     #[tokio::test]

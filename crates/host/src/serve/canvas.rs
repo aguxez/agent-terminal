@@ -29,16 +29,6 @@ pub(crate) struct NoteEdit<'a> {
     pub files: &'a [SentFile],
 }
 
-/// A note as it is about to be posted.
-struct Draft<'a> {
-    text: &'a str,
-    /// Attachments the board holds already, ahead of the new ones.
-    carried: Vec<String>,
-    media: &'a [String],
-    attached: &'a [Attached],
-    labels: BTreeMap<String, String>,
-}
-
 const BLANK: &str = "a note needs words or a file";
 
 fn unanswered(error: impl std::fmt::Display) -> String {
@@ -83,7 +73,8 @@ impl Host {
     pub(crate) async fn canvas(&self, channel: &str) -> Result<Canvas, String> {
         let board = self.served_board()?;
         let tasks = self.channel_tasks(board, channel).await?;
-        let asides = self.asides(board, channel).await?;
+        let mut asides = self.asides(board, channel).await?;
+        asides.notes = self.current_notes(board, asides.notes).await?;
         let faces = self.faces(board);
         let facts = self.goal_facts(board, channel).await;
         let mut histories = BTreeMap::new();
@@ -123,13 +114,18 @@ impl Host {
         files
     }
 
-    /// The root `id`, which must be a message of `channel`.
-    async fn root_in(&self, board: &client::Client, channel: &ChannelId, id: &str) -> Result<Message, String> {
-        let message = board.thread(id).await.map_err(|error| format!("reading #{id} failed: {error}"))?.message;
-        if message.channel != channel.0 || message.re.is_some() {
+    /// The thread of `id`, which must be the root of one in `channel`.
+    async fn thread_in(&self, board: &client::Client, channel: &ChannelId, id: &str) -> Result<Detail, String> {
+        let detail = board.thread(id).await.map_err(|error| format!("reading #{id} failed: {error}"))?;
+        if detail.message.channel != channel.0 || detail.message.re.is_some() {
             return Err(format!("#{id} is not in {}", channel.0));
         }
-        Ok(message)
+        Ok(detail)
+    }
+
+    /// The root `id`, which must be a message of `channel`.
+    async fn root_in(&self, board: &client::Client, channel: &ChannelId, id: &str) -> Result<Message, String> {
+        Ok(self.thread_in(board, channel, id).await?.message)
     }
 
     async fn goal_in(&self, board: &client::Client, channel: &ChannelId, goal: &str) -> Result<Message, String> {
@@ -221,16 +217,22 @@ impl Host {
         if text.trim().is_empty() && attached.is_empty() {
             return Err(BLANK.to_owned());
         }
-        let draft = Draft { text, carried: Vec::new(), media, attached: &attached, labels: notes::new_labels(brought) };
-        let id = self.post_note(board, channel, draft).await?;
+        let mut words = text.to_owned();
+        let ids = self.upload_or_hint(board, &mut words, &attached).await?;
+        let id = board
+            .post_labelled(&channel.0, &words, None, &ids, &notes::new_labels(brought))
+            .await
+            .map_err(|error| format!("posting to {} failed: {error}", channel.0))?;
+        self.warm_media(&attachments::sent(media, &attached));
+        self.directory.add_aside(&channel.0, &id);
         self.directory.bump();
         Ok(id)
     }
 
-    /// Rewrite a loose note, answering the id that holds the new words. With
-    /// every file kept and none added the note takes them where it is. The board
-    /// edits text only and takes no blank one, so any other edit posts a new
-    /// note, then discards the old one, which can still be restored.
+    /// Rewrite a loose note where it is, answering its id. The board edits only
+    /// a message's text, so other files, or words taken out, are written beside
+    /// it as `notes::revision` says. The labels go last: until they do, the note
+    /// reads with the files it had, and the same edit asked again lands the same.
     pub(crate) async fn edit_note(&self, channel: &ChannelId, edit: NoteEdit<'_>) -> Result<String, String> {
         let board = self.served_board()?;
         let NoteEdit { note, text, keep, media, files } = edit;
@@ -238,60 +240,68 @@ impl Host {
         if text.trim().is_empty() && keep.is_empty() && attached.is_empty() {
             return Err(BLANK.to_owned());
         }
-        let old = self.note_in(board, channel, note).await?;
-        notes::editable(&old)?;
-        let carried = if keep.is_empty() {
-            Vec::new()
-        } else {
-            notes::kept(&old, &self.media_by_file(board, old.attachments.iter()).await, keep)?
+        let thread = self.note_in(board, channel, note).await?;
+        let root = &thread.message;
+        notes::editable(root)?;
+        let now = notes::current(root, &thread.replies);
+        let readable = self.media_by_file(board, now.attachments.iter()).await;
+        let mut carried = notes::kept(&now, &readable, keep)?;
+        let mut words = text.to_owned();
+        carried.extend(self.upload_or_hint(board, &mut words, &attached).await?);
+        let revision = notes::revision(root, &now, &words, &carried);
+        let failed = |error: anyhow::Error| format!("editing #{note} failed: {error}");
+        let reply = match revision.reply {
+            Some(line) => Some(board.post_message(&channel.0, line, Some(note), &carried).await.map_err(failed)?),
+            None => None,
         };
-        if !text.trim().is_empty() && attached.is_empty() && carried.len() == old.attachments.len() {
-            board.edit(note, text).await.map_err(|error| format!("editing #{note} failed: {error}"))?;
-            self.directory.bump();
-            self.directory.wake();
-            return Ok(old.id);
+        if let Some(words) = &revision.words {
+            board.edit(note, words).await.map_err(failed)?;
         }
-        let discard = notes::change(&old, &NoteAct::Discard, unix_now())?;
-        let draft = Draft { text, carried, media, attached: &attached, labels: notes::new_labels(None) };
-        let id = self.post_note(board, channel, draft).await?;
-        // The new note is on the board by now: failing the edit here would have
-        // the phone post it again.
-        if let Err(reason) = self.write_change(board, &old, &discard).await {
-            eprintln!("board: note #{note} was rewritten as #{id} but not discarded: {reason}");
-        }
+        self.write_change(board, root, &revision.labels(reply.as_deref())).await?;
+        self.warm_media(&attachments::sent(media, &attached));
         self.directory.bump();
         self.directory.wake();
-        Ok(id)
+        Ok(root.id.clone())
     }
 
-    /// Upload a draft's new files and post it, answering the note's id.
-    async fn post_note(&self, board: &client::Client, channel: &ChannelId, draft: Draft<'_>) -> Result<String, String> {
-        let Draft { text, mut carried, media, attached, labels } = draft;
-        let mut text = text.to_owned();
+    /// The board's ids for a note's new uploads. A board that keeps no file this
+    /// big gets none, and each upload's path joins `words` instead.
+    async fn upload_or_hint(&self, board: &client::Client, words: &mut String, attached: &[Attached]) -> Result<Vec<String>, String> {
         match self.upload_attachments(board, attached).await {
-            Ok(ids) => carried.extend(ids),
+            Ok(ids) => Ok(ids),
             Err(error) if client::refused(&error, "no_files") || client::refused(&error, "too_large") => {
                 eprintln!("board: it keeps no file this big, so each upload rides in the note as its path");
-                text = with_hints(&text, attached);
+                *words = with_hints(words, attached);
+                Ok(Vec::new())
             }
-            Err(error) => return Err(format!("uploading to the board failed: {error}")),
+            Err(error) => Err(format!("uploading to the board failed: {error}")),
         }
-        let id = board
-            .post_labelled(&channel.0, &text, None, &carried, &labels)
-            .await
-            .map_err(|error| format!("posting to {} failed: {error}", channel.0))?;
-        self.warm_media(&attachments::sent(media, attached));
-        self.directory.add_aside(&channel.0, &id);
-        Ok(id)
     }
 
-    /// The root `id`, which must be a note of `channel`.
-    async fn note_in(&self, board: &client::Client, channel: &ChannelId, id: &str) -> Result<Message, String> {
-        let root = self.root_in(board, channel, id).await?;
-        if !notes::is_note(&root) {
+    /// The thread of `id`, whose root must be a note of `channel`.
+    async fn note_in(&self, board: &client::Client, channel: &ChannelId, id: &str) -> Result<Detail, String> {
+        let thread = self.thread_in(board, channel, id).await?;
+        if !notes::is_note(&thread.message) {
             return Err(format!("#{id} is not a note"));
         }
-        Ok(root)
+        Ok(thread)
+    }
+
+    /// `threads` of notes, each root as its edits left it (`notes::current`).
+    /// Only a note with a later reply than the one holding its files costs a
+    /// read of its thread.
+    pub(crate) async fn current_notes(&self, board: &client::Client, mut threads: Vec<TaskThread>) -> Result<Vec<TaskThread>, String> {
+        for thread in &mut threads {
+            let last = thread.last.as_slice();
+            let unread = notes::files_reply(&thread.message).is_some_and(|id| !last.iter().any(|reply| reply.id == id));
+            thread.message = if unread {
+                let detail = board.thread(&thread.message.id).await.map_err(unanswered)?;
+                notes::current(&thread.message, &detail.replies)
+            } else {
+                notes::current(&thread.message, last)
+            };
+        }
+        Ok(threads)
     }
 
     /// The notes among `ids`, each of which must be one of `channel`'s.
@@ -301,7 +311,8 @@ impl Host {
         }
         let mut found = Vec::new();
         for id in ids {
-            found.push(self.note_in(board, channel, id).await?);
+            let thread = self.note_in(board, channel, id).await?;
+            found.push(notes::current(&thread.message, &thread.replies));
         }
         Ok(found)
     }
@@ -499,27 +510,169 @@ mod tests {
         NoteEdit { note, text, keep, media, files: &[] }
     }
 
+    const REPLIED: (&str, &str, u16, &str) = ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#);
+    const UPLOADED: (&str, &str, u16, &str) = ("POST", "/attachments", 200, r#"{"attachment":{"id":"a9"}}"#);
+    const FILES_HERE: &str = "This note's files are the ones on this reply, in place of any above.";
+    const NO_WORDS: &str = "This note has no words now, whatever it reads above. Its files are the ones on this reply.";
+
+    fn replied(files: &[&str], line: &str) -> String {
+        let files = if files.is_empty() { String::new() } else { format!(r#""attachments":{},"#, serde_json::json!(files)) };
+        format!(r#"POST /messages {{{files}"re":"61","text":{}}}"#, serde_json::json!(line))
+    }
+
+    /// An edit of note 61 and what it is to write.
+    struct Case<'a> {
+        text: &'a str,
+        keep: &'a [String],
+        media: &'a [String],
+        writes: Vec<String>,
+    }
+
+    fn no_new_root(written: &[String]) {
+        for line in written.iter().filter(|line| line.starts_with("POST /messages {")) {
+            assert!(line.contains(r#""re":"61""#) && !line.contains(r#""channel""#), "a new root: {line}");
+        }
+        assert!(!written.iter().any(|line| line.contains("note.discarded")), "{written:?}");
+    }
+
     #[tokio::test]
-    async fn an_edited_note_is_posted_with_what_it_keeps_and_adds_then_the_old_one_discarded() {
+    async fn an_edit_that_adds_a_photo_to_a_note_of_words_keeps_the_note_and_replies_with_its_files() {
         let (url, seen) = recording_board(vec![
-            ("GET", "/messages/61", 200, CARRYING),
-            ("GET", "/attachments/a2", 200, "log"),
-            ("POST", "/attachments", 200, r#"{"attachment":{"id":"a9"}}"#),
-            ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#),
+            ("GET", "/messages/63", 200, PLAIN),
+            UPLOADED,
+            REPLIED,
+            ("POST", "/messages/63/edit", 200, r#"{"ok":true}"#),
             OK,
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
         let added = vec![format!("{}.jpg", sha(b"photo"))];
         host.uploads.write(&added[0], 0, "cGhvdG8=", true).await.expect("an upload");
-        let keep = vec![SECOND_PHOTO.to_owned(), sha(b"log")];
-        let id = host.edit_note(&channel(), edit("61", "new prices", &keep, &added)).await.expect("edited");
-        assert_eq!(id, "70");
+        assert_eq!(host.edit_note(&channel(), edit("63", "words and a photo", &[], &added)).await, Ok("63".to_owned()));
         let written = writes(&seen);
-        let [upload, posted, discarded] = written.as_slice() else { panic!("{written:?}") };
+        let [upload, reply, words, labels] = written.as_slice() else { panic!("{written:?}") };
         assert!(upload.starts_with("POST /attachments"), "{upload}");
-        assert_eq!(posted, r#"POST /messages {"attachments":["a2","a3","a9"],"channel":"agent-terminal","labels":{"note":"1"},"text":"new prices"}"#);
-        assert!(discarded.starts_with(r#"POST /messages/61/labels {"set":{"note.discarded":"#), "{discarded}");
+        assert_eq!(reply, &format!(r#"POST /messages {{"attachments":["a9"],"re":"63","text":"{FILES_HERE}"}}"#));
+        assert_eq!(words, r#"POST /messages/63/edit {"text":"words and a photo"}"#);
+        assert_eq!(labels, r#"POST /messages/63/labels {"set":{"note.files":"70"}}"#);
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_changes_files_or_leaves_no_words_is_written_beside_the_same_note() {
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, CARRYING),
+            ("GET", "/attachments/a2", 200, "log"),
+            UPLOADED,
+            REPLIED,
+            ("POST", "/messages/61/edit", 200, r#"{"ok":true}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let all = [FIRST_PHOTO.to_owned(), sha(b"log"), SECOND_PHOTO.to_owned()];
+        let added = [format!("{}.jpg", sha(b"photo"))];
+        host.uploads.write(&added[0], 0, "cGhvdG8=", true).await.expect("an upload");
+        let pointed = r#"POST /messages/61/labels {"set":{"note.files":"70"}}"#.to_owned();
+        let blanked = r#"POST /messages/61/labels {"set":{"note.blank":"1","note.files":"70"}}"#.to_owned();
+        let reworded = r#"POST /messages/61/edit {"text":"new prices"}"#.to_owned();
+        let cases = [
+            Case { text: "price list", keep: &all, media: &added, writes: vec![replied(&["a1", "a2", "a3", "a9"], FILES_HERE), pointed.clone()] },
+            Case { text: "new prices", keep: &all[1..], media: &[], writes: vec![replied(&["a2", "a3"], FILES_HERE), reworded, pointed.clone()] },
+            Case { text: "price list", keep: &[], media: &added, writes: vec![replied(&["a9"], FILES_HERE), pointed] },
+            Case { text: " ", keep: &all, media: &[], writes: vec![replied(&["a1", "a2", "a3"], NO_WORDS), blanked.clone()] },
+            Case { text: "", keep: &all[..1], media: &added, writes: vec![replied(&["a1", "a9"], NO_WORDS), blanked] },
+        ];
+        for Case { text, keep, media, writes: expected } in cases {
+            let before = writes(&seen).len();
+            assert_eq!(host.edit_note(&channel(), edit("61", text, keep, media)).await, Ok("61".to_owned()));
+            let mut written = writes(&seen).split_off(before);
+            no_new_root(&written);
+            written.retain(|line| !line.starts_with("POST /attachments"));
+            assert_eq!(written, expected, "{text:?} keeping {}", keep.len());
+        }
+    }
+
+    /// `CARRYING` after an edit dropped the log, added a file and took the words
+    /// out: its files are on reply 70, with an agent's word after it.
+    const REVISED: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"price list","labels":{"note":"1","note.files":"70","note.blank":"1"},"attachments":[
+        {"id":"a1","name":"1111111111111111111111111111111111111111111111111111111111111111.jpg"},
+        {"id":"a2","name":"prices.log","size":3}]},"replies":[
+        {"id":"70","re":"61","text":"files","attachments":[
+            {"id":"a1","name":"1111111111111111111111111111111111111111111111111111111111111111.jpg"},
+            {"id":"a3","name":"2222222222222222222222222222222222222222222222222222222222222222.jpg"}]},
+        {"id":"71","re":"61","text":"seen"}]}"#;
+
+    #[tokio::test]
+    async fn the_canvas_and_a_goal_read_an_edited_note_as_its_edits_left_it() {
+        let root = serde_json::from_str::<serde_json::Value>(REVISED).expect("a thread");
+        let listed = serde_json::json!({"threads": [{"message": root["message"], "replies": 2, "last": root["replies"][1]}]});
+        let listed: &'static str = Box::leak(listed.to_string().into_boxed_str());
+        let (url, seen) = recording_board(vec![
+            ("GET", "/tasks", 200, r#"{"tasks":[]}"#),
+            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, listed),
+            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, r#"{"threads":[]}"#),
+            ("GET", "/messages/61", 200, REVISED),
+            ("POST", "/messages", 200, r#"{"message":{"id":"80"}}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let [note] = canvas.notes.as_slice() else { panic!("{:?}", canvas.notes) };
+        let media: Vec<&str> = note.media.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!((note.id.as_str(), note.text.as_str(), media), ("61", "", vec![FIRST_PHOTO, SECOND_PHOTO]));
+        host.post(Posting {
+            channel: &channel(),
+            text: "New photos for the team page",
+            thread: None,
+            mentions: &[],
+            media: &[],
+            files: &[],
+            resume: false,
+            terms: None,
+            agrees: None,
+            hardline: None,
+            notes: &["61".to_owned()],
+        })
+        .await
+        .expect("a goal");
+        assert_eq!(writes(&seen)[0], r#"POST /messages {"attachments":["a1","a3"],"channel":"agent-terminal","text":"New photos for the team page"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_note_edited_again_starts_from_the_files_of_its_last_edit() {
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, REVISED),
+            REPLIED,
+            ("POST", "/messages/61/edit", 200, r#"{"ok":true}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let keep = [SECOND_PHOTO.to_owned()];
+        assert_eq!(host.edit_note(&channel(), edit("61", "words again", &keep, &[])).await, Ok("61".to_owned()));
+        assert_eq!(
+            writes(&seen),
+            [
+                replied(&["a3"], FILES_HERE),
+                r#"POST /messages/61/edit {"text":"words again"}"#.to_owned(),
+                r#"POST /messages/61/labels {"set":{"note.files":"70"}}"#.to_owned(),
+                r#"POST /messages/61/labels {"unset":["note.blank"]}"#.to_owned(),
+            ]
+        );
+        // Its old words back, and every file: only the label that hid them goes.
+        let before = writes(&seen).len();
+        let all = [FIRST_PHOTO.to_owned(), SECOND_PHOTO.to_owned()];
+        assert_eq!(host.edit_note(&channel(), edit("61", "price list", &all, &[])).await, Ok("61".to_owned()));
+        let written = writes(&seen).split_off(before);
+        assert_eq!(
+            written,
+            [
+                replied(&["a1", "a3"], FILES_HERE),
+                r#"POST /messages/61/labels {"set":{"note.files":"70"}}"#.to_owned(),
+                r#"POST /messages/61/labels {"unset":["note.blank"]}"#.to_owned(),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -553,43 +706,30 @@ mod tests {
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let refused = host.edit_note(&channel(), edit("63", "words", &[], &[])).await.expect_err("refused");
+        let refused = host.edit_note(&channel(), edit("63", "other words", &[], &[])).await.expect_err("refused");
         assert!(refused.starts_with("editing #63 failed:"), "{refused}");
-        assert_eq!(writes(&seen), [r#"POST /messages/63/edit {"text":"words"}"#]);
+        assert_eq!(writes(&seen), [r#"POST /messages/63/edit {"text":"other words"}"#]);
     }
 
     #[tokio::test]
-    async fn an_edit_that_changes_files_or_leaves_no_words_is_a_new_note() {
-        let (url, seen) = recording_board(vec![
-            ("GET", "/messages/61", 200, CARRYING),
-            ("GET", "/attachments/a2", 200, "log"),
-            ("POST", "/attachments", 200, r#"{"attachment":{"id":"a9"}}"#),
-            ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#),
-            OK,
-        ])
-        .await;
+    async fn an_edit_that_drops_every_file_says_so_beside_the_note() {
+        let (url, seen) = recording_board(vec![("GET", "/messages/61", 200, CARRYING), REPLIED, OK]).await;
         let (host, _) = goal_host(&url, &[]).await;
-        let all = [FIRST_PHOTO.to_owned(), sha(b"log"), SECOND_PHOTO.to_owned()];
-        let added = [format!("{}.jpg", sha(b"photo"))];
-        host.uploads.write(&added[0], 0, "cGhvdG8=", true).await.expect("an upload");
-        for (text, keep, media) in [("words", &all[..], &added[..]), ("words", &all[1..], &[][..]), (" ", &all[..], &[][..])] {
-            let before = writes(&seen).len();
-            assert_eq!(host.edit_note(&channel(), edit("61", text, keep, media)).await, Ok("70".to_owned()));
-            let written = writes(&seen).split_off(before);
-            assert!(written.iter().any(|line| line.starts_with("POST /messages {")), "{written:?}");
-            assert!(written.iter().any(|line| line.starts_with(r#"POST /messages/61/labels {"set":{"note.discarded":"#)), "{written:?}");
-            assert!(!written.iter().any(|line| line.starts_with("POST /messages/61/edit")), "{written:?}");
-        }
+        assert_eq!(host.edit_note(&channel(), edit("61", "price list", &[], &[])).await, Ok("61".to_owned()));
+        let written = writes(&seen);
+        no_new_root(&written);
+        assert_eq!(written, [replied(&[], "This note carries no files now."), r#"POST /messages/61/labels {"set":{"note.files":"70"}}"#.to_owned()]);
     }
 
     #[tokio::test]
-    async fn an_edit_that_cannot_be_posted_discards_nothing() {
+    async fn an_edit_whose_files_cannot_be_written_changes_nothing_on_the_note() {
         let (url, seen) = recording_board(vec![("GET", "/messages/61", 200, CARRYING), ("POST", "/messages", 409, r#"{"error":{"code":"nope","message":"no"}}"#), OK]).await;
         let (host, _) = goal_host(&url, &[]).await;
         let keep = vec![FIRST_PHOTO.to_owned()];
-        host.edit_note(&channel(), edit("61", "", &keep, &[])).await.expect_err("not posted");
+        let refused = host.edit_note(&channel(), edit("61", "new prices", &keep, &[])).await.expect_err("not posted");
+        assert!(refused.starts_with("editing #61 failed:"), "{refused}");
         let written = writes(&seen);
-        assert!(matches!(written.as_slice(), [posted] if posted.starts_with("POST /messages ")), "{written:?}");
+        assert!(matches!(written.as_slice(), [reply] if reply.starts_with(r#"POST /messages {"attachments":["a1"],"re":"61""#)), "{written:?}");
     }
 
     #[tokio::test]

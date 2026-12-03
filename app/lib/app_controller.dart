@@ -914,11 +914,10 @@ final class AppController extends ChangeNotifier {
   }
 
   /// Types over [note], keeping [keep] of what it carries and adding [media].
-  /// With words and the same files it changes where it is; otherwise a new note
-  /// takes its place. A note not on the board yet is its pending add, which
-  /// takes the words unless it is already on its way. Offline it waits for the
-  /// link. Returns the name the canvas draws the words under, or null with
-  /// nothing to keep.
+  /// It stays the same note whatever changes. A note not on the board yet is
+  /// its pending add, which takes the words unless it is already on its way.
+  /// Offline it waits for the link. Returns the name the canvas draws it under,
+  /// or null with nothing to keep.
   String? editNote(
     String channel,
     String note,
@@ -940,35 +939,38 @@ final class AppController extends ChangeNotifier {
       _sendCanvas(add.id);
       return add.localId;
     }
-    final server = _state.canvases[channel]?.notes ?? const <CanvasNote>[];
     final shown = viewOf(_state).canvases[channel]?.notes.where((each) => each.id == id).firstOrNull;
     final earlier = [
       for (final each in _state.mutations.of<NoteEdit>())
-        if (each.channel == channel && each.note == id && each.inPlace) each,
+        if (each.channel == channel && each.note == id) each,
     ];
+    final wanted = {for (final item in keep) item.id};
+    // What an earlier edit picked and the host may not have yet goes with this one.
+    final unheld = {
+      for (final each in earlier)
+        if (!each.done)
+          for (final item in each.media)
+            if (wanted.contains(item.id)) item.id: item,
+    };
     final edit = NoteEdit(
       id: ++_mutationId,
       channel: channel,
       note: id,
       text: text,
       at: _now(),
-      held: shown?.media ?? keep,
-      kept: keep,
+      kept: [for (final item in keep) if (!unheld.containsKey(item.id)) item],
       was: {
-        for (final each in server)
-          if (each.id == id) each.text,
-        ?shown?.text,
-        for (final each in earlier) ...[...each.was, each.text],
+        for (final each in _state.canvases[channel]?.notes ?? const <CanvasNote>[])
+          if (each.id == id) noteReading(each.text, each.media),
+        if (shown != null) noteReading(shown.text, shown.media),
+        for (final each in earlier) ...[...each.was, noteReading(each.text, each.carried)],
       },
-      media: media,
-      before: {for (final each in server) each.id},
+      media: [...unheld.values, ...media.where((item) => !unheld.containsKey(item.id))],
     );
-    // New words typed where earlier ones stand take their place.
-    if (edit.inPlace) {
-      _state = _state.copyWith(mutations: _state.mutations.where((each) => !earlier.contains(each)));
-    }
+    // It takes the place of the edits before it, so a note has one on its way.
+    _state = _state.copyWith(mutations: _state.mutations.where((each) => !earlier.contains(each)));
     _ask(edit);
-    return edit.noteId;
+    return id;
   }
 
   /// Moves or discards [notes] of [channel]; [kept] are the notes as they

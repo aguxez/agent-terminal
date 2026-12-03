@@ -413,7 +413,6 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
           ),
       ],
       places: {..._desk.places, draftNote: ?draftAt},
-      over: {for (final card in ground) card.id: ?card.replaces},
     );
     for (final MapEntry(key: id, value: seat) in next.thoughts.entries) {
       _desk.places.putIfAbsent(thoughtPlace(id), () => seat.topLeft);

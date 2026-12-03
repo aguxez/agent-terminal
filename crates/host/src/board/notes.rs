@@ -25,6 +25,12 @@ pub const BEGAN_LABEL: &str = "note.began";
 /// The unix second that goal's lead heard of it.
 pub const TOLD_LABEL: &str = "note.told";
 pub const DISCARDED_LABEL: &str = "note.discarded";
+/// On an edited note: the reply in its thread that carries its files from then
+/// on, since the board edits a message's text and never its files.
+pub const FILES_LABEL: &str = "note.files";
+/// On a note edited to no words: the board takes no blank text for a message
+/// without files, so the old words stay on it, unread.
+pub const BLANK_LABEL: &str = "note.blank";
 /// On a note shared in from another app: `text`, `link` or `file`.
 pub const BROUGHT_LABEL: &str = "note.brought";
 pub const FROM_LABEL: &str = "note.from";
@@ -124,14 +130,79 @@ pub fn editable(root: &Message) -> Result<(), String> {
     }
 }
 
+/// The reply `root`'s files are read from, once an edit has written one.
+pub fn files_reply(root: &Message) -> Option<&str> {
+    root.labels.get(FILES_LABEL).map(String::as_str)
+}
+
+/// A note as its edits left it: `root` with the words and files it has now.
+/// `replies` holds the one [`files_reply`] names. Whatever reads a note's words
+/// or files reads this, never the root alone.
+pub fn current(root: &Message, replies: &[Message]) -> Message {
+    let mut note = root.clone();
+    if root.labels.contains_key(BLANK_LABEL) {
+        note.text.clear();
+    }
+    if let Some(revised) = files_reply(root).and_then(|id| replies.iter().find(|reply| reply.id == id)) {
+        note.attachments.clone_from(&revised.attachments);
+    }
+    note
+}
+
+/// What an edit writes on a note, which keeps its id whatever changes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Revision {
+    /// A reply to post in the note's thread, carrying all the files it has from
+    /// now, in these words for whoever reads the thread on the board.
+    pub reply: Option<&'static str>,
+    /// New words for the board's own edit of the note.
+    pub words: Option<String>,
+    blank: bool,
+    hide: bool,
+}
+
+impl Revision {
+    /// The labels that make the note read as edited, `reply` being the id of the
+    /// reply just posted.
+    pub fn labels(&self, reply: Option<&str>) -> Change {
+        let mut set = BTreeMap::new();
+        if let Some(reply) = reply {
+            set.insert(FILES_LABEL.to_owned(), reply.to_owned());
+        }
+        if self.hide {
+            set.insert(BLANK_LABEL.to_owned(), "1".to_owned());
+        }
+        Change { set, unset: if self.blank { Vec::new() } else { vec![BLANK_LABEL] } }
+    }
+}
+
+/// How the note `root`, reading as `now`, comes to say `text` and carry `files`
+/// (attachment ids).
+pub fn revision(root: &Message, now: &Message, text: &str, files: &[String]) -> Revision {
+    let blank = text.trim().is_empty();
+    let refiled = !now.attachments.iter().map(|file| &file.id).eq(files);
+    let emptied = blank && !now.text.trim().is_empty();
+    let refilled = !blank && root.labels.contains_key(BLANK_LABEL);
+    let reply = (refiled || emptied || refilled).then_some(match (blank, files.is_empty()) {
+        (true, _) => "This note has no words now, whatever it reads above. Its files are the ones on this reply.",
+        (false, true) => "This note carries no files now.",
+        (false, false) => "This note's files are the ones on this reply, in place of any above.",
+    });
+    Revision { reply, words: (!blank && text != root.text).then(|| text.to_owned()), blank, hide: blank && !root.text.trim().is_empty() }
+}
+
 /// The attachments of `note` an edit carries over, in the note's order: one for
-/// each media id in `keep`, so one of two copies of a file can be dropped.
-/// `files` maps attachment ids to their media.
+/// each media id in `keep`, so one of two copies of a file can be dropped, and
+/// every one with no media, which nobody was shown to drop. `files` maps
+/// attachment ids to their media.
 pub fn kept(note: &Message, files: &BTreeMap<String, Media>, keep: &[String]) -> Result<Vec<String>, String> {
     let mut wanted: Vec<&str> = keep.iter().map(String::as_str).collect();
     let mut carried = Vec::new();
     for file in &note.attachments {
-        let Some(media) = files.get(&file.id) else { continue };
+        let Some(media) = files.get(&file.id) else {
+            carried.push(file.id.clone());
+            continue;
+        };
         if let Some(at) = wanted.iter().position(|id| *id == media.id) {
             wanted.swap_remove(at);
             carried.push(file.id.clone());
@@ -682,6 +753,30 @@ mod tests {
         assert_eq!(carried(&[]), Ok(Vec::new()));
         assert_eq!(carried(&["y", "w"]), Err("#61 carries no file w".to_owned()));
         assert_eq!(carried(&["y", "y"]), Err("#61 carries no file y".to_owned()));
+        let unread = BTreeMap::from([("a1".to_owned(), media("x"))]);
+        assert_eq!(kept(&carrying, &unread, &[]), Ok(vec!["a2".to_owned(), "a3".to_owned(), "a4".to_owned()]), "what nobody saw stays");
+    }
+
+    #[test]
+    fn a_note_reads_as_its_edits_left_it() {
+        let root = message(json!({"id": "61", "text": "old", "attachments": [{"id": "a1"}]}));
+        let reply = message(json!({"id": "70", "re": "61", "text": "files", "attachments": [{"id": "a2"}]}));
+        let read = |labels: Value| {
+            let mut root = root.clone();
+            root.labels = serde_json::from_value(labels).expect("labels");
+            let now = current(&root, std::slice::from_ref(&reply));
+            (now.id, now.text, now.attachments.into_iter().map(|file| file.id).collect::<Vec<_>>())
+        };
+        let id = || "61".to_owned();
+        assert_eq!(read(json!({})), (id(), "old".to_owned(), vec!["a1".to_owned()]));
+        assert_eq!(read(json!({"note.files": "70"})), (id(), "old".to_owned(), vec!["a2".to_owned()]));
+        assert_eq!(read(json!({"note.blank": "1"})), (id(), String::new(), vec!["a1".to_owned()]));
+        let edited = note("61", "old", json!({"note.files": "70", "note.blank": "1"})).message;
+        let drawn = current(&edited, std::slice::from_ref(&reply));
+        let thread = [TaskThread { message: drawn, replies: 1, last: None }];
+        let media = Media { id: "x".into(), kind: at_proto::MediaKind::Photo, file: None };
+        let cards = canvas(&thread, &homes(), &BTreeMap::from([("a2".to_owned(), media.clone())]), &faces());
+        assert_eq!((cards[0].text.as_str(), cards[0].media.clone()), ("", vec![media]));
     }
 
     #[test]
