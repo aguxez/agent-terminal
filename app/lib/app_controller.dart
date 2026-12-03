@@ -754,6 +754,7 @@ final class AppController extends ChangeNotifier {
     String? agrees,
     HardLineAnswer? hardline,
     List<String> notes = const [],
+    int? origin,
   }) {
     if (_gateway == null || _state.connection != Connection.live) return false;
     if (text.trim().isEmpty && media.isEmpty && hardline == null) return false;
@@ -770,6 +771,7 @@ final class AppController extends ChangeNotifier {
       terms: thread == null ? terms : null,
       hardline: thread == null ? null : hardline,
       notes: thread == null ? notes : const [],
+      origin: origin,
       agrees: switch (agrees) {
         final id? when thread != null => ReadBack(id: id, agreed: DateTime.now().millisecondsSinceEpoch ~/ 1000),
         _ => null,
@@ -876,6 +878,7 @@ final class AppController extends ChangeNotifier {
       agrees: failed.agrees?.id,
       hardline: failed.hardline,
       notes: failed.notes,
+      origin: failed.origin ?? failed.request,
     );
   }
 

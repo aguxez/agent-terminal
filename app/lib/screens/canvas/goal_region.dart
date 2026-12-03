@@ -16,6 +16,7 @@ import '../../state/canvas_layout.dart';
 import '../../state/canvas_model.dart';
 import '../focus_ring.dart';
 import '../menu_parts.dart';
+import '../send_options.dart' show SendActions;
 import '../strip_tile.dart';
 
 /// The head's width steps by this much as it grows, so a pinch wraps its title
@@ -104,24 +105,11 @@ class GoalRegion extends StatelessWidget {
           ),
           child: _inside(),
         ),
-        Positioned(
-          left: 0,
-          top: 0,
-          child: ValueListenableBuilder<Handover>(
-            valueListenable: handover,
-            builder: (_, now, head) {
-              final scale = now.headScaleIn(height, metrics.headWords);
-              final width = scale == 1
-                  ? metrics.regionWidth
-                  : (metrics.regionWidth / scale / _wrapStep).floor() * _wrapStep;
-              return Transform.scale(
-                scale: scale,
-                alignment: Alignment.topLeft,
-                child: SizedBox(width: width, height: metrics.headHeight, child: head),
-              );
-            },
-            child: _Head(goal: goal, unread: unread, lit: lit, onTap: onHead),
-          ),
+        _GrownHead(
+          handover: handover,
+          metrics: metrics,
+          height: height,
+          child: _Head(goal: goal, unread: unread, lit: lit, onTap: onHead),
         ),
       ],
     );
@@ -160,6 +148,109 @@ class GoalRegion extends StatelessWidget {
                 child: StripTile(agent: tile(agent), onTap: () => onAgent(agent)),
               ),
           ],
+        ],
+      );
+}
+
+/// A region's head, grown to stay readable as the canvas is pinched away.
+class _GrownHead extends StatelessWidget {
+  const _GrownHead({required this.handover, required this.metrics, required this.height, required this.child});
+
+  final ValueListenable<Handover> handover;
+  final CanvasMetrics metrics;
+
+  /// The region's.
+  final double height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+        left: 0,
+        top: 0,
+        child: ValueListenableBuilder<Handover>(
+          valueListenable: handover,
+          builder: (_, now, head) {
+            final scale = now.headScaleIn(height, metrics.headWords);
+            final width =
+                scale == 1 ? metrics.regionWidth : (metrics.regionWidth / scale / _wrapStep).floor() * _wrapStep;
+            return Transform.scale(
+              scale: scale,
+              alignment: Alignment.topLeft,
+              child: SizedBox(width: width, height: metrics.headHeight, child: head),
+            );
+          },
+          child: child,
+        ),
+      );
+}
+
+/// A goal on its way from this phone: where its region will be, with its title
+/// and the quiet word for how it goes. One that did not go offers another try
+/// and its removal.
+class StartingRegion extends StatelessWidget {
+  const StartingRegion({
+    required this.goal,
+    required this.metrics,
+    required this.handover,
+    required this.onRetry,
+    required this.onDelete,
+    super.key,
+  });
+
+  final StartingGoal goal;
+  final CanvasMetrics metrics;
+  final ValueListenable<Handover> handover;
+  final VoidCallback onRetry;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+        clipBehavior: Clip.hardEdge,
+        fit: StackFit.expand,
+        children: [
+          IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: AtColors.line)))),
+          _GrownHead(
+            handover: handover,
+            metrics: metrics,
+            height: metrics.regionHeight(0),
+            child: Semantics(
+              container: true,
+              liveRegion: goal.unsent,
+              label: 'new goal, ${goal.title}, ${goal.line.replaceFirst('// ', '')}',
+              excludeSemantics: true,
+              child: Padding(
+                padding: const EdgeInsets.all(AtSpace.space3),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Lbl(goal.line, color: goal.unsent ? AtColors.ink : null),
+                    const SizedBox(height: AtSpace.space1),
+                    Text(goal.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: AtText.ui),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (goal.unsent)
+            Positioned(
+              left: AtSpace.space3,
+              right: AtSpace.space3,
+              bottom: AtSpace.space3,
+              child: ValueListenableBuilder<Handover>(
+                valueListenable: handover,
+                builder: (_, now, acts) => IgnorePointer(
+                  ignoring: now.isFar,
+                  child: ExcludeSemantics(excluding: now.isFar, child: Opacity(opacity: now.inside, child: acts)),
+                ),
+                child: Row(
+                  children: [
+                    AtButton(label: 'Try again', onPressed: onRetry, look: ButtonLook.ghost, small: true, expand: false),
+                    const SizedBox(width: AtSpace.space2),
+                    AtButton(label: SendActions.deleteLabel, onPressed: onDelete, look: ButtonLook.ghost, small: true, expand: false),
+                  ],
+                ),
+              ),
+            ),
         ],
       );
 }

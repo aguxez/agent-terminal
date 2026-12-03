@@ -771,7 +771,7 @@ void main() {
       expect(logged(sent(), task('13')).posts, isEmpty);
     });
 
-    test('clears once the log holds it as a message', () {
+    test('stays on its way while the log holds it only as a message, which no goal is yet', () {
       final message = {
         'kind': 'message',
         'id': '13',
@@ -779,7 +779,7 @@ void main() {
         'at': 1795340000,
         'text': 'add a reminder email',
       };
-      expect(logged(sent(), message).posts, isEmpty);
+      expect(logged(sent(), message).posts.keys, [7]);
     });
 
     test('stays sending while the log holds only another task', () {

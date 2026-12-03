@@ -99,7 +99,7 @@ void main() {
           ChannelMsg(
             channel: 'nails',
             from: 0,
-            entries: [ChannelMessage(id: '13', by: YouAuthor(), at: 1762880000, text: 'ship it')],
+            entries: [ChannelGoal(id: '13', by: YouAuthor(), at: 1762880000, text: 'ship it', state: TaskState.working, tasks: 0)],
           ),
         ),
       );
@@ -116,7 +116,7 @@ void main() {
 
     group('a post never stays sending for good', () {
       const sent = PendingPost(request: 7, channel: 'nails', text: 'ship it', at: 1762880000);
-      const mine = ChannelMessage(id: '13', by: YouAuthor(), at: 1762880002, text: 'ship it');
+      const mine = ChannelGoal(id: '13', by: YouAuthor(), at: 1762880002, text: 'ship it', state: TaskState.working, tasks: 0);
 
       AppState logged(AppState state, List<ChannelEntry> entries) =>
           reduce(state, ServerEvent(ChannelMsg(channel: 'nails', from: 0, entries: entries)));
@@ -161,6 +161,25 @@ void main() {
         final acked = reduce(dropped, const ServerEvent(PostedMsg(request: 7, id: '13')));
         expect(acked.posts[7]?.delivery, Delivery.sending);
         expect(logged(acked, const [mine]).posts, isEmpty);
+      });
+
+      test("a goal's post waits for the log after a reconnect before it reads unconfirmed", () {
+        final dropped = reduce(postSent(server, sent), const ConnectionEvent(Connection.reconnecting));
+        const welcome = Welcome(proto: 1, host: 'devbox', session: 's', mirrorArgv: []);
+        final back = reduce(dropped, const ServerEvent(welcome));
+        expect(back.posts[7]?.delivery, Delivery.checking);
+        expect(back.posts[7]!.notSent(back.connection), isFalse);
+
+        final without = logged(back, const []);
+        expect(without.posts[7]?.delivery, Delivery.unconfirmed);
+        expect(without.posts[7]!.notSent(without.connection), isTrue);
+        expect(logged(back, const [mine]).posts, isEmpty);
+      });
+
+      test('a goal named by the board keeps the name it had across a retry', () {
+        const again = PendingPost(request: 9, channel: 'nails', text: 'ship it', origin: 7);
+        final acked = reduce(postSent(server, again), const ServerEvent(PostedMsg(request: 9, id: '13')));
+        expect(acked.canvasNames, {'g7': '13'});
       });
 
       test('the board refusing it ends in failed', () {

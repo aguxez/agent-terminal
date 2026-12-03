@@ -459,6 +459,7 @@ final class PendingPost extends Mutation {
     this.agrees,
     this.hardline,
     this.notes = const [],
+    this.origin,
   }) : super(id: request);
 
   /// The phone's own id, echoed by `posted` / `post_failed`.
@@ -496,6 +497,18 @@ final class PendingPost extends Mutation {
   /// At the top level: the notes the goal was gathered from.
   final List<String> notes;
 
+  /// The request this one sends again; null on a first try.
+  final int? origin;
+
+  /// What the canvas calls the goal a top-level post makes, until the host
+  /// numbers it: the same across its retries.
+  String get goalName => 'g${origin ?? request}';
+
+  /// A goal that, as far as this phone knows, the board does not have: it never
+  /// took it, or the link came back and nothing shows it did.
+  bool notSent(Connection connection) =>
+      delivery == Delivery.failed || delivery == Delivery.unconfirmed && connection == Connection.live;
+
   PendingPost _with({Delivery? delivery, String? reason, String? postedId, double? uploaded}) => PendingPost(
         request: request,
         channel: channel,
@@ -512,6 +525,7 @@ final class PendingPost extends Mutation {
         agrees: agrees,
         hardline: hardline,
         notes: notes,
+        origin: origin,
       );
 
   @override
@@ -546,13 +560,17 @@ final class PendingPost extends Mutation {
     return holdLifted(this, state, channel, task);
   }
 
-  /// A top-level post the host made a goal comes back as a task with the
-  /// post's id, not a message (goal-threads plan); either one lands it.
+  /// A top-level post lands once the host shows it as a goal or a task: the
+  /// board takes it as a message first, which the canvas does not draw.
   @override
   bool settledBy(AppState server) {
     final id = postedId;
     final entries = server.channels[channel]?.entries ?? const <ChannelEntry>[];
-    if (id == null) return delivery == Delivery.unconfirmed && _shownUnacked(entries);
+    if (id == null) {
+      final unsure = delivery == Delivery.unconfirmed || delivery == Delivery.checking;
+      return unsure && _shownUnacked(entries);
+    }
+    if (thread == null) return _goalShown(server, entries, id) && !_notesLoose(server);
     // A Looks right stays drawn until the goal itself reads agreed, which the
     // host writes just after the reply lands.
     if (agrees case final agreed?) {
@@ -573,6 +591,20 @@ final class PendingPost extends Mutation {
         });
   }
 
+  bool _goalShown(AppState server, List<ChannelEntry> entries, String id) =>
+      entries.any((e) => (e is ChannelGoal && e.id == id) || (e is ChannelTask && e.id == id)) ||
+      server.workspaces.any((w) => w.channel?.id == channel && (w.channel!.goals.any((goal) => goal.id == id)));
+
+  /// The canvas still lists a gathered note as loose: letting the post go now
+  /// would draw it back for a moment.
+  bool _notesLoose(AppState server) =>
+      server.canvases[channel]?.notes.any((note) => note.goal == null && notes.contains(note.id)) ?? false;
+
+  /// The goal in [entries] that is this top-level post, where the board's
+  /// answer naming it has not come.
+  String? goalAmong(List<ChannelEntry> entries) =>
+      thread != null || postedId != null ? null : entries.whereType<ChannelGoal>().where(_isMine).firstOrNull?.id;
+
   /// Whether [entry] is [thread] still holding a question older than [answered].
   bool _stillAsks(ChannelEntry entry, int answered) => switch (entry) {
         ChannelTask(:final id, :final hold?) || ChannelGoal(:final id, :final hold?) =>
@@ -583,17 +615,18 @@ final class PendingPost extends Mutation {
   /// An unconfirmed post whose ack was lost may still be on the board: the log
   /// holds your words in this thread, no earlier than it was sent (the same
   /// match a prompt makes of the host's turns).
-  bool _shownUnacked(List<ChannelEntry> entries) {
+  bool _shownUnacked(List<ChannelEntry> entries) => entries.any(_isMine);
+
+  bool _isMine(ChannelEntry e) {
     final sent = PendingPrompt.squash(text);
     if (sent.isEmpty || hardline != null) return false;
     final from = (at ?? 0) - PendingPrompt.clockSlack;
-    return entries.any((e) => switch (e) {
-          ChannelMessage() =>
-            e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt.squash(e.text) == sent,
-          ChannelGoal() =>
-            thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt.squash(e.text) == sent,
-          ChannelTask() || ChannelHost() || ChannelUnknown() => false,
-        });
+    return switch (e) {
+      ChannelMessage() =>
+        thread != null && e.by is YouAuthor && e.thread == thread && e.at >= from && PendingPrompt.squash(e.text) == sent,
+      ChannelGoal() => thread == null && e.by is YouAuthor && e.at >= from && PendingPrompt.squash(e.text) == sent,
+      ChannelTask() || ChannelHost() || ChannelUnknown() => false,
+    };
   }
 
   /// What was sending may or may not have reached the board; one the board
@@ -1122,7 +1155,12 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
         processes: const {},
         // Anything sent before the drop may or may not have reached the host.
         mutations: from.mutations.map(
-          (m) => m is PendingPrompt && m.delivery == Delivery.sending ? m.withDelivery(Delivery.checking) : m,
+          (m) => switch (m) {
+            PendingPrompt() when m.delivery == Delivery.sending => m.withDelivery(Delivery.checking),
+            // Its channel's log, sent again, decides before it reads not sent.
+            PendingPost(thread: null) when m.delivery == Delivery.unconfirmed => m.withDelivery(Delivery.checking),
+            _ => m,
+          },
         ),
       );
     case FleetMsg():
@@ -1311,7 +1349,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       final current = log.entries;
       final kept = msg.from >= current.length ? current : current.sublist(0, msg.from);
       final next = [...kept, ...msg.entries];
-      return state.copyWith(
+      return _goalsChecked(state, msg.channel).copyWith(
         channels: {
           ...state.channels,
           msg.channel: msg.from == 0
@@ -1321,7 +1359,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       );
     case ChannelFailedMsg():
       final current = state.channels[msg.channel];
-      return state.copyWith(channels: {
+      return _goalsChecked(state, msg.channel).copyWith(channels: {
         ...state.channels,
         msg.channel: (current ?? const ChannelLog()).copyWith(failure: () => msg.reason),
       });
@@ -1346,7 +1384,11 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       });
     case PostedMsg():
       final taken = _updateMutation<ThoughtReply>(state, msg.request, (reply) => reply.acked(msg.id));
-      return _updatePost(taken, msg.request, (post) => post.posted(msg.id));
+      final post = state.mutations[msg.request];
+      final named = post is PendingPost && post.thread == null
+          ? taken.copyWith(canvasNames: {...taken.canvasNames, post.goalName: msg.id})
+          : taken;
+      return _updatePost(named, msg.request, (post) => post.posted(msg.id));
     case PostFailedMsg():
       final refused = _updateMutation<ThoughtReply>(state, msg.request, (reply) => reply.withDelivery(Delivery.failed, reason: msg.reason));
       return _updatePost(refused, msg.request, (post) => post.failed(msg.reason));
@@ -1377,6 +1419,17 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       if (push is! PushRegistering || push.request != msg.request) return state;
       return state.copyWith(push: pushRefused(msg.reason));
   }
+}
+
+/// The goal posts of [channel] that waited on its log: it has spoken, and what
+/// it does not show is not confirmed.
+AppState _goalsChecked(AppState state, String channel) {
+  final mutations = state.mutations.map(
+    (m) => m is PendingPost && m.channel == channel && m.thread == null && m.delivery == Delivery.checking
+        ? m.withDelivery(Delivery.unconfirmed)
+        : m,
+  );
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
 
 /// The [T] this phone sent as [request], rewritten by [change]; [state] when

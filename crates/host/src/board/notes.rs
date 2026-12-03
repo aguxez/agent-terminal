@@ -19,6 +19,9 @@ use crate::board::{goals, summary};
 pub const NOTE_LABEL: &str = "note";
 /// The goal a note was handed to.
 pub const NOTE_GOAL_LABEL: &str = "note.goal";
+/// The goal a note was gathered into at its start. That goal carries its words
+/// and files, so the canvas draws it no more.
+pub const BEGAN_LABEL: &str = "note.began";
 /// The unix second that goal's lead heard of it.
 pub const TOLD_LABEL: &str = "note.told";
 pub const DISCARDED_LABEL: &str = "note.discarded";
@@ -98,9 +101,9 @@ pub fn change(root: &Message, act: &NoteAct, now: i64) -> Result<Change, String>
         NoteAct::Discard | NoteAct::Restore => Err(format!("#{id} is not a note")),
         NoteAct::File { goal } => note().map(|()| Change {
             set: BTreeMap::from([(NOTE_GOAL_LABEL.to_owned(), goal.0.clone())]),
-            unset: vec![TOLD_LABEL, DISCARDED_LABEL],
+            unset: vec![BEGAN_LABEL, TOLD_LABEL, DISCARDED_LABEL],
         }),
-        NoteAct::Unfile => note().map(|()| Change { set: BTreeMap::new(), unset: vec![NOTE_GOAL_LABEL, TOLD_LABEL] }),
+        NoteAct::Unfile => note().map(|()| Change { set: BTreeMap::new(), unset: vec![NOTE_GOAL_LABEL, BEGAN_LABEL, TOLD_LABEL] }),
         NoteAct::Place if root.labels.contains_key(BROUGHT_LABEL) => Ok(Change { set: stamped(PLACED_LABEL), unset: Vec::new() }),
         NoteAct::Place => Err(format!("#{id} was not brought in")),
     }
@@ -132,13 +135,14 @@ pub fn open_homes(tasks: &[TaskThread], faces: &Faces) -> Vec<Home> {
         .collect()
 }
 
-/// The notes a canvas draws, oldest first: those not discarded, and not
-/// handed to a goal that is no longer among `open`.
+/// The notes a canvas draws, oldest first: those not discarded, not gathered
+/// into a goal at its start, and not handed to a goal that is no longer among
+/// `open`.
 pub fn canvas(notes: &[TaskThread], open: &[Home], files: &BTreeMap<String, Media>, faces: &Faces) -> Vec<CanvasNote> {
     let mut kept: Vec<CanvasNote> = notes
         .iter()
         .map(|thread| &thread.message)
-        .filter(|root| is_note(root) && !discarded(root))
+        .filter(|root| is_note(root) && !discarded(root) && !root.labels.contains_key(BEGAN_LABEL))
         .filter_map(|root| {
             let goal = root.labels.get(NOTE_GOAL_LABEL);
             if goal.is_some_and(|goal| !open.iter().any(|home| &home.id == goal)) {
@@ -542,6 +546,7 @@ mod tests {
             note("64", "gone", json!({"note.discarded": "9"})),
             note("65", "to a finished goal", json!({"note.goal": "7"})),
             note("66", "to an open one", json!({"note.goal": "21", "note.told": "9"})),
+            note("67", "an open one began from it", json!({"note.goal": "21", "note.began": "21", "note.told": "9"})),
         ];
         let drawn = canvas(&notes, &homes(), &BTreeMap::new(), &faces());
         type Seen<'a> = (&'a str, Option<&'a str>, Option<bool>, Option<&'a str>);
@@ -568,6 +573,9 @@ mod tests {
         let talk = message(json!({"id": "9", "text": "hi"}));
         let filed = change(&plain, &NoteAct::File { goal: TaskId("21".into()) }, 5).expect("file");
         assert_eq!(filed.set.get(NOTE_GOAL_LABEL).map(String::as_str), Some("21"));
+        let moved = change(&plain, &NoteAct::File { goal: TaskId("44".into()) }, 5).expect("filed again");
+        let freed = change(&plain, &NoteAct::Unfile, 5).expect("unfiled");
+        assert!(moved.unset.contains(&BEGAN_LABEL) && freed.unset.contains(&BEGAN_LABEL), "it shows where it is put next");
         assert_eq!(change(&brought, &NoteAct::Place, 5).expect("place").set.len(), 1);
         assert!(change(&plain, &NoteAct::Place, 5).is_err());
         for act in [NoteAct::Discard, NoteAct::Restore, NoteAct::Unfile] {

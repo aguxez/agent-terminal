@@ -5,6 +5,7 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/agent_peek_of.dart';
 import 'package:agent_terminal/screens/connection_line.dart';
+import 'package:agent_terminal/screens/pending_post.dart';
 import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
 import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
@@ -106,6 +107,7 @@ final class _Calls {
   final watched = <String>[];
   final unwatched = <String>[];
   final retried = <int>[];
+  final deleted = <int>[];
   final older = <String>[];
   final olderRetried = <String>[];
   bool accepts = true;
@@ -165,7 +167,7 @@ WorkspaceScreen _view(AppState state, _Calls calls, {VoidCallback? onBack, Canva
       onUnwatch: calls.unwatched.add,
       onPost: (channel, text, {mentions = const [], terms, notes = const []}) => calls.accepts,
       onRetryPost: (post) => calls.retried.add(post.request),
-      onDeletePost: (_) {},
+      onDeletePost: (post) => calls.deleted.add(post.request),
       onRetry: () {},
       onReadOlder: calls.older.add,
       onRetryOlder: calls.olderRetried.add,
@@ -743,20 +745,31 @@ void main() {
   });
 
   group('a new goal on its way (decision CL)', () {
-    testWidgets('one on its way carries the terms it was sent with, short', (tester) async {
+    testWidgets('one stands on the canvas as its region, and nothing of it over the foot', (tester) async {
       final terms = const TermsChoice(access: Access.full).at(DateTime(2026, 11, 26, 10, 12));
       final state = postSent(_state(), PendingPost(request: 9, channel: 'nails', text: 'Add a footer link', terms: terms));
       await _mount(tester, state);
-      expect(find.text(termsCaption(terms)), findsOneWidget);
+      await tester.pumpAndSettle();
+
+      final region = find.byType(StartingRegion);
+      expect(find.descendant(of: region, matching: find.text('// starting…')), findsOneWidget);
+      expect(find.descendant(of: region, matching: find.text('Add a footer link')), findsOneWidget);
+      expect(find.byType(PendingPostBlock), findsNothing);
+      expect(find.text(termsCaption(terms)), findsNothing);
     });
 
-    testWidgets('one on its way reads as sent, and a failed one sends again on a tap', (tester) async {
+    testWidgets('one that did not go keeps its words, with another try and its removal', (tester) async {
       final failed = const PendingPost(request: 41, channel: 'nails', text: 'Ship it.').failed('no link');
       final calls = await _mount(tester, _state().copyWith(mutations: Mutations.empty.add(failed)));
+      await tester.pumpAndSettle();
+      tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.zoomInto('g41', still: true);
+      await tester.pumpAndSettle();
 
-      expect(find.text('you · not sent · no link · tap to resend'), findsOneWidget);
-      await tester.tap(find.text('Ship it.'));
+      expect(find.text('// not sent · text kept'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.tap(find.text('Delete'));
       expect(calls.retried, [41]);
+      expect(calls.deleted, [41]);
     });
 
     testWidgets('a goal that lands lights its region once', (tester) async {

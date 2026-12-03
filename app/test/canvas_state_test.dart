@@ -168,7 +168,7 @@ void main() {
         goals: const [],
         loose: [(id: 'a', width: 168, height: 60), (id: 'b', width: 168, height: 60)],
         places: {'a': const Offset(40, 80), 'b': const Offset(232, 300)},
-        thoughts: [(id: 't', about: ['a'], seated: false, cards: [(id: 't.wait', width: 200, height: 60)])],
+        thoughts: [(id: 't', about: ['a'], seated: false, failed: false, cards: [(id: 't.wait', width: 200, height: 60)])],
       );
 
       final seat = layout.thoughts['t']!.topLeft;

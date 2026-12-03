@@ -1,8 +1,8 @@
-/// A message posted to a workspace that the board does not show yet: zen's
+/// A reply posted into a goal that the board does not show yet: zen's
 /// block, ink from the tap while it is on its way (decision 75); a failed or
 /// unconfirmed one is outlined and says so, and the whole block sends it again
-/// (decision BH). Shared by the workspace's new goals and a goal's replies
-/// (decision BI).
+/// (decision BH). A goal's replies (decision BI) and a peek's; a new goal is
+/// drawn on the canvas as its region instead.
 library;
 
 import 'dart:async';

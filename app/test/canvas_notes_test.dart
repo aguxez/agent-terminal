@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:agent_terminal/design/motion.dart';
 import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
@@ -13,9 +14,11 @@ import 'package:agent_terminal/screens/canvas/canvas_head.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
 import 'package:agent_terminal/screens/canvas/canvas_sheets.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
+import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/composer.dart';
 import 'package:agent_terminal/screens/level_route.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
+import 'package:agent_terminal/screens/pending_post.dart';
 import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
@@ -730,6 +733,223 @@ void main() {
     });
   });
 
+  group('notes leave once they are used (goal #8941)', () {
+    Map<String, Object?> thought({String kind = 'think', String state = 'thinking', List<Map<String, Object?>>? said}) => {
+          'id': 'p1',
+          'at': 1795340400,
+          'kind': kind,
+          'notes': ['61', '62'],
+          'state': {'is': state, if (state == 'failed') 'reason': 'codex did not start'},
+          'said': ?said,
+        };
+
+    AppState thinking(Map<String, Object?> standing) => _state(_canvas(notes: _three, thoughts: [standing]));
+
+    PendingPost post({List<String> notes = const ['61', '62']}) =>
+        PendingPost(request: 9, channel: 'nails', text: 'Refresh the team page', notes: notes);
+
+    AppState posted([PendingPost? sent]) => postSent(_state(_canvas(notes: _three)), sent ?? post());
+
+    Future<_Screen> onTheNotes(WidgetTester tester) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+      await _toNotes(tester);
+      return screen;
+    }
+
+    void still(WidgetTester tester) {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    }
+
+    /// How opaque a tile is drawn, through every fade over it.
+    double shown(WidgetTester tester, String id) => tester
+        .widgetList<FadeTransition>(find.ancestor(of: _tile(id), matching: find.byType(FadeTransition)))
+        .fold(1, (all, fade) => all * fade.opacity.value);
+
+    final region = find.byType(StartingRegion);
+
+    testWidgets('while they are thought through they are off the canvas, the reading card where the first was',
+        (tester) async {
+      final screen = await onTheNotes(tester);
+      final first = tester.getTopLeft(_tile('61'));
+
+      await tester.pumpWidget(screen.app(thinking(thought())));
+      await tester.pumpAndSettle();
+
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+      expect(_tile('63'), findsOneWidget);
+      expect(find.text('// reading 2 notes…'), findsOneWidget);
+      expect(tester.getTopLeft(_tile('tp1.wait')), first);
+    });
+
+    testWidgets('they stay off under the answer, and a line of it still files them', (tester) async {
+      final screen = await onTheNotes(tester);
+      final answered = thought(state: 'answered', said: [
+        {'at': 1795340401, 'by': _hermes, 'kind': 'option', 'text': 'Fold it into the reminder', 'goal': '23'},
+      ]);
+
+      await tester.pumpWidget(screen.app(thinking(answered)));
+      await tester.pumpAndSettle();
+      expect(_tile('61'), findsNothing);
+      await tester.tap(find.text('Add to #23'));
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.acted.single.notes, ['61', '62']);
+      expect(screen.asks.acted.single.act, isA<FileNotes>());
+    });
+
+    testWidgets('a thought that failed or was discarded gives them back where they were', (tester) async {
+      final screen = await onTheNotes(tester);
+      final places = [for (final id in ['61', '62', '63']) tester.getTopLeft(_tile(id))];
+      List<Offset> now() => [for (final id in ['61', '62', '63']) tester.getTopLeft(_tile(id))];
+
+      await tester.pumpWidget(screen.app(thinking(thought())));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(screen.app(thinking(thought(state: 'failed'))));
+      await tester.pumpAndSettle();
+      expect(now(), places);
+      expect(find.text("// it didn't think it through"), findsOneWidget);
+      for (final id in ['61', '62', '63']) {
+        expect(tester.getRect(_tile('tp1.failed')).overlaps(tester.getRect(_tile(id))), isFalse);
+      }
+
+      await tester.pumpWidget(screen.app(thinking(thought())));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(screen.app(_state(_canvas(notes: _three))));
+      await tester.pumpAndSettle();
+      expect(now(), places);
+    });
+
+    testWidgets('a sort leaves them where they are', (tester) async {
+      final screen = await onTheNotes(tester);
+
+      await tester.pumpWidget(screen.app(thinking(thought(kind: 'sort'))));
+      await tester.pumpAndSettle();
+
+      expect(_tile('61'), findsOneWidget);
+      expect(_tile('62'), findsOneWidget);
+    });
+
+    testWidgets('they fade one after another in the order gathered, and come back the same way', (tester) async {
+      final screen = await onTheNotes(tester);
+
+      await tester.pumpWidget(screen.app(posted(post(notes: ['62', '61']))));
+      await tester.pump();
+      await tester.pump(AtMotion.tStagger);
+      expect(shown(tester, '62'), lessThan(1));
+      expect(shown(tester, '61'), 1);
+      expect(shown(tester, '63'), 1);
+      await tester.pump(AtMotion.tExit + AtMotion.tStagger);
+      await tester.pump();
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+
+      await tester.pumpWidget(screen.app(posted(post(notes: ['62', '61']).failed('no link'))));
+      await tester.pump();
+      expect(shown(tester, '62'), 0);
+      await tester.pump(AtMotion.tStagger);
+      expect(shown(tester, '62'), greaterThan(0));
+      expect(shown(tester, '61'), 0);
+      await tester.pumpAndSettle();
+      expect(shown(tester, '61'), 1);
+    });
+
+    testWidgets('with reduced motion they are gone, and back, at once', (tester) async {
+      still(tester);
+      final screen = await onTheNotes(tester);
+
+      await tester.pumpWidget(screen.app(posted()));
+      await tester.pump();
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+
+      await tester.pumpWidget(screen.app(posted(post().failed('no link'))));
+      await tester.pump();
+      expect(shown(tester, '61'), 1);
+      expect(shown(tester, '62'), 1);
+    });
+
+    testWidgets('Start the goal takes them off and stands its region where they were, nothing over the foot',
+        (tester) async {
+      final screen = await onTheNotes(tester);
+      await _hold(tester, '61');
+      await _hold(tester, '62');
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      expect(_tile('61'), findsOneWidget, reason: 'the sheet only opened');
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+      final controller = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+      final first = controller.layout.notes['61']!;
+
+      await tester.pumpWidget(screen.app(posted()));
+      await tester.pumpAndSettle();
+
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+      expect(_tile('63'), findsOneWidget);
+      expect(find.descendant(of: region, matching: find.text('// starting…')), findsOneWidget);
+      expect(find.descendant(of: region, matching: find.text('Refresh the team page')), findsOneWidget);
+      expect(find.byType(PendingPostBlock), findsNothing);
+      final stands = controller.layout.regions['g9']!;
+      expect(stands.overlaps(first), isTrue);
+      expect(controller.layout.regions.values.where(stands.overlaps), hasLength(1));
+    });
+
+    testWidgets('the link dropping under it says it sends when back; one that did not go lets its notes go',
+        (tester) async {
+      final screen = await onTheNotes(tester);
+
+      await tester.pumpWidget(screen.app(reduce(posted(), const ConnectionEvent(Connection.reconnecting))));
+      await tester.pumpAndSettle();
+      expect(find.text('// starting · sends when back'), findsOneWidget);
+      expect(_tile('61'), findsNothing);
+
+      await tester.pumpWidget(screen.app(posted(post().failed('no link'))));
+      await tester.pumpAndSettle();
+      expect(find.text('// not sent · text kept'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+      expect(_tile('61'), findsOneWidget);
+      expect(_tile('62'), findsOneWidget);
+      expect(tester.getRect(region).overlaps(tester.getRect(_tile('61'))), isFalse);
+    });
+
+    testWidgets("the host's goal takes the region's place without a second entrance", (tester) async {
+      final screen = await onTheNotes(tester);
+      await tester.pumpWidget(screen.app(posted()));
+      await tester.pumpAndSettle();
+      final stood = tester.getTopLeft(region);
+
+      final named = reduce(posted(), const ServerEvent(PostedMsg(request: 9, id: '90')));
+      var landed = reduce(named, _event(_logOf([..._logged, _logGoal('90', 'Refresh the team page')])));
+      landed = reduce(landed, _event(_canvas(notes: [_three.last], goals: [..._goals, _standing('90', 'Refresh the team page')])));
+      expect(landed.posts, isEmpty);
+      await tester.pumpWidget(screen.app(landed));
+      await tester.pump();
+
+      final goal = find.byWidgetPredicate((widget) => widget is GoalRegion && widget.goal.id == '90');
+      expect(region, findsNothing);
+      expect(tester.getTopLeft(goal), stood);
+      final fades = tester.widgetList<FadeTransition>(find.ancestor(of: goal, matching: find.byType(FadeTransition)));
+      expect(fades.every((fade) => fade.opacity.value == 1), isTrue);
+      await tester.pump(aeLight);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets("a workspace whose first goal starts from every note it has keeps its canvas", (tester) async {
+      final bare = _state(_canvas(notes: _three, goals: []), log: _logOf([]));
+      final screen = await _mount(tester, bare);
+
+      await tester.pumpWidget(screen.app(postSent(bare, post(notes: ['61', '62', '63']))));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CanvasSurface), findsOneWidget);
+      expect(region, findsOneWidget);
+    });
+  });
+
   group('a note takes media (goal #8619)', () {
     Finder draft(Finder finder) => find.descendant(of: _tile(draftNote), matching: finder);
     Finder attachKey() => find.bySemanticsLabel('Attach a photo or file');
@@ -1265,6 +1485,10 @@ void main() {
     for (final id in ['41', '42', '43']) {
       tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk.toggle(id);
     }
+    await tester.pumpAndSettle();
+    // Looking elsewhere: where the first note was is above the screen.
+    final controller = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+    controller.jump(controller.camera.value.translated(const Offset(0, -1200)));
     await tester.pumpAndSettle();
     final before = _camera(tester);
 

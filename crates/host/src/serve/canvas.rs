@@ -287,7 +287,10 @@ impl Host {
     ) -> Result<(), String> {
         let now = unix_now().to_string();
         for id in ids {
-            let mut labels = BTreeMap::from([(notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned())]);
+            let mut labels = BTreeMap::from([
+                (notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned()),
+                (notes::BEGAN_LABEL.to_owned(), goal.to_owned()),
+            ]);
             if covered.contains(id.as_str()) {
                 labels.insert(notes::TOLD_LABEL.to_owned(), now.clone());
             }
@@ -372,9 +375,28 @@ mod tests {
         let [goal, photos, many, plain] = written.as_slice() else { panic!("{written:?}") };
         assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2"],"channel":"agent-terminal","text":"New photos for the team page"}"#);
         for (line, note, told) in [(photos, "61", true), (many, "62", false), (plain, "63", true)] {
-            assert!(line.starts_with(&format!(r#"POST /messages/{note}/labels {{"set":{{"note.goal":"70""#)), "{line}");
+            let handed = format!(r#"POST /messages/{note}/labels {{"set":{{"note.began":"70","note.goal":"70""#);
+            assert!(line.starts_with(&handed), "{line}");
             assert_eq!(line.contains("note.told"), told, "{line}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_notes_a_goal_began_from_leave_the_canvas_and_one_filed_later_stays() {
+        let tasks = r#"{"tasks":[{"message":{"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}}}]}"#;
+        let notes = r#"{"threads":[
+            {"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.goal":"21","note.began":"21","note.told":"9"}}},
+            {"message":{"id":"63","channel":"agent-terminal","text":"and months","labels":{"note":"1","note.goal":"21"}}}]}"#;
+        let (url, _) = recording_board(vec![
+            ("GET", "/tasks", 200, tasks),
+            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, notes),
+            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, r#"{"threads":[]}"#),
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let drawn: Vec<&str> = canvas.notes.iter().map(|note| note.id.as_str()).collect();
+        assert_eq!(drawn, ["63"]);
     }
 
     #[tokio::test]

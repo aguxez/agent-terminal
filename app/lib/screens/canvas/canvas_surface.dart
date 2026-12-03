@@ -35,6 +35,16 @@ import 'goal_region.dart';
 /// How far past the surface's edges things are already built, in screen px.
 const _reach = 200.0;
 
+/// What something over shrinks to as it fades, and a note that was used.
+const _goneTo = 0.98;
+const _usedTo = 0.96;
+
+/// The most notes that take turns; the rest go with the last of them.
+const _staggered = 5;
+
+/// Something on its way off the canvas.
+typedef _Gone = ({Widget widget, Rect rect, Duration delay, double to});
+
 /// The share of the surface a screen reader's scroll moves by.
 const _page = 0.6;
 
@@ -56,6 +66,8 @@ class CanvasSurface extends StatefulWidget {
     required this.onAsk,
     required this.onSteer,
     required this.onOpenAgent,
+    required this.onRetryPost,
+    required this.onDeletePost,
     this.lit,
     this.corner,
     super.key,
@@ -84,6 +96,10 @@ class CanvasSurface extends StatefulWidget {
   final void Function(String goal, String task) onAsk;
   final void Function(CanvasGoal goal, CanvasTask task) onSteer;
   final ValueChanged<Pane> onOpenAgent;
+
+  /// A goal that did not go: another try, or off this phone.
+  final ValueChanged<PendingPost> onRetryPost;
+  final ValueChanged<PendingPost> onDeletePost;
 
   @override
   State<CanvasSurface> createState() => _CanvasSurfaceState();
@@ -116,11 +132,22 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   final _dropped = <String, Offset>{};
   double _push = 0;
 
-  /// Things that turned up while you watched: each arrives once.
-  final _arriving = <String>{};
+  /// Things that turned up while you watched: each arrives once, after its
+  /// turn where it is one of several coming back.
+  final _arriving = <String, Duration>{};
 
   /// Goals and notes that left while you watched, until they have faded.
-  final _leaving = <String, ({Widget widget, Rect rect})>{};
+  final _leaving = <String, _Gone>{};
+
+  /// Each region's name where it has another than its goal's number: one begun
+  /// from this phone keeps the name it had on its way.
+  Map<String, String> _names = const {};
+
+  /// The notes that were put away as the canvas was last laid out, by turn.
+  Map<String, int> _used = const {};
+
+  /// The regions as they were last drawn, by key.
+  final _regions = <String, Widget>{};
 
   final _built = <String, _Built>{};
   final _noted = <String, _Noted>{};
@@ -250,7 +277,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     if (_placed && widget.memory.resume(DateTime.now()) == null) _controller.jump(_controller.whole);
   }
 
-  static String _goalKey(String id) => 'goal $id';
+  String _goalKey(String id) => 'goal ${_names[id] ?? id}';
   static String _agentKey(String id) => 'agent $id';
   static String _thoughtKey(String id) => 'thought $id';
   static String _spineKey(String id) => 'spine $id';
@@ -264,6 +291,20 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     return 'note $id';
   }
 
+  /// The goal columns, with a goal begun here under the number it has now.
+  List<List<String>> _columns(List<List<String>> kept) {
+    final numbered = {for (final goal in widget.model.goals) ?goal.born: goal.id};
+    return [
+      for (final column in kept) [for (final id in column) numbered[id] ?? id],
+    ];
+  }
+
+  /// Where each goal begun from notes stands, by the id its region has.
+  Map<String, Offset> get _pins => {
+        for (final goal in widget.model.goals) goal.id: ?_desk.places[goalPlace(goal.born ?? goal.id)],
+        for (final goal in widget.model.starting) goal.id: ?_desk.places[goalPlace(goal.id)],
+      };
+
   /// A note or thought the host has named keeps where it stood.
   void _rename() {
     final places = _desk.places;
@@ -273,17 +314,13 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     }
   }
 
-  /// The notes to place: the host's, with the one being typed or said.
-  List<NoteCard> get _loose {
+  /// The note being typed or said, which is not the host's yet.
+  NoteCard? get _draft {
     final typing = _desk.typing;
-    final saying = _desk.listening;
-    return [
-      ...widget.aside.loose,
-      if (typing != null && typing.card == null)
-        NoteCard(id: draftNote, label: 'you · ${noteStamp(typing.since, DateTime.now())}', text: '', look: NoteLook.mine)
-      else if (saying != null)
-        const NoteCard(id: draftNote, label: 'you · listening…', text: '', look: NoteLook.mine),
-    ];
+    if (typing != null && typing.card == null) {
+      return NoteCard(id: draftNote, label: 'you · ${noteStamp(typing.since, DateTime.now())}', text: '', look: NoteLook.mine);
+    }
+    return _desk.listening == null ? null : const NoteCard(id: draftNote, label: 'you · listening…', text: '', look: NoteLook.mine);
   }
 
   String? _typingIn(NoteCard card) {
@@ -318,12 +355,22 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final was = _layout;
     final metrics = _metrics;
     _rename();
-    final loose = _loose;
+    final draft = _draft;
+    final loose = [...aside.loose, ?draft];
+    final ground = [...aside.ground, ?draft];
+    final drawable = {for (final card in loose) card.id};
+    final stoodRegions = {for (final MapEntry(key: id, value: rect) in was.regions.entries) _goalKey(id): rect};
+    final kept = _columns(was.columns.isEmpty ? widget.memory.columns : was.columns);
+    _names = {for (final goal in model.goals) goal.id: ?goal.born};
     final draftAt = _desk.typing?.card == null ? _desk.typing?.at ?? _desk.listening : null;
     final next = layoutCanvas(
-      goals: [for (final goal in model.goals) (id: goal.id, rows: goal.tasks.length)],
+      goals: [
+        for (final goal in model.goals) (id: goal.id, rows: goal.tasks.length),
+        for (final goal in model.starting) (id: goal.id, rows: 0),
+      ],
       agents: [for (final pane in model.loose) pane.id],
-      kept: was.columns.isEmpty ? widget.memory.columns : was.columns,
+      kept: kept,
+      pins: _pins,
       away: aside.parked,
       metrics: metrics,
       handed: {
@@ -331,15 +378,17 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
           goal: [for (final card in cards) _box(card, metrics.handedWidth)],
       },
       loose: [
-        for (final card in loose)
+        for (final card in ground)
           _box(card, card.look == NoteLook.agent ? metrics.agentNoteWidth : metrics.noteWidth),
       ],
+      held: {for (final card in ground) if (!drawable.contains(card.id)) card.id},
       thoughts: [
         for (final thought in aside.thoughts)
           (
             id: thought.id,
             about: thought.notes,
             seated: thought.by != null,
+            failed: thought.state is ThoughtFailed,
             cards: [for (final card in thought.cards) _box(card, metrics.agentNoteWidth)],
           ),
       ],
@@ -352,6 +401,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _controller.layout = next;
     final before = _cards;
     _cards = {for (final card in loose.followedBy(aside.cards)) card.id: card};
+    final wasUsed = _used;
+    _used = aside.used;
     // A first layout made without the log is not worth keeping a goal in.
     if (widget.logged) widget.memory.columns = next.columns;
     final watching = _placed && was.metrics == next.metrics;
@@ -374,9 +425,13 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       if (drawn != null && drawn != now.topLeft) from[key] = drawn;
     }
 
+    final regions = <String>{};
     for (final MapEntry(key: id, value: rect) in next.regions.entries) {
-      travel(_goalKey(id), was.regions[id], rect);
-      if (!was.regions.containsKey(id)) _arriving.add(_goalKey(id));
+      final key = _goalKey(id);
+      regions.add(key);
+      final old = stoodRegions[key];
+      travel(key, old, rect);
+      if (old == null) _arriving[key] = Duration.zero;
     }
     for (final MapEntry(key: id, value: rect) in next.agents.entries) {
       travel(_agentKey(id), was.agents[id], rect);
@@ -390,17 +445,23 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       travel(key, old, rect);
       // A typed note becomes the board's where it stands.
       final typed = was.notes[draftNote]?.topLeft == rect.topLeft;
-      if (old == null && !typed && !_dropped.containsKey(key)) _arriving.add(key);
+      if (old == null && !typed && !_dropped.containsKey(key)) _arriving[key] = _turn(wasUsed[id]);
     }
-    for (final MapEntry(key: id, value: rect) in was.regions.entries) {
-      final built = _built[id];
-      if (!next.regions.containsKey(id) && built != null) _leaving[_goalKey(id)] = (widget: built.widget, rect: rect);
+    for (final MapEntry(:key, value: rect) in stoodRegions.entries) {
+      final drawn = _regions[key];
+      if (!regions.contains(key) && drawn != null) _leaving[key] = (widget: drawn, rect: rect, delay: Duration.zero, to: _goneTo);
     }
-    for (final id in before.keys) {
+    for (final MapEntry(key: id, value: card) in before.entries) {
       final key = _noteKey(id);
       final drawn = _tiles[key];
-      if (id != draftNote && !stands.contains(key) && drawn != null) _leaving[key] = drawn;
+      if (id == draftNote || stands.contains(key) || drawn == null) continue;
+      final used = aside.used[id];
+      _leaving[key] = used == null
+          ? (widget: drawn.widget, rect: drawn.rect, delay: Duration.zero, to: _goneTo)
+          // Put down before it goes, so it leaves without the gathered mark.
+          : (widget: _note(card), rect: drawn.rect, delay: _turn(used), to: _usedTo);
     }
+    _leaving.removeWhere((key, _) => stands.contains(key) || regions.contains(key));
     _dropped.clear();
     _from = from;
     if (from.isNotEmpty) {
@@ -410,6 +471,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _push = 0;
     _shown = _visible();
   }
+
+  /// How long a note waits for its turn among those gathered with it.
+  static Duration _turn(int? rank) => rank == null ? Duration.zero : AtMotion.tStagger * math.min(rank, _staggered - 1);
 
   /// A goal just sent that landed out of sight is brought into it.
   void _revealLanded() {
@@ -861,6 +925,21 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     return region;
   }
 
+  Widget _starting(StartingGoal goal) => RepaintBoundary(
+        child: LensDim(
+          handover: _controller.handover,
+          lens: _controller.lens,
+          shows: (lens) => lensShows(lens, CanvasGoalState.working),
+          child: StartingRegion(
+            goal: goal,
+            metrics: _layout.metrics,
+            handover: _controller.handover,
+            onRetry: () => widget.onRetryPost(goal.post),
+            onDelete: () => widget.onDeletePost(goal.post),
+          ),
+        ),
+      );
+
   Widget _note(NoteCard card) {
     final goal = card.goal;
     final typing = _typingIn(card) != null;
@@ -965,19 +1044,29 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
           key: ValueKey('leaving $key'),
           rect: leaving.rect,
           child: _Leave(
+            delay: leaving.delay,
+            to: leaving.to,
             onGone: () => setState(() => _leaving.remove(key)),
             child: leaving.widget,
           ),
         ),
     ];
     Widget arriving(String key, Widget child) =>
-        _Arrive(play: _arriving.contains(key), onDone: () => _arriving.remove(key), child: child);
+        _Arrive(delay: _arriving[key], onDone: () => _arriving.remove(key), child: child);
+    void region(String id, Widget Function() build) {
+      final key = _goalKey(id);
+      final rect = _layout.regions[id];
+      if (rect == null || !_shown.contains(key)) return;
+      final drawn = _regions[key] = build();
+      children.add(CanvasItem(key: ValueKey(key), rect: rect, from: _from[key], child: arriving(key, drawn)));
+      if (_spine(id, rect) case final spine?) children.add(spine);
+    }
+
     for (final goal in widget.model.goals) {
-      final key = _goalKey(goal.id);
-      final rect = _layout.regions[goal.id];
-      if (rect == null || !_shown.contains(key)) continue;
-      children.add(CanvasItem(key: ValueKey(key), rect: rect, from: _from[key], child: arriving(key, _region(goal))));
-      if (_spine(goal.id, rect) case final spine?) children.add(spine);
+      region(goal.id, () => _region(goal));
+    }
+    for (final goal in widget.model.starting) {
+      region(goal.id, () => _starting(goal));
     }
     for (final pane in widget.model.loose) {
       final key = _agentKey(pane.id);
@@ -1051,6 +1140,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       ));
     }
     _built.removeWhere((id, _) => !_layout.regions.containsKey(id));
+    _regions.removeWhere((key, _) => !_layout.regions.keys.any((id) => _goalKey(id) == key));
     _noted.removeWhere((id, _) => !_layout.notes.containsKey(id));
     return children..addAll(on);
   }
@@ -1386,11 +1476,11 @@ class _Lens extends StatelessWidget {
 }
 
 /// A goal or a note that turned up while you watched: it fades in from 0.96,
-/// once.
+/// once, after [delay]; null where there is nothing to play.
 class _Arrive extends StatefulWidget {
-  const _Arrive({required this.play, required this.onDone, required this.child});
+  const _Arrive({required this.delay, required this.onDone, required this.child});
 
-  final bool play;
+  final Duration? delay;
   final VoidCallback onDone;
   final Widget child;
 
@@ -1398,15 +1488,22 @@ class _Arrive extends StatefulWidget {
   State<_Arrive> createState() => _ArriveState();
 }
 
+/// [part] eased, once [delay] of the whole is over.
+CurvedAnimation _after(AnimationController run, Duration delay, Duration part) => CurvedAnimation(
+      parent: run,
+      curve: Interval(delay.inMicroseconds / (delay + part).inMicroseconds, 1, curve: AtMotion.easeOut),
+    );
+
 class _ArriveState extends State<_Arrive> with SingleTickerProviderStateMixin {
-  late final _in = AnimationController(vsync: this, duration: AtMotion.tEnter, value: widget.play ? 0 : 1);
-  late final _eased = CurvedAnimation(parent: _in, curve: AtMotion.easeOut);
-  late final _scale = Tween<double>(begin: 0.96, end: 1).animate(_eased);
+  late final _delay = widget.delay ?? Duration.zero;
+  late final _in = AnimationController(vsync: this, duration: _delay + AtMotion.tEnter, value: widget.delay == null ? 1 : 0);
+  late final _eased = _after(_in, _delay, AtMotion.tEnter);
+  late final _scale = Tween<double>(begin: _usedTo, end: 1).animate(_eased);
 
   @override
   void initState() {
     super.initState();
-    if (widget.play) unawaited(_in.forward().then((_) => widget.onDone()));
+    if (widget.delay != null) unawaited(_in.forward().then((_) => widget.onDone()));
   }
 
   @override
@@ -1425,8 +1522,12 @@ class _ArriveState extends State<_Arrive> with SingleTickerProviderStateMixin {
 
 /// Something that is over leaves the canvas, quicker than it came.
 class _Leave extends StatefulWidget {
-  const _Leave({required this.onGone, required this.child});
+  const _Leave({required this.delay, required this.to, required this.onGone, required this.child});
 
+  final Duration delay;
+
+  /// What it has shrunk to once gone.
+  final double to;
   final VoidCallback onGone;
   final Widget child;
 
@@ -1435,10 +1536,10 @@ class _Leave extends StatefulWidget {
 }
 
 class _LeaveState extends State<_Leave> with SingleTickerProviderStateMixin {
-  late final _out = AnimationController(vsync: this, duration: AtMotion.tExit);
-  late final _eased = CurvedAnimation(parent: _out, curve: AtMotion.easeOut);
+  late final _out = AnimationController(vsync: this, duration: widget.delay + AtMotion.tExit);
+  late final _eased = _after(_out, widget.delay, AtMotion.tExit);
   late final _opacity = Tween<double>(begin: 1, end: 0).animate(_eased);
-  late final _scale = Tween<double>(begin: 1, end: 0.98).animate(_eased);
+  late final _scale = Tween<double>(begin: 1, end: widget.to).animate(_eased);
 
   @override
   void initState() {

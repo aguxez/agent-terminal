@@ -52,7 +52,6 @@ import 'focus_ring.dart';
 import 'fold_slot.dart';
 import 'insets.dart';
 import 'menu_parts.dart' show BlurIn;
-import 'pending_post.dart';
 import 'strip_tile.dart';
 import 'surface.dart';
 
@@ -253,10 +252,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   late final _beat = ConnectionBeat(() {
     if (mounted) setState(() {});
   });
-  final _slow = SlowSends();
-
-  /// Goals just sent from here, by request: each fades in once.
-  final _arriving = <int, DateTime>{};
 
   /// What was new in a goal when it was last opened from here.
   final _opened = <String, DateTime>{};
@@ -381,26 +376,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     }
     final channel = _channel;
     if (channel == null || identical(old.state, widget.state)) return;
-    final before = _newGoals(old.state, channel);
-    final now = _newGoals(widget.state, channel);
-    final requests = {for (final post in now) post.request};
-    _slow.keep({for (final post in widget.state.pendingPosts(channel)) post.request});
-    _arriving.removeWhere((_, at) => !_fresh(at));
-    for (final post in now) {
-      if (!before.any((other) => other.request == post.request)) _arriving[post.request] = DateTime.now();
-    }
-    for (final post in before) {
-      final goal = post.postedId;
-      if (goal == null || requests.contains(post.request)) continue;
-      _lit = (goal: goal, at: DateTime.now());
+    final before = {for (final post in old.state.pendingPosts(channel)) post.request};
+    for (final post in widget.state.pendingPosts(channel)) {
+      if (post.thread == null && !before.contains(post.request)) _desk.begun(post.goalName, post.notes);
     }
   }
 
-  static bool _fresh(DateTime at) => DateTime.now().difference(at) < AtMotion.tEnter * 2;
-
-  /// Posts to the channel that will open a goal and have not shown as one.
-  static List<PendingPost> _newGoals(AppState state, String channel) =>
-      [for (final post in state.pendingPosts(channel)) if (post.thread == null) post];
+  /// A goal that was on its way and now stands as the board's lights once.
+  void _landed(CanvasModel before, CanvasModel now) {
+    for (final sent in before.starting) {
+      final goal = now.goals.where((goal) => goal.born == sent.id || goal.id == sent.post.postedId).firstOrNull;
+      if (goal != null) _lit = (goal: goal.id, at: DateTime.now());
+    }
+  }
 
   @override
   void dispose() {
@@ -410,7 +398,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _lifecycle.dispose();
     _beat.dispose();
     _backTimer?.cancel();
-    _slow.dispose();
     _desk.dispose();
     _aside.dispose();
     _goalFacts.dispose();
@@ -822,7 +809,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     ModalRoute.isCurrentOf(context);
     var read = _read;
     if (read == null || !read.holds(widget.state, widget.workspaceId)) {
+      final before = read?.canvas;
       read = _read = _Read(widget.state, widget.workspaceId);
+      if (before != null) _landed(before, read.canvas);
       _readBack(read);
       _desk.read(read.aside);
       _publish(read.aside);
@@ -833,6 +822,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     final listed = !read.model.led &&
         !read.model.loading &&
         aside.loose.isEmpty &&
+        aside.thoughts.isEmpty &&
+        read.canvas.starting.isEmpty &&
         aside.tray.isEmpty &&
         aside.shelf.isEmpty &&
         _desk.typing == null &&
@@ -876,6 +867,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             onAsk: _askOn,
             onSteer: _steer,
             onOpenAgent: _openAgent,
+            onRetryPost: widget.onRetryPost,
+            onDeletePost: widget.onDeletePost,
           );
     final foot = _channel == null ? null : KeyedSubtree(key: _footKey, child: _foot(read, attention, listed: listed));
     final column = AtColumn(
@@ -1039,7 +1032,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   Widget _foot(_Read read, Attention attention, {required bool listed}) {
     final channel = _channel!;
-    final pending = _newGoals(widget.state, channel);
     // A note being typed has the keyboard.
     final typing = _desk.typing != null;
     return Container(
@@ -1049,7 +1041,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (pending.isNotEmpty) KeyedSubtree(key: const ValueKey('pending'), child: _pending(pending)),
           // Keyed, so a line coming or going above the box never rebuilds it.
           if (connectionLineFor(widget.state, _beat, widget.onRetry) case final line?)
             KeyedSubtree(key: const ValueKey('line'), child: line),
@@ -1124,31 +1115,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       child: Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 2)),
     );
   }
-
-  /// Goals on their way, over the foot, newest lowest.
-  Widget _pending(List<PendingPost> pending) => ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.3),
-        child: ListView.builder(
-          shrinkWrap: true,
-          reverse: true,
-          padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, AtSpace.space2, AtSpace.edgeSheet, 0),
-          itemCount: pending.length,
-          itemBuilder: (context, i) {
-            final post = pending[pending.length - 1 - i];
-            final sentAt = _arriving[post.request];
-            return PendingPostBlock(
-              key: ValueKey('pending ${post.request}'),
-              state: widget.state,
-              post: post,
-              slow: _slow,
-              arriving: sentAt != null && _fresh(sentAt),
-              onRetry: widget.onRetryPost,
-              onDelete: widget.onDeletePost,
-              onArrived: () => _arriving.remove(post.request),
-            );
-          },
-        ),
-      );
 }
 
 /// An agent by name, in a workspace with no lead yet (decision CN).

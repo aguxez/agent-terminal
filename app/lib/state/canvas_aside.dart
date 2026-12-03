@@ -353,6 +353,8 @@ final class Shelf {
 final class CanvasAside {
   const CanvasAside({
     this.loose = const [],
+    this.ground = const [],
+    this.used = const {},
     this.handed = const {},
     this.thoughts = const [],
     this.tray = const [],
@@ -364,6 +366,14 @@ final class CanvasAside {
 
   /// Notes of no goal, oldest first.
   final List<NoteCard> loose;
+
+  /// [loose] with the notes a thought holds among them: each keeps its spot,
+  /// and a thought sits down where its first one was.
+  final List<NoteCard> ground;
+
+  /// The notes put away because they were used, by a thought that stands or a
+  /// goal on its way, each with its turn in the order they were gathered.
+  final Map<String, int> used;
 
   /// The notes on each open goal's hairline, oldest first.
   final Map<String, List<NoteCard>> handed;
@@ -392,6 +402,9 @@ final class CanvasAside {
     }
     return null;
   }
+
+  /// A note a thought was asked about, drawn or held by it.
+  NoteCard? asked(String id) => card(id) ?? ground.where((card) => card.id == id).firstOrNull;
 
   /// Every note the canvas draws.
   Iterable<NoteCard> get cards => loose
@@ -601,10 +614,15 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
   final byId = {for (final goal in homes) goal.id: goal};
 
   // A goal on its way carries its notes with it: they are not loose any more.
-  final gone = <String>{
-    for (final post in state.pendingPosts(channel))
-      if (post.delivery != Delivery.failed) ...post.notes,
-  };
+  final used = <String, int>{};
+  final gone = <String>{};
+  for (final post in state.pendingPosts(channel)) {
+    if (post.notSent(state.connection)) continue;
+    for (final (i, note) in post.notes.indexed) {
+      used[note] = i;
+      gone.add(note);
+    }
+  }
   final waiting = state.canvasWaiting(channel);
   final unsent = state.canvasUnsent(channel);
 
@@ -664,9 +682,20 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
       ),
   ];
   final free = {for (final card in loose) card.id};
+  final held = <String>{};
+  for (final thought in thoughts) {
+    if (thought.kind != ThinkKind.think || thought.state is ThoughtFailed) continue;
+    for (final (i, note) in thought.notes.indexed) {
+      if (!free.contains(note)) continue;
+      used[note] = i;
+      held.add(note);
+    }
+  }
 
   return CanvasAside(
-    loose: loose,
+    loose: [for (final card in loose) if (!held.contains(card.id)) card],
+    ground: loose,
+    used: used,
     handed: handed,
     thoughts: [
       for (final thought in thoughts)

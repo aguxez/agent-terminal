@@ -139,7 +139,12 @@ final class CanvasGoal {
     this.standing,
     this.sending = const [],
     this.refused,
+    this.born,
   });
+
+  /// What the canvas called it while it was on its way from this phone, so
+  /// that it takes that region's place.
+  final String? born;
 
   /// The goal as the workspace reads it: its row, replies and questions.
   final WorkspaceGoal source;
@@ -201,9 +206,33 @@ String actWord(GoalAct act) => switch (act) {
       GoalAct.putAway => 'put away',
     };
 
+/// A goal sent from this phone that the host does not show yet. It stands on
+/// the canvas at once, as its own region.
+final class StartingGoal {
+  const StartingGoal({required this.post, required this.title, required this.line, required this.unsent});
+
+  final PendingPost post;
+  final String title;
+
+  /// `// starting…`, `// starting · sends when back`, `// not sent · text kept`.
+  final String line;
+
+  /// It did not go: it offers another try and its own removal.
+  final bool unsent;
+
+  /// Its region's id, which no goal of the board can have.
+  String get id => post.goalName;
+}
+
+String _startingLine(PendingPost post, Connection connection) {
+  if (post.notSent(connection)) return '// not sent · text kept';
+  return connection == Connection.live || post.acked ? '// starting…' : '// starting · sends when back';
+}
+
 final class CanvasModel {
   const CanvasModel({
     this.goals = const [],
+    this.starting = const [],
     this.loose = const [],
     this.finished = const [],
     this.asks = const [],
@@ -211,6 +240,9 @@ final class CanvasModel {
 
   /// The open goals that are not parked, what asks of you first.
   final List<CanvasGoal> goals;
+
+  /// The goals on their way from this phone, oldest first.
+  final List<StartingGoal> starting;
 
   /// The agents no region draws, needs you first.
   final List<Pane> loose;
@@ -236,6 +268,7 @@ CanvasModel canvasModel(AppState state, String workspaceId, WorkspaceModel works
       if (act.channel == channel)
         if (act.failure case final reason?) act.goal: (act: act.act, reason: reason),
   };
+  final (starting, born) = _onTheirWay(state, channel, workspace);
   final drawn = <String>{};
   // A parked goal is on the shelf: its region goes, and its agents with it.
   final away = <String>{};
@@ -252,6 +285,7 @@ CanvasModel canvasModel(AppState state, String workspaceId, WorkspaceModel works
       standing: standing,
       held: held,
       refused: refused[source.id],
+      born: born[source.id],
     );
     drawn.addAll(goal.agents.map((pane) => pane.id));
     goals.add(goal);
@@ -265,10 +299,40 @@ CanvasModel canvasModel(AppState state, String workspaceId, WorkspaceModel works
   final loose = [for (final pane in workspace.agents) if (!drawn.contains(pane.id)) pane];
   return CanvasModel(
     goals: placed,
+    starting: starting,
     loose: loose,
     finished: workspace.finished,
     asks: _asks(state, workspaceId, workspace, placed, held, away),
   );
+}
+
+/// The top-level posts of [channel] that are not goals yet, and the names this
+/// phone gave the ones that are.
+(List<StartingGoal>, Map<String, String>) _onTheirWay(AppState state, String? channel, WorkspaceModel workspace) {
+  if (channel == null) return (const [], const {});
+  final born = {
+    for (final MapEntry(key: name, value: id) in state.canvasNames.entries)
+      if (name.startsWith('g')) id: name,
+  };
+  final shown = {for (final goal in workspace.goals) goal.id};
+  final log = state.channelById(channel)?.held ?? const <ChannelEntry>[];
+  final starting = <StartingGoal>[];
+  for (final post in state.pendingPosts(channel)) {
+    if (post.thread != null) continue;
+    final goal = post.postedId ?? post.goalAmong(log);
+    if (goal != null && shown.contains(goal)) {
+      born[goal] = post.goalName;
+      continue;
+    }
+    final title = titleAndDetail(channelText(state, post.text)).$1;
+    starting.add(StartingGoal(
+      post: post,
+      title: title.isEmpty ? 'attached media' : title,
+      line: _startingLine(post, state.connection),
+      unsent: post.notSent(state.connection),
+    ));
+  }
+  return (starting, born);
 }
 
 /// What waits on the phone for devbox, by what it answers.
@@ -391,6 +455,7 @@ CanvasGoal _canvasGoal(
   required _Sending held,
   GoalStanding? standing,
   ({GoalAct act, String reason})? refused,
+  String? born,
 }) {
   final row = source.row;
   final waiting = source.questions.where((question) => !held.tasks.containsKey(question.task));
@@ -460,6 +525,7 @@ CanvasGoal _canvasGoal(
     lead: lead,
     leadName: leadName,
     standing: standing,
+    born: born,
     sending: held.goals[row.id] ?? const [],
     refused: refused,
     line: row.note ??

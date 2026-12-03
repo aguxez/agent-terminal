@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../../state/canvas_camera.dart';
+import '../../state/canvas_layout.dart';
 import '../../state/media.dart';
 import '../../voice/voice_input.dart';
 import '../box_attach.dart' show Picks;
@@ -516,9 +517,7 @@ class CanvasDesk extends ChangeNotifier {
     }
     _gathered.clear();
     // What stays loose is not packed again while the goal grows.
-    for (final card in aside.loose) {
-      if (controller.layout.notes[card.id] case final rect?) places.putIfAbsent(card.id, () => rect.topLeft);
-    }
+    _holdLoose();
     final notes = [for (final card in moving) ?card.note];
     final loose = [for (final note in notes) if (note.goal == null) note.id];
     final from = <String, List<String>>{};
@@ -560,6 +559,22 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _holdLoose() {
+    for (final card in aside.loose) {
+      if (controller.layout.notes[card.id] case final rect?) places.putIfAbsent(card.id, () => rect.topLeft);
+    }
+  }
+
+  /// A goal named [name] left the phone, gathered from [notes]: it stands where
+  /// they are, and they and the rest keep their spots. Read before the canvas
+  /// is laid out without them.
+  void begun(String name, List<String> notes) {
+    final at = [for (final id in notes) ?controller.layout.notes[id]];
+    if (at.isEmpty) return;
+    _holdLoose();
+    places.putIfAbsent(goalPlace(name), () => goalSpot(at, controller.layout.metrics));
+  }
+
   /// Where a carried note was put down.
   void put(Map<String, Offset> at) {
     places.addAll(at);
@@ -594,7 +609,7 @@ class CanvasDesk extends ChangeNotifier {
     if (said == null || goal == null) return;
     file([
       for (final id in said.notes)
-        if (aside.card(id) case final note? when note.loose && note.gatherable) note,
+        if (aside.asked(id) case final note? when note.loose && note.gatherable) note,
     ], goal);
   }
 

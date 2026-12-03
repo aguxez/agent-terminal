@@ -84,12 +84,27 @@ const _notePitch = 180.0;
 /// A note as the layout needs it: its measured size.
 typedef NoteBox = ({String id, double width, double height});
 
-/// What an agent said about some notes: it sits down beside them, under its
-/// tile once the host has said which agent it is.
-typedef ThoughtBox = ({String id, List<String> about, bool seated, List<NoteBox> cards});
+/// What an agent said about some notes: it sits down where the first of them
+/// was, under its tile once the host has said which agent it is. A [failed]
+/// one gives that spot back to the note.
+typedef ThoughtBox = ({String id, List<String> about, bool seated, bool failed, List<NoteBox> cards});
 
 /// The key [CanvasLayout.places] keeps a thought's spot under.
 String thoughtPlace(String id) => 'thought $id';
+
+/// The key a goal's own spot is kept under: one begun from notes stands where
+/// they were.
+String goalPlace(String name) => 'goal $name';
+
+/// Where a goal begun from the notes at [notes] stands: just above them, its
+/// tasks' inset left of them, so they are under it if they come back.
+Offset goalSpot(Iterable<Rect> notes, CanvasMetrics metrics) {
+  final around = notes.reduce((a, b) => a.expandToInclude(b));
+  return Offset(
+    math.max(metrics.left, around.left - metrics.inset),
+    around.top - metrics.regionHeight(0) - metrics.noteGap,
+  );
+}
 
 final class CanvasLayout {
   const CanvasLayout({
@@ -152,10 +167,12 @@ final class CanvasLayout {
 /// already stands somewhere stays in its column, in its order; a new one goes
 /// under the shortest. A goal in [away] is not drawn and takes no room, but
 /// keeps its place for when it comes back. A column that grows pushes what is under it down.
+/// A goal in [pins] stands at its own spot, below any column it would cover.
 /// [handed] notes grow their goal's region. A [loose] note stands where
 /// [places] has it, below any region it would be under, and otherwise in rows
-/// under everything; a thought sits down in the first clear spot beside the
-/// notes it is about.
+/// under everything. One in [held] keeps that spot and is not drawn there; a
+/// thought sits down in the first clear spot of where its first note stands and
+/// beside the notes it is about.
 CanvasLayout layoutCanvas({
   required List<({String id, int rows})> goals,
   List<String> agents = const [],
@@ -164,8 +181,10 @@ CanvasLayout layoutCanvas({
   CanvasMetrics metrics = const CanvasMetrics(),
   Map<String, List<NoteBox>> handed = const {},
   List<NoteBox> loose = const [],
+  Set<String> held = const {},
   List<ThoughtBox> thoughts = const [],
   Map<String, Offset> places = const {},
+  Map<String, Offset> pins = const {},
 }) {
   final rows = {for (final goal in goals) goal.id: goal.rows};
   final columns = [
@@ -175,28 +194,42 @@ CanvasLayout layoutCanvas({
   double tallOf(String id) => metrics.regionHeight(rows[id]!) + metrics.handedExtent(handed[id] ?? const []);
   double height(List<String> column) =>
       column.where(rows.containsKey).fold(0, (sum, id) => sum + tallOf(id) + metrics.gap);
+  for (final column in columns) {
+    column.removeWhere(pins.containsKey);
+  }
   final standing = columns.expand((column) => column).toSet();
   for (final goal in goals) {
-    if (standing.contains(goal.id)) continue;
+    if (standing.contains(goal.id) || pins.containsKey(goal.id)) continue;
     columns.reduce((a, b) => height(b) < height(a) ? b : a).add(goal.id);
   }
   final regions = <String, Rect>{};
   final notes = <String, Rect>{};
+  void stand(String id, Rect region) {
+    regions[id] = region;
+    var under = region.top + metrics.regionHeight(rows[id]!);
+    for (final note in handed[id] ?? const <NoteBox>[]) {
+      notes[note.id] = Rect.fromLTWH(region.left + metrics.inset, under, metrics.handedWidth, note.height);
+      under += note.height + metrics.noteGap;
+    }
+  }
+
   var bottom = metrics.top;
   for (final (i, column) in columns.indexed) {
     var y = metrics.top;
     for (final id in column.where(rows.containsKey)) {
       final tall = tallOf(id);
-      final region = Rect.fromLTWH(metrics.left + i * metrics.columnPitch, y, metrics.regionWidth, tall);
-      regions[id] = region;
-      var under = region.top + metrics.regionHeight(rows[id]!);
-      for (final note in handed[id] ?? const <NoteBox>[]) {
-        notes[note.id] = Rect.fromLTWH(region.left + metrics.inset, under, metrics.handedWidth, note.height);
-        under += note.height + metrics.noteGap;
-      }
+      stand(id, Rect.fromLTWH(metrics.left + i * metrics.columnPitch, y, metrics.regionWidth, tall));
       y += tall + metrics.gap;
     }
     bottom = math.max(bottom, y);
+  }
+  final pinned = pins.entries.where((pin) => rows.containsKey(pin.key)).toList()
+    ..sort((a, b) => a.value.dy.compareTo(b.value.dy));
+  for (final MapEntry(key: id, value: at) in pinned) {
+    final size = Size(metrics.regionWidth, tallOf(id));
+    final region = _below(at & size, regions.values.toList()..sort((a, b) => a.top.compareTo(b.top)), metrics.gap) & size;
+    stand(id, region);
+    bottom = math.max(bottom, region.bottom + metrics.gap);
   }
   final under = regions.isEmpty ? metrics.top : bottom + metrics.gap;
   final tiles = {
@@ -254,22 +287,31 @@ CanvasLayout layoutCanvas({
     // A wider note reaches into the next column.
     if (note.width > _notePitch && column + 1 < _notesAcross) tops[column + 1] = math.max(tops[column + 1], tops[column]);
   }
+  final vacated = {for (final id in held) id: ?notes.remove(id)};
+  final drawn = [for (final note in loose) if (!vacated.containsKey(note.id)) note];
   Offset? looseAt;
   Offset? pile;
-  if (loose.isNotEmpty) {
-    final all = [for (final note in loose) notes[note.id]!];
+  if (drawn.isNotEmpty) {
+    final all = [for (final note in drawn) notes[note.id]!];
     looseAt = all.reduce((a, b) => a.expandToInclude(b)).topLeft;
     // Its leftmost and its topmost note differ, so their corner can be a goal's.
     pile = _below(looseAt & (metrics.pile * metrics.pileGrowth), [...regions.values, ...tiles.values], metrics.noteGap);
   }
 
   final seats = <String, Rect>{};
-  final solid = [...regions.values, ...tiles.values, ...taken];
+  final solid = [...regions.values, ...tiles.values, for (final note in drawn) notes[note.id]!];
   for (final thought in thoughts) {
     final head = thought.seated ? metrics.thoughtHead : 0.0;
     final tall = head + thought.cards.fold(0.0, (sum, card) => sum + card.height + metrics.noteGap);
     final size = Size(metrics.agentNoteWidth, math.max(tall, metrics.thoughtRoom));
-    final at = places[thoughtPlace(thought.id)] ?? _seat(thought, notes, solid, size, Offset(metrics.left, ground), metrics);
+    var kept = places[thoughtPlace(thought.id)];
+    // Seated where a note was that has come back: it steps beside it.
+    if (kept != null && thought.failed) {
+      final covers = kept & Size(size.width, tall);
+      if (thought.about.any((id) => notes[id]?.overlaps(covers) ?? false)) kept = null;
+    }
+    final about = [for (final id in thought.about) ?notes[id] ?? vacated[id]];
+    final at = kept ?? _seat(about, vacated[thought.about.firstOrNull], solid, size, Offset(metrics.left, ground), metrics);
     seats[thought.id] = at & Size.square(thought.seated ? metrics.thoughtTile : 0);
     var y = at.dy + head;
     for (final card in thought.cards) {
@@ -306,19 +348,20 @@ Rect? _hit(Rect rect, Iterable<Rect> others) {
   return null;
 }
 
-/// Right of what it is about, under it, left of it, then further out.
+/// Where its [first] note was, else right of what it is about, under it, left
+/// of it, then further out.
 Offset _seat(
-  ThoughtBox thought,
-  Map<String, Rect> notes,
+  List<Rect> about,
+  Rect? first,
   List<Rect> solid,
   Size size,
   Offset ground,
   CanvasMetrics metrics,
 ) {
-  final about = [for (final id in thought.about) ?notes[id]];
   final around = about.isEmpty ? ground & Size.zero : about.reduce((a, b) => a.expandToInclude(b));
   final gap = metrics.gap;
   final spots = [
+    ?first?.topLeft,
     Offset(around.right + gap, around.top),
     Offset(around.left, around.bottom + gap),
     Offset(around.left - size.width - gap, around.top),
