@@ -134,10 +134,7 @@ pub fn lead_words(goal: &str, terms: &GoalTerms, now: i64) -> String {
          Spending money is a plain question: ask before you spend. Do not ask about a hard line first: run the command and let \
          the guard decide. When it refuses one, ask once: first run vb label {goal} {LABEL}=<kind>, with <kind> one of \
          {kinds}, then vb tasks block {goal} \"what you wanted to run and why\" --kind awaiting_approval (the label first, so \
-         the hold is never a plain one); {ask}. {back} \
-         Before you plan, say the goal back in two or three plain sentences with vb reply {goal} <text> --label \
-         {READBACK_LABEL}=1, then wait for the person: a reply labelled {AGREES_LABEL} says it looks right; anything else \
-         asks for a change, so say it back again.",
+         the hold is never a plain one); {ask}. {back}",
         kinds = kinds.join(", ")
     )
 }
@@ -215,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lead_is_told_the_terms_the_hard_lines_and_the_read_back() {
+    fn the_lead_is_told_the_terms_and_the_hard_lines_with_no_read_back() {
         let words = lead_words("40", &terms(), 10_000 - 72 * 60);
         assert!(words.contains("open a pull request"), "{words}");
         assert!(words.contains("stay on the goal's branch"), "{words}");
@@ -231,7 +228,7 @@ mod tests {
         assert!(words.contains("run the command and let the guard decide"), "{words}");
         assert!(words.contains("Spending money is a plain question"), "{words}");
         assert!(words.contains("about 72 minutes"), "{words}");
-        assert!(words.contains("vb reply 40 <text> --label goal.readback=1"), "{words}");
+        assert!(!words.contains(READBACK_LABEL), "{words}");
         let full = lead_words("40", &GoalTerms { access: Access::Full, back: None, ..terms() }, 0);
         assert!(!full.contains("off the goal's branch") && full.contains("no rush"), "{full}");
     }
