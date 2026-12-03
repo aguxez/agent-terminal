@@ -50,7 +50,8 @@ pub struct Record {
 /// a task the board still shows claimed is sent again once its claim runs out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owed {
-    Complete { profile: String, reply: String, lead_cwd: String },
+    /// `answer` is the turn's last message, which the task's result is read from.
+    Complete { profile: String, reply: String, answer: String, lead_cwd: String },
     /// The guard stopped the turn at hard line `line`: the reply is the ask.
     Hold { profile: String, reply: String, line: String },
     Fail { profile: String, reason: String },
@@ -376,7 +377,9 @@ impl Registry {
             return Vec::new();
         }
         match &action {
-            Some(Action::Complete { profile, .. }) => self.owe(&task, Owed::Complete { profile: profile.clone(), reply: text, lead_cwd }),
+            Some(Action::Complete { profile, .. }) => {
+                self.owe(&task, Owed::Complete { profile: profile.clone(), reply: text, answer: answer_of(reply), lead_cwd });
+            }
             Some(Action::Fail { profile, reason, .. }) => self.owe(&task, Owed::Fail { profile: profile.clone(), reason: reason.clone() }),
             Some(Action::Release { .. } | Action::Hold { .. } | Action::Woke(_)) | None => {}
         }
@@ -457,7 +460,20 @@ fn text_of(message: &Message) -> String {
             Part::Data { .. } => None,
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n\n")
+}
+
+/// A driver puts a turn's last message in the reply's last text part.
+fn answer_of(message: &Message) -> String {
+    message
+        .parts
+        .iter()
+        .rev()
+        .find_map(|part| match part {
+            Part::Text { text } => Some(text.clone()),
+            Part::Data { .. } => None,
+        })
+        .unwrap_or_default()
 }
 
 fn stop_name(stop: StopReason) -> &'static str {
@@ -595,7 +611,7 @@ mod tests {
         registry.sent("w1", &tid("7"));
         assert!(!registry.owes(&tid("7")), "a working task owes nothing");
         registry.on_driver("w1", turn_ended("7", StopReason::EndTurn, "pong"));
-        let complete = Owed::Complete { profile: "w1".into(), reply: "pong".into(), lead_cwd: "/src/a".into() };
+        let complete = Owed::Complete { profile: "w1".into(), reply: "pong".into(), answer: "pong".into(), lead_cwd: "/src/a".into() };
         assert_eq!(registry.take_owed(&tid("7")), Some((complete.clone(), false)));
         assert_eq!(registry.take_owed(&tid("7")), None, "one writer at a time");
         registry.replied(&tid("7"));

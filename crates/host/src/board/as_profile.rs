@@ -12,7 +12,7 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt as _;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
-/// How much of a reply's first line a task's result keeps.
+/// How much of an answer's first line a task's result keeps.
 const RESULT_LINE: usize = 300;
 
 /// The CLI and the board it is pointed at.
@@ -201,12 +201,12 @@ fn settled(ran: &Ran, end: &str, task: &TaskId) -> Result<()> {
     bail!("task {} did not become {end}: {}", task.0, ran.refusal())
 }
 
-/// The reply's first line, then the commits the worker's branch holds over the
+/// The answer's first line, then the commits the worker's branch holds over the
 /// lead's, in full, which is what `goals::shas` and `all_in_main` read. Words
-/// of the reply that `shas` would take for a commit (`1234567`, `20261127`)
+/// of the answer that `shas` would take for a commit (`1234567`, `20261127`)
 /// are left out: a phantom commit never lands in main.
-pub fn result_line(reply: &str, commits: &[String]) -> String {
-    let first: String = reply.lines().next().unwrap_or_default().chars().take(RESULT_LINE).collect();
+pub fn result_line(answer: &str, commits: &[String]) -> String {
+    let first: String = answer.lines().next().unwrap_or_default().chars().take(RESULT_LINE).collect();
     let prose = without_shas(&first);
     match (prose.is_empty(), commits.is_empty()) {
         (true, true) => "done".to_owned(),

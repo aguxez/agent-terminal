@@ -759,7 +759,7 @@ async fn settle(shared: &Shared, task: &TaskId, backoff: &[Duration], claim: boo
 
 async fn settle_once(shared: &Shared, task: &TaskId, owed: &Owed, replied: &mut bool, claim: bool) -> Result<()> {
     match owed {
-        Owed::Complete { profile, reply, lead_cwd } => {
+        Owed::Complete { profile, reply, answer, lead_cwd } => {
             if claim {
                 shared.vb.claim(profile, task).await?;
             }
@@ -768,7 +768,7 @@ async fn settle_once(shared: &Shared, task: &TaskId, owed: &Owed, replied: &mut 
                 *replied = true;
                 shared.registry().replied(task);
             }
-            complete(shared, profile, lead_cwd, task, reply).await
+            complete(shared, profile, lead_cwd, task, answer).await
         }
         Owed::Hold { profile, reply, line } => {
             if !*replied && !reply.trim().is_empty() {
@@ -817,9 +817,10 @@ pub fn refused_line(log: &str, task: &str, since: u64) -> Option<String> {
         .map(|logged| logged.kind)
 }
 
-/// The task's result: the reply's first line and the commits the worker's
-/// branch holds over the lead's checkout. The whole reply is in its thread.
-async fn complete(shared: &Shared, profile: &str, lead_cwd: &str, task: &TaskId, reply: &str) -> Result<()> {
+/// The task's result: the first line of the turn's last message and the commits
+/// the worker's branch holds over the lead's checkout. The whole reply is in its
+/// thread.
+async fn complete(shared: &Shared, profile: &str, lead_cwd: &str, task: &TaskId, answer: &str) -> Result<()> {
     let commits = match worktree::commits(lead_cwd, &worktree::branch_of(profile)).await {
         Ok(commits) => commits,
         Err(error) => {
@@ -827,7 +828,7 @@ async fn complete(shared: &Shared, profile: &str, lead_cwd: &str, task: &TaskId,
             Vec::new()
         }
     };
-    shared.vb.complete(profile, task, &result_line(reply, &commits)).await
+    shared.vb.complete(profile, task, &result_line(answer, &commits)).await
 }
 
 #[cfg(test)]
@@ -1231,6 +1232,37 @@ mod tests {
         assert_eq!(view.state, TaskState::Completed, "a cancel after the end changes nothing");
         driver.abort();
         bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn the_result_is_the_answers_first_line_not_the_opening_narration() {
+        for (name, prompt, answer, whole) in [
+            (
+                "narrate",
+                "narrate",
+                "Fixed the parser and its tests.",
+                "I'll start with the repo rules.\n\nFixed the parser and its tests.\n\n**Left behind.** The worktree stays.",
+            ),
+            (
+                "narra",
+                "narra",
+                "La propuesta está escrita y publicada.",
+                "Empiezo leyendo los documentos de arquitectura.\n\nLa propuesta está escrita y publicada.\n\n`bun run test:harness-docs` pasa",
+            ),
+        ] {
+            let bench = Bench::new(name).await;
+            let driver = bench.driver();
+            let drivers = bench.drivers(NO_BOARD);
+            drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
+            assert!(drivers.dispatch(PROFILE, &tid("7"), prompt).await.expect("dispatched"));
+            let view = drivers.wait(&tid("7"), WAIT).await.expect("a view");
+            assert_eq!(view.reply.as_deref(), Some(whole), "the lead reads the whole reply");
+            let calls = bench.logged("tasks complete", 1).await.join("\n");
+            assert!(calls.contains(&format!("--json <{whole}>")), "the thread keeps the whole reply: {calls}");
+            assert!(calls.contains(&format!("--json -- {answer} — commits: {} <>", bench.sha)), "{calls}");
+            driver.abort();
+            bench.cleanup();
+        }
     }
 
     #[tokio::test]

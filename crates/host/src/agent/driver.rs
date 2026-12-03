@@ -1,7 +1,7 @@
 //! The pure core of a headless worker: host messages and harness events in, effects out.
 //! The run loop executes the effects; nothing here does I/O.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use at_a2a::{
     FromDriver, Message, Open, Part, Question, Role, StopReason, TaskId, TaskState, ToDriver,
@@ -33,13 +33,55 @@ struct Pending {
     question: Question,
 }
 
+/// A turn's text, and where its last message starts: the text after the last
+/// tool call that any text followed. What came before is narration.
+#[derive(Debug, Default)]
+struct Reply {
+    text: String,
+    last_from: usize,
+    called: bool,
+    /// Tool calls seen: a later update to one starts no new message.
+    calls: HashSet<String>,
+}
+
+impl Reply {
+    fn push(&mut self, chunk: &str) {
+        if self.called && !chunk.trim().is_empty() {
+            self.last_from = self.text.len();
+            self.called = false;
+        }
+        self.text.push_str(chunk);
+    }
+
+    fn call(&mut self, id: &str) {
+        if self.calls.insert(id.to_owned()) {
+            self.called = true;
+        }
+    }
+
+    /// The narration, if there was any, then the last message.
+    fn messages(&self) -> Vec<String> {
+        let (narration, last) = self.text.split_at(self.last_from);
+        let mut messages: Vec<String> = [narration, last]
+            .into_iter()
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if messages.is_empty() {
+            messages.push(String::new());
+        }
+        messages
+    }
+}
+
 #[derive(Debug)]
 struct OpenTask {
     id: TaskId,
     turn_running: bool,
     /// Set by a cancel until the turn ends: the harness may still ask while it winds down.
     cancelling: bool,
-    reply: String,
+    reply: Reply,
     /// Asked one at a time, head first; the host only ever sees the head.
     pending: VecDeque<Pending>,
 }
@@ -102,7 +144,7 @@ impl Driver {
         match event {
             Event::Text(chunk) => {
                 if let Some(t) = self.open.as_mut().filter(|t| t.turn_running) {
-                    t.reply.push_str(&chunk);
+                    t.reply.push(&chunk);
                 }
                 Vec::new()
             }
@@ -140,7 +182,7 @@ impl Driver {
             id: task.clone(),
             turn_running: true,
             cancelling: false,
-            reply: String::new(),
+            reply: Reply::default(),
             pending: VecDeque::new(),
         });
         vec![
@@ -200,6 +242,9 @@ impl Driver {
     }
 
     fn tool(&mut self, id: String, title: String, status: Option<String>) -> Vec<Effect> {
+        if let Some(open) = self.open.as_mut().filter(|t| t.turn_running) {
+            open.reply.call(&id);
+        }
         let title = if title.is_empty() {
             self.tool_titles.get(&id).cloned().unwrap_or(id)
         } else {
@@ -243,14 +288,15 @@ impl Driver {
             .map(|p| Effect::Decline(p.request))
             .collect();
         self.tool_titles.clear();
-        let text = std::mem::take(&mut open.reply).trim().to_string();
+        let messages = std::mem::take(&mut open.reply).messages();
+        let text = messages.join("\n\n");
         let task = open.id.clone();
         self.replies += 1;
         let reply = Message {
             message_id: format!("{}-r{}", task.0, self.replies),
             task: task.clone(),
             role: Role::Agent,
-            parts: vec![Part::Text { text: text.clone() }],
+            parts: messages.into_iter().map(|text| Part::Text { text }).collect(),
         };
         if !text.is_empty() {
             effects.push(Effect::Transcript(Line::Agent, text));
@@ -433,6 +479,82 @@ mod tests {
             })
         );
         assert_eq!(fx[2], Effect::Osc(OscState::Idle, None));
+    }
+
+    fn tool_event(id: &str, status: &str) -> Event {
+        Event::Tool {
+            id: id.into(),
+            title: String::new(),
+            status: Some(status.into()),
+        }
+    }
+
+    fn messages(events: Vec<Event>) -> Vec<String> {
+        let mut d = Driver::new("h", "s");
+        d.on_host(send("t1", "hi"));
+        for event in events {
+            d.on_event(event);
+        }
+        d.on_event(Event::TurnEnded(StopReason::EndTurn))
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ToHost(FromDriver::TurnEnded { reply, .. }) => Some(reply.parts),
+                _ => None,
+            })
+            .expect("a TurnEnded")
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Text { text } => Some(text),
+                Part::Data { .. } => None,
+            })
+            .collect()
+    }
+
+    fn text(chunk: &str) -> Event {
+        Event::Text(chunk.into())
+    }
+
+    #[test]
+    fn the_text_after_the_last_tool_call_is_the_last_message() {
+        assert_eq!(
+            messages(vec![
+                text("Reading the rules."),
+                tool_event("c1", "running"),
+                text("Now the code."),
+                tool_event("c2", "running"),
+                text("\n\n"),
+                text("Fixed it."),
+                text("\n\nGates pass."),
+            ]),
+            ["Reading the rules.Now the code.", "Fixed it.\n\nGates pass."]
+        );
+    }
+
+    #[test]
+    fn a_late_update_to_a_call_does_not_split_the_last_message() {
+        assert_eq!(
+            messages(vec![
+                tool_event("c1", "running"),
+                text("Fixed "),
+                tool_event("c1", "completed"),
+                text("it."),
+            ]),
+            ["Fixed it."]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ends_on_a_tool_call_keeps_its_last_text() {
+        assert_eq!(
+            messages(vec![
+                text("Reading."),
+                tool_event("c1", "running"),
+                text("Fixed it."),
+                tool_event("c2", "running"),
+                text("\n"),
+            ]),
+            ["Reading.", "Fixed it."]
+        );
     }
 
     #[test]
