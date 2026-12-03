@@ -39,6 +39,7 @@ use crate::failures::{self, Failures, Read};
 use crate::follow::Follow;
 use crate::stops::{self, Stops};
 use crate::uploads::Uploads;
+use canvas::NoteEdit;
 use crate::runtime::tui::sessions::Sessions;
 use crate::waiting::{self, Waiting};
 
@@ -3947,6 +3948,11 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                     }
                     ClientMsg::AddNote { request, channel, text, media, files, brought } => {
                         let done = host.add_note(&channel, &text, &media, &files, brought.as_ref()).await.map(Some);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
+                    }
+                    ClientMsg::EditNote { request, channel, note, text, keep, media, files } => {
+                        let edit = NoteEdit { note: &note, text: &text, keep: &keep, media: &media, files: &files };
+                        let done = host.edit_note(&channel, edit).await.map(Some);
                         write_message(&mut write, &canvas_answer(request, done)).await?;
                     }
                     ClientMsg::NoteAct { request, channel, notes, act } => {

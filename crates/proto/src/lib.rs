@@ -1365,6 +1365,24 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brought: Option<BroughtIn>,
     },
+    /// Rewrite the loose note `note`: the new words, its files named in `keep`
+    /// (`Media::id`s of its `CanvasNote::media`) and new uploads in
+    /// `media`/`files` as in `Send`. The host posts a new note and discards the
+    /// old one. Answered by `CanvasActed` with the new note's id, or
+    /// `CanvasActFailed`. Not fields on `AddNote`: an older host has to refuse
+    /// it, or the old note would be discarded for an edit that lost its files.
+    EditNote {
+        request: u32,
+        channel: ChannelId,
+        note: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SentFile>,
+    },
     /// Answered by `CanvasActed` or `CanvasActFailed`.
     NoteAct { request: u32, channel: ChannelId, notes: Vec<String>, act: NoteAct },
     /// Ask a headless agent to think `notes` through, or to sort them. Answered
@@ -1541,8 +1559,8 @@ pub enum ServerMsg {
     LeadNotice(LeadNotice),
     /// A watched channel's canvas, whole.
     Canvas { channel: ChannelId, canvas: Canvas },
-    /// The `GoalAct`, `AddNote`, `NoteAct` or `Think` with this `request` is on
-    /// the board; `id` is the note or thought it made. The next `Canvas` shows it.
+    /// The `GoalAct`, `AddNote`, `EditNote`, `NoteAct` or `Think` with this
+    /// `request` is on the board; `id` is the note or thought it made. The next `Canvas` shows it.
     CanvasActed {
         request: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]

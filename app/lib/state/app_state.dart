@@ -1254,7 +1254,9 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
             : {...state.processes, msg.pane: msg.processes},
       );
     case RefusedMsg() when refusesNotes(msg.reason):
-      return state.notesFailed(msg.reason);
+      return state.notesFailed<PendingNote>(msg.reason);
+    case RefusedMsg() when refusesEdits(msg.reason):
+      return state.notesFailed<NoteEdit>(msg.reason);
     case RefusedMsg():
       final read = state.settingsRead;
       final push = state.push;
@@ -1404,7 +1406,7 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return state.copyWith(canvases: {...state.canvases, msg.channel: msg.canvas});
     case CanvasActedMsg():
       final asked = state.mutations[msg.request];
-      final named = msg.id != null && (asked is NoteAdd || asked is ThinkAsking)
+      final named = msg.id != null && (asked is PendingNote || asked is ThinkAsking)
           ? state.copyWith(canvasNames: {...state.canvasNames, 'p${msg.request}': msg.id!})
           : state;
       return _updateMutation<CanvasMutation>(named, msg.request, (asked) => asked.acked(msg.id));

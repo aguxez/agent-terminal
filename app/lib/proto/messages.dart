@@ -2575,6 +2575,19 @@ sealed class ClientMsg {
           ],
           brought: jsonOptMap(m, 'brought') == null ? null : BroughtIn.fromJson(jsonMap(m, 'brought')),
         );
+      case 'edit_note':
+        return EditNoteMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          note: jsonStr(m, 'note'),
+          text: jsonStr(m, 'text'),
+          keep: jsonOptStrList(m, 'keep'),
+          media: jsonOptStrList(m, 'media'),
+          files: [
+            for (final f in jsonOptObjectList(m, 'files'))
+              SentFile(upload: jsonStr(f, 'upload'), name: jsonStr(f, 'name')),
+          ],
+        );
       case 'note_act':
         return NoteActMsg(
           request: jsonInt(m, 'request'),
@@ -2877,6 +2890,45 @@ final class AddNoteMsg extends ClientMsg {
         if (media.isNotEmpty) 'media': media,
         if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
         if (brought case final brought?) 'brought': brought.toJson(),
+      };
+}
+
+/// A note of yours typed over: the host keeps [note]'s media named in [keep],
+/// adds the uploads, and puts the new note in its place. Answered by
+/// [CanvasActedMsg] with the new note's id, or [CanvasActFailedMsg].
+final class EditNoteMsg extends ClientMsg {
+  const EditNoteMsg({
+    required this.request,
+    required this.channel,
+    required this.note,
+    required this.text,
+    this.keep = const [],
+    this.media = const [],
+    this.files = const [],
+  });
+
+  final int request;
+  final String channel;
+  final String note;
+  final String text;
+
+  /// Media ids of [note] the new note still carries.
+  final List<String> keep;
+
+  /// Upload names that finished before this message.
+  final List<String> media;
+  final List<SentFile> files;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'edit_note',
+        'request': request,
+        'channel': channel,
+        'note': note,
+        'text': text,
+        if (keep.isNotEmpty) 'keep': keep,
+        if (media.isNotEmpty) 'media': media,
+        if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
       };
 }
 

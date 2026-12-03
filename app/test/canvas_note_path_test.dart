@@ -95,8 +95,12 @@ final class _Asks implements CanvasAsks {
   void forgetNote(String note) => controller.forgetNote(note);
 
   @override
-  void retryNote(String note, {String? text, List<Attachment> more = const []}) =>
-      controller.retryNote(note, text: text, more: more);
+  String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) =>
+      controller.editNote('nails', note, text, keep: keep, media: media);
+
+  @override
+  void retryNote(String note, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) =>
+      controller.retryNote(note, text: text, more: more, without: without);
 
   @override
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {}
@@ -312,6 +316,59 @@ void main() {
     await _wait(tester, () => _drawnAs(tester, 'ask about the gift cards', '90'));
 
     expect(gw.received.whereType<AddNoteMsg>().single.text, 'ask about the gift cards');
+  });
+
+  test('an edit uploads what was added and asks for what it keeps, and a host too old for it leaves the old note', () async {
+    final photo = 'ab' * 32;
+    final held = jsonEncode({
+      'type': 'canvas',
+      'channel': 'nails',
+      'canvas': {
+        'notes': [
+          {
+            'id': '61',
+            'by': {'kind': 'you'},
+            'at': 1795340100,
+            'text': 'Old',
+            'media': [
+              {'id': photo, 'kind': 'photo'},
+            ],
+          },
+        ],
+      },
+    });
+    final gw = await FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet);
+    gw.channelFor = (_) => [_log, held];
+    gw.uploadFor = (msg) => [jsonEncode({'type': 'received', 'name': msg.name, 'bytes': 3})];
+    gw.editFor = (_) => [
+          jsonEncode({'type': 'refused', 'reason': 'unreadable message: unknown variant `edit_note`, expected one of `hello`'}),
+        ];
+    final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
+    final controller = AppController(native: native, pairStore: MemoryPairStore(pairing(gw.port)), settingsStore: MemorySettingsStore());
+    addTearDown(() async {
+      controller.dispose();
+      native.dispose();
+      await gw.stop();
+    });
+    await controller.boot();
+    await until(() => controller.state.connection == Connection.live, ms: 8000);
+    controller.watchChannel('nails');
+    await until(() => controller.state.canvases['nails'] != null, ms: 8000);
+    final menu = Attachment(id: '22' * 32, ext: 'pdf', kind: MediaKind.file, size: 3, read: () async => Uint8List(3), file: const FileInfo(name: 'menu.pdf', bytes: 3));
+
+    final note = controller.editNote('nails', '61', 'New', keep: [Media(id: photo, kind: MediaKind.photo)], media: [menu])!;
+    await until(() => gw.received.whereType<EditNoteMsg>().isNotEmpty, ms: 8000);
+
+    final asked = gw.received.whereType<EditNoteMsg>().single;
+    expect((asked.note, asked.text), ('61', 'New'));
+    expect(asked.keep, [photo]);
+    expect(asked.media, [menu.name]);
+    expect(gw.received.whereType<UploadMsg>().map((msg) => msg.name), contains(menu.name));
+
+    await until(() => controller.state.canvasUnsent('nails').contains(note), ms: 8000);
+    final notes = viewOf(controller.state).canvases['nails']!.notes;
+    expect([for (final each in notes) (each.id, each.text)], [('61', 'Old'), (note, 'New')]);
+    expect(gw.received.whereType<NoteActMsg>(), isEmpty, reason: 'the host discards the old note, never the phone');
   });
 
   test('a note typed offline goes when devbox is back, and a host too old for it leaves it unsent', () async {

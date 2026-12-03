@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -17,6 +18,7 @@ import '../../state/sketch.dart';
 import '../../voice/voice_input.dart';
 import '../box_attach.dart' show Picks, withFiles;
 import '../composer.dart';
+import '../media_tiles.dart' show noteRemoveTime;
 import 'canvas_controller.dart';
 
 /// What the canvas asks of the host, for one channel.
@@ -24,13 +26,18 @@ abstract interface class CanvasAsks {
   /// Returns the name the canvas draws the note under until the host's own,
   /// or null when nothing was asked.
   String? addNote(String text, {List<Attachment> media, BroughtIn? brought, String? fileInto, String? replaces});
+
+  /// Types over [note], which carries something: the new one keeps [keep] of
+  /// it and adds [media]. Returns what [addNote] would.
+  String? editNote(String note, String text, {List<Media> keep, List<Attachment> media});
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept});
 
   /// Drops a note that never reached the host.
   void forgetNote(String note);
 
-  /// Sends such a note again with what it carries, and [more] besides.
-  void retryNote(String note, {String? text, List<Attachment> more});
+  /// Sends such a note again with what it carries, [more] besides and without
+  /// what stood at [without] among what it carried.
+  void retryNote(String note, {String? text, List<Attachment> more, Set<int> without});
   String? think(ThinkKind kind, List<String> notes);
   String? retryThought(String thought, ThinkKind kind, List<String> notes);
   void replyThought(String thought, String text);
@@ -80,8 +87,9 @@ class CanvasDesk extends ChangeNotifier {
     dictation = Dictation(vsync: vsync, voice: voice, controller: _spoken, reduceMotion: reduceMotion);
     dictation.addListener(notifyListeners);
     text.addListener(_typed);
-    attachFocus.addListener(_focused);
-    drawFocus.addListener(_focused);
+    for (final key in _keys) {
+      key.addListener(_focused);
+    }
   }
 
   final CanvasController controller;
@@ -154,14 +162,28 @@ class CanvasDesk extends ChangeNotifier {
   final attachFocus = FocusNode(debugLabel: 'attach to note');
   final drawFocus = FocusNode(debugLabel: 'draw on note');
 
+  /// The same for what the note carries, and the `remove` for what is picked.
+  final carriedFocus = FocusNode(debugLabel: 'carried by note');
+  final removeFocus = FocusNode(debugLabel: 'remove from note');
+
+  List<FocusNode> get _keys => [attachFocus, drawFocus, carriedFocus, removeFocus];
+
   final _gathered = <String>{};
   Typing? _typing;
 
-  /// Picked for the note being typed, to go with it.
+  /// Picked for the note being typed, to go with it, and what it had and still
+  /// has, each with its place in that; [_media] is the two as it draws them.
   List<Attachment> _added = const [];
+  List<({int at, Media item})> _kept = const [];
+  List<Media> _media = const [];
+
+  /// What a tap picked of it, and what `remove` is taking off.
+  Media? _marked;
+  Media? _going;
+  Timer? _goingTimer;
   String? _leftOut;
 
-  /// A picker or a photo stands over the typed note: it takes the keyboard, and
+  /// A picker or the pad stands over the typed note: it takes the keyboard, and
   /// Android's picker hides the app, without the note being left.
   bool _covered = false;
   Offset? _listening;
@@ -181,7 +203,11 @@ class CanvasDesk extends ChangeNotifier {
 
   Set<String> get gathered => _gathered;
   Typing? get typing => _typing;
-  List<Attachment> get added => _added;
+
+  /// What the typed note carries now; the same list until that changes.
+  List<Media> get media => _media;
+  Media? get marked => _marked;
+  Media? get going => _going;
 
   /// Why a pick for the typed note left something out.
   String? get leftOut => _leftOut;
@@ -346,7 +372,11 @@ class CanvasDesk extends ChangeNotifier {
     _open(card.text);
   }
 
+  void _carry() => _media = [for (final had in _kept) had.item, for (final item in _added) item.media];
+
   void _open(String words) {
+    _kept = [for (final (at, item) in (_typing?.card?.media ?? const <Media>[]).indexed) (at: at, item: item)];
+    _carry();
     text.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
     _lines = words.length;
     final old = _focus..removeListener(_focused);
@@ -362,7 +392,7 @@ class CanvasDesk extends ChangeNotifier {
   }
 
   void _focused() {
-    if (!focus.hasFocus && !attachFocus.hasFocus && !drawFocus.hasFocus) leave();
+    if (!focus.hasFocus && !_keys.any((key) => key.hasFocus)) leave();
   }
 
   /// The keyboard or the app left the typed note.
@@ -373,7 +403,10 @@ class CanvasDesk extends ChangeNotifier {
   /// The typed note's `attach`.
   Future<void> attach() => _under(() => pick(_added), (picks) {
         if (picks == null) return;
-        _added = picks.attached;
+        final had = {for (final each in _kept) each.item.id};
+        _added = [for (final item in picks.attached) if (!had.contains(item.id)) item];
+        _marked = null;
+        _carry();
         _leftOut = picks.note;
         // The note draws what was picked before it is sent.
         for (final item in picks.attached) {
@@ -383,17 +416,51 @@ class CanvasDesk extends ChangeNotifier {
 
   /// The typed note's `draw`: what [open]'s pad gives back goes on the note.
   Future<void> draw(Future<Uint8List?> Function() open) => _under(open, (png) {
-        final typing = _typing;
-        if (png == null || typing == null) return;
-        final media = [...?typing.card?.media, for (final item in _added) item.media];
-        final drawn = media.where((item) => mediaPreviews[item.id]?.drawing != null).length;
-        final drawing = drawingAttachment(png, drawn + 1);
+        if (png == null) return;
+        // Past the highest it still has, so taking one off doubles no number.
+        final last = _media.fold(0, (top, item) => math.max(top, mediaPreviews[item.id]?.drawing ?? 0));
+        final drawing = drawingAttachment(png, last + 1);
         _added = withFiles(_added, [drawing]);
+        _marked = null;
+        _carry();
         mediaPreviews[drawing.id] = drawing.preview!;
       });
 
-  /// A photo of the typed note, put over it by [show].
-  Future<void> look(Future<void> Function() show) => _under(show, (_) {});
+  /// A tap on something the typed note carries picks it, and one on the picked
+  /// lets it go.
+  void mark(Media item) {
+    if (_typing == null || _going != null) return;
+    _marked = identical(_marked, item) ? null : item;
+    _focus.requestFocus();
+    notifyListeners();
+  }
+
+  /// `remove`: the picked one leaves the note, which stays typed.
+  void remove() {
+    if (_marked == null || _going != null) return;
+    _going = _marked;
+    _goingTimer = Timer(noteRemoveTime, () {
+      _drop();
+      notifyListeners();
+    });
+    _focus.requestFocus();
+    notifyListeners();
+  }
+
+  /// Takes what is leaving off the note.
+  void _drop() {
+    _goingTimer?.cancel();
+    final at = _media.indexWhere((item) => identical(item, _going));
+    _going = null;
+    if (at < 0) return;
+    _marked = null;
+    if (at < _kept.length) {
+      _kept = [..._kept]..removeAt(at);
+    } else {
+      _added = [..._added]..removeAt(at - _kept.length);
+    }
+    _carry();
+  }
 
   /// The note stays open under what [open] puts over it, takes what came of it
   /// and has the keyboard again.
@@ -401,9 +468,7 @@ class CanvasDesk extends ChangeNotifier {
     final typing = _typing;
     if (typing == null || _covered) return;
     _covered = true;
-    focus.unfocus();
-    attachFocus.unfocus();
-    drawFocus.unfocus();
+    _unfocus();
     final T came;
     try {
       came = await open();
@@ -417,38 +482,77 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Keeps what was typed and picked; a note left with neither goes.
+  /// Keeps what was typed and what the note carries now; a note left with
+  /// neither goes.
   void commit() {
     final typing = _typing;
     final asks = this.asks();
     if (typing == null || asks == null) return;
-    _typing = null;
+    _drop();
     final added = _added;
-    _added = const [];
-    _leftOut = null;
-    focus.unfocus();
-    attachFocus.unfocus();
-    drawFocus.unfocus();
+    final kept = [for (final had in _kept) had.item];
+    final removed = {
+      for (var at = 0; at < (typing.card?.media.length ?? 0); at++)
+        if (!_kept.any((had) => had.at == at)) at,
+    };
+    _close();
     final words = text.text.trim();
     final card = typing.card;
     if (card == null) {
       if (words.isNotEmpty || added.isNotEmpty) _keep(asks.addNote(words, media: added), typing.at);
-    } else if (card.unsent) {
-      if (words.isEmpty && card.media.isEmpty && added.isEmpty) {
+      notifyListeners();
+      return;
+    }
+    final empty = words.isEmpty && kept.isEmpty && added.isEmpty;
+    if (card.unsent) {
+      if (empty) {
         asks.forgetNote(card.id);
-      } else if (card.media.isNotEmpty || card.note?.brought != null) {
+      } else if (card.media.isNotEmpty || card.replaces != null || card.note?.brought != null) {
         // Words left as they were are its own, as it holds them.
-        asks.retryNote(card.id, text: words == card.text ? null : words, more: added);
+        asks.retryNote(card.id, text: words == card.text ? null : words, more: added, without: removed);
       } else {
         asks.forgetNote(card.id);
         _keep(asks.addNote(words, media: added), typing.at);
       }
-    } else if (words.isEmpty && added.isEmpty) {
+    } else if (empty) {
       _discard([card]);
-    } else if (words != card.text || added.isNotEmpty) {
-      _keep(asks.addNote(words, media: added, replaces: card.id), places[card.id] ?? typing.at);
+    } else if (words != card.text || added.isNotEmpty || removed.isNotEmpty) {
+      // A host too old to edit still takes new words over a note of words alone.
+      final note = card.media.isEmpty
+          ? asks.addNote(words, media: added, replaces: card.id)
+          : asks.editNote(card.id, words == card.text ? card.note?.text ?? words : words, keep: kept, media: added);
+      _keep(note, places[card.id] ?? typing.at);
     }
     notifyListeners();
+  }
+
+  /// Escape on a note you had: it is left as it was, words and all it carried.
+  /// False when none is being typed over.
+  bool revert() {
+    if (_typing?.card == null) return false;
+    _close();
+    notifyListeners();
+    return true;
+  }
+
+  /// Nothing is typed any more.
+  void _close() {
+    _typing = null;
+    _added = const [];
+    _kept = const [];
+    _media = const [];
+    _marked = null;
+    _going = null;
+    _goingTimer?.cancel();
+    _leftOut = null;
+    _unfocus();
+  }
+
+  void _unfocus() {
+    focus.unfocus();
+    for (final key in _keys) {
+      key.unfocus();
+    }
   }
 
   void _keep(String? note, Offset at) {
@@ -715,12 +819,14 @@ class CanvasDesk extends ChangeNotifier {
     _lineTimer?.cancel();
     _flashTimer?.cancel();
     _brushing?.cancel();
+    _goingTimer?.cancel();
     dictation.dispose();
     _spoken.dispose();
     text.dispose();
     focus.dispose();
-    attachFocus.dispose();
-    drawFocus.dispose();
+    for (final key in _keys) {
+      key.dispose();
+    }
     over.dispose();
     flashed.dispose();
     super.dispose();

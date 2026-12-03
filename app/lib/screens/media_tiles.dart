@@ -11,6 +11,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/media.dart';
+import 'focus_ring.dart';
 import 'photo_viewer.dart';
 
 /// A square crop, or the full frame for a lone photo. Media this phone has no
@@ -67,6 +68,91 @@ class MediaTile extends StatelessWidget {
             else
               Positioned(left: 6, bottom: 6, child: DurationBadge(seconds: seconds!)),
         ],
+      ),
+    );
+  }
+}
+
+/// How long what `remove` takes off a typed note takes to leave it.
+const noteRemoveTime = Duration(milliseconds: 160);
+
+/// What a typed note's tiles can have done to them: [marked] is the one
+/// picked, [going] the one on its way off, and a tap [pick]s.
+typedef NotePicks = ({Media? marked, Media? going, ValueChanged<Media> pick});
+
+/// Something a typed note carries that a tap picks: a toggle that fades and
+/// shrinks a little once it is [going]. With reduced motion it only fades.
+class PickToggle extends StatefulWidget {
+  const PickToggle({
+    required this.label,
+    required this.selected,
+    required this.going,
+    required this.onPick,
+    required this.child,
+    super.key,
+  });
+
+  final String label;
+  final bool selected;
+  final bool going;
+  final VoidCallback onPick;
+  final Widget child;
+
+  @override
+  State<PickToggle> createState() => _PickToggleState();
+}
+
+class _PickToggleState extends State<PickToggle> with SingleTickerProviderStateMixin {
+  // Kept at its length with reduced motion, which asks for the fade.
+  late final _leave = AnimationController(
+    vsync: this,
+    duration: noteRemoveTime,
+    animationBehavior: AnimationBehavior.preserve,
+    value: widget.going ? 1 : 0,
+  );
+  late final _left = CurvedAnimation(parent: _leave, curve: AtMotion.easeOut);
+  late final _opacity = ReverseAnimation(_left);
+  late final _scale = Tween<double>(begin: 1, end: 0.95).animate(_left);
+
+  @override
+  void didUpdateWidget(PickToggle old) {
+    super.didUpdateWidget(old);
+    if (widget.going == old.going) return;
+    if (widget.going) {
+      _leave.forward();
+    } else {
+      _leave.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _left.dispose();
+    _leave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    final face = still
+        ? GestureDetector(behavior: HitTestBehavior.opaque, onTap: widget.onPick, child: widget.child)
+        : Pressable(onTap: widget.onPick, child: widget.child);
+    return FadeTransition(
+      opacity: _opacity,
+      child: ScaleTransition(
+        scale: still ? const AlwaysStoppedAnimation(1) : _scale,
+        child: FocusRing(
+          onActivate: widget.onPick,
+          child: Semantics(
+            button: true,
+            selected: widget.selected,
+            label: widget.label,
+            onTap: widget.onPick,
+            excludeSemantics: true,
+            child: face,
+          ),
+        ),
       ),
     );
   }
@@ -206,22 +292,33 @@ Widget _drawn(List<Media> media) {
   );
 }
 
-typedef PhotoOpener = void Function(BuildContext context, List<MediaPreview?> photos, int index);
-
 /// A canvas note's photos and videos, as zen tiles them but at a height known
 /// before any preview lands. A note can't grow under its neighbours, so its
-/// stack opens the viewer where zen's fans out. Files are not drawn here.
+/// stack opens the viewer where zen's fans out. While the note is typed all of
+/// them lie out as the grid and none opens; with [picks] a tap picks one.
+/// Files are not drawn here.
 class NoteMedia extends StatelessWidget {
-  const NoteMedia({required this.media, this.onOpen = showPhotoViewer, super.key});
+  const NoteMedia({required this.media, this.typing = false, this.picks, super.key});
 
   final List<Media> media;
-  final PhotoOpener onOpen;
+  final bool typing;
+  final NotePicks? picks;
 
   static const _loneRatio = 4 / 3;
 
+  static ({List<Media> stacked, List<Media> tiled}) _laid(List<Media> media, bool typing) => typing
+      ? (
+          stacked: const [],
+          tiled: [
+            for (final item in media)
+              if (item.kind != MediaKind.file) item,
+          ],
+        )
+      : _arranged(media);
+
   /// What [media] takes at [width]; zero when none of it is a photo or video.
-  static double heightFor(List<Media> media, double width) {
-    final (:stacked, :tiled) = _arranged(media);
+  static double heightFor(List<Media> media, double width, {bool typing = false}) {
+    final (:stacked, :tiled) = _laid(media, typing);
     final grid = _MediaGrid.heightFor(tiled.length, width, _loneRatio);
     if (stacked.isEmpty) return grid;
     return AtSizes.btnH + (tiled.isEmpty ? 0 : _stackToGrid + grid);
@@ -231,7 +328,7 @@ class NoteMedia extends StatelessWidget {
   Widget build(BuildContext context) => _Previewed(
         media: media,
         builder: (context) {
-          final (:stacked, :tiled) = _arranged(media);
+          final (:stacked, :tiled) = _laid(media, typing);
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -241,11 +338,12 @@ class NoteMedia extends StatelessWidget {
                   height: AtSizes.btnH,
                   child: _ClosedStack(
                     photos: stacked,
-                    onOpen: () => onOpen(context, [for (final photo in stacked) mediaPreviews[photo.id]], 0),
+                    onOpen: () => showPhotoViewer(context, [for (final photo in stacked) mediaPreviews[photo.id]], 0),
                   ),
                 ),
               if (stacked.isNotEmpty && tiled.isNotEmpty) const SizedBox(height: _stackToGrid),
-              if (tiled.isNotEmpty) _MediaGrid(tiled, loneRatio: _loneRatio, onOpen: onOpen),
+              if (tiled.isNotEmpty)
+                _MediaGrid(tiled, loneRatio: _loneRatio, opens: !typing, picks: picks),
             ],
           );
         },
@@ -253,14 +351,17 @@ class NoteMedia extends StatelessWidget {
 }
 
 class _MediaGrid extends StatelessWidget {
-  const _MediaGrid(this.items, {this.reveal, this.loneRatio, this.onOpen = showPhotoViewer});
+  const _MediaGrid(this.items, {this.reveal, this.loneRatio, this.opens = true, this.picks});
 
   final List<Media> items;
   final Animation<double>? reveal;
 
   /// A lone item's shape, cropped to it; null shows it whole, in its own.
   final double? loneRatio;
-  final PhotoOpener onOpen;
+
+  /// Whether a tap on a photo opens the viewer.
+  final bool opens;
+  final NotePicks? picks;
 
   static const _gap = 2.0;
 
@@ -294,7 +395,9 @@ class _MediaGrid extends StatelessWidget {
         ),
     ];
     if (items.length == 1) {
-      if (loneRatio case final ratio?) return AspectRatio(aspectRatio: ratio, child: tiles.single);
+      if (loneRatio case final ratio?) {
+        return _ringed(AspectRatio(aspectRatio: ratio, child: tiles.single));
+      }
       final preview = mediaPreviews[items.single.id];
       final ratio = preview == null || preview.height <= 0 || preview.width <= 0
           ? 1.0
@@ -304,7 +407,7 @@ class _MediaGrid extends StatelessWidget {
         child: AspectRatio(aspectRatio: ratio, child: tiles.single),
       );
     }
-    return LayoutBuilder(
+    return _ringed(LayoutBuilder(
       builder: (context, constraints) {
         final side = _side(_columns(items.length), constraints.maxWidth);
         return Wrap(
@@ -313,6 +416,9 @@ class _MediaGrid extends StatelessWidget {
           children: [
             for (var i = 0; i < tiles.length; i++)
               SizedBox.square(
+                // What closes up after a removal takes none of the removed
+                // one's fade.
+                key: picks == null ? null : ObjectKey(items[i]),
                 dimension: side,
                 child: reveal == null
                     ? tiles[i]
@@ -325,6 +431,25 @@ class _MediaGrid extends StatelessWidget {
           ],
         );
       },
+    ));
+  }
+
+  /// A grid that can be picked from stays under one painter, ringed or not, so
+  /// its tiles keep their state and what is leaving is seen to go.
+  Widget _ringed(Widget grid) {
+    final picks = this.picks;
+    if (picks == null) return grid;
+    final at = identical(picks.going, picks.marked) ? -1 : items.indexWhere((item) => identical(item, picks.marked));
+    final columns = _columns(items.length);
+    return CustomPaint(
+      foregroundPainter: at < 0
+          ? null
+          : _PickRing((size) {
+              if (items.length == 1) return Offset.zero & size;
+              final side = _side(columns, size.width);
+              return Offset((at % columns) * (side + _gap), (at ~/ columns) * (side + _gap)) & Size.square(side);
+            }),
+      child: grid,
     );
   }
 
@@ -342,22 +467,51 @@ class _MediaGrid extends StatelessWidget {
       fit: items.length == 1 && loneRatio == null ? BoxFit.contain : BoxFit.cover,
       small: loneRatio != null,
     );
-    if (photoIndex != null && preview != null && preview.bytes.isNotEmpty) {
+    if (opens && photoIndex != null && preview != null && preview.bytes.isNotEmpty) {
       final label = photos.length == 1
           ? 'Open photo'
           : 'Open photo ${photoIndex + 1} of ${photos.length}';
       return _AttachmentButton(
         label: label,
-        onPressed: () => onOpen(context, photos, photoIndex),
+        onPressed: () => showPhotoViewer(context, photos, photoIndex),
         child: tile,
       );
     }
-    return Semantics(
-      image: true,
-      label: item.kind == MediaKind.video ? 'Video' : 'Photo',
+    final word = item.kind == MediaKind.video ? 'Video' : 'Photo';
+    final picks = this.picks;
+    if (picks == null) return Semantics(image: true, label: word, child: tile);
+    return PickToggle(
+      label: '$word ${items.indexOf(item) + 1} of ${items.length}',
+      selected: identical(picks.marked, item),
+      going: identical(picks.going, item),
+      onPick: () => picks.pick(item),
       child: tile,
     );
   }
+}
+
+/// The ring on the picked tile: 2px of accent on a 2px gap of the note's ink,
+/// painted over the whole grid so the tiles beside it do not cover it.
+class _PickRing extends CustomPainter {
+  _PickRing(this.rect);
+
+  final Rect Function(Size size) rect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final (out, color) in [(1.0, AtColors.ink), (3.0, AtColors.accText)]) {
+      canvas.drawRect(
+        rect(size).inflate(out),
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PickRing old) => true;
 }
 
 /// The photo stack's face: [child] on an ink bar a button tall at least.

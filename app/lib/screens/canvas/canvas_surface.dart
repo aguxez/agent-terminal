@@ -21,7 +21,6 @@ import '../../state/canvas_camera.dart';
 import '../../state/canvas_layout.dart';
 import '../../state/canvas_model.dart';
 import '../../state/derive.dart';
-import '../../state/media.dart';
 import '../agent_peek_of.dart';
 import '../focus_ring.dart';
 import '../strip_tile.dart';
@@ -114,7 +113,17 @@ class CanvasSurface extends StatefulWidget {
 typedef _Built = ({CanvasGoal goal, CanvasMetrics metrics, int unread, bool lit, bool stale, Widget widget});
 
 /// The same for a note.
-typedef _Noted = ({NoteCard card, bool gathered, bool lifted, bool typing, List<Attachment> added, bool saying, Widget widget});
+typedef _Noted = ({
+  NoteCard card,
+  bool gathered,
+  bool lifted,
+  bool typing,
+  List<Media>? media,
+  Media? marked,
+  Media? going,
+  bool saying,
+  Widget widget,
+});
 
 /// A finger holding notes: the one it came down on, those that move with it,
 /// and where it took them in the world.
@@ -156,7 +165,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   final _built = <String, _Built>{};
   final _noted = <String, _Noted>{};
   final _tiles = <String, ({Widget widget, Rect rect})>{};
-  final _heights = <(NoteCard, double, String?, List<Attachment>, bool), double>{};
+  final _heights = <(NoteCard, double, String?, List<Media>?, bool), double>{};
   TextScaler _scaler = TextScaler.noScaling;
 
   /// Every note laid out, by the id it has now.
@@ -340,19 +349,19 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     return card.id == (typing.card?.id ?? draftNote) ? _desk.text.text : null;
   }
 
-  /// What was picked for the note while typed.
-  List<Attachment> _addedTo(bool typed) => typed ? _desk.added : const [];
+  /// What the note carries while typed; null for one that is not.
+  List<Media>? _mediaOf(bool typed) => typed ? _desk.media : null;
 
   NoteBox _box(NoteCard card, double width) {
     final typing = _typingIn(card);
-    final added = _addedTo(typing != null);
+    final media = _mediaOf(typing != null);
     final listening = card.id == draftNote && _desk.listening != null;
-    final height = _heights[(card, width, typing, added, listening)] ??= noteHeight(
+    final height = _heights[(card, width, typing, media, listening)] ??= noteHeight(
       card,
       width,
       _scaler,
       typing: typing,
-      added: [for (final item in added) item.media],
+      media: media,
       listening: listening,
     );
     return (id: card.id, width: width, height: height);
@@ -404,6 +413,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
           ),
       ],
       places: {..._desk.places, draftNote: ?draftAt},
+      over: {for (final card in ground) card.id: ?card.replaces},
     );
     for (final MapEntry(key: id, value: seat) in next.thoughts.entries) {
       _desk.places.putIfAbsent(thoughtPlace(id), () => seat.topLeft);
@@ -971,7 +981,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   Widget _note(NoteCard card) {
     final goal = card.goal;
     final typing = _typingIn(card) != null;
-    final added = _addedTo(typing);
+    final media = _mediaOf(typing);
+    final marked = typing ? _desk.marked : null;
+    final going = typing ? _desk.going : null;
     final lifted = _carried?.notes.any((note) => note.id == card.id) ?? false;
     final saying = card.id == draftNote && _desk.listening != null;
     final gathered = _desk.gathered.contains(card.id);
@@ -981,7 +993,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
         was.gathered == gathered &&
         was.lifted == lifted &&
         was.typing == typing &&
-        identical(was.added, added) &&
+        identical(was.media, media) &&
+        identical(was.marked, marked) &&
+        identical(was.going, going) &&
         was.saying == saying) {
       return was.widget;
     }
@@ -995,12 +1009,17 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
               text: _desk.text,
               focus: _desk.focus,
               done: _desk.commit,
-              added: [for (final item in added) item.media],
+              media: _desk.media,
+              marked: marked,
+              going: going,
+              pick: _desk.mark,
+              carriedFocus: _desk.carriedFocus,
+              remove: _desk.remove,
+              removeFocus: _desk.removeFocus,
               attach: () => unawaited(_desk.attach()),
               attachFocus: _desk.attachFocus,
               draw: () => unawaited(_desk.draw(() => showDrawPad(context))),
               drawFocus: _desk.drawFocus,
-              look: (show) => unawaited(_desk.look(show)),
             )
           : null,
       wave: saying ? _desk.dictation.levels : null,
@@ -1027,7 +1046,17 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       ),
     );
     _noted[card.id] =
-        (card: card, gathered: gathered, lifted: lifted, typing: typing, added: added, saying: saying, widget: built);
+        (
+      card: card,
+      gathered: gathered,
+      lifted: lifted,
+      typing: typing,
+      media: media,
+      marked: marked,
+      going: going,
+      saying: saying,
+      widget: built,
+    );
     return built;
   }
 
@@ -1141,7 +1170,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       if (card == null || !_shown.contains(key) && !held && id != typing && id != _desk.answering) continue;
       final note = _note(card);
       drawn[key] = (widget: note, rect: rect);
-      (held ? on : children).add(CanvasItem(
+      // A typed note draws over its neighbours: it may have grown under them.
+      (held || id == typing ? on : children).add(CanvasItem(
         key: ValueKey(key),
         rect: rect,
         from: _from[key],

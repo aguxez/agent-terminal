@@ -4,7 +4,7 @@
 /// canvas until the host's own says the same, or the host refuses it.
 library;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 
 import '../proto/messages.dart';
 import 'app_state.dart';
@@ -95,19 +95,16 @@ CanvasNote _moved(CanvasNote note, {required String? goal, required bool? waitin
             ),
     );
 
-/// A note typed, said or brought in, on its way. It stays drawn when it did
-/// not go, so its words are never lost.
-final class NoteAdd extends CanvasMutation {
-  NoteAdd({
+/// A note on its way: a new one, or one of yours typed over. It stays drawn
+/// when it did not go, so its words are never lost.
+abstract base class PendingNote extends CanvasMutation {
+  PendingNote({
     required super.id,
     required super.channel,
     required this.text,
     required this.at,
     this.media = const [],
-    this.brought,
     this.before = const {},
-    this.fileInto,
-    this.replaces,
     super.sent,
     super.done,
     super.resultId,
@@ -117,37 +114,138 @@ final class NoteAdd extends CanvasMutation {
 
   final String text;
   final int at;
+
+  /// What was picked for it here, which is uploaded before it is sent.
   final List<Attachment> media;
-  final BroughtIn? brought;
 
   /// The notes the host showed when this was first asked: a new one with the
   /// same words, after a lost answer, is this one.
   final Set<String> before;
 
-  /// Hand it to this goal once the host has it.
-  final String? fileInto;
+  /// The note it was typed over.
+  String? get replaces;
 
-  /// The note it was typed over, discarded once the host has the new words.
-  final String? replaces;
+  /// Everything it carries, in the order it is drawn.
+  List<Media> get carried => [for (final item in media) item.media];
+
+  BroughtIn? get brought => null;
 
   /// What the canvas calls it until the host names it.
   String get localId => 'p$id';
 
-  /// Asked again after it did not go, as [words], with [more] to carry.
-  NoteAdd again(String words, [List<Attachment> more = const []]) => NoteAdd(
+  String get noteId => resultId ?? localId;
+
+  /// Asked again after it did not go, as [words], carrying [more] and no
+  /// longer what stood at [without] in [carried].
+  PendingNote again(String words, [List<Attachment> more = const [], Set<int> without = const {}]);
+
+  @override
+  PendingNote copy({bool? sent, bool? done, String? resultId, Delivery? delivery, String? reason});
+
+  /// What is left of [media], the first of which stands at [from] in
+  /// [carried], with [more] after it that neither it nor [held] names.
+  List<Attachment> _rest(List<Attachment> more, Set<int> without, {int from = 0, Iterable<String> held = const []}) {
+    final kept = [for (final (i, item) in media.indexed) if (!without.contains(from + i)) item];
+    final ids = {...held, for (final item in kept) item.id};
+    return [...kept, ...more.where((item) => ids.add(item.id))];
+  }
+
+  List<String> get _uploads => [for (final item in media) item.name];
+
+  List<SentFile> get _files => [
+        for (final item in media)
+          if (item.file case final file?) SentFile(upload: item.name, name: file.name),
+      ];
+
+  @override
+  bool get appliesWhenFailed => true;
+
+  /// The words are the person's, and show whatever the host has sent.
+  @override
+  WorkspaceCanvas get bare => const WorkspaceCanvas();
+
+  /// The note it was typed over leaves the canvas while it goes, and comes
+  /// back if it did not.
+  @override
+  WorkspaceCanvas draw(WorkspaceCanvas canvas) {
+    if (canvas.notes.any((note) => note.id == noteId)) return canvas;
+    final replaced = delivery == Delivery.failed ? null : replaces;
+    final drawn = CanvasNote(
+      id: noteId,
+      by: const YouAuthor(),
+      at: at,
+      text: text,
+      media: carried,
+      brought: brought == null ? null : Brought(what: brought!, waiting: true),
+    );
+    final placed = canvas.notes.any((note) => note.id == replaced);
+    return _with(canvas, notes: [
+      for (final note in canvas.notes)
+        if (note.id != replaced) note else drawn,
+      if (!placed) drawn,
+    ]);
+  }
+
+  /// Whether [note] reads as this one, for an answer that was lost.
+  bool _same(CanvasNote note) => note.by is YouAuthor && note.text.trim() == text.trim();
+
+  @override
+  bool settledBy(AppState server) {
+    final notes = server.canvases[channel]?.notes ?? const <CanvasNote>[];
+    if (resultId case final id?) return notes.any((note) => note.id == id);
+    return delivery == Delivery.unconfirmed && notes.any((note) => !before.contains(note.id) && _same(note));
+  }
+
+  @override
+  Mutation? dropped() => done || delivery == Delivery.failed
+      ? this
+      : sent
+          ? copy(sent: false, delivery: Delivery.unconfirmed)
+          : this;
+}
+
+/// A note typed, said or brought in.
+final class NoteAdd extends PendingNote {
+  NoteAdd({
+    required super.id,
+    required super.channel,
+    required super.text,
+    required super.at,
+    super.media,
+    this.brought,
+    super.before,
+    this.fileInto,
+    this.replaces,
+    super.sent,
+    super.done,
+    super.resultId,
+    super.delivery,
+    super.reason,
+  });
+
+  @override
+  final BroughtIn? brought;
+
+  /// Hand it to this goal once the host has it.
+  final String? fileInto;
+
+  /// Discarded once the host has the new words.
+  @override
+  final String? replaces;
+
+  @override
+  NoteAdd again(String words, [List<Attachment> more = const [], Set<int> without = const {}]) => NoteAdd(
         id: id,
         channel: channel,
         text: words,
         at: at,
-        media: [...media, ...more.where((item) => !media.any((held) => held.id == item.id))],
+        media: _rest(more, without),
         brought: brought,
         before: before,
         fileInto: fileInto,
         replaces: replaces,
         delivery: Delivery.sending,
       );
-
-  String get noteId => resultId ?? localId;
 
   @override
   NoteAdd copy({bool? sent, bool? done, String? resultId, Delivery? delivery, String? reason}) => NoteAdd(
@@ -173,53 +271,97 @@ final class NoteAdd extends CanvasMutation {
         request: id,
         channel: channel,
         text: text,
-        media: [for (final item in media) item.name],
-        files: [
-          for (final item in media)
-            if (item.file case final file?) SentFile(upload: item.name, name: file.name),
-        ],
+        media: _uploads,
+        files: _files,
         brought: brought,
+      );
+}
+
+/// A note of yours that carries something, typed over: the host puts a new
+/// note in its place and discards it, keeping [kept] without another upload.
+final class NoteEdit extends PendingNote {
+  NoteEdit({
+    required super.id,
+    required super.channel,
+    required this.note,
+    required super.text,
+    required super.at,
+    this.kept = const [],
+    super.media,
+    super.before,
+    super.sent,
+    super.done,
+    super.resultId,
+    super.delivery,
+    super.reason,
+  });
+
+  final String note;
+
+  /// What of [note]'s media it still carries.
+  final List<Media> kept;
+
+  @override
+  String get replaces => note;
+
+  @override
+  List<Media> get carried => [...kept, ...super.carried];
+
+  @override
+  NoteEdit again(String words, [List<Attachment> more = const [], Set<int> without = const {}]) {
+    final held = [for (final (i, item) in kept.indexed) if (!without.contains(i)) item];
+    return NoteEdit(
+      id: id,
+      channel: channel,
+      note: note,
+      text: words,
+      at: at,
+      kept: held,
+      media: _rest(more, without, from: kept.length, held: [for (final item in held) item.id]),
+      before: before,
+      delivery: Delivery.sending,
+    );
+  }
+
+  @override
+  NoteEdit copy({bool? sent, bool? done, String? resultId, Delivery? delivery, String? reason}) => NoteEdit(
+        id: id,
+        channel: channel,
+        note: note,
+        text: text,
+        at: at,
+        kept: kept,
+        media: media,
+        before: before,
+        sent: sent ?? this.sent,
+        done: done ?? this.done,
+        resultId: resultId ?? this.resultId,
+        delivery: delivery ?? this.delivery,
+        reason: reason ?? this.reason,
       );
 
   @override
-  bool get appliesWhenFailed => true;
-
-  /// The words are the person's, and show whatever the host has sent.
-  @override
-  WorkspaceCanvas get bare => const WorkspaceCanvas();
-
-  @override
-  WorkspaceCanvas draw(WorkspaceCanvas canvas) {
-    if (canvas.notes.any((note) => note.id == noteId)) return canvas;
-    final replaced = delivery == Delivery.failed ? null : replaces;
-    return _with(canvas, notes: [
-      for (final note in canvas.notes)
-        if (note.id != replaced) note,
-      CanvasNote(
-        id: noteId,
-        by: const YouAuthor(),
-        at: at,
+  ClientMsg message() => EditNoteMsg(
+        request: id,
+        channel: channel,
+        note: note,
         text: text,
-        media: [for (final item in media) item.media],
-        brought: brought == null ? null : Brought(what: brought!, waiting: true),
-      ),
-    ]);
-  }
+        keep: [for (final item in kept) item.id],
+        media: _uploads,
+        files: _files,
+      );
+
+  /// A note of media alone has no words to be known by, so what it carries
+  /// counts too, and the old one is gone from a host that took the edit.
+  @override
+  bool _same(CanvasNote other) =>
+      super._same(other) &&
+      setEquals({for (final item in other.media) item.id}, {for (final item in carried) item.id});
 
   @override
-  bool settledBy(AppState server) {
-    final notes = server.canvases[channel]?.notes ?? const <CanvasNote>[];
-    if (resultId case final id?) return notes.any((note) => note.id == id);
-    return delivery == Delivery.unconfirmed &&
-        notes.any((note) => !before.contains(note.id) && note.by is YouAuthor && note.text.trim() == text.trim());
-  }
-
-  @override
-  Mutation? dropped() => done || delivery == Delivery.failed
-      ? this
-      : sent
-          ? copy(sent: false, delivery: Delivery.unconfirmed)
-          : this;
+  bool settledBy(AppState server) =>
+      super.settledBy(server) &&
+      (resultId != null || !(server.canvases[channel]?.notes.any((other) => other.id == note) ?? false));
 }
 
 /// Notes discarded, restored, filed, unfiled or placed.
@@ -552,10 +694,15 @@ final class ThoughtReply extends CanvasMutation {
   Mutation? dropped() => done || delivery == Delivery.failed ? this : copy(sent: false, delivery: Delivery.unconfirmed);
 }
 
+bool _unread(String reason, String type) =>
+    reason.startsWith('unreadable message') && reason.contains('unknown variant `$type`');
+
 /// Whether [reason] is a host too old to read `add_note`, which answers with a
 /// bare `Refused` that names no request.
-bool refusesNotes(String reason) =>
-    reason.startsWith('unreadable message') && reason.contains('unknown variant `add_note`');
+bool refusesNotes(String reason) => _unread(reason, 'add_note');
+
+/// The same for `edit_note`, which a host that takes new notes may not read.
+bool refusesEdits(String reason) => _unread(reason, 'edit_note');
 
 /// What the host refused, as the canvas says it: `// #21 wasn't nudged` over
 /// the host's reason (BR's refusal).
@@ -585,18 +732,18 @@ extension CanvasQueue on AppState {
         for (final mutation in mutations.of<CanvasMutation>())
           if (mutation.channel == channel && !mutation.done && mutation.delivery != Delivery.failed)
             ...switch (mutation) {
-              NoteAdd() => [mutation.noteId],
+              PendingNote() => [mutation.noteId],
               NoteActing(:final notes) => notes,
               _ => const <String>[],
             },
       };
 
-  /// No note on its way can go to a host that cannot read one.
-  AppState notesFailed(String reason) {
+  /// No [T] on its way can go to a host that cannot read one.
+  AppState notesFailed<T extends PendingNote>(String reason) {
     var next = mutations;
-    for (final add in mutations.of<NoteAdd>()) {
-      if (add.done || add.delivery == Delivery.failed) continue;
-      next = next.update(add.id, (_) => add.withDelivery(Delivery.failed, reason: reason));
+    for (final note in mutations.of<T>()) {
+      if (note.done || note.delivery == Delivery.failed) continue;
+      next = next.update(note.id, (_) => note.withDelivery(Delivery.failed, reason: reason));
     }
     return copyWith(mutations: next, refused: reason);
   }
@@ -617,7 +764,14 @@ extension CanvasQueue on AppState {
 
   /// The notes of [channel] that did not go: their words are kept.
   Set<String> canvasUnsent(String channel) => {
-        for (final mutation in mutations.of<NoteAdd>())
+        for (final mutation in mutations.of<PendingNote>())
           if (mutation.channel == channel && mutation.delivery == Delivery.failed) mutation.noteId,
+      };
+
+  /// Those of them typed over a note, each with that note.
+  Map<String, String> canvasUnsentOver(String channel) => {
+        for (final mutation in mutations.of<PendingNote>())
+          if (mutation.channel == channel && mutation.delivery == Delivery.failed)
+            mutation.noteId: ?mutation.replaces,
       };
 }

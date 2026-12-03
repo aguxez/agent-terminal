@@ -163,6 +163,22 @@ void main() {
       expect(layout.notes['b']!.top, greaterThan(region.bottom));
     });
 
+    test('a note typed over one still drawn stands under it, wherever it was put', () {
+      const spot = Offset(40, 80);
+      final layout = layoutCanvas(
+        goals: const [],
+        loose: [(id: 'new', width: 168, height: 90), (id: 'old', width: 168, height: 60)],
+        places: {'old': spot, 'new': spot},
+        over: {'new': 'old'},
+      );
+      expect(layout.notes['old']!.topLeft, spot);
+      expect(layout.notes['new']!.left, spot.dx);
+      expect(layout.notes['new']!.top, layout.notes['old']!.bottom + layout.metrics.noteGap);
+
+      final alone = layoutCanvas(goals: const [], loose: [(id: 'new', width: 168, height: 90)], places: {'new': spot}, over: {'new': 'old'});
+      expect(alone.notes['new']!.topLeft, spot);
+    });
+
     test('a thought is seated with room for the answer it still waits on', () {
       final layout = layoutCanvas(
         goals: const [],

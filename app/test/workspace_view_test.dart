@@ -125,7 +125,10 @@ final class _Asks implements CanvasAsks {
   void forgetNote(String note) {}
 
   @override
-  void retryNote(String note, {String? text, List<Attachment> more = const []}) {}
+  String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) => null;
+
+  @override
+  void retryNote(String note, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) {}
 
   @override
   String? think(ThinkKind kind, List<String> notes) => null;

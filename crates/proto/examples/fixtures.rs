@@ -486,6 +486,8 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::GoalAct { request: 42, channel: ChannelId("nails".into()), goal: TaskId("48".into()), act: GoalAct::PutAway },
         ClientMsg::AddNote { request: 43, channel: ChannelId("nails".into()), text: "Dark mode for the staff view".into(), media: Vec::new(), files: Vec::new(), brought: None },
         ClientMsg::AddNote { request: 44, channel: ChannelId("nails".into()), text: "FAIL reminders.test.ts".into(), media: Vec::new(), files: Vec::new(), brought: Some(BroughtIn { kind: BroughtKind::Text, from: Some("Termux".into()) }) },
+        ClientMsg::EditNote { request: 48, channel: ChannelId("nails".into()), note: "61".into(), text: "Price list as a PDF?".into(), keep: vec!["a".repeat(64)], media: vec![format!("{}.pdf", "b".repeat(64))], files: vec![SentFile { upload: format!("{}.pdf", "b".repeat(64)), name: "prices.pdf".into() }] },
+        ClientMsg::EditNote { request: 49, channel: ChannelId("nails".into()), note: "62".into(), text: "Staff photos".into(), keep: Vec::new(), media: Vec::new(), files: Vec::new() },
         ClientMsg::NoteAct { request: 45, channel: ChannelId("nails".into()), notes: vec!["61".into(), "62".into()], act: NoteAct::File { goal: TaskId("21".into()) } },
         ClientMsg::NoteAct { request: 46, channel: ChannelId("nails".into()), notes: vec!["61".into()], act: NoteAct::Discard },
         ClientMsg::Think { request: 47, channel: ChannelId("nails".into()), kind: ThinkKind::Sort, notes: vec!["61".into(), "62".into()] },

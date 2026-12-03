@@ -109,6 +109,40 @@ pub fn change(root: &Message, act: &NoteAct, now: i64) -> Result<Change, String>
     }
 }
 
+/// Why the note `root` cannot be rewritten: only one lying loose on the canvas
+/// can.
+pub fn editable(root: &Message) -> Result<(), String> {
+    let id = &root.id;
+    if root.labels.contains_key(NOTE_GOAL_LABEL) {
+        Err(format!("#{id} is in a goal"))
+    } else if discarded(root) {
+        Err(format!("#{id} was discarded"))
+    } else if root.labels.contains_key(BROUGHT_LABEL) && waiting_in_tray(root) {
+        Err(format!("#{id} still waits in the tray"))
+    } else {
+        Ok(())
+    }
+}
+
+/// The attachments of `note` an edit carries over, in the note's order: one for
+/// each media id in `keep`, so one of two copies of a file can be dropped.
+/// `files` maps attachment ids to their media.
+pub fn kept(note: &Message, files: &BTreeMap<String, Media>, keep: &[String]) -> Result<Vec<String>, String> {
+    let mut wanted: Vec<&str> = keep.iter().map(String::as_str).collect();
+    let mut carried = Vec::new();
+    for file in &note.attachments {
+        let Some(media) = files.get(&file.id) else { continue };
+        if let Some(at) = wanted.iter().position(|id| *id == media.id) {
+            wanted.swap_remove(at);
+            carried.push(file.id.clone());
+        }
+    }
+    match wanted.first() {
+        Some(id) => Err(format!("#{} carries no file {id}", note.id)),
+        None => Ok(carried),
+    }
+}
+
 /// An open goal a note may belong to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
@@ -625,6 +659,29 @@ mod tests {
                 Bundle { notes: vec!["63".into(), "64".into()], into: BundleInto::Keep },
             ]
         );
+    }
+
+    #[test]
+    fn only_a_loose_note_that_has_left_the_tray_can_be_rewritten() {
+        let refusal = |labels| editable(&note("61", "x", labels).message).err();
+        assert_eq!(refusal(json!({})), None);
+        assert_eq!(refusal(json!({"note.brought": "text", "note.placed": "9"})), None);
+        assert_eq!(refusal(json!({"note.goal": "21"})).as_deref(), Some("#61 is in a goal"));
+        assert_eq!(refusal(json!({"note.discarded": "9"})).as_deref(), Some("#61 was discarded"));
+        assert_eq!(refusal(json!({"note.brought": "file"})).as_deref(), Some("#61 still waits in the tray"));
+    }
+
+    #[test]
+    fn an_edit_keeps_the_named_files_in_the_notes_order_one_for_each_id() {
+        let carrying = message(json!({"id": "61", "attachments": [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}, {"id": "a4"}]}));
+        let media = |id: &str| Media { id: id.to_owned(), kind: at_proto::MediaKind::Photo, file: None };
+        let files = BTreeMap::from([("a1", "x"), ("a2", "y"), ("a3", "z"), ("a4", "x")].map(|(file, id)| (file.to_owned(), media(id))));
+        let carried = |keep: &[&str]| kept(&carrying, &files, &keep.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        assert_eq!(carried(&["z", "x"]), Ok(vec!["a1".to_owned(), "a3".to_owned()]));
+        assert_eq!(carried(&["x", "x"]), Ok(vec!["a1".to_owned(), "a4".to_owned()]));
+        assert_eq!(carried(&[]), Ok(Vec::new()));
+        assert_eq!(carried(&["y", "w"]), Err("#61 carries no file w".to_owned()));
+        assert_eq!(carried(&["y", "y"]), Err("#61 carries no file y".to_owned()));
     }
 
     #[test]

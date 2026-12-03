@@ -76,6 +76,7 @@ final class NoteCard {
     this.action,
     this.waiting = false,
     this.unsent = false,
+    this.replaces,
     this.failure,
   });
 
@@ -107,6 +108,9 @@ final class NoteCard {
   /// A note that did not go; its words are kept for another try.
   final bool unsent;
 
+  /// The note an unsent one was typed over, which stays as it was.
+  final String? replaces;
+
   /// Why a thought failed, on the card that offers it again.
   final String? failure;
 
@@ -118,11 +122,8 @@ final class NoteCard {
   /// Its words, or the names of what it carries when it has none.
   String get summary => text.isNotEmpty ? text : media.map(mediaName).join(' · ');
 
-  /// Your own typed words with nothing attached: a tap edits them.
-  bool get editable {
-    final note = this.note;
-    return note != null && look == NoteLook.mine && loose && note.media.isEmpty && !waiting;
-  }
+  /// A note of yours, whatever it carries: a tap types into it.
+  bool get editable => note != null && look == NoteLook.mine && loose && !waiting;
 
   /// Whether a hold or the marquee may take it: only what the host holds.
   bool get gatherable => failure == null && !waiting && !unsent && (said != null || loose && note != null);
@@ -138,6 +139,7 @@ final class NoteCard {
       other.action == action &&
       other.waiting == waiting &&
       other.unsent == unsent &&
+      other.replaces == replaces &&
       other.failure == failure &&
       other.said == said &&
       other._carried == _carried;
@@ -145,7 +147,7 @@ final class NoteCard {
   String get _carried => media.map((item) => '${item.id} ${mediaLine(item)}').join('\n');
 
   @override
-  int get hashCode => Object.hash(id, label, text, look, goal, action, waiting, unsent, failure, said, _carried);
+  int get hashCode => Object.hash(id, label, text, look, goal, action, waiting, unsent, replaces, failure, said, _carried);
 }
 
 /// One line of a thought: which thought, what it said, and for a question
@@ -441,7 +443,7 @@ String noteStamp(int at, DateTime now) {
   return '${time.day} ${months[time.month - 1]}';
 }
 
-NoteCard _card(AppState state, CanvasNote note, DateTime now, HomeGoal? goal, bool waiting, bool unsent) {
+NoteCard _card(AppState state, CanvasNote note, DateTime now, HomeGoal? goal, bool waiting, bool unsent, [String? replaces]) {
   final agent = note.by is AgentAuthor;
   final who = authorName(state, note.by);
   final String label;
@@ -479,6 +481,7 @@ NoteCard _card(AppState state, CanvasNote note, DateTime now, HomeGoal? goal, bo
     note: note,
     waiting: waiting,
     unsent: unsent,
+    replaces: replaces,
   );
 }
 
@@ -639,6 +642,7 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
   }
   final waiting = state.canvasWaiting(channel);
   final unsent = state.canvasUnsent(channel);
+  final over = state.canvasUnsentOver(channel);
 
   final loose = <NoteCard>[];
   final handed = <String, List<NoteCard>>{};
@@ -664,7 +668,7 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
         held: going && state.connection != Connection.live,
       ));
     } else {
-      loose.add(_card(state, note, at, null, waiting.contains(note.id), unsent.contains(note.id)));
+      loose.add(_card(state, note, at, null, waiting.contains(note.id), unsent.contains(note.id), over[note.id]));
     }
   }
 

@@ -18,7 +18,6 @@ import '../../state/media.dart';
 import '../composer.dart' show KeyboardFocusGuard;
 import '../focus_ring.dart';
 import '../media_tiles.dart';
-import '../photo_viewer.dart';
 import 'canvas_foot.dart' show TextKey;
 import 'tap_away.dart';
 
@@ -80,6 +79,7 @@ bool _takes(NoteCard card) => card.look == NoteLook.mine;
 
 const _attachWord = 'attach';
 const _drawWord = 'draw';
+const _removeWord = 'remove';
 
 /// The keys stand side by side, or one under the other once large text leaves
 /// no room for both.
@@ -98,15 +98,24 @@ double _keysHeight(double width, TextScaler scaler) {
   return needed <= width ? AtSizes.hit : 2 * AtSizes.hit;
 }
 
+/// A typed note's file lines, each tall enough to be picked by a finger.
+double _fileRows(List<Media> files, TextStyle style, double width, TextScaler scaler) {
+  var height = (files.length - 1) * _gap;
+  for (final file in files) {
+    height += math.max(AtSizes.hit, _textHeight(mediaLine(file), style, width, scaler));
+  }
+  return height;
+}
+
 /// What [card] takes at [width]. [typing] is the words in its field while it
-/// is edited, and [added] what was picked for it since; [listening] makes room
-/// for the wave.
+/// is edited, and [media] what it carries then; [listening] makes room for the
+/// wave.
 double noteHeight(
   NoteCard card,
   double width,
   TextScaler scaler, {
   String? typing,
-  List<Media> added = const [],
+  List<Media>? media,
   bool listening = false,
 }) {
   final inside = width - 2 * _padX;
@@ -116,11 +125,16 @@ double noteHeight(
   } else if (card.text.isNotEmpty) {
     height += _gap + _textHeight(card.text, _words(card), inside, scaler, lines: _lines);
   }
-  final media = [...card.media, ...added];
-  final tiles = NoteMedia.heightFor(media, inside);
+  final carried = media ?? card.media;
+  final tiles = NoteMedia.heightFor(carried, inside, typing: typing != null);
   if (tiles > 0) height += _gap + tiles;
-  final files = _files(media);
-  if (files.isNotEmpty) height += _gap + _textHeight(_lineUp(files), _carries(card), inside, scaler);
+  final files = _files(carried);
+  if (files.isNotEmpty) {
+    height += _gap +
+        (typing != null && _takes(card)
+            ? _fileRows(files, _carries(card), inside, scaler)
+            : _textHeight(_lineUp(files), _carries(card), inside, scaler));
+  }
   if (typing != null && _takes(card)) height += _gap + _keysHeight(width, scaler) + _padUnderKey - _padY;
   if (listening) height += _gap + _wave;
   if (card.failure case final reason?) {
@@ -131,19 +145,24 @@ double noteHeight(
   return height.ceilToDouble();
 }
 
-/// What a note being edited holds: its words, what was [added] to what it
-/// carries, the keys that add more, and [look], which keeps the note open under
-/// what [show] puts over it.
+/// What a note being edited holds: its words, the [media] it carries now, the
+/// one [marked] by a tap and the one [going] off it, and the keys that add
+/// more or [remove] the marked one.
 typedef NoteField = ({
   TextEditingController text,
   FocusNode focus,
   VoidCallback done,
-  List<Media> added,
+  List<Media> media,
+  Media? marked,
+  Media? going,
+  ValueChanged<Media> pick,
+  FocusNode carriedFocus,
+  VoidCallback remove,
+  FocusNode removeFocus,
   VoidCallback attach,
   FocusNode attachFocus,
   VoidCallback draw,
   FocusNode drawFocus,
-  void Function(Future<void> Function() show) look,
 });
 
 class NoteTile extends StatelessWidget {
@@ -192,7 +211,7 @@ class NoteTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final mine = card.look == NoteLook.mine;
     final field = this.field;
-    final media = [...card.media, ...?field?.added];
+    final media = field?.media ?? card.media;
     final attach = field != null && _takes(card);
     final tiled = media.any((item) => item.kind != MediaKind.file);
     final files = _files(media);
@@ -222,18 +241,49 @@ class NoteTile extends StatelessWidget {
             const SizedBox(height: _gap),
             worded(Text(card.text, maxLines: _lines, overflow: TextOverflow.ellipsis, style: _words(card))),
           ],
-          if (tiled) ...[
-            const SizedBox(height: _gap),
-            NoteMedia(
-              media: media,
-              onOpen: field == null
-                  ? showPhotoViewer
-                  : (context, photos, index) => field.look(() => showPhotoViewer(context, photos, index)),
-            ),
-          ],
-          if (files.isNotEmpty) ...[
-            const SizedBox(height: _gap),
-            worded(Text(_lineUp(files), style: _carries(card))),
+          if (attach)
+            // A keyboard on what the note carries has not left the note.
+            Focus(
+              focusNode: field.carriedFocus,
+              canRequestFocus: false,
+              skipTraversal: true,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (tiled) ...[
+                    const SizedBox(height: _gap),
+                    NoteMedia(
+                      media: media,
+                      typing: true,
+                      picks: (marked: field.marked, going: field.going, pick: field.pick),
+                    ),
+                  ],
+                  if (files.isNotEmpty) const SizedBox(height: _gap),
+                  for (final (i, file) in files.indexed)
+                    Padding(
+                      key: ObjectKey(file),
+                      padding: EdgeInsets.only(top: i == 0 ? 0 : _gap),
+                      child: _FileLine(
+                        file: file,
+                        style: _carries(card),
+                        marked: identical(field.marked, file),
+                        going: identical(field.going, file),
+                        onPick: () => field.pick(file),
+                      ),
+                    ),
+                ],
+              ),
+            )
+          else ...[
+            if (tiled) ...[
+              const SizedBox(height: _gap),
+              NoteMedia(media: media, typing: field != null),
+            ],
+            if (files.isNotEmpty) ...[
+              const SizedBox(height: _gap),
+              worded(Text(_lineUp(files), style: _carries(card))),
+            ],
           ],
           if (wave case final wave?) ...[
             const SizedBox(height: _gap),
@@ -275,8 +325,12 @@ class NoteTile extends StatelessWidget {
             const SizedBox(height: _gap),
             Wrap(
               children: [
-                _key(_attachWord, 'Attach a photo or file', field.attachFocus, field.attach),
-                _key(_drawWord, 'Draw', field.drawFocus, field.draw),
+                if (field.marked case final marked?)
+                  _key(_removeWord, 'Remove ${mediaName(marked)}', field.removeFocus, field.remove, AtColors.accText)
+                else ...[
+                  _key(_attachWord, 'Attach a photo or file', field.attachFocus, field.attach),
+                  _key(_drawWord, 'Draw', field.drawFocus, field.draw),
+                ],
               ],
             ),
           ],
@@ -347,13 +401,61 @@ class NoteTile extends StatelessWidget {
     return '${card.label}: ${card.text.isEmpty ? carried : '${card.text}, $carried'}';
   }
 
-  Widget _key(String word, String label, FocusNode focus, VoidCallback onTap) => SizedBox(
+  Widget _key(String word, String label, FocusNode focus, VoidCallback onTap, [Color? color]) => SizedBox(
         height: AtSizes.hit,
-        child: TextKey(word, label: label, color: AtColors.muInv, focusNode: focus, onTap: onTap),
+        child: TextKey(word, label: label, color: color ?? AtColors.muInv, focusNode: focus, onTap: onTap),
       );
 
   Widget _act(String label, VoidCallback? onPressed) =>
       AtButton(label: label, onPressed: onPressed, look: ButtonLook.ghost, small: true);
+}
+
+/// A file of the note being typed, which a tap picks.
+class _FileLine extends StatelessWidget {
+  const _FileLine({
+    required this.file,
+    required this.style,
+    required this.marked,
+    required this.going,
+    required this.onPick,
+  });
+
+  final Media file;
+  final TextStyle style;
+  final bool marked;
+  final bool going;
+  final VoidCallback onPick;
+
+  /// How far the picked line's ring stands out past its words.
+  static const _out = 4.0;
+
+  @override
+  Widget build(BuildContext context) => PickToggle(
+        label: mediaLine(file),
+        selected: marked,
+        going: going,
+        onPick: onPick,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AtSizes.hit),
+          child: Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.centerLeft,
+            children: [
+              SizedBox(width: double.infinity, child: Text(mediaLine(file), style: style)),
+              if (marked)
+                Positioned(
+                  left: -_out,
+                  right: -_out,
+                  top: 0,
+                  bottom: 0,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(border: Border.all(color: AtColors.accText, width: 2)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
 }
 
 /// The last of the mic's levels as bars standing on the line.

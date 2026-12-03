@@ -979,7 +979,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (_stepOut()) {
+            if (_desk.revert() || _stepOut()) {
               _here.requestFocus();
             } else {
               widget.onBack();

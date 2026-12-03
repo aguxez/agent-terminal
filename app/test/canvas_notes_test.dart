@@ -31,7 +31,8 @@ import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
-import 'package:agent_terminal/state/canvas_aside.dart' show mediaName;
+import 'package:agent_terminal/state/canvas_aside.dart' show canvasAside, mediaName;
+import 'package:agent_terminal/state/workspace_goals.dart';
 import 'package:agent_terminal/state/canvas_acts.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
@@ -172,16 +173,31 @@ final class _Asks implements CanvasAsks {
     return 'p${++_next}';
   }
 
+  final edited = <({String note, String text, List<String> keep})>[];
+
+  @override
+  String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) {
+    edited.add((note: note, text: text, keep: [for (final item in keep) item.id]));
+    carried.add(media);
+    return 'p${++_next}';
+  }
+
   @override
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) =>
       acted.add((notes: notes, act: act));
 
-  @override
-  void forgetNote(String note) {}
+  final forgotten = <String>[];
 
   @override
-  void retryNote(String note, {String? text, List<Attachment> more = const []}) {
+  void forgetNote(String note) => forgotten.add(note);
+
+  /// What each retry took off.
+  final taken = <Set<int>>[];
+
+  @override
+  void retryNote(String note, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) {
     retriedNotes.add((note: note, text: text));
+    taken.add(without);
     carried.add(more);
   }
 
@@ -1088,6 +1104,106 @@ void main() {
     });
   });
 
+  group('an edit on its way (goal #10072)', () {
+    final old = _note('61', 'Old words', media: [_photoMedia, _pdfMedia]);
+    final kept = Media(id: _photoMedia['id']!, kind: MediaKind.photo);
+    NoteEdit edit({bool sent = true}) =>
+        NoteEdit(id: 7, channel: 'nails', note: '61', text: 'New words', at: 1795340400, kept: [kept], media: [_photo], before: const {'61', '62'}, sent: sent);
+
+    AppState asked([NoteEdit? change]) {
+      final state = _state(_canvas(notes: [old, _note('62', 'Gift cards')]));
+      return state.copyWith(mutations: state.mutations.add(change ?? edit()));
+    }
+
+    List<(String, String, List<String>)> drawn(AppState state) => [
+          for (final note in viewOf(state).canvases['nails']!.notes) (note.id, note.text, [for (final item in note.media) item.id]),
+        ];
+
+    AppState hears(AppState state, Map<String, Object?> line) => reduce(state, _event(jsonEncode(line)));
+
+    final held = [_photoMedia['id']!, _pdfMedia['id']! as String];
+
+    test('says what it keeps and what it adds', () {
+      expect(edit().message().toJson(), {
+        'type': 'edit_note',
+        'request': 7,
+        'channel': 'nails',
+        'note': '61',
+        'text': 'New words',
+        'keep': [kept.id],
+        'media': [_photo.name],
+      });
+      final bare = NoteEdit(id: 8, channel: 'nails', note: '61', text: 'Just words', at: 1);
+      expect(bare.message().toJson(), {'type': 'edit_note', 'request': 8, 'channel': 'nails', 'note': '61', 'text': 'Just words'});
+      final file = Attachment(id: '22' * 32, ext: 'pdf', kind: MediaKind.file, size: 3, read: () async => Uint8List(3), file: const FileInfo(name: 'menu.pdf', bytes: 3));
+      final line = NoteEdit(id: 9, channel: 'nails', note: '61', text: '', at: 1, media: [file]).message().toJson();
+      expect(line['files'], [{'upload': file.name, 'name': 'menu.pdf'}]);
+      expect(ClientMsg.fromJson(line).toJson(), line);
+    });
+
+    test('stands in the old one\'s place with what it keeps and adds', () {
+      final state = asked();
+      expect((drawn(state).first.$1, drawn(state).first.$2), ('p7', 'New words'));
+      expect(drawn(state).first.$3, [kept.id, _photo.id]);
+      expect(drawn(state).map((note) => note.$1), ['p7', '62']);
+    });
+
+    test('gives way to the new note the host names', () {
+      var state = hears(asked(), {'type': 'canvas_acted', 'request': 7, 'id': '90'});
+      expect(state.canvasNames['p7'], '90');
+      expect(drawn(state).first.$1, '90');
+      state = reduce(state, _event(_canvas(notes: [_note('90', 'New words', media: [_photoMedia]), _note('62', 'Gift cards')])));
+      expect(state.mutations.of<NoteEdit>(), isEmpty);
+    });
+
+    test('one whose answer was lost is known by its words and media once the old note is gone', () {
+      final lost = asked().copyWith(mutations: asked().mutations.dropAll());
+      final taken = [
+        {'id': kept.id, 'kind': 'photo'},
+        {'id': _photo.id, 'kind': 'photo'},
+      ];
+      final other = reduce(lost, _event(_canvas(notes: [old, _note('90', 'New words', media: taken)])));
+      expect(other.mutations.of<NoteEdit>(), hasLength(1));
+      final its = reduce(lost, _event(_canvas(notes: [_note('90', 'New words', media: taken)])));
+      expect(its.mutations.of<NoteEdit>(), isEmpty);
+    });
+
+    for (final (way, refusal) in [
+      ('the host refuses', {'type': 'canvas_act_failed', 'request': 7, 'reason': 'no such note'}),
+      ('a host too old for it refuses', {
+        'type': 'refused',
+        'reason': 'unreadable message: unknown variant `edit_note`, expected one of `hello`, `add_note` at line 1 column 19',
+      }),
+    ]) {
+      test('$way leaves the old note as it was and the edit unsent', () {
+        var state = asked();
+        state = state.copyWith(mutations: state.mutations.add(NoteAdd(id: 8, channel: 'nails', text: 'Waitlist', at: 1795340401)));
+        state = hears(state, refusal);
+
+        final notes = drawn(state);
+        expect((notes.first.$1, notes.first.$2), ('61', 'Old words'));
+        expect(notes.first.$3, held);
+        expect(state.canvasUnsent('nails'), {'p7'});
+        final aside = canvasAside(viewOf(state), 'w17', workspaceModel(viewOf(state), 'w17'));
+        final unsent = aside.card('p7')!;
+        expect((unsent.label, unsent.text, unsent.replaces), ('// not sent · text kept', 'New words', '61'));
+        expect(unsent.media.map((item) => item.id), [kept.id, _photo.id]);
+        expect(aside.card('61')!.editable, isTrue);
+      });
+    }
+
+    test('an old host that cannot read a new note takes no edit either', () {
+      final state = hears(asked(), {'type': 'refused', 'reason': 'unreadable message: unknown variant `add_note`, expected one of `hello`'});
+      expect(state.canvasUnsent('nails'), {'p7'});
+    });
+
+    test('asked again it drops what was taken off, kept or picked', () {
+      final again = edit().again('Newer', const [], {0});
+      expect(again.carried.map((item) => item.id), [_photo.id]);
+      expect(again.again('Newer', const [], {0}).carried, isEmpty);
+    });
+  });
+
   group('a note takes media (goal #8619)', () {
     Finder draft(Finder finder) => find.descendant(of: _tile(draftNote), matching: finder);
     Finder attachKey() => find.bySemanticsLabel('Attach a photo or file');
@@ -1450,7 +1566,7 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets('what is picked for a typed note shows as tiles, and a look at one keeps it typed', (tester) async {
+    testWidgets('what is picked for a typed note shows as tiles, which do not open', (tester) async {
       final semantics = tester.ensureSemantics();
       await pictured(tester, [1]);
       final bytes = mediaPreviews[id(1)]!;
@@ -1469,18 +1585,331 @@ void main() {
       final (room, drawn) = heights(tester, draftNote);
       expect(room - drawn, inInclusiveRange(0, 1));
 
-      await tester.tap(find.bySemanticsLabel('Open photo'));
-      await tester.pump();
-      tester.view.viewInsets = FakeViewPadding.zero;
+      expect(find.bySemanticsLabel('Open photo'), findsNothing);
+      await tester.tap(find.bySemanticsLabel('Photo 1 of 1'));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 1'), findsOneWidget);
-      expect(screen.asks.added, isEmpty);
-      await _back(tester);
+      expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
 
+      expect(find.text('1 / 1'), findsNothing);
       expect(desk(tester).typing, isNotNull);
       expect(_keyboardAsked(tester), isTrue);
       expect(screen.asks.added, isEmpty);
       semantics.dispose();
+    });
+
+    group('and one of yours stays yours to change (goal #10072)', () {
+      /// A tap on the note's label picks it up and the next writes in it.
+      Future<void> typeInto(WidgetTester tester, String note) async {
+        for (var tap = 0; tap < 2; tap++) {
+          await tester.tapAt(tester.getRect(_tile(note)).topLeft + const Offset(20, 12));
+          await tester.pumpAndSettle();
+        }
+        tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> leave(WidgetTester tester) async {
+        FocusManager.instance.primaryFocus!.unfocus();
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> press(WidgetTester tester, Pattern label) async {
+        await tester.tap(find.bySemanticsLabel(label));
+        await tester.pumpAndSettle();
+      }
+
+      /// Picks what reads as [label] and takes it off with `remove`.
+      Future<void> remove(WidgetTester tester, String label) async {
+        await press(tester, label);
+        await press(tester, RegExp('^Remove '));
+        await tester.pump(noteRemoveTime);
+        await tester.pumpAndSettle();
+      }
+
+      Finder field(String note) => within(note, find.byType(EditableText));
+
+      Finder tiles(String note) => within(note, find.byType(MediaTile));
+
+      Finder attachKey() => find.bySemanticsLabel('Attach a photo or file');
+
+      Attachment picked(int n) => Attachment(id: id(n), ext: 'jpg', kind: MediaKind.photo, size: 1, read: () async => Uint8List(1));
+
+      List<Map<String, Object?>> team() => [_note('61', 'New photos', media: [item(1), item(2, 'video'), _pdfMedia])];
+
+      const pdf = 'file · price-list.pdf';
+
+      /// How far what is on its way off [note] has faded and shrunk.
+      ({double opacity, double scale}) leaving(WidgetTester tester, String note) {
+        final going = within(note, find.byWidgetPredicate((widget) => widget is PickToggle && widget.going));
+        T first<T extends Widget>() => tester.widget<T>(find.descendant(of: going, matching: find.byType(T)).first);
+        return (opacity: first<FadeTransition>().opacity.value, scale: first<ScaleTransition>().scale.value);
+      }
+
+      testWidgets('a second tap types into it, with what it carries to pick and the keys under it', (tester) async {
+        final semantics = tester.ensureSemantics();
+        await noted(tester, team());
+        await typeInto(tester, '61');
+
+        expect(tester.widget<EditableText>(field('61')).controller.text, 'New photos');
+        expect(_keyboardAsked(tester), isTrue);
+        for (final label in ['Photo 1 of 2', 'Video 2 of 2', pdf]) {
+          final toggle = find.bySemanticsLabel(label);
+          expect(tester.getSemantics(toggle), isSemantics(isButton: true, isSelected: false, hasTapAction: true));
+          expect(tester.getSize(toggle).height, greaterThanOrEqualTo(AtSizes.hit));
+        }
+        expect(attachKey(), findsOneWidget);
+        expect(find.bySemanticsLabel('Draw'), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('^Remove ')), findsNothing);
+        final (room, drawn) = heights(tester, '61');
+        expect(room - drawn, inInclusiveRange(0, 1));
+        expect(tester.takeException(), isNull);
+        semantics.dispose();
+      });
+
+      testWidgets('a tap picks one, remove takes the place of the keys, and a second tap lets it go', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, team());
+        await typeInto(tester, '61');
+
+        await press(tester, 'Photo 1 of 2');
+        expect(tester.getSemantics(find.bySemanticsLabel('Photo 1 of 2')), isSemantics(isSelected: true));
+        expect(find.bySemanticsLabel('Remove photo'), findsOneWidget);
+        expect(attachKey(), findsNothing);
+        expect(find.bySemanticsLabel('Draw'), findsNothing);
+        expect(find.text('1 / 1'), findsNothing);
+
+        await press(tester, pdf);
+        expect(tester.getSemantics(find.bySemanticsLabel(pdf)), isSemantics(isSelected: true));
+        expect(tester.getSemantics(find.bySemanticsLabel('Photo 1 of 2')), isSemantics(isSelected: false));
+        expect(find.bySemanticsLabel('Remove price-list.pdf'), findsOneWidget);
+
+        await press(tester, pdf);
+        expect(attachKey(), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('^Remove ')), findsNothing);
+        expect(desk(tester).typing, isNotNull);
+        expect(_keyboardAsked(tester), isTrue);
+        await leave(tester);
+        expect(screen.asks.edited, isEmpty);
+        expect(screen.asks.added, isEmpty);
+        semantics.dispose();
+      });
+
+      testWidgets('new words, one thing off and one more are one edit that keeps the rest', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, team());
+        screen.photos = [picked(3)];
+        await typeInto(tester, '61');
+        final before = heights(tester, '61').$1;
+
+        await press(tester, 'Video 2 of 2');
+        await tester.tap(find.bySemanticsLabel('Remove video'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tiles('61'), findsNWidgets(2), reason: 'it is still leaving');
+        expect(leaving(tester, '61').opacity, inExclusiveRange(0, 1));
+        expect(leaving(tester, '61').scale, lessThan(1));
+        await tester.pump(noteRemoveTime);
+        await tester.pumpAndSettle();
+        expect(tiles('61'), findsOneWidget);
+        expect(attachKey(), findsOneWidget);
+        expect(desk(tester).typing, isNotNull);
+        expect(_keyboardAsked(tester), isTrue);
+        expect(screen.asks.edited, isEmpty);
+        final (room, drawn) = heights(tester, '61');
+        expect(room, isNot(before));
+        expect(room - drawn, inInclusiveRange(0, 1));
+
+        await press(tester, 'Attach a photo or file');
+        await press(tester, 'Media');
+        expect(tiles('61'), findsNWidgets(2));
+        await tester.enterText(field('61'), 'Newer photos');
+        await leave(tester);
+
+        expect(screen.asks.edited.single.note, '61');
+        expect(screen.asks.edited.single.text, 'Newer photos');
+        expect(screen.asks.edited.single.keep, [id(1), _pdfMedia['id']]);
+        expect(screen.asks.carried.single.map((each) => each.id), [id(3)]);
+        expect(screen.asks.added, isEmpty);
+        expect(screen.asks.acted, isEmpty);
+        semantics.dispose();
+      });
+
+      testWidgets('one picked then taken off is no edit, and leaving as one goes still takes it off', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, team());
+        screen.files = () async => [_picked('menu.pdf', 3)];
+        await typeInto(tester, '61');
+        await press(tester, 'Attach a photo or file');
+        await press(tester, 'Files');
+        await remove(tester, 'file · menu.pdf');
+        await leave(tester);
+        expect(screen.asks.edited, isEmpty);
+
+        await typeInto(tester, '61');
+        await press(tester, pdf);
+        await tester.tap(find.bySemanticsLabel('Remove price-list.pdf'));
+        await tester.pump();
+        await leave(tester);
+        expect(screen.asks.edited.single.text, 'New photos');
+        expect(screen.asks.edited.single.keep, [id(1), id(2)]);
+        semantics.dispose();
+      });
+
+      testWidgets('of two the same, one taken off leaves the other kept', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, [_note('61', 'Twice', media: [item(1), item(1), item(2)])]);
+        await typeInto(tester, '61');
+        await remove(tester, 'Photo 2 of 3');
+        await leave(tester);
+
+        expect(screen.asks.edited.single.keep, [id(1), id(2)]);
+        semantics.dispose();
+      });
+
+      testWidgets('Escape puts back the words and all it carried', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, team());
+        await typeInto(tester, '61');
+        await tester.enterText(field('61'), 'Nothing like it');
+        await remove(tester, 'Photo 1 of 2');
+        await remove(tester, pdf);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+
+        expect(desk(tester).typing, isNull);
+        expect(within('61', find.text('New photos')), findsOneWidget);
+        expect(within('61', find.text(pdf)), findsOneWidget);
+        expect(tiles('61'), findsNWidgets(2));
+        expect(screen.asks.edited, isEmpty);
+        expect(screen.asks.added, isEmpty);
+        expect(screen.asks.acted, isEmpty);
+        semantics.dispose();
+      });
+
+      testWidgets('one left with no words and nothing carried is discarded', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, [_note('61', '', media: [item(1)])]);
+        await typeInto(tester, '61');
+        await remove(tester, 'Photo 1 of 1');
+        expect(desk(tester).typing, isNotNull);
+        expect(screen.asks.acted, isEmpty);
+        await leave(tester);
+
+        expect(screen.asks.acted.single.notes, ['61']);
+        expect(screen.asks.acted.single.act, isA<DiscardNotes>());
+        expect(screen.asks.edited, isEmpty);
+        expect(screen.asks.added, isEmpty);
+        semantics.dispose();
+      });
+
+      testWidgets('words kept with everything taken off are an edit that keeps nothing', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await noted(tester, [_note('61', 'The window', media: [item(1)])]);
+        await typeInto(tester, '61');
+        await remove(tester, 'Photo 1 of 1');
+        await leave(tester);
+
+        expect(screen.asks.edited.single.keep, isEmpty);
+        expect(screen.asks.added, isEmpty);
+        semantics.dispose();
+      });
+
+      testWidgets('five photos lie out three a row while typed, over the note under, and fold again when left',
+          (tester) async {
+        final semantics = tester.ensureSemantics();
+        await pictured(tester, [for (var n = 1; n <= 5; n++) n]);
+        await noted(tester, [_note('61', 'Team', media: [for (var n = 1; n <= 5; n++) item(n)])]);
+        await typeInto(tester, '61');
+
+        expect(find.text('5 photos'), findsNothing);
+        expect(tiles('61'), findsNWidgets(5));
+        final rects = [for (var i = 0; i < 5; i++) tester.getRect(tiles('61').at(i))];
+        expect(rects[2].top, rects[0].top);
+        expect(rects[3].top, greaterThan(rects[0].bottom));
+        expect(rects[0].width, greaterThanOrEqualTo(AtSizes.hit));
+        expect(find.bySemanticsLabel(RegExp('^Open')), findsNothing);
+        final (room, drawn) = heights(tester, '61');
+        expect(room - drawn, inInclusiveRange(0, 1));
+        expect(tester.widgetList<NoteTile>(find.byType(NoteTile)).last.card.id, '61');
+
+        await press(tester, 'Photo 4 of 5');
+        expect(find.text('4 / 5'), findsNothing);
+        expect(desk(tester).typing, isNotNull);
+
+        await leave(tester);
+        expect(find.text('5 photos'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        semantics.dispose();
+      });
+
+      testWidgets('with reduced motion what is removed only fades', (tester) async {
+        final semantics = tester.ensureSemantics();
+        tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        await noted(tester, team());
+        await typeInto(tester, '61');
+        await press(tester, 'Photo 1 of 2');
+        await tester.tap(find.bySemanticsLabel('Remove photo'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+
+        expect(leaving(tester, '61').opacity, inExclusiveRange(0, 1));
+        expect(leaving(tester, '61').scale, 1);
+        await tester.pump(noteRemoveTime);
+        await tester.pumpAndSettle();
+        expect(tiles('61'), findsOneWidget);
+        semantics.dispose();
+      });
+
+      testWidgets('screenshot: a note being typed with all it carries', (tester) async {
+        await pictured(tester, [for (var n = 1; n <= 5; n++) n], videos: {2});
+        await noted(tester, [
+          _note('61', 'Price list as a PDF?', media: [for (var n = 1; n <= 5; n++) item(n), _pdfMedia]),
+        ], size: const Size(412, 640));
+        final canvas = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+        desk(tester).edit(desk(tester).aside.card('61')!, canvas.layout.notes['61']!.topLeft);
+        await tester.pumpAndSettle();
+        desk(tester).mark(desk(tester).media[1]);
+        await tester.pumpAndSettle();
+        final controller = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+        controller.jump(Camera.placing(controller.layout.notes['61']!.center, controller.viewport.center(Offset.zero), 1.6));
+        await tester.pumpAndSettle();
+        await decoded(tester);
+
+        expect(tester.takeException(), isNull);
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-edit.png'));
+      });
+
+      testWidgets('one that did not go is sent again without what was taken off', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final edit = NoteEdit(
+          id: 1,
+          channel: 'nails',
+          note: '61',
+          text: 'Newer',
+          at: 1795340400,
+          kept: [Media(id: id(1), kind: MediaKind.photo)],
+          media: [picked(3)],
+        ).withDelivery(Delivery.failed);
+        final state = _state(_canvas(notes: [_note('61', 'Old', media: [item(1)])]));
+        final screen = await _mount(tester, viewOf(state.copyWith(mutations: state.mutations.add(edit))));
+        await _toNotes(tester);
+
+        expect(within('61', find.text('Old')), findsOneWidget);
+        expect(within('p1', find.text('// not sent · text kept')), findsOneWidget);
+        expect(tester.getRect(_tile('p1')).overlaps(tester.getRect(_tile('61'))), isFalse);
+
+        await tester.tapAt(tester.getRect(_tile('p1')).topLeft + const Offset(20, 12));
+        await tester.pumpAndSettle();
+        await remove(tester, 'Photo 1 of 2');
+        await leave(tester);
+
+        expect(screen.asks.retriedNotes.single, (note: 'p1', text: null));
+        expect(screen.asks.taken.single, {0});
+        expect(screen.asks.forgotten, isEmpty);
+        semantics.dispose();
+      });
     });
 
     testWidgets('screenshot: one photo, three mixed and five photos', (tester) async {
@@ -1596,7 +2025,7 @@ void main() {
 
       expect(desk(tester).typing, isNotNull);
       expect(_keyboardAsked(tester), isTrue);
-      expect(find.bySemanticsLabel('Open photo'), findsOneWidget);
+      expect(find.bySemanticsLabel('Photo 1 of 1'), findsOneWidget);
       final box = tester.renderObject<RenderConstrainedOverflowBox>(draft(find.byType(OverflowBox)).first);
       expect(box.size.height - box.child!.size.height, inInclusiveRange(0, 1));
 
@@ -1628,7 +2057,7 @@ void main() {
 
         expect(find.byType(DrawPad), findsNothing);
         expect(desk(tester).typing, isNotNull);
-        expect(desk(tester).added, isEmpty);
+        expect(desk(tester).media, isEmpty);
         expect(_keyboardAsked(tester), isTrue);
         expect(screen.asks.added, isEmpty);
         semantics.dispose();
@@ -2446,7 +2875,8 @@ void main() {
 
         await out();
         expect(desk(tester).typing, isNull);
-        expect(screen.asks.added.single.replaces, '62');
+        // Escape is the one way out that puts the note back as it was.
+        expect(screen.asks.added.map((note) => note.replaces), way == 'Escape' ? isEmpty : ['62']);
         expect(desk(tester).gathered, ['61']);
         await out();
         expect(desk(tester).gathered, isEmpty);

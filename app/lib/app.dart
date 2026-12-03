@@ -1115,6 +1115,10 @@ final class _ChannelAsks implements CanvasAsks {
       controller.addNote(channel, text, media: media, brought: brought, fileInto: fileInto, replaces: replaces);
 
   @override
+  String? editNote(String note, String text, {List<Media> keep = const [], List<Attachment> media = const []}) =>
+      controller.editNote(channel, note, text, keep: keep, media: media);
+
+  @override
   void noteAct(List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) =>
       controller.noteAct(channel, notes, act, kept: kept);
 
@@ -1122,8 +1126,8 @@ final class _ChannelAsks implements CanvasAsks {
   void forgetNote(String note) => controller.forgetNote(note);
 
   @override
-  void retryNote(String note, {String? text, List<Attachment> more = const []}) =>
-      controller.retryNote(note, text: text, more: more);
+  void retryNote(String note, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) =>
+      controller.retryNote(note, text: text, more: more, without: without);
 
   @override
   String? think(ThinkKind kind, List<String> notes) => controller.think(channel, kind, notes);

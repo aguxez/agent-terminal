@@ -186,7 +186,9 @@ final class CanvasLayout {
 /// A goal in [pins] stands at its own spot, below any column it would cover.
 /// [handed] notes grow their goal's region. A [loose] note stands where
 /// [places] has it, below any region it would be under, and otherwise in rows
-/// under everything. One in [held] keeps that spot and is not drawn there; a
+/// under everything. One typed over a note in [loose] that is still drawn, as
+/// [over] pairs them, stands under it. One in [held] keeps that spot and is not
+/// drawn there; a
 /// thought sits down in the first clear spot of where its first note stands and
 /// beside the notes it is about.
 CanvasLayout layoutCanvas({
@@ -201,6 +203,7 @@ CanvasLayout layoutCanvas({
   List<ThoughtBox> thoughts = const [],
   Map<String, Offset> places = const {},
   Map<String, Offset> pins = const {},
+  Map<String, String> over = const {},
 }) {
   final rows = {for (final goal in goals) goal.id: goal.rows};
   final columns = [
@@ -266,7 +269,9 @@ CanvasLayout layoutCanvas({
   final taken = <Rect>[];
   final unplaced = <NoteBox>[];
   final covered = <(String, Rect)>[];
-  for (final note in loose) {
+  final ids = {for (final note in loose) note.id};
+  bool follows(NoteBox note) => ids.contains(over[note.id]);
+  for (final note in loose.where((note) => !follows(note))) {
     final place = places[note.id];
     if (place == null) {
       unplaced.add(note);
@@ -302,6 +307,13 @@ CanvasLayout layoutCanvas({
     tops[column] = rect.bottom + metrics.noteGap;
     // A wider note reaches into the next column.
     if (note.width > _notePitch && column + 1 < _notesAcross) tops[column + 1] = math.max(tops[column + 1], tops[column]);
+  }
+  for (final note in loose.where(follows)) {
+    final old = notes[over[note.id]]!;
+    final under = Offset(old.left, old.bottom + metrics.noteGap) & Size(note.width, note.height);
+    final rect = _below(under, [...stacked, ...taken], metrics.noteGap) & under.size;
+    notes[note.id] = rect;
+    taken.add(rect);
   }
   final vacated = {for (final id in held) id: ?notes.remove(id)};
   final drawn = [for (final note in loose) if (!vacated.containsKey(note.id)) note];

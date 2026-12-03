@@ -35,7 +35,7 @@ void main() {
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
       'close_goal', 'read_channel_settings', 'set_channel_settings', 'read_models',
       'lead_notice', 'tell_lead',
-      'canvas', 'canvas_acted', 'canvas_act_failed', 'goal_act', 'add_note', 'note_act', 'think',
+      'canvas', 'canvas_acted', 'canvas_act_failed', 'goal_act', 'add_note', 'edit_note', 'note_act', 'think',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');
@@ -65,7 +65,8 @@ void main() {
   });
 
   group('push notes round-trip through the typed models', () {
-    final notes = lines.where((l) => l['note'] is String).toList();
+    // A client message may name a canvas `note`; a push note has no `type`.
+    final notes = lines.where((l) => l['note'] is String && l['type'] == null).toList();
 
     test('every note is in the fixtures', () {
       expect(notes.map((n) => n['note']).toSet(), {'asked', 'resolved', 'failed', 'held', 'hold_lifted', 'goal_failed'});

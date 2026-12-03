@@ -108,6 +108,8 @@
 {"type":"goal_act","request":42,"channel":"nails","goal":"48","act":"put_away"}
 {"type":"add_note","request":43,"channel":"nails","text":"Dark mode for the staff view"}
 {"type":"add_note","request":44,"channel":"nails","text":"FAIL reminders.test.ts","brought":{"kind":"text","from":"Termux"}}
+{"type":"edit_note","request":48,"channel":"nails","note":"61","text":"Price list as a PDF?","keep":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"media":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf"],"files":[{"upload":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf","name":"prices.pdf"}]}
+{"type":"edit_note","request":49,"channel":"nails","note":"62","text":"Staff photos"}
 {"type":"note_act","request":45,"channel":"nails","notes":["61","62"],"act":{"do":"file","goal":"21"}}
 {"type":"note_act","request":46,"channel":"nails","notes":["61"],"act":{"do":"discard"}}
 {"type":"think","request":47,"channel":"nails","kind":"sort","notes":["61","62"]}

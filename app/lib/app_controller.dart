@@ -310,7 +310,7 @@ final class AppController extends ChangeNotifier {
     // never left the phone can be on none: a host too old for it sends none.
     if (msg is Welcome) {
       _flushCanvas((asked) =>
-          !_channels.containsKey(asked.channel) || asked is NoteAdd && asked.delivery != Delivery.unconfirmed);
+          !_channels.containsKey(asked.channel) || asked is PendingNote && asked.delivery != Delivery.unconfirmed);
     }
     if (answered is NoteAdd) _afterNote(answered, (msg as CanvasActedMsg).id);
     // The fleet is what says which questions still wait.
@@ -916,6 +916,33 @@ final class AppController extends ChangeNotifier {
     return add.localId;
   }
 
+  /// Types over [note], which carries something: the new one keeps [keep] of
+  /// it and adds [media]. Offline it waits for the link. Returns the name the
+  /// canvas knows the new one by until the host's own, or null with nothing
+  /// to keep.
+  String? editNote(
+    String channel,
+    String note,
+    String text, {
+    List<Media> keep = const [],
+    List<Attachment> media = const [],
+  }) {
+    if (_gateway == null || text.trim().isEmpty && keep.isEmpty && media.isEmpty) return null;
+    _rememberMedia(media);
+    final edit = NoteEdit(
+      id: ++_mutationId,
+      channel: channel,
+      note: note,
+      text: text,
+      at: _now(),
+      kept: keep,
+      media: media,
+      before: {for (final each in _state.canvases[channel]?.notes ?? const <CanvasNote>[]) each.id},
+    );
+    _ask(edit);
+    return edit.localId;
+  }
+
   /// Moves or discards [notes] of [channel]; [kept] are the notes as they
   /// were, for putting them back.
   void noteAct(String channel, List<String> notes, NoteAct act, {List<CanvasNote> kept = const []}) {
@@ -924,19 +951,24 @@ final class AppController extends ChangeNotifier {
   }
 
   /// Asks again for a note that did not go, keeping what it carries; [text]
-  /// is its words when they were typed over, and [more] what was picked since.
-  void retryNote(String localId, {String? text, List<Attachment> more = const []}) {
-    final add = _state.mutations.of<NoteAdd>().where((each) => each.localId == localId).firstOrNull;
-    if (add == null || add.delivery != Delivery.failed) return;
+  /// is its words when they were typed over, [more] what was picked since and
+  /// [without] where the media taken off it stood.
+  void retryNote(String localId, {String? text, List<Attachment> more = const [], Set<int> without = const {}}) {
+    final note = _pendingNote(localId);
+    if (note == null || note.delivery != Delivery.failed) return;
     _rememberMedia(more);
-    _update(_state.copyWith(mutations: _state.mutations.update(add.id, (_) => add.again(text ?? add.text, more))));
-    _sendCanvas(add.id);
+    final again = note.again(text ?? note.text, more, without);
+    _update(_state.copyWith(mutations: _state.mutations.update(note.id, (_) => again)));
+    _sendCanvas(note.id);
   }
+
+  PendingNote? _pendingNote(String localId) =>
+      _state.mutations.of<PendingNote>().where((each) => each.localId == localId).firstOrNull;
 
   /// A note that never reached the host leaves with nothing to tell it.
   void forgetNote(String localId) {
-    final add = _state.mutations.of<NoteAdd>().where((each) => each.localId == localId).firstOrNull;
-    if (add != null) _update(_state.copyWith(mutations: _state.mutations.drop(add.id)));
+    final note = _pendingNote(localId);
+    if (note != null) _update(_state.copyWith(mutations: _state.mutations.drop(note.id)));
   }
 
   /// False when there is no host to ever send it to.
@@ -997,7 +1029,7 @@ final class AppController extends ChangeNotifier {
   /// A new ask puts away the refusals before it; a note's words stay.
   void _ask(CanvasMutation asked) {
     final cleared = _state.mutations.where((each) =>
-        each is! CanvasMutation || each is NoteAdd || each.channel != asked.channel || each.delivery != Delivery.failed);
+        each is! CanvasMutation || each is PendingNote || each.channel != asked.channel || each.delivery != Delivery.failed);
     _state = _state.copyWith(mutations: cleared.add(asked));
     _notify();
     _sendCanvas(asked.id);
@@ -1018,7 +1050,7 @@ final class AppController extends ChangeNotifier {
     if (asked is! CanvasMutation || !asked.unsent) return;
     if (gateway == null || _state.connection != Connection.live) return;
     _markCanvas(request, (now) => now.copy(sent: true, delivery: Delivery.sending));
-    if (asked is NoteAdd && asked.media.isNotEmpty) {
+    if (asked is PendingNote && asked.media.isNotEmpty) {
       unawaited(_deliverNote(asked));
     } else if (!gateway.send(asked.message())) {
       _markCanvas(request, (now) => now.copy(sent: false));
@@ -1046,7 +1078,7 @@ final class AppController extends ChangeNotifier {
     ));
   }
 
-  Future<void> _deliverNote(NoteAdd note) async {
+  Future<void> _deliverNote(PendingNote note) async {
     final gateway = _gateway;
     try {
       for (final item in note.media) {
