@@ -16,6 +16,8 @@ import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../composer.dart' show KeyboardFocusGuard;
 import '../focus_ring.dart';
+import '../media_tiles.dart';
+import '../photo_viewer.dart';
 import 'canvas_foot.dart' show TextKey;
 import 'tap_away.dart';
 
@@ -64,6 +66,12 @@ int _controls(NoteCard card) {
 
 TextStyle _carries(NoteCard card) => AtText.mono.copyWith(color: card.look == NoteLook.mine ? AtColors.muInv : AtColors.mu);
 
+/// Photos and videos are tiles; each file is a line under them.
+List<Media> _files(List<Media> media) => [
+      for (final item in media)
+        if (item.kind == MediaKind.file) item,
+    ];
+
 String _lineUp(List<Media> media) => media.map(mediaLine).join('\n');
 
 /// Only a note of yours takes a photo or a file while it is typed.
@@ -88,7 +96,10 @@ double noteHeight(
     height += _gap + _textHeight(card.text, _words(card), inside, scaler, lines: _lines);
   }
   final media = [...card.media, ...added];
-  if (media.isNotEmpty) height += _gap + _textHeight(_lineUp(media), _carries(card), inside, scaler);
+  final tiles = NoteMedia.heightFor(media, inside);
+  if (tiles > 0) height += _gap + tiles;
+  final files = _files(media);
+  if (files.isNotEmpty) height += _gap + _textHeight(_lineUp(files), _carries(card), inside, scaler);
   if (typing != null && _takes(card)) height += _gap + AtSizes.hit + _padUnderKey - _padY;
   if (listening) height += _gap + _wave;
   if (card.failure case final reason?) {
@@ -100,7 +111,8 @@ double noteHeight(
 }
 
 /// What a note being edited holds: its words, what was [added] to what it
-/// carries, and the key that adds more.
+/// carries, the key that adds more, and [look], which keeps the note open under
+/// what [show] puts over it.
 typedef NoteField = ({
   TextEditingController text,
   FocusNode focus,
@@ -108,6 +120,7 @@ typedef NoteField = ({
   List<Media> added,
   VoidCallback attach,
   FocusNode attachFocus,
+  void Function(Future<void> Function() show) look,
 });
 
 class NoteTile extends StatelessWidget {
@@ -158,6 +171,14 @@ class NoteTile extends StatelessWidget {
     final field = this.field;
     final media = [...card.media, ...?field?.added];
     final attach = field != null && _takes(card);
+    final tiled = media.any((item) => item.kind != MediaKind.file);
+    final files = _files(media);
+    final tap = onTap;
+    final pressed = field == null && (tap != null || onGather != null);
+    // A note with nothing else to press on it reads as one.
+    final alone = pressed && _controls(card) == 0;
+    // Its photos stay buttons of their own, so then the words step out one by one.
+    Widget worded(Widget words) => alone && tiled ? ExcludeSemantics(child: words) : words;
     final said = Padding(
       padding: const EdgeInsets.symmetric(horizontal: _padX),
       child: Column(
@@ -165,7 +186,7 @@ class NoteTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (card.failure == null)
-            Text(card.label, style: _label(card))
+            worded(Text(card.label, style: _label(card)))
           else
             Semantics(liveRegion: true, child: Text(card.label, style: _failure)),
           if (field != null) ...[
@@ -176,11 +197,20 @@ class NoteTile extends StatelessWidget {
             ),
           ] else if (card.text.isNotEmpty) ...[
             const SizedBox(height: _gap),
-            Text(card.text, maxLines: _lines, overflow: TextOverflow.ellipsis, style: _words(card)),
+            worded(Text(card.text, maxLines: _lines, overflow: TextOverflow.ellipsis, style: _words(card))),
           ],
-          if (media.isNotEmpty) ...[
+          if (tiled) ...[
             const SizedBox(height: _gap),
-            Text(_lineUp(media), style: _carries(card)),
+            NoteMedia(
+              media: media,
+              onOpen: field == null
+                  ? showPhotoViewer
+                  : (context, photos, index) => field.look(() => showPhotoViewer(context, photos, index)),
+            ),
+          ],
+          if (files.isNotEmpty) ...[
+            const SizedBox(height: _gap),
+            worded(Text(_lineUp(files), style: _carries(card))),
           ],
           if (wave case final wave?) ...[
             const SizedBox(height: _gap),
@@ -256,8 +286,7 @@ class NoteTile extends StatelessWidget {
       curve: AtMotion.easeOut,
       child: marked,
     );
-    final tap = onTap;
-    if (field != null || tap == null && onGather == null) {
+    if (!pressed) {
       // A tap on the edge of the note being typed is not a tap away from it.
       return Semantics(
         container: true,
@@ -265,12 +294,10 @@ class NoteTile extends StatelessWidget {
         child: field == null ? scaled : TextFieldTapRegion(child: scaled),
       );
     }
-    // A note with nothing to press on it reads as the one control it is.
-    final alone = _controls(card) == 0;
     return Semantics(
       container: true,
-      explicitChildNodes: !alone,
-      excludeSemantics: alone,
+      explicitChildNodes: !alone || tiled,
+      excludeSemantics: alone && !tiled,
       button: true,
       selected: gathered,
       label: alone ? _read(card) : null,

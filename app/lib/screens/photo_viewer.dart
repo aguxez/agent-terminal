@@ -9,7 +9,8 @@ import '../design/tokens.dart';
 import '../screen_awake.dart';
 import '../state/media.dart';
 
-void showPhotoViewer(
+/// Completes once the viewer is closed.
+Future<void> showPhotoViewer(
   BuildContext context,
   List<MediaPreview?> photos,
   int initial,
@@ -17,18 +18,14 @@ void showPhotoViewer(
   final duration = MediaQuery.disableAnimationsOf(context)
       ? Duration.zero
       : AtMotion.tExit;
-  unawaited(
-    Navigator.of(context).push<void>(
-      PageRouteBuilder<void>(
-        settings: const RouteSettings(name: terminalRoute),
-        requestFocus: true,
-        transitionDuration: duration,
-        reverseTransitionDuration: duration,
-        pageBuilder: (_, _, _) =>
-            _PhotoViewer(photos: photos, initial: initial),
-        transitionsBuilder: (_, animation, _, child) =>
-            RouteFade(animation: animation, child: child),
-      ),
+  return Navigator.of(context).push<void>(
+    PageRouteBuilder<void>(
+      settings: const RouteSettings(name: terminalRoute),
+      requestFocus: true,
+      transitionDuration: duration,
+      reverseTransitionDuration: duration,
+      pageBuilder: (_, _, _) => _PhotoViewer(photos: photos, initial: initial),
+      transitionsBuilder: (_, animation, _, child) => RouteFade(animation: animation, child: child),
     ),
   );
 }

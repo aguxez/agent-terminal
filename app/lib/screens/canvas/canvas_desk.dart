@@ -153,9 +153,9 @@ class CanvasDesk extends ChangeNotifier {
   List<Attachment> _added = const [];
   String? _leftOut;
 
-  /// A picker stands over the typed note: it takes the keyboard, and Android's
-  /// own hides the app, without the note being left.
-  bool _picking = false;
+  /// A picker or a photo stands over the typed note: it takes the keyboard, and
+  /// Android's picker hides the app, without the note being left.
+  bool _covered = false;
   Offset? _listening;
 
   /// The mic has been pressed and its words are not in yet.
@@ -338,29 +338,40 @@ class CanvasDesk extends ChangeNotifier {
 
   /// The keyboard or the app left the typed note.
   void leave() {
-    if (!_picking) commit();
+    if (!_covered) commit();
   }
 
-  /// The typed note's `attach`: the note stays open under the picker, and has
-  /// the keyboard again after it.
-  Future<void> attach() async {
+  /// The typed note's `attach`.
+  Future<void> attach() => _under(() => pick(_added), (picks) {
+        if (picks == null) return;
+        _added = picks.attached;
+        _leftOut = picks.note;
+        // The note draws what was picked before it is sent.
+        for (final item in picks.attached) {
+          if (item.preview case final preview?) mediaPreviews[item.id] = preview;
+        }
+      });
+
+  /// A photo of the typed note, put over it by [show].
+  Future<void> look(Future<void> Function() show) => _under(show, (_) {});
+
+  /// The note stays open under what [open] puts over it, takes what came of it
+  /// and has the keyboard again.
+  Future<void> _under<T>(Future<T> Function() open, void Function(T came) take) async {
     final typing = _typing;
-    if (typing == null || _picking) return;
-    _picking = true;
+    if (typing == null || _covered) return;
+    _covered = true;
     focus.unfocus();
     attachFocus.unfocus();
-    final Picks? picks;
+    final T came;
     try {
-      picks = await pick(_added);
+      came = await open();
     } finally {
-      _picking = false;
+      _covered = false;
     }
-    // Something else ended the note meanwhile: what was picked has no note.
+    // Something else ended the note meanwhile: what came of it has no note.
     if (_disposed || !identical(_typing, typing)) return;
-    if (picks != null) {
-      _added = picks.attached;
-      _leftOut = picks.note;
-    }
+    take(came);
     _focus.requestFocus();
     notifyListeners();
   }

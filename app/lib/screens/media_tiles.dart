@@ -1,4 +1,5 @@
-/// Photos and videos as tiles: in a sent message and in the media sheet.
+/// Photos and videos as tiles: in a sent message, on a canvas note and in the
+/// media sheet.
 library;
 
 import 'dart:math' as math;
@@ -20,6 +21,7 @@ class MediaTile extends StatelessWidget {
     this.bytes,
     this.seconds,
     this.fit = BoxFit.cover,
+    this.small = false,
     super.key,
   });
 
@@ -27,6 +29,9 @@ class MediaTile extends StatelessWidget {
   final Uint8List? bytes;
   final int? seconds;
   final BoxFit fit;
+
+  /// A tile that may be narrower than its duration badge, which then shrinks.
+  final bool small;
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +54,18 @@ class MediaTile extends StatelessWidget {
           else
             Center(child: Lbl(kind == MediaKind.video ? 'video' : 'photo', color: AtColors.muInv)),
           if (kind == MediaKind.video && seconds != null)
-            Positioned(left: 6, bottom: 6, child: DurationBadge(seconds: seconds!)),
+            if (small)
+              Positioned(
+                left: 2,
+                right: 2,
+                bottom: 2,
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: FittedBox(fit: BoxFit.scaleDown, child: DurationBadge(seconds: seconds!)),
+                ),
+              )
+            else
+              Positioned(left: 6, bottom: 6, child: DurationBadge(seconds: seconds!)),
         ],
       ),
     );
@@ -77,19 +93,19 @@ class DurationBadge extends StatelessWidget {
       );
 }
 
-/// The media above a message's text. Only photos go in the photo stack. A
-/// preview this phone has not got yet is asked of the host, and the tiles
-/// swap in their picture when it lands: this block alone redraws.
-class MessageMedia extends StatefulWidget {
-  const MessageMedia({required this.media, super.key});
+/// A preview this phone has not got yet is asked of the host, and [builder]
+/// alone runs again when it lands.
+class _Previewed extends StatefulWidget {
+  const _Previewed({required this.media, required this.builder});
 
   final List<Media> media;
+  final WidgetBuilder builder;
 
   @override
-  State<MessageMedia> createState() => _MessageMediaState();
+  State<_Previewed> createState() => _PreviewedState();
 }
 
-class _MessageMediaState extends State<MessageMedia> {
+class _PreviewedState extends State<_Previewed> {
   late List<String> _ids = _visualIds(widget.media);
   late Listenable _arrivals = mediaPreviews.watching(_ids);
 
@@ -105,7 +121,7 @@ class _MessageMediaState extends State<MessageMedia> {
   }
 
   @override
-  void didUpdateWidget(MessageMedia old) {
+  void didUpdateWidget(_Previewed old) {
     super.didUpdateWidget(old);
     final ids = _visualIds(widget.media);
     if (listEquals(ids, _ids)) return;
@@ -117,40 +133,70 @@ class _MessageMediaState extends State<MessageMedia> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: _arrivals,
-        builder: (context, _) => _drawn(widget.media),
+        builder: (context, _) => widget.builder(context),
       );
 }
 
+/// Four photos or more fold into a stack; the rest, videos among them, tile.
+({List<Media> stacked, List<Media> tiled}) _arranged(List<Media> media) {
+  final visuals = [
+    for (final item in media)
+      if (item.kind != MediaKind.file) item,
+  ];
+  final photos = [
+    for (final item in visuals)
+      if (item.kind == MediaKind.photo) item,
+  ];
+  if (photos.length <= 3) return (stacked: const [], tiled: visuals);
+  return (
+    stacked: photos,
+    tiled: [
+      for (final item in visuals)
+        if (item.kind == MediaKind.video) item,
+    ],
+  );
+}
+
+const _stackToGrid = 10.0;
+
+/// The media above a message's text.
+class MessageMedia extends StatelessWidget {
+  const MessageMedia({required this.media, super.key});
+
+  final List<Media> media;
+
+  @override
+  Widget build(BuildContext context) => _Previewed(media: media, builder: (context) => _drawn(media));
+}
+
 Widget _drawn(List<Media> media) {
-  final visuals = media.where((item) => item.kind != MediaKind.file).toList();
-  final photos = visuals.where((item) => item.kind == MediaKind.photo).toList();
+  final (:stacked, :tiled) = _arranged(media);
   final files = media.where((item) => item.kind == MediaKind.file);
   final Widget pictures;
-  if (photos.length > 3) {
-    final videos = visuals.where((item) => item.kind == MediaKind.video).toList();
+  if (stacked.isNotEmpty) {
     pictures = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _PhotoStack(
-          key: ValueKey(photos.map((photo) => photo.id).join('/')),
-          photos: photos,
+          key: ValueKey(stacked.map((photo) => photo.id).join('/')),
+          photos: stacked,
         ),
-        if (videos.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          _MediaGrid(videos),
+        if (tiled.isNotEmpty) ...[
+          const SizedBox(height: _stackToGrid),
+          _MediaGrid(tiled),
         ],
       ],
     );
   } else {
-    pictures = _MediaGrid(visuals);
+    pictures = _MediaGrid(tiled);
   }
   if (files.isEmpty) return pictures;
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (visuals.isNotEmpty) ...[pictures, const SizedBox(height: 10)],
+      if (stacked.isNotEmpty || tiled.isNotEmpty) ...[pictures, const SizedBox(height: _stackToGrid)],
       for (final item in files)
         Padding(
           padding: const EdgeInsets.only(bottom: 2),
@@ -160,13 +206,75 @@ Widget _drawn(List<Media> media) {
   );
 }
 
+typedef PhotoOpener = void Function(BuildContext context, List<MediaPreview?> photos, int index);
+
+/// A canvas note's photos and videos, as zen tiles them but at a height known
+/// before any preview lands. A note can't grow under its neighbours, so its
+/// stack opens the viewer where zen's fans out. Files are not drawn here.
+class NoteMedia extends StatelessWidget {
+  const NoteMedia({required this.media, this.onOpen = showPhotoViewer, super.key});
+
+  final List<Media> media;
+  final PhotoOpener onOpen;
+
+  static const _loneRatio = 4 / 3;
+
+  /// What [media] takes at [width]; zero when none of it is a photo or video.
+  static double heightFor(List<Media> media, double width) {
+    final (:stacked, :tiled) = _arranged(media);
+    final grid = _MediaGrid.heightFor(tiled.length, width, _loneRatio);
+    if (stacked.isEmpty) return grid;
+    return AtSizes.btnH + (tiled.isEmpty ? 0 : _stackToGrid + grid);
+  }
+
+  @override
+  Widget build(BuildContext context) => _Previewed(
+        media: media,
+        builder: (context) {
+          final (:stacked, :tiled) = _arranged(media);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (stacked.isNotEmpty)
+                SizedBox(
+                  height: AtSizes.btnH,
+                  child: _ClosedStack(
+                    photos: stacked,
+                    onOpen: () => onOpen(context, [for (final photo in stacked) mediaPreviews[photo.id]], 0),
+                  ),
+                ),
+              if (stacked.isNotEmpty && tiled.isNotEmpty) const SizedBox(height: _stackToGrid),
+              if (tiled.isNotEmpty) _MediaGrid(tiled, loneRatio: _loneRatio, onOpen: onOpen),
+            ],
+          );
+        },
+      );
+}
+
 class _MediaGrid extends StatelessWidget {
-  const _MediaGrid(this.items, {this.reveal});
+  const _MediaGrid(this.items, {this.reveal, this.loneRatio, this.onOpen = showPhotoViewer});
 
   final List<Media> items;
   final Animation<double>? reveal;
 
+  /// A lone item's shape, cropped to it; null shows it whole, in its own.
+  final double? loneRatio;
+  final PhotoOpener onOpen;
+
   static const _gap = 2.0;
+
+  static int _columns(int count) => math.min(count, 3);
+
+  static double _side(int columns, double width) => math.max(0.0, (width - _gap * (columns - 1)) / columns);
+
+  static double heightFor(int count, double width, double loneRatio) {
+    if (count == 0) return 0;
+    if (count == 1) return width / loneRatio;
+    final columns = _columns(count);
+    final rows = (count / columns).ceil();
+    return rows * _side(columns, width) + (rows - 1) * _gap;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -186,6 +294,7 @@ class _MediaGrid extends StatelessWidget {
         ),
     ];
     if (items.length == 1) {
+      if (loneRatio case final ratio?) return AspectRatio(aspectRatio: ratio, child: tiles.single);
       final preview = mediaPreviews[items.single.id];
       final ratio = preview == null || preview.height <= 0 || preview.width <= 0
           ? 1.0
@@ -195,13 +304,9 @@ class _MediaGrid extends StatelessWidget {
         child: AspectRatio(aspectRatio: ratio, child: tiles.single),
       );
     }
-    final columns = math.min(items.length, 3);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final side = math.max(
-          0.0,
-          (constraints.maxWidth - _gap * (columns - 1)) / columns,
-        );
+        final side = _side(_columns(items.length), constraints.maxWidth);
         return Wrap(
           spacing: _gap,
           runSpacing: _gap,
@@ -234,7 +339,8 @@ class _MediaGrid extends StatelessWidget {
       kind: item.kind,
       bytes: preview?.bytes,
       seconds: preview?.seconds,
-      fit: items.length == 1 ? BoxFit.contain : BoxFit.cover,
+      fit: items.length == 1 && loneRatio == null ? BoxFit.contain : BoxFit.cover,
+      small: loneRatio != null,
     );
     if (photoIndex != null && preview != null && preview.bytes.isNotEmpty) {
       final label = photos.length == 1
@@ -242,7 +348,7 @@ class _MediaGrid extends StatelessWidget {
           : 'Open photo ${photoIndex + 1} of ${photos.length}';
       return _AttachmentButton(
         label: label,
-        onPressed: () => showPhotoViewer(context, photos, photoIndex),
+        onPressed: () => onOpen(context, photos, photoIndex),
         child: tile,
       );
     }
@@ -250,6 +356,68 @@ class _MediaGrid extends StatelessWidget {
       image: true,
       label: item.kind == MediaKind.video ? 'Video' : 'Photo',
       child: tile,
+    );
+  }
+}
+
+/// The photo stack's face: [child] on an ink bar a button tall at least.
+class _StackFace extends StatelessWidget {
+  const _StackFace({required this.child});
+
+  final Widget child;
+
+  static const previewGap = 10.0;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+        color: AtColors.ink2,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AtSizes.btnH),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2),
+            child: child,
+          ),
+        ),
+      );
+}
+
+/// The stack that never fans out. On a narrow note its previews close up, so
+/// the count beside them stays whole.
+class _ClosedStack extends StatelessWidget {
+  const _ClosedStack({required this.photos, required this.onOpen});
+
+  final List<Media> photos;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = '${photos.length} photos';
+    final counted = TextPainter(
+      text: TextSpan(text: label, style: AtText.label),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final count = counted.width.ceilToDouble();
+    counted.dispose();
+    return _AttachmentButton(
+      label: label,
+      onPressed: onOpen,
+      child: _StackFace(
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            children: [
+              _StackPreview(
+                photos: photos.take(3),
+                width: (constraints.maxWidth - _StackFace.previewGap - count)
+                    .clamp(_StackPreview.tile, _StackPreview.fanned),
+              ),
+              const SizedBox(width: _StackFace.previewGap),
+              Expanded(child: Lbl(label, color: AtColors.paper)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -324,38 +492,31 @@ class _PhotoStackState extends State<_PhotoStack>
           expanded: _expanded,
           onPressed: _toggle,
           onActivate: () => _toggle(animate: false),
-          child: ColoredBox(
-            color: AtColors.ink2,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: AtSizes.btnH),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AtSpace.space2),
-                child: Row(
-                  children: [
-                    SizeTransition(
-                      axis: Axis.horizontal,
-                      alignment: Alignment.centerLeft,
-                      sizeFactor: _peek,
-                      child: FadeTransition(
-                        opacity: _peek,
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 10),
-                          child: _StackPreview(photos: widget.photos.take(3)),
-                        ),
-                      ),
+          child: _StackFace(
+            child: Row(
+              children: [
+                SizeTransition(
+                  axis: Axis.horizontal,
+                  alignment: Alignment.centerLeft,
+                  sizeFactor: _peek,
+                  child: FadeTransition(
+                    opacity: _peek,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: _StackFace.previewGap),
+                      child: _StackPreview(photos: widget.photos.take(3)),
                     ),
-                    Expanded(child: Lbl(label, color: AtColors.paper)),
-                    RotationTransition(
-                      turns: _chevron,
-                      child: Glyph(
-                        GlyphShape.chevronDown,
-                        size: 17,
-                        color: AtColors.paper,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                Expanded(child: Lbl(label, color: AtColors.paper)),
+                RotationTransition(
+                  turns: _chevron,
+                  child: Glyph(
+                    GlyphShape.chevronDown,
+                    size: 17,
+                    color: AtColors.paper,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -383,20 +544,26 @@ class _PhotoStackState extends State<_PhotoStack>
 }
 
 class _StackPreview extends StatelessWidget {
-  const _StackPreview({required this.photos});
+  const _StackPreview({required this.photos, this.width = fanned});
 
   final Iterable<Media> photos;
 
+  /// From [tile], the three on one another, to [fanned].
+  final double width;
+
+  static const tile = 38.0;
+  static const fanned = 78.0;
+
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 78,
+    width: width,
     height: 36,
     child: Stack(
       children: [
         for (final (index, photo) in photos.indexed)
           Positioned(
-            left: index * 20,
-            width: 38,
+            left: index * (width - tile) / 2,
+            width: tile,
             top: 0,
             bottom: 0,
             child: DecoratedBox(

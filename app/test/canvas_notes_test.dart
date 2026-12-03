@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:agent_terminal/design/motion.dart';
 import 'package:agent_terminal/design/style.dart';
@@ -18,6 +19,7 @@ import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/composer.dart';
 import 'package:agent_terminal/screens/level_route.dart';
+import 'package:agent_terminal/screens/media_tiles.dart';
 import 'package:agent_terminal/screens/menu_parts.dart';
 import 'package:agent_terminal/screens/pending_post.dart';
 import 'package:agent_terminal/screens/term_dials.dart';
@@ -321,7 +323,8 @@ String _words(WidgetTester tester) => tester.widget<EditableText>(_goalField).co
 bool _startable(WidgetTester tester) =>
     tester.widget<AtButton>(find.widgetWithText(AtButton, 'Start the goal')).onPressed != null;
 
-CanvasDesk desk(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).desk;
+CanvasDesk desk(WidgetTester tester, {bool offstage = false}) =>
+    tester.widget<CanvasSurface>(find.byType(CanvasSurface, skipOffstage: !offstage)).desk;
 
 Camera _camera(WidgetTester tester) => tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.camera.value;
 
@@ -991,7 +994,6 @@ void main() {
       final box = tester.getRect(_tile(draftNote));
       expect(box.expandToInclude(tester.getRect(attachKey())), box);
       expect(tester.takeException(), isNull);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-media.png'));
 
       await tapAway(tester);
       expect(screen.asks.added.single.text, 'New photos for the team page');
@@ -1092,6 +1094,279 @@ void main() {
       await tapAway(tester);
 
       expect(screen.asks.retriedNotes.single, (note: 'p1', text: ''));
+    });
+  });
+
+  group('a note shows its pictures (goal #9276)', () {
+    setUp(mediaPreviews.clear);
+    tearDown(mediaPreviews.clear);
+
+    String id(int n) => '${n.toRadixString(16).padLeft(2, '0')}${'c' * 62}';
+    Map<String, Object?> item(int n, [String kind = 'photo']) => {'id': id(n), 'kind': kind};
+
+    /// Pictures in flat colours with a darker foot, so a screenshot tells them apart.
+    Future<void> pictured(WidgetTester tester, Iterable<int> ids, {Set<int> videos = const {}}) async {
+      const colours = [0xff7d98a6, 0xffc2a27c, 0xff8aa47a, 0xffa68497, 0xffb9b28a, 0xff7f8fbd];
+      await tester.runAsync(() async {
+        for (final n in ids) {
+          final recorder = ui.PictureRecorder();
+          final canvas = ui.Canvas(recorder)..drawColor(ui.Color(colours[n % colours.length]), ui.BlendMode.src);
+          canvas.drawRect(const ui.Rect.fromLTWH(0, 80, 160, 40), ui.Paint()..color = const ui.Color(0x55000000));
+          final image = await recorder.endRecording().toImage(160, 120);
+          final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+          image.dispose();
+          mediaPreviews[id(n)] = MediaPreview(bytes: bytes, width: 160, height: 120, seconds: videos.contains(n) ? 12 : null);
+        }
+      });
+    }
+
+    Future<void> decoded(WidgetTester tester) async {
+      final images = tester.widgetList<Image>(find.byType(Image)).toList();
+      final context = tester.element(find.byType(CanvasSurface));
+      await tester.runAsync(() async {
+        for (final image in images) {
+          await precacheImage(image.image, context);
+        }
+      });
+      await tester.pumpAndSettle();
+    }
+
+    Future<_Screen> noted(WidgetTester tester, List<Map<String, Object?>> notes, {Size size = const Size(412, 915)}) async {
+      final screen = await _mount(tester, _state(_canvas(notes: notes)), size: size);
+      await _toNotes(tester);
+      return screen;
+    }
+
+    Finder within(String note, Finder finder) => find.descendant(of: _tile(note), matching: finder);
+
+    /// The room the canvas measured for the note, and what the note drew in it.
+    (double, double) heights(WidgetTester tester, String note) {
+      final box = tester.renderObject<RenderConstrainedOverflowBox>(within(note, find.byType(OverflowBox)).first);
+      return (box.size.height, box.child!.size.height);
+    }
+
+    testWidgets('a photo and a video are tiles under the words, a file keeps its line', (tester) async {
+      await pictured(tester, [1, 2], videos: {2});
+      await noted(tester, [
+        _note('61', 'New photos for the team page', media: [item(1), item(2, 'video'), _pdfMedia]),
+      ]);
+
+      expect(within('61', find.byType(MediaTile)), findsNWidgets(2));
+      expect(within('61', find.text('0:12')), findsOneWidget);
+      expect(within('61', find.text('file · price-list.pdf')), findsOneWidget);
+      expect(within('61', find.textContaining('photo ·')), findsNothing);
+      final words = tester.getRect(within('61', find.text('New photos for the team page')));
+      final tiles = tester.getRect(within('61', find.byType(NoteMedia)));
+      final file = tester.getRect(within('61', find.text('file · price-list.pdf')));
+      expect(tiles.top, greaterThan(words.bottom));
+      expect(file.top, greaterThan(tiles.bottom));
+      final tile = tester.getRect(within('61', find.byType(MediaTile)).last);
+      final badge = tester.getRect(within('61', find.byType(DurationBadge)));
+      expect(tile.expandToInclude(badge), tile);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("a video's length stays inside the narrowest tile", (tester) async {
+      await pictured(tester, [1, 2, 3], videos: {3});
+      await noted(tester, [_note('61', '', media: [item(1), item(2), item(3, 'video')])]);
+
+      final tile = tester.getRect(within('61', find.byType(MediaTile)).last);
+      final badge = tester.getRect(within('61', find.byType(DurationBadge)));
+      expect(tile.expandToInclude(badge), tile);
+    });
+
+    for (final (name, media) in [
+      ('one photo', [item(1)]),
+      ('two', [item(1), item(2, 'video')]),
+      ('three', [item(1), item(2), item(3)]),
+      ('five photos', [for (var n = 1; n <= 5; n++) item(n)]),
+      ('five photos and a video', [for (var n = 1; n <= 5; n++) item(n), item(6, 'video')]),
+      ('four videos and a file', [for (var n = 1; n <= 4; n++) item(n, 'video'), _pdfMedia]),
+    ]) {
+      testWidgets('the room measured for $name is what the note draws, before and after its pictures', (tester) async {
+        await noted(tester, [_note('61', 'Photos', media: media)]);
+        final (room, drawn) = heights(tester, '61');
+        expect(room - drawn, inInclusiveRange(0, 1));
+
+        await pictured(tester, [for (var n = 1; n <= 6; n++) n]);
+        await tester.pumpAndSettle();
+        expect(heights(tester, '61'), (room, drawn));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('one item is the width of the note at 4:3, three are squares in a row', (tester) async {
+      await noted(tester, [
+        _note('61', 'One', media: [item(1)]),
+        _note('62', 'Three', media: [item(2), item(3), item(4)]),
+      ]);
+
+      final one = tester.getSize(within('61', find.byType(MediaTile)));
+      expect(one.width, tester.getSize(_tile('61')).width - 24);
+      expect(one.width / one.height, closeTo(4 / 3, .01));
+      final three = [for (var i = 0; i < 3; i++) tester.getRect(within('62', find.byType(MediaTile)).at(i))];
+      expect(three.map((rect) => rect.top).toSet(), hasLength(1));
+      expect(three.first.width, closeTo(three.first.height, .01));
+      expect(three[1].left - three[0].right, closeTo(2, .01));
+    });
+
+    testWidgets('a tile asks for its preview and draws it when it lands', (tester) async {
+      final asked = <String>[];
+      mediaPreviews.fetcher = (id) {
+        asked.add(id);
+        return true;
+      };
+      addTearDown(() => mediaPreviews.fetcher = null);
+      await noted(tester, [_note('61', 'Photo', media: [item(1), _pdfMedia])]);
+
+      expect(asked, [id(1)]);
+      expect(within('61', find.text('photo')), findsOneWidget);
+      await pictured(tester, [1]);
+      await tester.pump();
+      expect(tester.widget<MediaTile>(within('61', find.byType(MediaTile))).bytes, isNotNull);
+    });
+
+    testWidgets('a tap on a photo opens the viewer there and leaves the note and the canvas be', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pictured(tester, [1, 2, 3]);
+      await noted(tester, [_note('61', 'Team page', media: [item(1), item(2), item(3)])]);
+      final stood = tester.getRect(_tile('61'));
+      final camera = _camera(tester);
+
+      await tester.tap(find.bySemanticsLabel('Open photo 2 of 3'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(desk(tester, offstage: true).gathered, isEmpty);
+      await _back(tester);
+      expect(tester.getRect(_tile('61')), stood);
+      expect(_camera(tester), camera);
+      expect(desk(tester).gathered, isEmpty);
+
+      await tester.tap(within('61', find.text('Team page')));
+      await tester.pumpAndSettle();
+      expect(desk(tester).gathered, {'61'});
+
+      await tester.tap(find.bySemanticsLabel('Open photo 1 of 3'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 3'), findsOneWidget);
+      await _back(tester);
+      expect(desk(tester).gathered, {'61'}, reason: 'a look puts nothing down');
+      semantics.dispose();
+    });
+
+    testWidgets('a tap on a video, which does not open, is a tap on the note', (tester) async {
+      await pictured(tester, [1], videos: {1});
+      await noted(tester, [_note('61', 'Walkthrough', media: [item(1, 'video')])]);
+
+      await tester.tap(within('61', find.byType(MediaTile)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('attachments'), findsNothing);
+      expect(desk(tester).gathered, {'61'});
+    });
+
+    testWidgets('a finger that moves off a photo pans, and one that rests on it takes the note', (tester) async {
+      await pictured(tester, [1]);
+      await noted(tester, [_note('61', 'Photo', media: [item(1)])]);
+      final camera = _camera(tester);
+
+      await tester.drag(within('61', find.byType(MediaTile)), const Offset(-60, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsNothing);
+      expect(_camera(tester), isNot(camera));
+      expect(desk(tester).gathered, isEmpty);
+
+      await tester.longPress(within('61', find.byType(MediaTile)));
+      await tester.pumpAndSettle();
+      expect(find.text('attachments'), findsNothing);
+      expect(desk(tester).gathered, {'61'});
+    });
+
+    testWidgets('five photos are a stack that opens the viewer at the first', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pictured(tester, [1, 2, 3, 4, 5]);
+      await noted(tester, [_note('61', 'Photos', media: [for (var n = 1; n <= 5; n++) item(n)])]);
+
+      expect(within('61', find.byType(MediaTile)), findsNWidgets(3));
+      final count = tester.renderObject<RenderParagraph>(within('61', find.text('5 photos')));
+      expect(count.didExceedMaxLines, isFalse);
+      await tester.tap(find.bySemanticsLabel('5 photos'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 / 5'), findsOneWidget);
+      await _back(tester);
+      expect(desk(tester).gathered, isEmpty);
+      expect(within('61', find.byType(MediaTile)), findsNWidgets(3), reason: 'it never fans out');
+      semantics.dispose();
+    });
+
+    testWidgets('a screen reader hears the note and its photos as buttons of their own', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pictured(tester, [1, 2]);
+      await noted(tester, [_note('61', 'Team page', media: [item(1), item(2), _pdfMedia])]);
+
+      expect(
+        find.bySemanticsLabel(RegExp(r'^you · .*: Team page, with photo, photo, price-list\.pdf$')),
+        findsOneWidget,
+      );
+      expect(find.bySemanticsLabel('Team page'), findsNothing);
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Open photo 1 of 2')),
+        isSemantics(isButton: true, hasTapAction: true),
+      );
+      semantics.dispose();
+    });
+
+    testWidgets('what is picked for a typed note shows as tiles, and a look at one keeps it typed', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pictured(tester, [1]);
+      final bytes = mediaPreviews[id(1)]!;
+      mediaPreviews.clear();
+      final screen = await noted(tester, _three);
+      screen.photos = [
+        Attachment(id: id(1), ext: 'jpg', kind: MediaKind.photo, size: 1, read: () async => Uint8List(1), preview: bytes),
+      ];
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Attach a photo or file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Media'));
+      await tester.pumpAndSettle();
+      final (room, drawn) = heights(tester, draftNote);
+      expect(room - drawn, inInclusiveRange(0, 1));
+
+      await tester.tap(find.bySemanticsLabel('Open photo'));
+      await tester.pump();
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 1'), findsOneWidget);
+      expect(screen.asks.added, isEmpty);
+      await _back(tester);
+
+      expect(desk(tester).typing, isNotNull);
+      expect(_keyboardAsked(tester), isTrue);
+      expect(screen.asks.added, isEmpty);
+      semantics.dispose();
+    });
+
+    testWidgets('screenshot: one photo, three mixed and five photos', (tester) async {
+      await pictured(tester, [for (var n = 1; n <= 9; n++) n], videos: {3});
+      await noted(tester, [
+        _note('61', 'The new front window', media: [item(1)]),
+        _note('62', 'Walkthrough and prices', media: [item(2), item(3, 'video'), item(4), _pdfMedia]),
+        _note('63', 'Photos for the team page', media: [for (var n = 5; n <= 9; n++) item(n)]),
+      ], size: const Size(600, 520));
+      final controller = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller;
+      final all = controller.layout.notes.values.reduce((a, b) => a.expandToInclude(b));
+      controller.jump(Camera.placing(all.center, controller.viewport.center(Offset.zero), 1));
+      await tester.pumpAndSettle();
+      await decoded(tester);
+
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-media.png'));
     });
   });
 

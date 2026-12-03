@@ -971,6 +971,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
               added: [for (final item in added) item.media],
               attach: () => unawaited(_desk.attach()),
               attachFocus: _desk.attachFocus,
+              look: (show) => unawaited(_desk.look(show)),
             )
           : null,
       wave: saying ? _desk.dictation.levels : null,

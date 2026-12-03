@@ -87,7 +87,7 @@ final class NoteCard {
   final String text;
   final NoteLook look;
 
-  /// The photos and files it carries, one line each under its words.
+  /// The photos and files it carries, under its words.
   final List<Media> media;
 
   /// The goal it is handed to; null while loose.
@@ -138,7 +138,7 @@ final class NoteCard {
       other.said == said &&
       other._carried == _carried;
 
-  String get _carried => media.map(mediaLine).join('\n');
+  String get _carried => media.map((item) => '${item.id} ${mediaLine(item)}').join('\n');
 
   @override
   int get hashCode => Object.hash(id, label, text, look, goal, action, waiting, unsent, failure, said, _carried);
