@@ -505,26 +505,56 @@ class _MovedCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final goal = item.goal;
-    final next = dock.attention.next(after: item.key);
     final doing = goal.lead?.title.trim() ?? '';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Lbl('${_count(place)}moved · ${ago(_now() - item.movedAt)} ago'),
-        _gap(),
-        _Ground([
-          ('goal', '#${goal.id} ${goal.title}'),
-          ('since', item.news),
-          ('now', doing.isNotEmpty ? doing : goal.line),
-        ]),
-        _gap(AtSpace.space4),
-        if (next == null)
-          AtButton(label: 'Done', onPressed: dock.onDone)
-        else
-          _pair(_ghost('Done for now', dock.onDone), AtButton(label: 'Next', onPressed: () => dock.onNext(next))),
-      ],
+    return _Following(
+      key: ValueKey(item.key),
+      attention: dock.attention,
+      after: item.key,
+      builder: (next) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Lbl('${_count(place)}moved · ${ago(_now() - item.movedAt)} ago'),
+          _gap(),
+          _Ground([
+            ('goal', '#${goal.id} ${goal.title}'),
+            ('since', item.news),
+            ('now', doing.isNotEmpty ? doing : goal.line),
+          ]),
+          _gap(AtSpace.space4),
+          if (next == null)
+            AtButton(label: 'Done', onPressed: dock.onDone)
+          else
+            _pair(_ghost('Done for now', dock.onDone), AtButton(label: 'Next', onPressed: () => dock.onNext(next))),
+        ],
+      ),
     );
+  }
+}
+
+/// What comes after the card on show, fixed as the card opens: a second button
+/// turning up later would take half of Done from under the thumb, and another
+/// item taking the preview's place would send Next somewhere unread.
+class _Following extends StatefulWidget {
+  const _Following({required this.attention, required this.after, required this.builder, super.key});
+
+  final Attention attention;
+  final String? after;
+  final Widget Function(Waiting? next) builder;
+
+  @override
+  State<_Following> createState() => _FollowingState();
+}
+
+class _FollowingState extends State<_Following> {
+  late final String? _first = widget.attention.next(after: widget.after)?.key;
+
+  @override
+  Widget build(BuildContext context) {
+    final first = _first;
+    // The one named goes only when it stops waiting; the queue's head stands in.
+    final next = first == null ? null : widget.attention.byKey(first) ?? widget.attention.next(after: widget.after);
+    return widget.builder(next);
   }
 }
 
@@ -555,25 +585,29 @@ class _OfferCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final next = dock.attention.next(after: offer.after);
     final said = offer.said;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (said != null) ...[
-          Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 3)),
-          _gap(),
+    return _Following(
+      key: ValueKey('offer ${offer.after}'),
+      attention: dock.attention,
+      after: offer.after,
+      builder: (next) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (said != null) ...[
+            Semantics(liveRegion: true, child: Lbl(said, color: AtColors.ink, maxLines: 3)),
+            _gap(),
+          ],
+          if (next != null) ...[
+            Lbl(_next(next).$1, maxLines: 2),
+            _gap(AtSpace.space1),
+            Text(_next(next).$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: AtText.ui),
+            _gap(AtSpace.space4),
+            _pair(_ghost('Done for now', dock.onDone), AtButton(label: 'Next', onPressed: () => dock.onNext(next))),
+          ] else
+            AtButton(label: 'Done', onPressed: dock.onDone),
         ],
-        if (next != null) ...[
-          Lbl(_next(next).$1, maxLines: 2),
-          _gap(AtSpace.space1),
-          Text(_next(next).$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: AtText.ui),
-          _gap(AtSpace.space4),
-          _pair(_ghost('Done for now', dock.onDone), AtButton(label: 'Next', onPressed: () => dock.onNext(next))),
-        ] else
-          AtButton(label: 'Done', onPressed: dock.onDone),
-      ],
+      ),
     );
   }
 }

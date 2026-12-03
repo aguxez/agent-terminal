@@ -32,6 +32,9 @@ final class MediaPreview {
   final int? drawing;
 }
 
+/// A preview's full frame.
+typedef PreviewSize = ({int width, int height});
+
 /// A photo, video or file on its way to the host.
 final class Attachment {
   const Attachment({
@@ -81,6 +84,7 @@ final class Attachment {
 /// asked for once per connection.
 final class MediaPreviews {
   final Map<String, MediaPreview> _have = {};
+  final Map<String, PreviewSize> _sizes = {};
   final Map<String, _Arrival> _arrivals = {};
   final Set<String> _wanted = {};
   final Set<String> _asked = {};
@@ -97,6 +101,24 @@ final class MediaPreviews {
     _have[id] = preview;
     _wanted.remove(id);
     _arrivals[id]?.notify();
+  }
+
+  /// What the disk says [kept] previews measure, so a lone photo takes its
+  /// shape before its picture is read.
+  void sized(Map<String, PreviewSize> kept) {
+    _sizes.addAll(kept);
+    for (final id in kept.keys) {
+      if (!_have.containsKey(id)) _arrivals[id]?.notify();
+    }
+  }
+
+  /// Width over height of [id]'s full frame, if this phone knows it.
+  double? ratioOf(String id) {
+    final (:width, :height) = switch (_have[id]) {
+      final preview? => (width: preview.width, height: preview.height),
+      null => _sizes[id] ?? (width: 0, height: 0),
+    };
+    return width > 0 && height > 0 ? width / height : null;
   }
 
   /// Forgets every preview and tells the rows that showed one (another host).

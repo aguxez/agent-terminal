@@ -5,6 +5,8 @@
 /// moves when a state changes.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -99,6 +101,11 @@ class HomeRow extends StatelessWidget {
     final oldest = row.oldest;
     final line = homeRowLine(row);
     final said = row.needsYou ? (oldest == null ? 'needs you' : 'needs you: goal ${oldest.goal}') : line;
+    // The name and its line, kept when there is no line to say (decision E:
+    // rows never change height). At the drawn text size the hit height holds it.
+    final scaler = MediaQuery.textScalerOf(context);
+    double tall(TextStyle style) => scaler.scale(style.fontSize ?? AtType.textBody) * (style.height ?? 1);
+    final held = math.max(AtSizes.hit, (tall(AtText.ui) + AtSpace.space1 + tall(AtText.label)).ceilToDouble());
     final name = FocusRing(
       onActivate: onOpen,
       onKey: {LogicalKeyboardKey.contextMenu: onHold},
@@ -108,7 +115,7 @@ class HomeRow extends StatelessWidget {
         onOpen: onHold,
         pressWithRow: true,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: AtSizes.hit),
+          constraints: BoxConstraints(minHeight: held),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,

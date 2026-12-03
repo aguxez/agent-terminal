@@ -698,6 +698,7 @@ class _GoalScreenState extends State<GoalScreen>
     // Until the goal is read there is no row to measure from.
     centerAnchor = read.goal == null || laid.length == 0 ? null : laid.anchor(first);
     _split = laid.length == 0 ? 0 : first;
+    if (!_opened && read.goal != null && _dividerAt == null) openInPlace();
     return _laid = laid;
   }
 
@@ -1018,9 +1019,17 @@ class _GoalScreenState extends State<GoalScreen>
         },
       );
 
+  /// The plan's fold takes this line's place, so it stands as tall.
   Widget _planning(ChannelGoal goal) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space3),
-        decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
+        constraints: const BoxConstraints(minHeight: AtSizes.hit),
+        padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet, vertical: AtSpace.space2),
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: AtColors.line),
+            bottom: const BorderSide(color: Color(0x00000000)),
+          ),
+        ),
+        alignment: Alignment.centerLeft,
         child: Lbl('// ${_leadName(goal)} is planning the tasks', maxLines: 2),
       );
 

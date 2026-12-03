@@ -398,10 +398,7 @@ class _MediaGrid extends StatelessWidget {
       if (loneRatio case final ratio?) {
         return _ringed(AspectRatio(aspectRatio: ratio, child: tiles.single));
       }
-      final preview = mediaPreviews[items.single.id];
-      final ratio = preview == null || preview.height <= 0 || preview.width <= 0
-          ? 1.0
-          : preview.width / preview.height;
+      final ratio = mediaPreviews.ratioOf(items.single.id) ?? 1.0;
       return ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
         child: AspectRatio(aspectRatio: ratio, child: tiles.single),

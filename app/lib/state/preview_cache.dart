@@ -11,6 +11,10 @@ import 'media.dart';
 abstract interface class PreviewCache {
   Future<MediaPreview?> read(String id);
   Future<void> write(String id, MediaPreview preview);
+
+  /// The full frame of every preview kept, by id: small enough to read at
+  /// start, before any row asks for the pictures themselves.
+  Future<Map<String, PreviewSize>> sizes();
 }
 
 /// The most the cache holds, in bytes.
@@ -48,6 +52,31 @@ final class DiskPreviewCache implements PreviewCache {
     } on FormatException {
       return null;
     }
+  }
+
+  @override
+  Future<Map<String, PreviewSize>> sizes() async {
+    final kept = <String, PreviewSize>{};
+    try {
+      final folder = await _root();
+      if (!await folder.exists()) return kept;
+      await for (final entry in folder.list()) {
+        if (entry is! File || !entry.path.endsWith('.json')) continue;
+        final id = entry.uri.pathSegments.last.split('.').first;
+        if (!isMediaId(id)) continue;
+        try {
+          final json = jsonDecode(await entry.readAsString());
+          if (json case {'width': final int width, 'height': final int height}) {
+            kept[id] = (width: width, height: height);
+          }
+        } on FormatException {
+          continue;
+        }
+      }
+    } on FileSystemException {
+      return kept;
+    }
+    return kept;
   }
 
   @override

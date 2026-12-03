@@ -1092,6 +1092,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     if (turns.isNotEmpty) _centerTurn ??= int.tryParse(savedAnchor ?? '') ?? math.max(0, turns.length - logTail);
     final first = _centerTurn ?? 0;
     centerAnchor = '$first';
+    if (!_since) openInPlace();
     final list = LazyLog(
       controller: log,
       padding: const EdgeInsets.fromLTRB(
@@ -1707,8 +1708,9 @@ class _BackgroundStrip extends StatelessWidget {
       if (processes != null) processCount(processes.live),
     ];
     final rows = <Widget>[
-      ...?subagents?.shown.map(_SubagentRow.new),
-      ...?processes?.shown.map(_ProcessRow.new),
+      // Keyed by what it runs, so a row keeps its own clock's room.
+      ...?subagents?.shown.map((s) => _SubagentRow(s, key: ValueKey('subagent ${s.goal}'))),
+      ...?processes?.shown.map((p) => _ProcessRow(p, key: ValueKey('process ${p.command}'))),
     ];
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1764,7 +1766,7 @@ class _BackgroundStrip extends StatelessWidget {
 }
 
 class _SubagentRow extends StatelessWidget {
-  const _SubagentRow(this.subagent);
+  const _SubagentRow(this.subagent, {super.key});
 
   final Subagent subagent;
 
@@ -1783,7 +1785,7 @@ class _SubagentRow extends StatelessWidget {
 
 /// A process's command is code, so it reads in mono like a code tile.
 class _ProcessRow extends StatelessWidget {
-  const _ProcessRow(this.process);
+  const _ProcessRow(this.process, {super.key});
 
   final BackgroundProcess process;
 
@@ -1831,7 +1833,7 @@ class _StripRow extends StatelessWidget {
                     Expanded(child: title),
                     if (elapsed != null) ...[
                       const SizedBox(width: 10),
-                      Lbl(workingClock(elapsed)),
+                      _RowClock(workingClock(elapsed)),
                     ],
                   ],
                 ),
@@ -1845,6 +1847,30 @@ class _StripRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// A strip row's clock. It keeps the widest room it has taken: `1m 10s` back
+/// to `2m 0s` would otherwise rewrap the words beside it once a minute.
+class _RowClock extends StatefulWidget {
+  const _RowClock(this.words);
+
+  final String words;
+
+  @override
+  State<_RowClock> createState() => _RowClockState();
+}
+
+class _RowClockState extends State<_RowClock> {
+  var _widest = 0.0;
+
+  @override
+  Widget build(BuildContext context) {
+    _widest = math.max(_widest, lineWidth(context, widget.words, AtText.label).ceilToDouble());
+    return ConstrainedBox(
+      constraints: BoxConstraints(minWidth: _widest),
+      child: Lbl(widget.words, align: TextAlign.right),
     );
   }
 }

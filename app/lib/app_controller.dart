@@ -171,6 +171,7 @@ final class AppController extends ChangeNotifier {
     }
     _started = true;
     mediaPreviews.fetcher = _fetchPreview;
+    if (previewCache case final cache?) unawaited(cache.sizes().then(mediaPreviews.sized));
     if (!_booted.isCompleted) _booted.complete();
     _tokenRefreshes = pushTokens.refreshes.listen((_) => unawaited(_registerPushIfDue()));
     if (_pairing != null) start();

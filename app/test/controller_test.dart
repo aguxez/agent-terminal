@@ -703,4 +703,8 @@ final class _MemoryPreviews implements PreviewCache {
 
   @override
   Future<void> write(String id, MediaPreview preview) async => kept[id] = preview;
+
+  @override
+  Future<Map<String, PreviewSize>> sizes() async =>
+      {for (final MapEntry(:key, :value) in kept.entries) key: (width: value.width, height: value.height)};
 }

@@ -125,3 +125,88 @@ Open:
 - Your message stays within 78% of the width; long URLs wrap.
 - Canvas note heights are measured with the text scaler, and region sizes scale with it.
 - Both palettes: every screen draws from the tokens, the new pieces included.
+
+## 2. fix-layout-shift
+
+No `fix-layout-shift` skill is on the machine; the brief is goal #10656 step 2. A layout shift is content already on screen moving without the person moving it. `file:line` is at base `f8fc233`, under `app/lib/`.
+
+**Verified how.** Every row marked *Fixed* has a test in `app/test/layout_shift_test.dart` or `attention_dock_test.dart` that fails without the fix. The tests for rows 1 and 4 run at 320x640 and 412x915, `textScaler` 1.0 and 2.0, keyboard down and up (the log that arrives late at one size); the others at the size their shift shows at. Rows under *Needs Open Design* and *Left* are read from code only, and how far or how often they move was not measured. Nothing here was judged by eye on a phone; the emulator was used only for the long-log benchmark.
+
+### Findings
+
+| # | Severity | Where (file:line) | What moves, and when | Cause | Fix | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Jump | `screens/conversation.dart:607` (zen and a goal) | You scroll up to read a long reply; a newer one arrives and the one you are reading folds to 12 lines | Decision O's fold applied whatever you were looking at, against J's "stay put" | A reply that turns foldable while you are scrolled up stays whole until its row is built again. At the end it folds as before (see N10) | Fixed |
+| 2 | Jump | `screens/canvas/attention_dock.dart:508`, `:558` | A card shows one **Done**; something starts to wait and the button becomes **Done for now** and **Next** under the thumb. The preview Next leads to could also change | The next item was read again on every update | What comes next is fixed as the card opens; if that item stops waiting, the queue's head stands in | Fixed |
+| 3 | Jump | `screens/media_tiles.dart:402` | After a restart a lone photo is drawn square, then takes its shape when its picture is read: everything under it moves | The shape was known only with the picture's bytes | The sizes of kept previews are read at start. A photo this phone never held still reshapes (see Left) | Fixed |
+| 4 | Twitch | `screens/conversation.dart:310`; zen and a goal | A log's first frame, or the first that has its rows, is drawn from the row the lazy list is centred on, then jumps to the end or to where you left it | The jump was asked for after the frame | The first layout with rows puts the offset there. A log that opens at `since you left` still settles over frames | Fixed |
+| 5 | Twitch | `screens/home_row.dart:123` | At large text a row loses its line away from devbox and shrinks; the rows below climb (decision E: rows never change height) | The 44dp minimum holds both only at the drawn size | The row keeps the room of name and line at the phone's text size; nothing changes at x1.0 | Fixed |
+| 6 | Twitch | `screens/terminal.dart:1834` | A subagent's clock goes `1m 10s` → `2m 0s` → `2m 10s` and its goal beside it rewraps back and forth | The clock took only its current width | A row's clock keeps the widest room it has taken. It still grows once at `1m 0s` and `1h 0m` (see Left) | Fixed |
+| 7 | Twitch | `screens/goal_view.dart:1021` | The first tasks land: the plan's fold replaces `// … is planning the tasks` 2.5dp taller | Different padding and no minimum height | The planning line stands as tall as the fold. Where large text wraps it to two lines, it is still taller | Fixed |
+
+### Needs Open Design
+
+Each needs a reserved blank, a new place or a changed look. None is built.
+
+| # | Severity | Where (file:line) | What moves, and when | Proposal |
+| --- | --- | --- | --- | --- |
+| N1 | Jump | `screens/home.dart:290` | Devbox drops: `last seen just now` is put above the rows and all of them move down, under a finger too | Draw it inside the 18dp above the first project, which stays that tall while live |
+| N2 | Jump | `screens/goal_menu.dart:148`-`:161` | Close-goal sheet: a reconnect or refusal note appears under the slide, and the knob moves up under the thumb | Keep one note line's room under the slide; a refusal's code tile scrolls above it |
+| N3 | Jump | `screens/agent_peek.dart:168`, `:182`; `screens/sessions_sheet.dart:116`; `screens/home_menu.dart:206`, `:247`; `screens/workspace_menu.dart:272`, `:310`; `screens/canvas/canvas_sheets.dart:216`, `:353`; `screens/workspace_menu.dart:407`, `:446` | A bottom sheet is as tall as its content, so a note, a question, sessions, folders, roles, effort rows or the sort answer arriving pushes everything above up | A sheet keeps the height it opened at and scrolls inside; the sort sheet and Workspace settings open at the height of their answered form |
+| N4 | Jump | `screens/connect.dart:204` | A pairing note (or a camera error) is put above the viewfinder: the square, the paste field and **Pair** move down | Draw the note over the top of the viewfinder |
+| N5 | Twitch | `screens/terminal.dart:1416`, `screens/goal_view.dart:1263`, `screens/conversation.dart:794` | The working line comes and goes with a turn, and the connection line (about 50dp) with the link: a log read at its end moves each time, and by about 25dp when one replaces the other | While the box is zen or a goal's, keep one line's room above it at the connection line's height. Today's look has none when idle, and `app/terminal.html` draws the two at different heights |
+| N6 | Twitch | `screens/conversation.dart:838` | A short message of yours widens to the left as its label goes `you · 14:32` → `you · sending …` → `you · still sending · tap for options`, carrying its words | While on its way, the block is already as wide as `you · sending …`, or the label is right-aligned |
+| N7 | Twitch | `screens/home_row.dart:127` | A workspace starts needing you: the yellow dot pushes its line 16dp right | Let the dot hang in the row's left margin |
+| N8 | Twitch | `screens/terminal.dart:1908` | Hermes changes its working word and the clock beside it moves sideways | A fixed column for the word, or the clock first |
+| N9 | Twitch | `screens/terminal.dart:1031` | The harness rewrites its title to one more or fewer lines while you read up the log: the log moves by a line | While scrolled up the head keeps its height until you return to the end |
+| N10 | Twitch | `screens/conversation.dart:607` | At the end of a log, the previous long reply folds under your eyes as the next one arrives (decision O) | A reply that is on screen folds only once it has left it |
+| N11 | Twitch | `screens/workspace_view.dart:899`, `screens/canvas/canvas_over.dart:133` | A line over the canvas appears: the Show lens drops about 52dp; a new line under the canvas lifts the older ones | Give the lens a place of its own; new lines join above the older ones |
+| N12 | Twitch | `screens/media_sheet.dart:225` | The photo permission is refused after the sheet opened: the note pushes the camera tile down | Draw the note under the camera tile |
+
+### Left, with why
+
+- A photo this phone never held (an agent's reply, another device's message) is square until the host's preview lands. The message carries no size: it needs `width` and `height` on `Media` in `at-proto`, a protocol change for the orchestrator.
+- Zen catching up (`screens/terminal.dart:1090`) folds tool lines that arrive while it is open, where AH says "never while you watch live". Nothing tells history that synced late from lines that just happened; it takes someone else restarting the agent while you read.
+- A workspace with no lead draws its empty canvas and then the agent list when the log lands (`screens/workspace_view.dart:855`): until then the phone cannot know there are no notes.
+- A canvas placed before its log snaps to the whole workspace when it arrives (`screens/canvas/canvas_surface.dart:596`), on a cold start. A flight there would be motion Open Design does not draw.
+- A goal's tasks changing moves the regions and tiles under it (`state/canvas_layout.dart:238`): regions size to their rows and travel, as drawn.
+- Live lists reorder or lose rows while open: the no-lead agent list (`state/derive.dart:176`), the switcher's **active** side (`screens/pane_switcher.dart:92`, and its sheet grows under **all**, `:136`), the shelf. Holding an old order would show states that are no longer true.
+- `1 of 2` joining a question's header can wrap it a line (`screens/question_block.dart:165`); the answers are at the foot's bottom and stay put, a hard line's widen link under them does not.
+- `hermes 01 was told` appears under your message, and a goal's head gains its result: each is the new line arriving.
+- A strip clock still rewraps once when it gains a character: room for the longest clock cut goals that fit today (`docs/screens/terminal-zen-subagents.png`).
+- A voice model's button changes width with its word (`screens/settings.dart:597`), and a long diagnostics line wraps (`:339`): both follow your own tap.
+- Home's mic glyph moves when the foot swaps to **Pair again** / **Retry** (`screens/home.dart:251`): it is drawn 16px above whatever the foot holds.
+- With the keyboard moving, a log at its end follows one frame behind (`screens/conversation.dart:353`).
+
+### Not applicable
+
+- CSS `aspect-ratio`, `width`/`height` attributes: read as `AspectRatio` and reserved boxes.
+- Web font swaps: Geist ships in the app.
+- `scrollbar-gutter`, `content-visibility`: no Flutter meaning.
+- `tabular-nums`: the counters are set in GeistMono, whose digits are one width; the dictation clock and the download figures also ask for tabular figures.
+
+### What held up
+
+- The app draws nothing but its background until settings and paired hosts are read, so no screen flashes defaults; Home before its first fleet is empty rather than a placeholder.
+- A log stays put when rows land above it (the centred lazy list, and BN's older page), follows its end when the keyboard or foot changes, and keeps your place while scrolled up.
+- The foot is bottom-anchored: the box, a docked question's answers and the mic keep their place when lines appear above them.
+- Retry keeps its place while an attempt runs (AN); Home's need line keeps its place when silent.
+- Enter, stop, the tray and the dictation row sit in fixed slots; the working line's clock grows into empty room.
+- Canvas notes reserve their media's height before any preview; photo grids, video badges, file rows and the media sheet's cells are fixed boxes.
+- Markdown draws no images; links change only their colour and rule.
+- A row's tile marks, subagent badges and the new-row light are overlays.
+
+### Long-log benchmark
+
+`scripts/perf.sh`'s driver and profile builds on a private emulator (swiftshader), base `f8fc233` and this step interleaved after a first run right after boot, which is not counted. Build p90 / p99 in ms:
+
+| phase | base, three runs | this step, three runs |
+| --- | --- | --- |
+| zen open | 34 / 34, 36 / 40, 29 / 51 | 74 / 74, 57 / 57, 83 / 83 |
+| zen fling | 2 / 8, 2 / 8, 2 / 8 | 2 / 8, 3 / 8, 2 / 9 |
+| zen stream | 5 / 14, 4 / 11, 5 / 11 | 5 / 8, 6 / 13, 5 / 10 |
+| goal open | 24 / 54, 40 / 40, 39 / 39 | 1 / 62, 1 / 56, 1 / 63 |
+| goal fling | 2 / 7, 1 / 6, 1 / 6 | 2 / 5, 1 / 6, 1 / 5 |
+| goal stream | 17 / 30, 16 / 29, 17 / 27 | 15 / 24, 17 / 25, 17 / 26 |
+
+Everything is inside the budgets of `docs/PERFORMANCE.md`, and fling and stream match the base. **The worst frame of an open is longer** (zen up to 83 against up to 51, of a 100 budget): row 4 puts the offset at the end inside the first layout, so the walk from the centred row to the end that was spread over the first frames now falls in one (a zen open took 3 frames against 6 to 8). The time of a whole open was not measured. A goal's open p90 reads 1ms only because one long frame is now a smaller share of its frames.

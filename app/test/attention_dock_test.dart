@@ -1,3 +1,4 @@
+import 'package:agent_terminal/design/style.dart';
 import 'package:agent_terminal/design/tokens.dart';
 import 'package:agent_terminal/proto/json.dart';
 import 'package:agent_terminal/proto/messages.dart';
@@ -599,6 +600,22 @@ void main() {
       expect(_panel, findsNothing);
       expect(find.text('nothing needs you · 2 working'), findsOneWidget);
       expect(_count, findsNothing, reason: 'a visit clears the mark');
+    });
+
+    testWidgets('something starting to wait leaves Done under the thumb whole', (tester) async {
+      final memory = CanvasMemory();
+      phone(tester);
+      await tester.pumpWidget(_app(_state(asks: false, stalled: false, reviews: false), _Calls(), memory));
+      await tester.pumpAndSettle();
+      await _open(tester);
+      final done = find.ancestor(of: find.text('Done'), matching: find.byType(AtButton));
+      final before = tester.getRect(done);
+
+      await tester.pumpWidget(_app(_state(asks: false, reviews: false), _Calls(), memory));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Next'), findsNothing);
+      expect(tester.getRect(done), before);
     });
 
     testWidgets('answers given away from devbox say they send when it is back', (tester) async {

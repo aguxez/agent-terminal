@@ -234,11 +234,67 @@ class _RenderSliverHold extends RenderProxySliver {
   }
 }
 
+/// A log's offset, able to be put in place by the layout that first has its
+/// rows. A jump after that frame leaves the frame itself drawn from the row the
+/// lazy list is centred on.
+class LogController extends ScrollController {
+  ValueGetter<double?>? _open;
+  var _opening = false;
+
+  /// The first layout after this puts the log at [offset], or at its end for
+  /// null.
+  void openAt(ValueGetter<double?> offset) {
+    _open = offset;
+    _opening = true;
+  }
+
+  @override
+  ScrollPosition createScrollPosition(ScrollPhysics physics, ScrollContext context, ScrollPosition? oldPosition) =>
+      _LogPosition(this, physics: physics, context: context, oldPosition: oldPosition);
+}
+
+class _LogPosition extends ScrollPositionWithSingleContext {
+  _LogPosition(this.log, {required super.physics, required super.context, super.oldPosition});
+
+  /// A lazy list's length is an estimate until its end is laid out; a viewport
+  /// gives up on a position that never agrees.
+  static const _tries = 8;
+
+  final LogController log;
+  var _tried = 0;
+
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    if (log._opening) {
+      final want = (log._open?.call() ?? maxScrollExtent).clamp(minScrollExtent, math.max(minScrollExtent, maxScrollExtent)).toDouble();
+      if ((pixels - want).abs() > 0.5 && _tried++ < _tries) {
+        correctPixels(want);
+        return false;
+      }
+      log._opening = false;
+    }
+    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+  }
+}
+
+/// Whether whoever reads the log above is at its end, for a row about to
+/// change its own height. Read, never depended on.
+class _Reader extends InheritedWidget {
+  const _Reader({required this.atEnd, required super.child});
+
+  final ValueGetter<bool> atEnd;
+
+  static bool scrolledUp(BuildContext context) => context.getInheritedWidgetOfExactType<_Reader>()?.atEnd() == false;
+
+  @override
+  bool updateShouldNotify(_Reader old) => false;
+}
+
 /// The scroll rule of every conversation (decision J): follow at the end,
 /// stay put when scrolled up and say `new below ↓`, rise to your own message,
 /// and come back where you left it.
 mixin ConversationScroll<T extends StatefulWidget> on State<T> {
-  final log = ScrollController();
+  final log = LogController();
 
   /// The log sticks to its end until the user scrolls away from it, and again
   /// once they scroll back. Decided by what the user did, not by geometry:
@@ -306,6 +362,18 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
     _anchorMemory[key] = follow ? null : centerAnchor;
   }
 
+  var _landed = false;
+
+  /// Called as a log is first built with its rows, unless it opens at a
+  /// divider: its first frame is already where it was left.
+  void openInPlace() {
+    if (_landed) return;
+    _landed = true;
+    final key = scrollKey;
+    final saved = key == null ? null : _scrollMemory[key];
+    log.openAt(() => saved);
+  }
+
   /// Back where this log was left, or at its end.
   void restoreScroll() {
     final key = scrollKey;
@@ -362,9 +430,12 @@ mixin ConversationScroll<T extends StatefulWidget> on State<T> {
   }
 
   /// The log's scrollable, listened to for what the user and the keyboard do.
-  Widget followed(Widget scrollable) => NotificationListener<ScrollMetricsNotification>(
-    onNotification: _onMetrics,
-    child: NotificationListener<UserScrollNotification>(onNotification: _onUserScroll, child: scrollable),
+  Widget followed(Widget scrollable) => _Reader(
+    atEnd: () => following,
+    child: NotificationListener<ScrollMetricsNotification>(
+      onNotification: _onMetrics,
+      child: NotificationListener<UserScrollNotification>(onNotification: _onUserScroll, child: scrollable),
+    ),
   );
 
   /// The settle that is running; a newer one replaces it, so the chains that
@@ -596,7 +667,23 @@ class ReplyText extends StatefulWidget {
 class _ReplyTextState extends State<ReplyText> {
   bool _open = false;
 
+  /// A newer reply came while you were scrolled up. Folding then would move
+  /// what you read (decision J), so this one stays whole until its row is
+  /// built again.
+  bool _held = false;
+
   static const _capLines = 12;
+
+  @override
+  void didUpdateWidget(ReplyText old) {
+    super.didUpdateWidget(old);
+    // A row that now draws other words starts afresh.
+    if (!widget.foldable || !widget.text.startsWith(old.text)) {
+      _held = false;
+    } else if (!old.foldable) {
+      _held = _Reader.scrolledUp(context);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -604,8 +691,9 @@ class _ReplyTextState extends State<ReplyText> {
       // Only a foldable reply is measured: the one streaming at the end
       // never folds, and measuring it laid its text out on every update.
       final scaler = MediaQuery.textScalerOf(context);
-      final lines = widget.foldable ? estimateMarkdownLines(widget.text, constraints.maxWidth, scaler) : 0;
-      final long = widget.foldable && lines > _capLines + 3;
+      final foldable = widget.foldable && !_held;
+      final lines = foldable ? estimateMarkdownLines(widget.text, constraints.maxWidth, scaler) : 0;
+      final long = foldable && lines > _capLines + 3;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
