@@ -16,6 +16,7 @@ import 'package:agent_terminal/screens/canvas/canvas_head.dart';
 import 'package:agent_terminal/screens/canvas/canvas_note.dart';
 import 'package:agent_terminal/screens/canvas/canvas_sheets.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
+import 'package:agent_terminal/screens/canvas/draw_pad.dart';
 import 'package:agent_terminal/screens/canvas/goal_region.dart';
 import 'package:agent_terminal/screens/composer.dart';
 import 'package:agent_terminal/screens/level_route.dart';
@@ -26,6 +27,7 @@ import 'package:agent_terminal/screens/term_dials.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/app_state.dart';
 import 'package:agent_terminal/state/attach_files.dart';
+import 'package:agent_terminal/state/canvas_aside.dart' show mediaName;
 import 'package:agent_terminal/state/canvas_acts.dart';
 import 'package:agent_terminal/state/canvas_camera.dart';
 import 'package:agent_terminal/state/goal_terms.dart';
@@ -1413,6 +1415,229 @@ void main() {
 
       expect(tester.takeException(), isNull);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-media.png'));
+    });
+  });
+
+  group('a note takes a drawing (goal #9732)', () {
+    setUp(mediaPreviews.clear);
+    tearDown(mediaPreviews.clear);
+
+    Finder draft(Finder finder) => find.descendant(of: _tile(draftNote), matching: finder);
+    Finder drawKey() => find.bySemanticsLabel('Draw');
+    Finder area() => find.bySemanticsLabel('Drawing area. Draw with one finger.');
+
+    bool enabled(WidgetTester tester, String word) =>
+        tester.widget<TextKey>(find.widgetWithText(TextKey, word)).onTap != null;
+
+    Future<_Screen> begun(WidgetTester tester, {String words = ''}) async {
+      final screen = await _mount(tester, _state(_canvas(notes: _three)));
+      await _toNotes(tester);
+      await tester.tap(find.text('Add a note'));
+      await tester.pumpAndSettle();
+      if (words.isNotEmpty) await tester.enterText(draft(find.byType(EditableText)), words);
+      await tester.pumpAndSettle();
+      return screen;
+    }
+
+    Future<void> open(WidgetTester tester) async {
+      await tester.tap(drawKey());
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> stroke(WidgetTester tester, [Offset by = const Offset(80, 40)]) async {
+      await tester.dragFrom(tester.getCenter(find.byType(DrawPad)), by);
+      await tester.pumpAndSettle();
+    }
+
+    /// The PNG is encoded off the test's clock.
+    Future<void> done(WidgetTester tester) async {
+      await tester.tap(find.text('done'));
+      for (var i = 0; i < 100 && find.byType(DrawPad).evaluate().isNotEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(DrawPad), findsNothing);
+    }
+
+    Future<void> drawn(WidgetTester tester, [Offset by = const Offset(80, 40)]) async {
+      await open(tester);
+      await stroke(tester, by);
+      await done(tester);
+    }
+
+    Future<void> tapAway(WidgetTester tester) async {
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('done, undo and clear wait for a stroke', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await begun(tester);
+      expect(tester.getSize(drawKey()).height, greaterThanOrEqualTo(AtSizes.hit));
+      await open(tester);
+
+      expect(area(), findsOneWidget);
+      expect(find.bySemanticsLabel('Drop the drawing'), findsOneWidget);
+      final sheet = tester.getSize(find.descendant(of: find.byType(DrawPad), matching: find.byType(AspectRatio)));
+      expect(sheet.width / sheet.height, closeTo(4 / 3, 0.01));
+      for (final word in ['done', 'undo', 'clear']) {
+        expect(enabled(tester, word), isFalse, reason: word);
+      }
+
+      await stroke(tester);
+      await stroke(tester, const Offset(-60, 30));
+      for (final word in ['done', 'undo', 'clear']) {
+        expect(enabled(tester, word), isTrue, reason: word);
+      }
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-draw-pad.png'));
+      await tester.tap(find.text('undo'));
+      await tester.pumpAndSettle();
+      expect(enabled(tester, 'done'), isTrue);
+      await tester.tap(find.text('clear'));
+      await tester.pumpAndSettle();
+      expect(enabled(tester, 'done'), isFalse);
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+
+    testWidgets('done puts a photo on the note, which stays typed and goes with it', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final screen = await begun(tester, words: 'Login screen like this?');
+      tester.view.viewInsets = const FakeViewPadding(bottom: _keyboard);
+      await tester.pumpAndSettle();
+      await open(tester);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(screen.asks.added, isEmpty);
+      await stroke(tester);
+      await done(tester);
+
+      expect(desk(tester).typing, isNotNull);
+      expect(_keyboardAsked(tester), isTrue);
+      expect(find.bySemanticsLabel('Open photo'), findsOneWidget);
+      final box = tester.renderObject<RenderConstrainedOverflowBox>(draft(find.byType(OverflowBox)).first);
+      expect(box.size.height - box.child!.size.height, inInclusiveRange(0, 1));
+
+      await drawn(tester, const Offset(-70, 20));
+      await tapAway(tester);
+
+      expect(screen.asks.added.single.text, 'Login screen like this?');
+      final sent = screen.asks.carried.single;
+      expect(sent.map((item) => (item.ext, item.kind, item.file)), [('png', MediaKind.photo, null), ('png', MediaKind.photo, null)]);
+      expect(sent.map((item) => mediaName(item.media)), ['drawing 1', 'drawing 2']);
+      expect(sent.first.size, (await sent.first.read()).length);
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+
+    for (final (way, drop) in [
+      ('✕', (WidgetTester tester) async {
+        await tester.tap(find.bySemanticsLabel('Drop the drawing'));
+        await tester.pumpAndSettle();
+      }),
+      ('Back', _back),
+    ]) {
+      testWidgets('$way drops the drawing and leaves the note typed', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final screen = await begun(tester, words: 'Prices');
+        await open(tester);
+        await stroke(tester);
+        await drop(tester);
+
+        expect(find.byType(DrawPad), findsNothing);
+        expect(desk(tester).typing, isNotNull);
+        expect(desk(tester).added, isEmpty);
+        expect(_keyboardAsked(tester), isTrue);
+        expect(screen.asks.added, isEmpty);
+        semantics.dispose();
+      });
+    }
+
+    testWidgets('a second finger draws nothing and moves no canvas', (tester) async {
+      await begun(tester);
+      final before = _camera(tester);
+      await open(tester);
+      final centre = tester.getCenter(find.byType(DrawPad));
+      final first = await tester.startGesture(centre);
+      final second = await tester.startGesture(centre + const Offset(60, 0));
+      await first.moveBy(const Offset(-60, 0));
+      await second.moveBy(const Offset(60, 0));
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('undo'));
+      await tester.pumpAndSettle();
+
+      expect(enabled(tester, 'done'), isFalse);
+      await _back(tester);
+      expect(_camera(tester), before);
+    });
+
+    testWidgets('a note may be a drawing alone, and a later pick keeps it', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final screen = await begun(tester);
+      await drawn(tester);
+      screen.photos = [_photo];
+      await tester.tap(find.bySemanticsLabel('Attach a photo or file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Media'));
+      await tester.pumpAndSettle();
+      await tapAway(tester);
+
+      expect(screen.asks.added.single.text, '');
+      expect(screen.asks.carried.single.map((item) => mediaName(item.media)), ['photo', 'drawing 1']);
+      semantics.dispose();
+    });
+
+    testWidgets('a drawing is named on its note and goes with a new goal', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final id = 'd1' * 32;
+      await _mount(tester, _state(_canvas(notes: [_note('61', 'Login screen like this?', media: [{'id': id, 'kind': 'photo'}])])));
+      await _toNotes(tester);
+      // As a restart leaves it: the preview comes back after the note is drawn.
+      mediaPreviews[id] = MediaPreview(bytes: Uint8List(0), width: 1200, height: 900, drawing: 1);
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp(r'Login screen like this\?, with drawing 1$')), findsOneWidget);
+
+      await _hold(tester, '61');
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// goes with it · drawing 1'), findsOneWidget);
+      semantics.dispose();
+    });
+
+    testWidgets('large text stacks the keys inside the note', (tester) async {
+      final semantics = tester.ensureSemantics();
+      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await begun(tester);
+
+      final box = tester.getRect(_tile(draftNote));
+      final attach = tester.getRect(find.bySemanticsLabel('Attach a photo or file'));
+      final draw = tester.getRect(drawKey());
+      expect(draw.top, greaterThanOrEqualTo(attach.bottom));
+      for (final key in [attach, draw]) {
+        expect(box.expandToInclude(key), box);
+      }
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+
+    testWidgets('with reduced motion the pad is there, and gone, at once', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await begun(tester);
+      await tester.tap(find.text('draw'));
+      await tester.pump();
+      await tester.pump();
+
+      final fade = find.ancestor(of: find.byType(DrawPad), matching: find.byType(FadeTransition));
+      expect(tester.widget<FadeTransition>(fade.first).opacity.value, 1);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(DrawPad), findsNothing);
     });
   });
 

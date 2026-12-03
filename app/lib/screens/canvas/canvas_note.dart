@@ -14,6 +14,7 @@ import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
+import '../../state/media.dart';
 import '../composer.dart' show KeyboardFocusGuard;
 import '../focus_ring.dart';
 import '../media_tiles.dart';
@@ -24,7 +25,7 @@ import 'tap_away.dart';
 const _padX = 12.0;
 const _padY = 10.0;
 
-/// Under `attach`, whose own height is most of the room it needs.
+/// Under `attach` and `draw`, whose own height is most of the room they need.
 const _padUnderKey = 6.0;
 const _gap = 4.0;
 const _lines = 8;
@@ -74,8 +75,28 @@ List<Media> _files(List<Media> media) => [
 
 String _lineUp(List<Media> media) => media.map(mediaLine).join('\n');
 
-/// Only a note of yours takes a photo or a file while it is typed.
+/// Only a note of yours takes a photo, a file or a drawing while it is typed.
 bool _takes(NoteCard card) => card.look == NoteLook.mine;
+
+const _attachWord = 'attach';
+const _drawWord = 'draw';
+
+/// The keys stand side by side, or one under the other once large text leaves
+/// no room for both.
+double _keysHeight(double width, TextScaler scaler) {
+  var needed = 0.0;
+  for (final word in const [_attachWord, _drawWord]) {
+    final painter = TextPainter(
+      text: TextSpan(text: word, style: AtText.mono),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    needed += math.max(AtSizes.hit, painter.width + 2 * AtSpace.space3);
+    painter.dispose();
+  }
+  return needed <= width ? AtSizes.hit : 2 * AtSizes.hit;
+}
 
 /// What [card] takes at [width]. [typing] is the words in its field while it
 /// is edited, and [added] what was picked for it since; [listening] makes room
@@ -100,7 +121,7 @@ double noteHeight(
   if (tiles > 0) height += _gap + tiles;
   final files = _files(media);
   if (files.isNotEmpty) height += _gap + _textHeight(_lineUp(files), _carries(card), inside, scaler);
-  if (typing != null && _takes(card)) height += _gap + AtSizes.hit + _padUnderKey - _padY;
+  if (typing != null && _takes(card)) height += _gap + _keysHeight(width, scaler) + _padUnderKey - _padY;
   if (listening) height += _gap + _wave;
   if (card.failure case final reason?) {
     height += _gap + 2 + 2 * _codePadY + _textHeight(reason, AtText.mono, inside - 2 * _codePadX - 2, scaler);
@@ -111,7 +132,7 @@ double noteHeight(
 }
 
 /// What a note being edited holds: its words, what was [added] to what it
-/// carries, the key that adds more, and [look], which keeps the note open under
+/// carries, the keys that add more, and [look], which keeps the note open under
 /// what [show] puts over it.
 typedef NoteField = ({
   TextEditingController text,
@@ -120,6 +141,8 @@ typedef NoteField = ({
   List<Media> added,
   VoidCallback attach,
   FocusNode attachFocus,
+  VoidCallback draw,
+  FocusNode drawFocus,
   void Function(Future<void> Function() show) look,
 });
 
@@ -250,18 +273,11 @@ class NoteTile extends StatelessWidget {
           said,
           if (attach) ...[
             const SizedBox(height: _gap),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                height: AtSizes.hit,
-                child: TextKey(
-                  'attach',
-                  label: 'Attach a photo or file',
-                  color: AtColors.muInv,
-                  focusNode: field.attachFocus,
-                  onTap: field.attach,
-                ),
-              ),
+            Wrap(
+              children: [
+                _key(_attachWord, 'Attach a photo or file', field.attachFocus, field.attach),
+                _key(_drawWord, 'Draw', field.drawFocus, field.draw),
+              ],
             ),
           ],
         ],
@@ -294,24 +310,30 @@ class NoteTile extends StatelessWidget {
         child: field == null ? scaled : TextFieldTapRegion(child: scaled),
       );
     }
-    return Semantics(
-      container: true,
-      explicitChildNodes: !alone || tiled,
-      excludeSemantics: alone && !tiled,
-      button: true,
-      selected: gathered,
-      label: alone ? _read(card) : null,
-      onTap: tap,
-      onLongPress: onGather,
-      child: FocusRing(
-        onActivate: tap,
-        onKey: onGather == null ? null : {_gatherKey: onGather!},
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          excludeFromSemantics: true,
-          onTap: tap,
-          child: scaled,
-        ),
+    final pressable = FocusRing(
+      onActivate: tap,
+      onKey: onGather == null ? null : {_gatherKey: onGather!},
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTap: tap,
+        child: scaled,
+      ),
+    );
+    // A drawing is known by its number once its preview is back from the disk.
+    return ListenableBuilder(
+      listenable: mediaPreviews.watching([for (final item in card.media) item.id]),
+      child: pressable,
+      builder: (context, child) => Semantics(
+        container: true,
+        explicitChildNodes: !alone || tiled,
+        excludeSemantics: alone && !tiled,
+        button: true,
+        selected: gathered,
+        label: alone ? _read(card) : null,
+        onTap: tap,
+        onLongPress: onGather,
+        child: child,
       ),
     );
   }
@@ -324,6 +346,11 @@ class NoteTile extends StatelessWidget {
     final carried = 'with ${card.media.map(mediaName).join(', ')}';
     return '${card.label}: ${card.text.isEmpty ? carried : '${card.text}, $carried'}';
   }
+
+  Widget _key(String word, String label, FocusNode focus, VoidCallback onTap) => SizedBox(
+        height: AtSizes.hit,
+        child: TextKey(word, label: label, color: AtColors.muInv, focusNode: focus, onTap: onTap),
+      );
 
   Widget _act(String label, VoidCallback? onPressed) =>
       AtButton(label: label, onPressed: onPressed, look: ButtonLook.ghost, small: true);

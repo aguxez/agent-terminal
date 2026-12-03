@@ -41,9 +41,9 @@ Future<AttachChoice?> chooseAttach(BuildContext context) async {
 }
 
 /// The media sheet's picks take the place of [held]'s photos and videos, ahead
-/// of its files.
+/// of its files and drawings, which the sheet never showed.
 List<Attachment> withMedia(List<Attachment> held, List<Attachment> picked) =>
-    [...picked, ...held.where((a) => a.file != null)];
+    [...picked, ...held.where((a) => a.file != null || a.drawn)];
 
 /// Files that fit join after what [held] has.
 List<Attachment> withFiles(List<Attachment> held, List<Attachment> picked) {

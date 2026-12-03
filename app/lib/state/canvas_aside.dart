@@ -6,6 +6,7 @@
 library;
 
 import '../proto/messages.dart';
+import 'media.dart';
 import 'app_state.dart';
 import 'canvas_acts.dart';
 import 'derive.dart';
@@ -275,8 +276,13 @@ String noteWords(AppState state, CanvasNote note) {
   return note.media.map(mediaName).join(' · ');
 }
 
-/// A file by its name; a photo or a video by its kind, since it comes with none.
-String mediaName(Media media) => media.file?.name ?? _mediaWord(media.kind);
+/// A file by its name; a drawing made on this phone by its number on its note;
+/// a photo or a video by its kind, since it comes with none.
+String mediaName(Media media) {
+  if (media.file case final file?) return file.name;
+  if (mediaPreviews[media.id]?.drawing case final number?) return 'drawing $number';
+  return _mediaWord(media.kind);
+}
 
 /// `file · price-list.pdf`, `photo`: what a note carries, on its own line.
 String mediaLine(Media media) => switch (media.file) {

@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
@@ -12,8 +13,9 @@ import '../../state/canvas_aside.dart';
 import '../../state/canvas_camera.dart';
 import '../../state/canvas_layout.dart';
 import '../../state/media.dart';
+import '../../state/sketch.dart';
 import '../../voice/voice_input.dart';
-import '../box_attach.dart' show Picks;
+import '../box_attach.dart' show Picks, withFiles;
 import '../composer.dart';
 import 'canvas_controller.dart';
 
@@ -75,6 +77,7 @@ class CanvasDesk extends ChangeNotifier {
     dictation.addListener(notifyListeners);
     text.addListener(_typed);
     attachFocus.addListener(_focused);
+    drawFocus.addListener(_focused);
   }
 
   final CanvasController controller;
@@ -142,9 +145,10 @@ class CanvasDesk extends ChangeNotifier {
   final over = ValueNotifier<String?>(null);
   final flashed = ValueNotifier<String?>(null);
 
-  /// The typed note's `attach` key: a keyboard moving to it has not left the
-  /// note.
+  /// The typed note's `attach` and `draw` keys: a keyboard moving to one has
+  /// not left the note.
   final attachFocus = FocusNode(debugLabel: 'attach to note');
+  final drawFocus = FocusNode(debugLabel: 'draw on note');
 
   final _gathered = <String>{};
   Typing? _typing;
@@ -342,7 +346,7 @@ class CanvasDesk extends ChangeNotifier {
   }
 
   void _focused() {
-    if (!focus.hasFocus && !attachFocus.hasFocus) leave();
+    if (!focus.hasFocus && !attachFocus.hasFocus && !drawFocus.hasFocus) leave();
   }
 
   /// The keyboard or the app left the typed note.
@@ -361,6 +365,17 @@ class CanvasDesk extends ChangeNotifier {
         }
       });
 
+  /// The typed note's `draw`: what [open]'s pad gives back goes on the note.
+  Future<void> draw(Future<Uint8List?> Function() open) => _under(open, (png) {
+        final typing = _typing;
+        if (png == null || typing == null) return;
+        final media = [...?typing.card?.media, for (final item in _added) item.media];
+        final drawn = media.where((item) => mediaPreviews[item.id]?.drawing != null).length;
+        final drawing = drawingAttachment(png, drawn + 1);
+        _added = withFiles(_added, [drawing]);
+        mediaPreviews[drawing.id] = drawing.preview!;
+      });
+
   /// A photo of the typed note, put over it by [show].
   Future<void> look(Future<void> Function() show) => _under(show, (_) {});
 
@@ -372,6 +387,7 @@ class CanvasDesk extends ChangeNotifier {
     _covered = true;
     focus.unfocus();
     attachFocus.unfocus();
+    drawFocus.unfocus();
     final T came;
     try {
       came = await open();
@@ -396,6 +412,7 @@ class CanvasDesk extends ChangeNotifier {
     _leftOut = null;
     focus.unfocus();
     attachFocus.unfocus();
+    drawFocus.unfocus();
     final words = text.text.trim();
     final card = typing.card;
     if (card == null) {
@@ -685,6 +702,7 @@ class CanvasDesk extends ChangeNotifier {
     text.dispose();
     focus.dispose();
     attachFocus.dispose();
+    drawFocus.dispose();
     over.dispose();
     flashed.dispose();
     super.dispose();

@@ -27,6 +27,7 @@ import '../focus_ring.dart';
 import '../strip_tile.dart';
 import 'canvas_controller.dart';
 import 'canvas_desk.dart';
+import 'draw_pad.dart';
 import 'canvas_gesture.dart';
 import 'canvas_note.dart';
 import 'canvas_world.dart';
@@ -971,6 +972,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
               added: [for (final item in added) item.media],
               attach: () => unawaited(_desk.attach()),
               attachFocus: _desk.attachFocus,
+              draw: () => unawaited(_desk.draw(() => showDrawPad(context))),
+              drawFocus: _desk.drawFocus,
               look: (show) => unawaited(_desk.look(show)),
             )
           : null,

@@ -36,12 +36,13 @@ final class DiskPreviewCache implements PreviewCache {
       final width = json['width'];
       final height = json['height'];
       final seconds = json['seconds'];
-      if (width is! int || height is! int || (seconds != null && seconds is! int)) return null;
+      final drawing = json['drawing'];
+      if (width is! int || height is! int || seconds is! int? || drawing is! int?) return null;
       final bytes = await jpeg.readAsBytes();
       if (bytes.isEmpty) return null;
       final now = DateTime.now();
       await jpeg.setLastModified(now);
-      return MediaPreview(bytes: bytes, width: width, height: height, seconds: seconds as int?);
+      return MediaPreview(bytes: bytes, width: width, height: height, seconds: seconds, drawing: drawing);
     } on FileSystemException {
       return null;
     } on FormatException {
@@ -56,7 +57,12 @@ final class DiskPreviewCache implements PreviewCache {
       final folder = await _root();
       await folder.create(recursive: true);
       await (await _file(id, 'json')).writeAsString(
-        jsonEncode({'width': preview.width, 'height': preview.height, if (preview.seconds != null) 'seconds': preview.seconds}),
+        jsonEncode({
+          'width': preview.width,
+          'height': preview.height,
+          'seconds': ?preview.seconds,
+          'drawing': ?preview.drawing,
+        }),
       );
       await (await _file(id, 'jpg')).writeAsBytes(preview.bytes, flush: true);
       await _trim(folder);

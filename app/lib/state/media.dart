@@ -15,9 +15,10 @@ final class MediaPreview {
     required this.width,
     required this.height,
     this.seconds,
+    this.drawing,
   });
 
-  /// An encoded image (JPEG) about a phone screen wide.
+  /// An encoded image about a phone screen wide.
   final Uint8List bytes;
 
   /// The full frame's size, so a lone photo keeps its shape.
@@ -26,6 +27,9 @@ final class MediaPreview {
 
   /// A video's length.
   final int? seconds;
+
+  /// Which of its note's drawings this is, for one drawn on this phone.
+  final int? drawing;
 }
 
 /// A photo, video or file on its way to the host.
@@ -62,6 +66,9 @@ final class Attachment {
   final FileInfo? file;
 
   String get name => '$id.$ext';
+
+  /// Made on a note's pad rather than picked.
+  bool get drawn => preview?.drawing != null;
 
   Media get media => Media(id: id, kind: kind, file: file);
 }
