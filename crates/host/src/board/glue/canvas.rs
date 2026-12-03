@@ -298,12 +298,17 @@ impl Glue {
     }
 
     /// The headless harness a channel's thoughts go to: its workers' when that
-    /// can be held to reading, else the first that can.
+    /// can be held to reading, else the first driver kind that can.
     fn thinker(&self, channel: &str) -> Option<Role> {
-        let able = |kind: &str| self.driver_kinds.has(kind) && read_only_args(kind).is_some();
+        let reads = |kind: &str| read_only_args(kind).is_some();
+        let driven = |kind: &str| self.driver_kinds.has(kind);
         crate::channel_settings::workers(&self.own(channel), self.agents.as_deref())
-            .filter(|role| able(&role.harness))
-            .or_else(|| THINKERS.into_iter().find(|kind| able(kind)).map(|kind| Role { harness: kind.to_owned(), model: None, effort: None }))
+            // `--driver-kinds` keeps a worker a TUI because a driver's asks reach
+            // nobody; a thought's are all refused. agy stays opt-in for its terms.
+            .filter(|role| reads(&role.harness) && (role.harness != "agy" || driven("agy")))
+            .or_else(|| {
+                THINKERS.into_iter().find(|kind| driven(kind) && reads(kind)).map(|kind| Role { harness: kind.to_owned(), model: None, effort: None })
+            })
     }
 }
 
@@ -312,9 +317,12 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use at_harness::models::Model;
     use crate::board::client::{Client, TaskThread};
+    use crate::board::drivers::DriverKinds;
     use crate::board::glue::tests::{goal_host, goal_terminals, recording_board};
     use crate::runtime::fake::Call;
+    use at_proto::AgentRole;
 
     const NO_NOTES: (&str, &str, u16, &str) = ("GET", "/threads", 200, r#"{"threads":[]}"#);
 
@@ -357,6 +365,42 @@ mod tests {
         assert_eq!(closed, ["t5"]);
         assert!(written.iter().any(|line| line.starts_with("POST /messages/40/labels") && line.contains("goal.restarted")), "{written:?}");
         assert!(written.iter().any(|line| line.contains(r#""unset":["goal.restart"]"#)), "{written:?}");
+    }
+
+    fn thinker_for(workers: Role) -> Option<Role> {
+        thinker_with(DriverKinds::default(), workers)
+    }
+
+    fn thinker_with(kinds: DriverKinds, workers: Role) -> Option<Role> {
+        let client = Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada");
+        let glue = Glue::new(client, PathBuf::from("true"), crate::board::channels::Shared::new()).with_driver_kinds(kinds);
+        glue.settings.set("agent-terminal", AgentRole::Workers, Some(workers)).expect("the workers choice");
+        glue.thinker("agent-terminal")
+    }
+
+    fn bare(harness: &str) -> Role {
+        Role { harness: harness.to_owned(), model: None, effort: None }
+    }
+
+    #[test]
+    fn claude_workers_think_on_claude_though_it_is_no_default_driver_kind() {
+        let workers = Role {
+            harness: "claude".to_owned(),
+            model: Some(Model { provider: None, id: "sonnet".to_owned() }),
+            effort: Some("high".to_owned()),
+        };
+        assert_eq!(thinker_for(workers.clone()), Some(workers));
+    }
+
+    #[test]
+    fn hermes_workers_think_on_codex() {
+        assert_eq!(thinker_for(bare("hermes")), Some(bare("codex")));
+    }
+
+    #[test]
+    fn agy_workers_think_on_codex_unless_agy_is_a_driver_kind() {
+        assert_eq!(thinker_for(bare("agy")), Some(bare("codex")));
+        assert_eq!(thinker_with(DriverKinds::parse("codex,agy").expect("parses"), bare("agy")), Some(bare("agy")));
     }
 
     #[tokio::test]

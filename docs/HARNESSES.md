@@ -268,7 +268,7 @@ Every preset rests on the guard's hook alone, so the mode is only the prompt beh
 | Antigravity | `agy acp` asks before it writes or runs, and each ask is refused | allow rules the person set in `agy` answer before the host is asked |
 | Hermes | **none**: a thought never goes to Hermes | `hermes acp` runs ordinary commands without asking and has no read-only mode, so nothing could hold it |
 
-A thought goes to the workspace's workers' harness when it is in `--driver-kinds` and can be held to reading, else to the first of codex, claude, agy that is; with none it fails and says so. Codex and Claude Code were checked on 2 Dec 2026 (Claude Code 2.1.334) by asking each to write a file: both read the workspace and wrote nothing. Antigravity was not run.
+A thought goes to the workspace's workers' harness when it can be held to reading, whether or not it is in `--driver-kinds`: that flag keeps a worker a TUI because a driver's asks reach nobody yet, and a thought's are all refused. Antigravity alone must also be in `--driver-kinds`, since `agy` is opt-in for its terms. Otherwise (Hermes workers, say) it goes to the first of codex, claude, agy that is in `--driver-kinds` and can be held to reading; with none it fails and says so. Codex and Claude Code were checked on 2 Dec 2026 (Claude Code 2.1.334) by asking each to write a file: both read the workspace and wrote nothing. Antigravity was not run.
 
 ## Starting an agent
 
