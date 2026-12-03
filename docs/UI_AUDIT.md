@@ -210,3 +210,85 @@ Each needs a reserved blank, a new place or a changed look. None is built.
 | goal stream | 17 / 30, 16 / 29, 17 / 27 | 15 / 24, 17 / 25, 17 / 26 |
 
 Everything is inside the budgets of `docs/PERFORMANCE.md`, and fling and stream match the base. **The worst frame of an open is longer** (zen up to 83 against up to 51, of a 100 budget): row 4 puts the offset at the end inside the first layout, so the walk from the centred row to the end that was spread over the first frames now falls in one (a zen open took 3 frames against 6 to 8). The time of a whole open was not measured. A goal's open p90 reads 1ms only because one long frame is now a smaller share of its frames.
+
+## 3. mobile-native
+
+The skill's symptom table, read for a native Flutter app on Android. `file:line` is at base `7b33b0c`, under `app/lib/` unless a path says otherwise.
+
+**Verified how.** Fixes have tests in `app/test/native_feel_test.dart`; without them there are the `android/` themes and window ground, the canvas field's cursor, sentence capitals on the canvas's two fields, and the unselectable wrappers on the goal's fold and grant offer (the button's own is tested). *Held up* rows are read from code unless said otherwise. On a private headless emulator (Pixel 7 profile, Android 16 / API 36, swiftshader, driven by a throwaway build over a fake gateway) I saw: the blue glow at the base and the stretch after; the unreadable buttons of a three-button bar after a switch to dark, and readable ones after; three-button and gesture navigation; the goal's foot over the keyboard, sentence capitals after; a sheet's paper reaching the screen's edge; landscape, with and without the keyboard. The photo viewer, camera, sheet widths and selection were checked by tests only. **No real phone was used.**
+
+### The symptom table
+
+| Problem | Flutter/Android equivalent | Where (file:line) | Status | Why |
+| --- | --- | --- | --- | --- |
+| Hover state stuck after tap | `MouseRegion`, `hoverColor` styling on touch | `app.dart:331` | Held up | No hover styling anywhere; Material's splash and highlight are off |
+| Gray/blue flash on tap | Ink splash and highlight; Material 2's overscroll glow | `app.dart:331` | Fixed | No tap flash, but every list and log glowed blue past its end (seen on the emulator). Lists now stretch (`design/theme.dart` `AtScrollBehavior`), as the design's `.scroll` does on Android |
+| Layout has the wrong height | `100dvh`: `viewInsets`, `resizeToAvoidBottomInset` | `app.dart:345`, `:461`, `:582` | Held up | The app pads Home, routes and levels by the keyboard, sheets subtract it; seen on the emulator |
+| Page zooms into the input | none | | Not applicable | A native field never zooms the screen. Text scale is never clamped |
+| Tap feels laggy | Feedback on pointer-down | `design/style.dart:232` | Fixed | Inside a list a finger's landing is reported only as it lifts, so a quick tap showed no press at all. A lift now waits for the 120ms press to arrive; a scroll lets go at once, and reduced motion keeps the instant release |
+| Pull-to-refresh hijacks scroll | `RefreshIndicator` | | Not applicable | The app has none |
+| Content stops at the notch | `SafeArea`, `MediaQuery.paddingOf`, cutouts | `design/style.dart:728`, `screens/home.dart:256` | Fixed | Behind three buttons the last row of every sheet and **Pair again** / **Retry** on an offline Home drew 28dp under the bar. Status bar, side insets, switcher, peek, viewer, settings, connect and every foot already cleared theirs |
+| Long-press selects button text | `SelectionArea` over controls | `design/style.dart:274`, `screens/goal_calm.dart:118`, `:205`, `screens/conversation.dart:903` | Fixed | Zen's and a goal's logs are selectable, so holding **retry**, **Looks right**, a grant or a fold selected its words |
+| (the other half) content that should select | `SelectionArea` on what is copied | `design/style.dart:647`, `screens/home.dart:817`, `:844`, `:963` | Fixed | `app/sheet.html` keeps the empty state's command copyable and `.q-code` selects; no `CodeTile` could be held. On Home the command keeps its hold instead of opening Home's menu. Canvas tiles stay unselectable: a hold there is the canvas's |
+| Carousel scrolls vertically | Gesture arena conflicts, Android back | | Held up | Sideways swipes (levels, switcher, tray, strip) are horizontal recognizers; Back goes through `PopScope` everywhere. Predictive back is on by default for `targetSdk` 36 on Android 16 and Back worked there |
+| Status bar color doesn't match | `SystemUiOverlayStyle` per theme and surface; edge-to-edge on Android 15 | `design/theme.dart:99`, `screens/photo_viewer.dart:102`, `screens/camera_view.dart:30`, `:183` | Fixed | The photo viewer and camera are dark over a light app and kept dark status icons |
+| Status bar color doesn't match | Three-button navigation bar | `design/theme.dart:99`, `app/android/app/src/main/res/values*/styles.xml` | Fixed | Android 15 laid a scrim in the colour of the theme the activity started with, and a window launched light forced dark buttons: after a switch to dark they were white on light grey, or dark grey on the dark ground. The scrim is off, the icons follow the palette, and the themes draw the bar's background themselves |
+| Status bar color doesn't match | Window behind Flutter, launch screen | `app/android/app/src/main/res/values*/styles.xml:16` | Fixed (window), N2 (splash) | The window behind Flutter was white or black; it is now the app's ground |
+| (theme) Material's own widgets | `ThemeData.brightness` | `app.dart:331`, `screens/canvas/canvas_note.dart:619` | Fixed | The theme stayed light in the dark palette, so the selection toolbar came up white; the canvas's own-words field drew a blue cursor |
+| (keyboard) the keyboard to ask for | `keyboardType`, `textCapitalization`, input actions | `screens/composer.dart:458`, `screens/question_controls.dart:322`, `screens/canvas/canvas_note.dart:619`, `screens/canvas/new_goal_sheet.dart:165`, `screens/connect.dart:475` | Fixed | Every message started lowercase where the design's textareas keep sentence capitals; the pairing link got a text keyboard, not a link one. Raw input, secrets, folders and branch names already turn correction off |
+| Right in Chrome, wrong on phone | Test on hardware | | Left | Emulator only: see *What needs a phone* |
+| Narrow column floating on a tablet | Window size classes, a capped column | `screens/attach_menu.dart:18`, `screens/media_sheet.dart:29` | Fixed | Screens and sheets keep the 720 column (BD), but the **+** menu and the media picker spanned a medium window or a landscape phone, and an expanded window did not dock the menu |
+| Rows stretch to 1200px | Cap the reading column | | Held up | `AtColumn` caps it at 720 |
+| A sheet covers its content on a wide screen | Supporting pane at 840+ | | Held up | `atSheet` docks (BD); the **+** menu joins it above |
+| (tablet) foldable hinge | `MediaQuery.displayFeatures` | | Left | Nothing reads the hinge and no foldable emulator was set up. A pane on a book-posture device may straddle it; what to do about it is a layout to draw (N5) |
+| (gesture) haptics | `HapticFeedback` where drawn | | Held up | The holds, the view switch, level swipes, slide to confirm, dials and canvas holds fire them |
+| (manifest) `windowSoftInputMode`, themed icon | `adjustResize`, adaptive icon with monochrome | `app/android/app/src/main/AndroidManifest.xml` | Held up | Both as decision 35 draws them; no orientation lock |
+
+### Needs Open Design
+
+None is built.
+
+| # | Where (file:line) | What happens | Proposal |
+| --- | --- | --- | --- |
+| N1 | `screens/question_controls.dart:143`, `screens/question_block.dart:161`, `screens/terminal.dart:1455`, `screens/goal_view.dart:1260` | A phone on its side. In a throwaway sweep of the worst-case data at 915x412 with a 200dp keyboard: approve, choose and secret questions overflow by 16px, an unread one by 76, the slash list by 75, raw keys by 30, the goal's mention list by 80; without the keyboard a secret overflows by 32, attached files by 42, an approval by 6. On the emulator the goal's docked question shrank to a sliver over the keyboard | A compact-height arrangement (under 480dp): while the keyboard is up, the rail, head, working line and strip step aside and the question and box take the screen. Extends O1 of section 1 |
+| N2 | `app/android/app/src/main/res/values-night/styles.xml:7` | A phone in dark mode launches on the paper splash, then cuts to the dark ground | Draw a dark splash (`--bg` #121211, light mark); decision 35 says both grounds are paper |
+| N3 | `screens/photo_viewer.dart:102`, `screens/camera_view.dart:233` | In the dark palette `--ink` is light, so the viewer and the camera's bar turn light, though BZ says camera and media overlays do not change | Give them fixed dark tokens |
+| N4 | `app.dart:331` | Selection handles and highlight are Material's blue | Draw `::selection` and the handles in ink |
+| N5 | `design/pane.dart` | No rule for a fold | In book posture, put the docked pane on the far side of the hinge |
+
+### Left, with why
+
+- The canvas is drawn edge to edge, so with the three-button scrim off its tiles can pass under the buttons while you pan, as they pass under a gesture bar. Every list, foot and sheet stops above them.
+- `screens/canvas/attention_dock.dart:173` clears the system inset but not decision 16's 28dp in gesture navigation. It is not under the bar; moving it changes where the dock sits.
+- Predictive back on Android 13 to 15 needs `android:enableOnBackInvokedCallback`; it changes how Back is delivered on versions not run here. In-app predictive transitions would be motion Open Design does not draw.
+
+### Not applicable
+
+- `100dvh` / `100svh`, `viewport-fit=cover`, `theme-color`, `touch-action`, the 300ms delay, `@media (hover)`: no Flutter meaning beyond the rows above.
+- `user-scalable=no`: the app never limits text scale.
+
+### What was wrong, what changed, what needs a phone
+
+- **Under the system's bars:** sheets and Home's offline foot ignored the bottom inset: `SheetSurface` adds it; `home.dart`'s offline foot adds it.
+- **Bars unreadable:** `systemBarsOn` (`design/theme.dart`) turns the scrim off and sets icons per surface; the viewer and camera declare theirs; `styles.xml` draws the bar background with no colour.
+- **Blue where nothing is drawn blue:** `AtScrollBehavior`, `atThemeData`, the canvas field's `cursorColor`.
+- **Touch:** `Pressable` finishes a quick press; `AtButton` and the goal's folds are not selectable; `CodeTile` is.
+- **Keyboard:** `textCapitalization: sentences` on prose, `TextInputType.url` on the pairing link.
+- **Wider windows:** the **+** menu opens through `atSheet`; the picker takes the column on a medium window.
+
+**What needs a phone:** the stretch and the press as they feel under a finger; haptics; selection handles over a log; the navigation bar on Android 14 and older and on a vendor skin; the keyboard's capitals on a keyboard other than Gboard; the camera and photo viewer bars; a foldable.
+
+### Long-log benchmark
+
+`scripts/perf.sh` on the private emulator, base `7b33b0c` then this step, one run each. Build p90 / p99 in ms:
+
+| phase | base | this step |
+| --- | --- | --- |
+| zen open | 67 / 67 | 55 / 55 |
+| zen fling | 2 / 8 | 2 / 8 |
+| zen stream | 3 / 6 | 3 / 6 |
+| goal open | 1 / 78 | 1 / 67 |
+| goal fling | 2 / 6 | 1 / 5 |
+| goal stream | 18 / 26 | 18 / 29 |
+
+Inside the budgets of `docs/PERFORMANCE.md` and level with the base.

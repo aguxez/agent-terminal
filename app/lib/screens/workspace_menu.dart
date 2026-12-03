@@ -212,7 +212,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
         child: SheetSurface(
           padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: _level == 4 ? height - keyboard - 80 : height * 0.6),
+            constraints: BoxConstraints(maxHeight: _level == 4 ? height - keyboard - MediaQuery.paddingOf(context).bottom - 80 : height * 0.6),
             child: _level == 4
                 ? BlurIn(key: const ValueKey(4), child: _worktreeForm())
                 : SingleChildScrollView(

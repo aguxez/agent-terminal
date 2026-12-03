@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:material_ui/material_ui.dart' show SelectionArea;
 
 import 'pane.dart';
 import 'tokens.dart';
@@ -244,25 +245,58 @@ class Pressable extends StatefulWidget {
 class _PressableState extends State<Pressable> {
   bool _down = false;
 
+  /// Whether the last build drew the control going or gone down.
+  bool _drawnDown = false;
+  bool _sinking = false;
+  bool _lifted = false;
+
+  void _press() {
+    setState(() {
+      _sinking = _sinking || !_drawnDown;
+      _lifted = false;
+      _down = true;
+    });
+    widget.onTapDown?.call();
+  }
+
+  /// A tap shorter than the press is still seen going all the way down: in a
+  /// list the finger's landing is only reported as it leaves.
+  void _lift() {
+    if (_sinking && !MediaQuery.disableAnimationsOf(context)) {
+      _lifted = true;
+    } else {
+      _cancel();
+    }
+  }
+
+  void _cancel() => setState(() {
+        _sinking = false;
+        _down = false;
+      });
+
+  void _arrived() {
+    _sinking = false;
+    if (!_lifted) return;
+    _lifted = false;
+    setState(() => _down = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
+    _drawnDown = _down;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: enabled
-          ? (_) {
-              setState(() => _down = true);
-              widget.onTapDown?.call();
-            }
-          : null,
-      onTapCancel: enabled ? () => setState(() => _down = false) : null,
-      onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+      onTapDown: enabled ? (_) => _press() : null,
+      onTapCancel: enabled ? _cancel : null,
+      onTapUp: enabled ? (_) => _lift() : null,
       onTap: widget.onTap,
       onLongPress: widget.onLongPress,
       child: AnimatedScale(
         scale: _down ? 0.97 : 1,
         duration: AtMotion.tPress,
         curve: AtMotion.easeOut,
+        onEnd: _arrived,
         child: widget.child,
       ),
     );
@@ -311,11 +345,14 @@ class AtButton extends StatelessWidget {
       // A button that does not expand takes its label's width wherever it stands.
       child: Center(
         widthFactor: expand ? null : 1,
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: labelStyle.copyWith(color: foreground),
+        // A button in a log is held to press, never to select its name.
+        child: SelectionContainer.disabled(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: labelStyle.copyWith(color: foreground),
+          ),
         ),
       ),
     );
@@ -644,6 +681,7 @@ class _GlyphPainter extends CustomPainter {
 }
 
 /// A mono block on `--tile` with a hairline: code, a pane tail, a command.
+/// Holding its text selects it, to be copied.
 class CodeTile extends StatelessWidget {
   const CodeTile(
     this.text, {
@@ -651,9 +689,11 @@ class CodeTile extends StatelessWidget {
     this.maxHeight,
     this.textStyle,
     this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    this.selectable = true,
     super.key,
   });
 
+  final bool selectable;
   final String text;
   final String? label;
   final double? maxHeight;
@@ -662,7 +702,8 @@ class CodeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final body = Text(text, style: textStyle ?? AtText.mono);
+    final words = Text(text, style: textStyle ?? AtText.mono);
+    final body = selectable ? SelectionArea(child: words) : words;
     return Container(
       width: double.infinity,
       constraints: maxHeight == null ? null : BoxConstraints(maxHeight: maxHeight!),
@@ -755,6 +796,9 @@ class SheetSurface extends StatelessWidget {
           const SizedBox(height: 10),
           Container(width: 32, height: 3, color: AtColors.line),
           body,
+          // The paper runs to the screen's edge; what is on it stays above the
+          // system's bar. The keyboard's own inset has already taken this to 0.
+          SizedBox(height: MediaQuery.paddingOf(context).bottom),
         ],
       ),
     );

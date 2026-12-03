@@ -253,7 +253,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 decoration: BoxDecoration(
                   border: Border(top: BorderSide(color: AtColors.line)),
                 ),
-                padding: const EdgeInsets.fromLTRB(AtSpace.edgeHome, 12, AtSpace.edgeHome, 20),
+                padding: EdgeInsets.fromLTRB(
+                  AtSpace.edgeHome,
+                  12,
+                  AtSpace.edgeHome,
+                  AtSpace.space5 + MediaQuery.paddingOf(context).bottom,
+                ),
                 child: ButtonPair(
                   first: AtButton(label: 'Pair again', look: ButtonLook.ghost, onPressed: widget.onPairAgain),
                   second: AtButton(label: 'Retry', look: ButtonLook.ghost, onPressed: widget.onRetry),
@@ -814,7 +819,8 @@ class _Empty extends StatelessWidget {
             const SizedBox(height: 12),
             Text('No workspaces in [ $session ]', style: AtText.display),
             const SizedBox(height: 24),
-            CodeTile('herdr --session $session workspace create --cwd <folder>'),
+            // The command is held to be copied, not to open Home's menu.
+            HoldClaim(keepsHold: true, child: CodeTile('herdr --session $session workspace create --cwd <folder>')),
           ],
         ),
       );
@@ -841,7 +847,7 @@ class _Unreachable extends StatelessWidget {
               style: AtText.bodySoft,
             ),
             const SizedBox(height: 24),
-            CodeTile('herdr --session $session server'),
+            HoldClaim(keepsHold: true, child: CodeTile('herdr --session $session server')),
           ],
         ),
       );
@@ -960,8 +966,8 @@ class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
         child: RawGestureDetector(
         behavior: HitTestBehavior.opaque,
         gestures: <Type, GestureRecognizerFactory>{
-          LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-            () => LongPressGestureRecognizer(duration: HoldName.hold),
+          _SpaceHold: GestureRecognizerFactoryWithHandlers<_SpaceHold>(
+            () => _SpaceHold(duration: HoldName.hold),
             (recognizer) {
               recognizer.onLongPressDown = (details) => _down(details.localPosition);
               recognizer.onLongPressCancel = _cancel;
@@ -993,3 +999,10 @@ class _HoldSpaceState extends State<HoldSpace> with TickerProviderStateMixin {
   }
 }
 
+class _SpaceHold extends LongPressGestureRecognizer {
+  _SpaceHold({super.duration});
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      !HoldClaim.kept(event.pointer) && super.isPointerAllowed(event);
+}

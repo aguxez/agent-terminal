@@ -9,17 +9,16 @@ import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/screens/agent_peek.dart';
 import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
 import 'package:agent_terminal/screens/canvas/dock_panel.dart';
-import 'package:agent_terminal/screen_awake.dart';
 import 'package:agent_terminal/screens/goal_view.dart';
 import 'package:agent_terminal/screens/question_block.dart';
 import 'package:agent_terminal/screens/workspace_menu.dart';
 import 'package:agent_terminal/screens/workspace_view.dart';
 import 'package:agent_terminal/state/settings.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/app_harness.dart';
 import 'support/fake_gateway.dart';
 import 'support/notifications.dart';
 import 'support/screen_helpers.dart';
@@ -83,38 +82,12 @@ final _channel = jsonEncode({
   ],
 });
 
-final class _Light implements ScreenLight {
-  @override
-  Future<void> keepOn({required bool on}) async {}
-}
-
-final class _NoShade extends FlutterLocalNotificationsPlatform {}
-
-void _stubPlugins(WidgetTester tester) {
-  final messenger = tester.binding.defaultBinaryMessenger;
-  final folder = Directory.systemTemp.createTempSync('app-goal-');
-  const channels = ['com.llfbandit.app_links/messages', 'plugins.flutter.io/path_provider'];
-  for (final channel in channels) {
-    messenger.setMockMethodCallHandler(MethodChannel(channel), (_) async => folder.path);
-  }
-  messenger.setMockMethodCallHandler(const MethodChannel('com.fluttercandies/photo_manager'), (_) async => 0);
-  const links = EventChannel('com.llfbandit.app_links/events');
-  messenger.setMockStreamHandler(links, MockStreamHandler.inline(onListen: (_, _) {}));
-  addTearDown(() {
-    messenger.setMockStreamHandler(links, null);
-    for (final channel in channels) {
-      messenger.setMockMethodCallHandler(MethodChannel(channel), null);
-    }
-    folder.deleteSync(recursive: true);
-  });
-}
-
 void main() {
-  setUp(() => FlutterLocalNotificationsPlatform.instance = _NoShade());
+  setUp(() => FlutterLocalNotificationsPlatform.instance = NoShade());
 
   testWidgets("Home's yellow square opens the goal on its question, and Back leads to its workspace", (tester) async {
     phone(tester);
-    _stubPlugins(tester);
+    stubPlugins(tester);
 
     final gw = await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet));
     gw!.channelFor = (_) => [_channel];
@@ -127,7 +100,7 @@ void main() {
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
-      screenLight: _Light(),
+      screenLight: TestLight(),
     ));
 
     Future<void> settle() async {
@@ -166,7 +139,7 @@ void main() {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    _stubPlugins(tester);
+    stubPlugins(tester);
 
     final gw = await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: _fleet));
     gw!.channelFor = (_) => [_channel];
@@ -179,7 +152,7 @@ void main() {
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
-      screenLight: _Light(),
+      screenLight: TestLight(),
     ));
     Future<void> settle() async {
       for (var i = 0; i < 6; i++) {
@@ -253,7 +226,7 @@ void main() {
 
   testWidgets('a tap on a held task\'s note opens its goal with that question docked, not the oldest', (tester) async {
     phone(tester);
-    _stubPlugins(tester);
+    stubPlugins(tester);
     final older = {'task': '23', 'by': _lead, 'text': 'Which hour should the reminder go out?', 'at': 1795340200};
     final newer = {'task': '25', 'by': _lead, 'text': 'Send it from which address?', 'at': 1795340300};
     final fleet = jsonDecode(_fleet) as Map<String, Object?>;
@@ -283,7 +256,7 @@ void main() {
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
-      screenLight: _Light(),
+      screenLight: TestLight(),
       poster: shade,
     ));
     final square = find.bySemanticsLabel('2 questions wait for you. Answer the oldest');
@@ -352,7 +325,7 @@ void main() {
 
   Future<(FakeGateway, FakePoster)> loose(WidgetTester tester) async {
     phone(tester);
-    _stubPlugins(tester);
+    stubPlugins(tester);
     final gw = (await tester.runAsync(() => FakeGateway.start(welcomeLine: _welcome, fleetLine: looseFleet())))!;
     gw.channelFor = (_) => [looseLog];
     final native = FakeAtNative(forwardTarget: ('127.0.0.1', gw.port));
@@ -365,7 +338,7 @@ void main() {
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
-      screenLight: _Light(),
+      screenLight: TestLight(),
       poster: shade,
     ));
     final square = find.bySemanticsLabel('1 question waits for you. Answer the oldest');

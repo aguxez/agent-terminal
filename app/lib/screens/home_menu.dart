@@ -124,7 +124,7 @@ class _HomeMenuState extends State<HomeMenu> {
           padding: const EdgeInsets.fromLTRB(AtSpace.edgeSheet, 6, AtSpace.edgeSheet, AtSpace.space5),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: _level == 1 ? size.height * 0.6 : size.height - keyboard - 80,
+              maxHeight: _level == 1 ? size.height * 0.6 : size.height - keyboard - MediaQuery.paddingOf(context).bottom - 80,
             ),
             child: BlurIn(key: ValueKey(_level), child: _level == 1 ? _menu() : _form()),
           ),

@@ -301,7 +301,11 @@ class NoteTile extends StatelessWidget {
           ],
           if (card.failure case final reason?) ...[
             const SizedBox(height: _gap),
-            CodeTile(reason, padding: const EdgeInsets.symmetric(horizontal: _codePadX, vertical: _codePadY)),
+            CodeTile(
+              reason,
+              selectable: false,
+              padding: const EdgeInsets.symmetric(horizontal: _codePadX, vertical: _codePadY),
+            ),
             const SizedBox(height: _gap * 2),
             _act('Try again', onRetry),
           ] else if (card.said case final said? when said.asking) ...[
@@ -616,7 +620,9 @@ class _AnswerState extends State<_Answer> {
               focusNode: _focus,
               enabled: widget.onSay != null,
               style: AtText.body,
+              cursorColor: AtColors.ink,
               textInputAction: TextInputAction.send,
+              textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration.collapsed(
                 hintText: 'or say it your way',
                 hintStyle: AtText.small.copyWith(color: AtColors.mu),

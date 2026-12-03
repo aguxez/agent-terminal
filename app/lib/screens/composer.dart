@@ -456,6 +456,7 @@ class ComposerRow extends StatelessWidget {
         readOnly: readOnly || !idle,
         keyboardType: TextInputType.multiline,
         textInputAction: TextInputAction.newline,
+        textCapitalization: TextCapitalization.sentences,
         contentInsertionConfiguration: switch (onInsert) {
           final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
           null => null,

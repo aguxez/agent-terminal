@@ -328,13 +328,10 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
       builder: (context) => MaterialApp(
       title: 'Redil',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: false,
-        scaffoldBackgroundColor: AtColors.bg,
-        fontFamily: AtFonts.sans,
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: const Color(0x00000000),
-      ),
+      theme: atThemeData(AtColors.current),
+      // The palette switches at once; a theme still fading would lag behind it.
+      themeAnimationStyle: AnimationStyle.noAnimation,
+      scrollBehavior: const AtScrollBehavior(),
       navigatorKey: _navigator,
       navigatorObservers: [_pages],
       home: Builder(

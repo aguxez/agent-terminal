@@ -472,6 +472,7 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
             controller: _link,
             enabled: !_busy,
             onSubmitted: (_) => _submit(),
+            keyboardType: TextInputType.url,
             textInputAction: TextInputAction.go,
             style: AtText.mono.copyWith(fontSize: 16),
             cursorColor: AtColors.ink,

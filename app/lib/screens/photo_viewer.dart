@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/style.dart';
+import '../design/theme.dart';
 import '../design/tokens.dart';
 import '../screen_awake.dart';
 import '../state/media.dart';
@@ -99,156 +100,159 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   @override
   Widget build(BuildContext context) {
     final many = widget.photos.length > 1;
-    return Material(
-      color: AtColors.ink,
-      child: SafeArea(
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): _close,
-            const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-                _show(_index - 1, animate: false),
-            const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-                _show(_index + 1, animate: false),
-          },
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AtSpace.edgeInput,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 52),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Lbl('attachments', color: AtColors.paper),
-                      ),
-                      Semantics(
-                        container: true,
-                        liveRegion: true,
-                        label: 'Photo ${_index + 1} of ${widget.photos.length}',
-                        excludeSemantics: true,
-                        child: Lbl(
-                          '${_index + 1} / ${widget.photos.length}',
-                          color: AtColors.paper,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: systemBarsOn(AtColors.ink),
+      child: Material(
+        color: AtColors.ink,
+        child: SafeArea(
+          child: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.escape): _close,
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                  _show(_index - 1, animate: false),
+              const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                  _show(_index + 1, animate: false),
+            },
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AtSpace.edgeInput,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 52),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Lbl('attachments', color: AtColors.paper),
                         ),
-                      ),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: _ViewerButton(
-                            autofocus: true,
-                            label: 'Close image viewer',
-                            onPressed: _close,
-                            child: Glyph(
-                              GlyphShape.close,
-                              color: AtColors.paper,
+                        Semantics(
+                          container: true,
+                          liveRegion: true,
+                          label: 'Photo ${_index + 1} of ${widget.photos.length}',
+                          excludeSemantics: true,
+                          child: Lbl(
+                            '${_index + 1} / ${widget.photos.length}',
+                            color: AtColors.paper,
+                          ),
+                        ),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: _ViewerButton(
+                              autofocus: true,
+                              label: 'Close image viewer',
+                              onPressed: _close,
+                              child: Glyph(
+                                GlyphShape.close,
+                                color: AtColors.paper,
+                              ),
                             ),
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                ),
+                Rule(color: AtColors.inkSoft),
+                Expanded(
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      PageView.builder(
+                        controller: _pages,
+                        itemCount: widget.photos.length,
+                        onPageChanged: (index) {
+                          setState(() => _index = index);
+                          _showCurrentThumb();
+                        },
+                        itemBuilder: (context, index) => Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AtSpace.edgeSheet,
+                            vertical: AtSpace.space4,
+                          ),
+                          child: _ViewerImage(
+                            preview: widget.photos[index],
+                            fit: BoxFit.contain,
+                          ),
+                        ),
                       ),
+                      if (_index > 0)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: _ViewerButton(
+                            label: 'Previous image',
+                            onPressed: () => _show(_index - 1),
+                            child: RotatedBox(
+                              quarterTurns: 1,
+                              child: Glyph(
+                                GlyphShape.chevronDown,
+                                color: AtColors.paper,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_index < widget.photos.length - 1)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: _ViewerButton(
+                            label: 'Next image',
+                            onPressed: () => _show(_index + 1),
+                            child: RotatedBox(
+                              quarterTurns: 3,
+                              child: Glyph(
+                                GlyphShape.chevronDown,
+                                color: AtColors.paper,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
-              ),
-              Rule(color: AtColors.inkSoft),
-              Expanded(
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PageView.builder(
-                      controller: _pages,
-                      itemCount: widget.photos.length,
-                      onPageChanged: (index) {
-                        setState(() => _index = index);
-                        _showCurrentThumb();
-                      },
-                      itemBuilder: (context, index) => Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AtSpace.edgeSheet,
-                          vertical: AtSpace.space4,
+                if (many) ...[
+                  Rule(color: AtColors.inkSoft),
+                  Center(
+                    child: SizedBox(
+                      width:
+                          2 * _stripPadding + widget.photos.length * _thumbExtent,
+                      height: AtSizes.btnH + 24,
+                      child: ListView.builder(
+                        controller: _strip,
+                        primary: false,
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(
+                          _stripPadding,
+                          10,
+                          _stripPadding,
+                          14,
                         ),
-                        child: _ViewerImage(
-                          preview: widget.photos[index],
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                    if (_index > 0)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: _ViewerButton(
-                          label: 'Previous image',
-                          onPressed: () => _show(_index - 1),
-                          child: RotatedBox(
-                            quarterTurns: 1,
-                            child: Glyph(
-                              GlyphShape.chevronDown,
-                              color: AtColors.paper,
-                            ),
+                        itemExtent: _thumbExtent,
+                        itemCount: widget.photos.length,
+                        itemBuilder: (context, index) => Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AtSpace.spaceHalf,
                           ),
-                        ),
-                      ),
-                    if (_index < widget.photos.length - 1)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: _ViewerButton(
-                          label: 'Next image',
-                          onPressed: () => _show(_index + 1),
-                          child: RotatedBox(
-                            quarterTurns: 3,
-                            child: Glyph(
-                              GlyphShape.chevronDown,
-                              color: AtColors.paper,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (many) ...[
-                Rule(color: AtColors.inkSoft),
-                Center(
-                  child: SizedBox(
-                    width:
-                        2 * _stripPadding + widget.photos.length * _thumbExtent,
-                    height: AtSizes.btnH + 24,
-                    child: ListView.builder(
-                      controller: _strip,
-                      primary: false,
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.fromLTRB(
-                        _stripPadding,
-                        10,
-                        _stripPadding,
-                        14,
-                      ),
-                      itemExtent: _thumbExtent,
-                      itemCount: widget.photos.length,
-                      itemBuilder: (context, index) => Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AtSpace.spaceHalf,
-                        ),
-                        child: _ViewerButton(
-                          label: 'Show photo ${index + 1}',
-                          selected: index == _index,
-                          onPressed: () => _show(index),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: _ViewerImage(
-                              preview: widget.photos[index],
-                              fit: BoxFit.cover,
+                          child: _ViewerButton(
+                            label: 'Show photo ${index + 1}',
+                            selected: index == _index,
+                            onPressed: () => _show(index),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: _ViewerImage(
+                                preview: widget.photos[index],
+                                fit: BoxFit.cover,
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

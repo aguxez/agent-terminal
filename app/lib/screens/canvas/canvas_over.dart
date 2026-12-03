@@ -259,7 +259,7 @@ class CanvasRefused extends StatelessWidget {
             children: [
               MenuNote(refused.line, alert: true),
               const SizedBox(height: AtSpace.space2),
-              CodeTile(refused.reason, maxHeight: 96),
+              CodeTile(refused.reason, maxHeight: 96, selectable: false),
             ],
           ),
         ),

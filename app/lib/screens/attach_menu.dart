@@ -7,6 +7,7 @@ library;
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/attach_files.dart';
@@ -15,7 +16,7 @@ import '../state/attach_files.dart';
 enum AttachChoice { media, files }
 
 /// Opens the attach menu; null when it was closed without a choice.
-Future<AttachChoice?> showAttachMenu(BuildContext context) => showModalBottomSheet<AttachChoice>(
+Future<AttachChoice?> showAttachMenu(BuildContext context) => atSheet<AttachChoice>(
       context: context,
       backgroundColor: const Color(0x00000000),
       barrierColor: AtColors.scrim,

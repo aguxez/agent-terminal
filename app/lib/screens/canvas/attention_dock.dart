@@ -201,7 +201,7 @@ Widget _gap([double height = AtSpace.space3]) => SizedBox(height: height);
 List<Widget> _refusal(String goal, GoalAct act, String reason) => [
       MenuNote(actRefusal(goal, act), alert: true),
       _gap(AtSpace.space2),
-      CodeTile(reason),
+      CodeTile(reason, selectable: false),
     ];
 
 /// Two buttons side by side.

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="paper">#FBFAF8</color>
+    <!-- The app's ground (AtPalette.bg), behind Flutter while it draws. -->
+    <color name="ground">#ECEBE8</color>
 </resources>

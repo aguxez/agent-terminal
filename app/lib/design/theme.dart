@@ -6,6 +6,7 @@ import 'package:at_native/at_native.dart' show TerminalPalette, useTerminalPalet
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show MaterialScrollBehavior, NoSplash, ThemeData;
 
 import '../state/settings.dart';
 import 'tokens.dart';
@@ -27,8 +28,8 @@ AtPalette paletteFor(ThemeChoice choice, Brightness platform) => switch (choice)
 ///
 /// The status and navigation bars are declared as an [AnnotatedRegion] rather
 /// than set once: `MaterialApp` sets them on every build from its own
-/// `ThemeData` (always light here), which put dark icons on the dark palette.
-/// The region is applied after each frame's build, so it has the last word.
+/// `ThemeData`, and the region, applied after each frame's build, has the last
+/// word.
 class AtTheme extends StatefulWidget {
   const AtTheme({required this.choice, required this.builder, super.key});
 
@@ -94,15 +95,51 @@ class _AtThemeState extends State<AtTheme> with WidgetsBindingObserver {
       );
 }
 
-/// The status and navigation bars over [palette]: transparent status bar, and
-/// icons that read on the palette's background.
-SystemUiOverlayStyle systemBarsFor(AtPalette palette) {
-  final dark = identical(palette, AtPalette.dark);
+/// The status and navigation bars over [palette].
+SystemUiOverlayStyle systemBarsFor(AtPalette palette) => systemBarsOn(palette.bg);
+
+/// The system bars over a screen whose top is [top] and whose foot is [bottom]:
+/// transparent status bar, and icons that read on what is behind them.
+SystemUiOverlayStyle systemBarsOn(Color top, [Color? bottom]) {
+  Brightness icons(Color surface) =>
+      surface.computeLuminance() < 0.5 ? Brightness.light : Brightness.dark;
+  final foot = bottom ?? top;
   return SystemUiOverlayStyle(
     statusBarColor: const Color(0x00000000),
-    statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
-    statusBarBrightness: dark ? Brightness.dark : Brightness.light,
-    systemNavigationBarColor: palette.bg,
-    systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+    statusBarIconBrightness: icons(top),
+    statusBarBrightness: icons(top) == Brightness.light ? Brightness.dark : Brightness.light,
+    systemNavigationBarColor: foot,
+    systemNavigationBarIconBrightness: icons(foot),
+    // Android 15 ignores the colour above and, behind three buttons, lays a
+    // scrim in the colour of the theme the activity started with: light behind
+    // white icons once the app or the phone turns dark.
+    systemNavigationBarContrastEnforced: false,
   );
+}
+
+/// What Material's own widgets read: the selection toolbar and anything else
+/// the app does not paint itself follow the palette's brightness.
+ThemeData atThemeData(AtPalette palette) => ThemeData(
+      useMaterial3: false,
+      brightness: identical(palette, AtPalette.dark) ? Brightness.dark : Brightness.light,
+      scaffoldBackgroundColor: palette.bg,
+      fontFamily: AtFonts.sans,
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: const Color(0x00000000),
+    );
+
+/// Android's own stretch past the end of a list. Material 2 would paint its
+/// glow there, a blue the design has nowhere.
+class AtScrollBehavior extends MaterialScrollBehavior {
+  const AtScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(BuildContext context, Widget child, ScrollableDetails details) =>
+      getPlatform(context) == TargetPlatform.android
+          ? StretchingOverscrollIndicator(
+              axisDirection: details.direction,
+              clipBehavior: details.decorationClipBehavior ?? Clip.hardEdge,
+              child: child,
+            )
+          : super.buildOverscrollIndicator(context, child, details);
 }

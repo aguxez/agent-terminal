@@ -5,10 +5,12 @@ library;
 import 'dart:async';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import '../design/style.dart';
+import '../design/theme.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/media.dart';
@@ -180,90 +182,93 @@ class _CameraViewState extends State<CameraView> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final camera = _camera;
     final trouble = _trouble;
-    return ColoredBox(
-      color: const Color(0xFF000000),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (camera != null && trouble == null) _Viewfinder(camera: camera),
-                if (trouble != null) _Trouble(text: trouble),
-                SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Semantics(
-                            button: true,
-                            label: 'Close camera',
-                            excludeSemantics: true,
-                            child: Pressable(
-                              onTap: _close,
-                              child: Container(
-                                width: AtSizes.hit,
-                                height: AtSizes.hit,
-                                alignment: Alignment.center,
-                                color: const Color(0x8C141414),
-                                child: Glyph(GlyphShape.close, size: 22, color: AtColors.paper),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: systemBarsOn(const Color(0xFF000000), AtColors.ink),
+      child: ColoredBox(
+        color: const Color(0xFF000000),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (camera != null && trouble == null) _Viewfinder(camera: camera),
+                  if (trouble != null) _Trouble(text: trouble),
+                  SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Semantics(
+                              button: true,
+                              label: 'Close camera',
+                              excludeSemantics: true,
+                              child: Pressable(
+                                onTap: _close,
+                                child: Container(
+                                  width: AtSizes.hit,
+                                  height: AtSizes.hit,
+                                  alignment: Alignment.center,
+                                  color: const Color(0x8C141414),
+                                  child: Glyph(GlyphShape.close, size: 22, color: AtColors.paper),
+                                ),
                               ),
                             ),
-                          ),
-                          if (_recording)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              color: AtColors.ink,
-                              child: Lbl('● rec ${mediaClock(_recorded)}', color: AtColors.paper),
-                            ),
-                        ],
+                            if (_recording)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                color: AtColors.ink,
+                                child: Lbl('● rec ${mediaClock(_recorded)}', color: AtColors.paper),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          Container(
-            color: AtColors.ink,
-            padding: EdgeInsets.fromLTRB(20, 12, 20, bottomGap(context)),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (final mode in MediaKind.values)
-                      _ModeButton(
-                        label: mode.name,
-                        selected: _mode == mode,
-                        onTap: _recording ? null : () => _setMode(mode),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Semantics(
-                  button: true,
-                  label: _mode == MediaKind.photo
-                      ? 'Take photo'
-                      : _recording
-                          ? 'Stop recording'
-                          : 'Start recording',
-                  excludeSemantics: true,
-                  child: Pressable(
-                    onTap: camera == null ? null : _shutter,
-                    child: _Shutter(mode: _mode, recording: _recording),
+            Container(
+              color: AtColors.ink,
+              padding: EdgeInsets.fromLTRB(20, 12, 20, bottomGap(context)),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (final mode in MediaKind.values)
+                        _ModeButton(
+                          label: mode.name,
+                          selected: _mode == mode,
+                          onTap: _recording ? null : () => _setMode(mode),
+                        ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Semantics(
+                    button: true,
+                    label: _mode == MediaKind.photo
+                        ? 'Take photo'
+                        : _recording
+                            ? 'Stop recording'
+                            : 'Start recording',
+                    excludeSemantics: true,
+                    child: Pressable(
+                      onTap: camera == null ? null : _shutter,
+                      child: _Shutter(mode: _mode, recording: _recording),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

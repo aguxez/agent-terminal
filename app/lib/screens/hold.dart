@@ -282,17 +282,27 @@ class _RowPress extends InheritedNotifier<ValueNotifier<bool>> {
 /// an agent icon) or scrolls sideways (the tile strip), so [HoldSpace] around
 /// it neither shows its ring nor opens the Home menu.
 class HoldClaim extends StatelessWidget {
-  const HoldClaim({required this.child, super.key});
+  const HoldClaim({required this.child, this.keepsHold = false, super.key});
 
   final Widget child;
 
+  /// For a child whose own hold is slower than ours, as selecting text is:
+  /// [HoldSpace] must not even compete, or it takes the hold first.
+  final bool keepsHold;
+
   static int? _pointer;
+  static int? _kept;
 
   static bool claimed(int pointer) => _pointer == pointer;
 
+  static bool kept(int pointer) => _kept == pointer;
+
   @override
   Widget build(BuildContext context) => Listener(
-        onPointerDown: (event) => _pointer = event.pointer,
+        onPointerDown: (event) {
+          _pointer = event.pointer;
+          if (keepsHold) _kept = event.pointer;
+        },
         child: child,
       );
 }

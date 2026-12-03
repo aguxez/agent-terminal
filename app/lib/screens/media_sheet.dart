@@ -12,6 +12,7 @@ import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../design/layout.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -26,8 +27,14 @@ Future<List<Attachment>?> openMediaSheet(
   BuildContext context, {
   required List<Attachment> attached,
 }) {
+  final size = MediaQuery.sizeOf(context);
   return showModalBottomSheet<List<Attachment>>(
     context: context,
+    // The picker stays a bottom sheet (decision BD): on the screen's column on
+    // a medium window, across an expanded one.
+    constraints: BoxConstraints.tightFor(
+      width: atDocksBeside(size.width, size.height) ? size.width : atColumnMax(size.width),
+    ),
     isScrollControlled: true,
     backgroundColor: const Color(0x00000000),
     barrierColor: AtColors.scrim,

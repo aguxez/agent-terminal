@@ -163,6 +163,7 @@ class _NewGoalSheetState extends State<_NewGoalSheet> {
               maxLines: 8,
               keyboardType: TextInputType.multiline,
               textInputAction: TextInputAction.newline,
+              textCapitalization: TextCapitalization.sentences,
               style: AtText.body,
               cursorColor: AtColors.ink,
               cursorWidth: 1.5,

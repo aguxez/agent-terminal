@@ -115,20 +115,22 @@ class _WidenFoldState extends State<WidenFold> {
                 button: true,
                 label: '${grant.title}, ${grant.detail}',
                 excludeSemantics: true,
-                child: Pressable(
-                  onTap: send,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: AtSizes.optH),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(grant.title, style: AtText.ui.copyWith(color: AtColors.ink, height: 1.3)),
-                        const SizedBox(height: 2),
-                        Text(grant.detail, style: AtText.label.copyWith(height: 1.4)),
-                      ],
+                child: SelectionContainer.disabled(
+                  child: Pressable(
+                    onTap: send,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: AtSizes.optH),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(border: Border.all(color: AtColors.line)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(grant.title, style: AtText.ui.copyWith(color: AtColors.ink, height: 1.3)),
+                          const SizedBox(height: 2),
+                          Text(grant.detail, style: AtText.label.copyWith(height: 1.4)),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -202,21 +204,23 @@ class CalmFold extends StatelessWidget {
         expanded: open,
         label: label,
         excludeSemantics: true,
-        child: Pressable(
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: AtSizes.hit),
-            child: Row(
-              children: [
-                Flexible(child: child),
-                const SizedBox(width: 6),
-                AnimatedRotation(
-                  turns: open ? 0.5 : 0,
-                  duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
-                  curve: AtMotion.easeOut,
-                  child: Glyph(GlyphShape.chevronDown, size: 16, color: AtColors.mu),
-                ),
-              ],
+        child: SelectionContainer.disabled(
+          child: Pressable(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: AtSizes.hit),
+              child: Row(
+                children: [
+                  Flexible(child: child),
+                  const SizedBox(width: 6),
+                  AnimatedRotation(
+                    turns: open ? 0.5 : 0,
+                    duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
+                    curve: AtMotion.easeOut,
+                    child: Glyph(GlyphShape.chevronDown, size: 16, color: AtColors.mu),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

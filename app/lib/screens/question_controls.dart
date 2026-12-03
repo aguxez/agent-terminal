@@ -320,6 +320,7 @@ class _ReplyFieldState extends State<ReplyField> {
         minLines: 2,
         maxLines: 4,
         textInputAction: TextInputAction.send,
+        textCapitalization: TextCapitalization.sentences,
         onSubmitted: (_) => _send(),
         style: AtText.body,
         cursorColor: AtColors.ink,
