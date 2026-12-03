@@ -5,6 +5,7 @@
 //! on any main checkout and group a repo's worktrees under it.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -42,6 +43,24 @@ pub async fn lookup(path: &str) -> Option<Checkout> {
         return None;
     }
     parse(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Whether `path` or a folder above it holds a repository's `.git`: the file of
+/// a linked worktree, or a directory with a `HEAD`.
+pub fn marked(path: &Path) -> bool {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.ancestors().any(|folder| {
+        let git = folder.join(".git");
+        git.is_file() || git.join("HEAD").exists()
+    })
+}
+
+/// Whether `path` is a folder outside git, to be worked in as it is: no `git`
+/// command that changes anything and no removal is ever run on one. A checkout
+/// git is slow or refuses to answer for still carries its `.git`, so it is
+/// never taken for one; neither is a folder that is not there.
+pub async fn plain(path: &str) -> bool {
+    Path::new(path).is_dir() && !marked(Path::new(path)) && lookup(path).await.is_none()
 }
 
 /// Answers per folder, kept for the host's life: a folder rarely turns into a
@@ -147,6 +166,24 @@ mod tests {
             ],
             "herdr's own answer wins; a folder outside git stays one"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_a_folder_that_is_there_and_carries_no_repository_is_plain() {
+        let dir = std::env::temp_dir().join(format!("at-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let notes = dir.join("notes");
+        std::fs::create_dir_all(notes.join("deeper")).expect("a folder");
+        std::fs::create_dir_all(dir.join("empty/.git")).expect("a stray .git folder");
+        std::fs::create_dir_all(dir.join("broken/sub")).expect("a folder");
+        std::fs::write(dir.join("broken/.git"), "gitdir: /nowhere\n").expect("a link to a lost repo");
+        let said = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        assert!(plain(&said(&notes)).await);
+        assert!(plain(&said(&notes.join("deeper"))).await);
+        assert!(plain(&said(&dir.join("empty"))).await, "an empty .git folder is no repository");
+        assert!(!plain(&said(&dir.join("gone"))).await, "a folder that is not there");
+        assert!(!plain(&said(&dir.join("broken/sub"))).await, "a checkout git cannot read is still a checkout");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

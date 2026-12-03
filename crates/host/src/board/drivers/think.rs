@@ -2,6 +2,8 @@
 //! nothing (goal #8283). It runs as the host's own child, in a tree thrown
 //! away afterwards, with no board binding and no pane: the host asks it once
 //! over its driver socket, refuses whatever it asks to do, and takes its reply.
+//! A folder outside git has no tree to throw away: the agent reads the folder
+//! itself, which only its reading hold keeps as it was.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -36,8 +38,11 @@ impl Drivers {
         let mut harness_args = read_only_args(question.kind).ok_or_else(|| anyhow!("{} cannot be held to reading", question.kind))?;
         harness_args.extend(driver_effort_args(question.kind, question.effort, false));
         let name = format!("think-{}", question.id);
-        let tree = self.shared.dir.join(format!("{name}.tree"));
-        worktree::detached(question.checkout, &tree).await.context("making it a tree to read")?;
+        let throwaway = (!crate::checkout::plain(question.checkout).await).then(|| self.shared.dir.join(format!("{name}.tree")));
+        if let Some(tree) = &throwaway {
+            worktree::detached(question.checkout, tree).await.context("making it a tree to read")?;
+        }
+        let tree = throwaway.as_deref().unwrap_or_else(|| Path::new(question.checkout));
         let socket = socket_for(&self.shared.dir, &name);
         let launch = hc::DriverLaunch { env: Vec::new(), harness_args, access: None };
         let mut argv = hc::governed_driver_argv(&self.shared.exe, question.kind, &socket, &tree.to_string_lossy(), question.model, None, Some(&launch));
@@ -47,8 +52,10 @@ impl Drivers {
             // The driver removes its own socket; these are what it cannot.
             let _ = std::fs::remove_file(left);
         }
-        if let Err(error) = worktree::discard(question.checkout, &tree).await {
-            eprintln!("board: removing {} failed: {error:#}", tree.display());
+        if let Some(tree) = &throwaway {
+            if let Err(error) = worktree::discard(question.checkout, tree).await {
+                eprintln!("board: removing {} failed: {error:#}", tree.display());
+            }
         }
         answered
     }
@@ -138,14 +145,14 @@ task = json.loads(host.readline())["task"]
 say({"type": "asked", "task": task, "question": {"id": "q", "title": "write?", "options": [
     {"id": "yes", "label": "Yes", "allow": True}, {"id": "no", "label": "No", "allow": False}]}})
 choice = json.loads(host.readline())["choice"]
-text = "%s %s %s" % (choice, args[1], " ".join(a for a in args if a == "--read-only"))
+text = "%s %s %s %s" % (choice, args[1], " ".join(a for a in args if a == "--read-only"), args[args.index("--cwd") + 1])
 say({"type": "turn_ended", "task": task, "stop": "end_turn", "reply": {
     "message_id": "m", "task": task, "role": "agent", "parts": [{"kind": "text", "text": text}]}})
 host.readline()
 "#;
 
-    fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("redil-think-{}", std::process::id()));
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("redil-think-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("repo")).expect("mkdir");
         dir
@@ -157,23 +164,42 @@ host.readline()
         String::from_utf8_lossy(&ran.stdout).into_owned()
     }
 
-    #[tokio::test]
-    async fn a_thought_is_answered_by_a_reading_agent_whose_every_ask_is_refused() {
-        let dir = scratch();
-        let repo = dir.join("repo");
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+    /// Drivers over the fake driver, keeping their files in `dir`.
+    fn drivers(dir: &Path) -> Drivers {
         let exe = dir.join("driver.py");
         std::fs::write(&exe, DRIVER).expect("the driver");
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("executable");
         let url = "http://127.0.0.1:9/api/board";
-        let drivers = Drivers::new(Vb::new("true", url), Client::for_test(url, "local:user:ada"), dir.clone(), exe, None);
-        let question =
-            Question { id: "70", kind: "codex", model: None, effort: None, checkout: &repo.to_string_lossy(), prompt: "think".into() };
-        let reply = drivers.think(question).await.expect("a reply");
-        assert_eq!(reply, "no codex --read-only");
+        Drivers::new(Vb::new("true", url), Client::for_test(url, "local:user:ada"), dir.to_path_buf(), exe, None)
+    }
+
+    fn question<'a>(checkout: &'a str) -> Question<'a> {
+        Question { id: "70", kind: "codex", model: None, effort: None, checkout, prompt: "think".into() }
+    }
+
+    #[tokio::test]
+    async fn a_thought_is_answered_by_a_reading_agent_whose_every_ask_is_refused() {
+        let dir = scratch("repo");
+        let repo = dir.join("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+        let reply = drivers(&dir).think(question(&repo.to_string_lossy())).await.expect("a reply");
+        assert_eq!(reply, format!("no codex --read-only {}", dir.join("think-70.tree").display()));
         assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1, "its tree is gone");
         assert!(!dir.join("think-70.sock").exists() && !dir.join("think-70.tree").exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_thought_about_a_folder_outside_git_reads_the_folder_and_leaves_it() {
+        let dir = scratch("plain");
+        let notes = dir.join("repo");
+        std::fs::write(notes.join("idea.md"), "idea\n").expect("a file");
+        let reply = drivers(&dir).think(question(&notes.to_string_lossy())).await.expect("a reply");
+        assert_eq!(reply, format!("no codex --read-only {}", notes.display()));
+        assert_eq!(std::fs::read_to_string(notes.join("idea.md")).expect("still there"), "idea\n");
+        assert_eq!(std::fs::read_dir(&notes).expect("the folder").count(), 1, "nothing was put in it");
+        assert!(!dir.join("think-70.tree").exists());
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

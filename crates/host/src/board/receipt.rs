@@ -59,10 +59,14 @@ fn web_of(remote: &str) -> Option<String> {
 }
 
 /// What git in `repo` says of a finished goal: from the commit it landed
-/// as in main when there is one, else from its branch against main.
+/// as in main when there is one, else from its branch against main. A folder
+/// outside git says nothing.
 pub async fn found(repo: &str, goal: &str, commit: Option<&str>) -> Receipt {
     use crate::board::worktree::git;
     let mut receipt = Receipt { pr: None, tests: None, diff: None, commit: commit.map(str::to_owned), past: Vec::new() };
+    if crate::checkout::plain(repo).await {
+        return receipt;
+    }
     match commit {
         Some(commit) => {
             if let Ok(stat) = git(repo, &["show", "--shortstat", "--format=", commit]).await {

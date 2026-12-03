@@ -91,7 +91,11 @@ impl Held {
 /// this repo make theirs.
 pub fn goal_tree(checkout: &Path, goal: &str) -> Option<(String, PathBuf)> {
     let name = checkout.file_name()?.to_str()?;
-    Some((format!("goal-{goal}"), checkout.parent()?.join(format!("{name}-goal-{goal}"))))
+    Some((goal_branch(goal), checkout.parent()?.join(format!("{name}-goal-{goal}"))))
+}
+
+pub fn goal_branch(goal: &str) -> String {
+    format!("goal-{goal}")
 }
 
 /// One agent's launch under its goal's terms, decided and not yet written:
@@ -290,8 +294,8 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
 }
 
 /// A file the harness reads from the project: written once into the tree,
-/// listed in git's `info/exclude` so it is never committed, and never laid
-/// over a file somebody else keeps there.
+/// listed in git's `info/exclude` when the tree is a checkout so it is never
+/// committed, and never laid over a file somebody else keeps there.
 fn write_in_tree(tree: &Path, file: &TreeFile) -> io::Result<()> {
     let path = tree.join(&file.rel);
     match fs::read_to_string(&path) {
@@ -312,6 +316,9 @@ fn write_in_tree(tree: &Path, file: &TreeFile) -> io::Result<()> {
 fn exclude(tree: &Path, rel: &Path) -> io::Result<()> {
     let out = Command::new("git").arg("-C").arg(tree).args(["rev-parse", "--git-path", "info/exclude"]).output()?;
     if !out.status.success() {
+        if tree.is_dir() && !crate::checkout::marked(tree) {
+            return Ok(());
+        }
         return Err(io::Error::other(format!("{} is not a git checkout: {}", tree.display(), String::from_utf8_lossy(&out.stderr).trim())));
     }
     let listed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -535,6 +542,19 @@ mod tests {
         assert_eq!(exclude.lines().filter(|line| *line == "/.agents/hooks.json").count(), 1, "{exclude}");
         let status = Command::new("git").arg("-C").arg(&tree).args(["status", "--porcelain"]).output().expect("git status");
         assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty(), "git sees nothing new: {status:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravitys_hook_goes_into_a_folder_outside_git_with_nothing_to_exclude_it_from() {
+        let dir = scratch("agy-plain");
+        let tree = dir.join("notes");
+        fs::create_dir_all(&tree).expect("tree");
+        let governed = governed("agy", None, None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("agy");
+        governed.write().expect("written");
+        governed.write().expect("written again");
+        assert!(tree.join(".agents/hooks.json").is_file());
+        assert!(!tree.join(".git").exists(), "the folder stays outside git");
         let _ = fs::remove_dir_all(&dir);
     }
 

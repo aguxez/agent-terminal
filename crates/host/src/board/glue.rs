@@ -746,6 +746,10 @@ impl Glue {
             eprintln!("board: {profile} ended");
             return true;
         };
+        if crate::checkout::plain(&tree).await {
+            eprintln!("board: {profile} ended; it worked in {tree}, which stays as it is");
+            return true;
+        }
         match worktree::absorbed(&lead_cwd, &tree, profile).await {
             Ok(true) => match worktree::remove(&lead_cwd, &tree, profile).await {
                 Ok(()) => eprintln!("board: {profile} ended; its work is in {lead_cwd}"),
@@ -959,7 +963,9 @@ impl Glue {
                 let Some(lead) = workers::lead_for(channel, Some(&goal.id), terminals) else { continue };
                 let Some(cwd) = lead.cwd.as_deref() else { continue };
                 let Some(commits) = goals::settled(&goal.id, &tasks) else { continue };
-                if !all_in_main(cwd, &commits).await {
+                // Outside git there is no `main` to find them in, so the goal
+                // is its lead's to complete.
+                if crate::checkout::plain(cwd).await || !all_in_main(cwd, &commits).await {
                     continue;
                 }
                 if lock(&self.goals).settling.insert(goal.id.clone()) {
@@ -1068,7 +1074,8 @@ impl Glue {
     /// clean, and the lead's checkout has its work; until then they stay, the
     /// commits being in the repo the lead works in. While its goal is still
     /// open, a worker with unsaved changes stays; once its goal is over, the
-    /// worker closes and the dirty tree stays on disk.
+    /// worker closes and the dirty tree stays on disk. A worker in a folder
+    /// outside git only closes: the folder is never touched.
     async fn retire(&self, host: &Host, terminals: &[Terminal], owed: &BTreeSet<String>) {
         // A driver worker lives until its goal ends.
         let tuis: Vec<Terminal> = terminals.iter().filter(|terminal| !(self.drivers.is_some() && terminal.driver)).cloned().collect();
@@ -1082,7 +1089,8 @@ impl Glue {
                 .iter()
                 .find(|terminal| terminal.pane == retire.pane)
                 .is_some_and(|terminal| over.contains(&terminal.actor));
-            let clean = if !std::path::Path::new(&retire.tree).exists() {
+            let folder = crate::checkout::plain(&retire.tree).await;
+            let clean = if folder || !std::path::Path::new(&retire.tree).exists() {
                 lock(&self.unsaved).remove(&retire.pane);
                 None
             } else {
@@ -1130,6 +1138,10 @@ impl Glue {
                     continue;
                 }
             }
+            if folder {
+                eprintln!("board: {} ended; it worked in {}, which stays as it is", retire.profile, retire.tree);
+                continue;
+            }
             if clean.is_none() {
                 eprintln!("board: {} ended; its tree {} is already gone", retire.profile, retire.tree);
                 continue;
@@ -1170,6 +1182,9 @@ impl Glue {
             terminals.iter().filter(|terminal| workers::is_lead(terminal)).filter_map(|terminal| terminal.cwd.as_deref()).collect();
         let mut mains = BTreeSet::new();
         for checkout in checkouts {
+            if crate::checkout::plain(checkout).await {
+                continue;
+            }
             let (main, trees) = match worktree::listed(checkout).await {
                 Ok(listed) => listed,
                 Err(error) => {
@@ -3170,6 +3185,176 @@ pub(crate) mod tests {
             .output()
             .expect("git answers");
         assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "goal-40");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A workspace folder with a note in it and no repository, and its parent;
+    /// it is named for the channel it serves.
+    fn plain_folder(name: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("at-board-plain-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let notes = dir.join(CHANNEL);
+        std::fs::create_dir_all(&notes).expect("a plain folder");
+        std::fs::write(notes.join("idea.md"), "idea\n").expect("a note");
+        let folder = notes.display().to_string();
+        (dir, folder)
+    }
+
+    /// The folder holds what it held, nothing was made beside it, and no
+    /// repository was started in it.
+    fn left_alone(dir: &std::path::Path, folder: &str) {
+        let names = |at: &std::path::Path| {
+            let mut names: Vec<String> =
+                std::fs::read_dir(at).expect("a folder").map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(std::path::Path::new(folder)), ["idea.md"]);
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(folder).join("idea.md")).expect("the note"), "idea\n");
+        let beside = format!("{CHANNEL}-");
+        assert!(!names(dir).iter().any(|name| name.starts_with(&beside)), "{:?}", names(dir));
+    }
+
+    /// A host whose workspace `w1` is a plain folder, as the runtime shows one:
+    /// no checkout, its folder read from its panes.
+    async fn plain_host(
+        url: &str,
+        dir: &std::path::Path,
+        panes: Vec<crate::runtime::RuntimePane>,
+        tabs: &[(&str, &str)],
+    ) -> (Host, Arc<crate::runtime::fake::FakeRuntime>) {
+        let agents = panes.iter().filter(|pane| !pane.labels.is_empty()).map(|pane| agent_on(&pane.id, Status::Idle, 1)).collect();
+        let mut runtime = crate::runtime::fake::FakeRuntime::new(fleet_with(vec![fake_workspace("w1", CHANNEL, None)], panes, agents));
+        for (tab, pane) in tabs {
+            runtime = runtime.with_tab(tab, pane);
+        }
+        let runtime = Arc::new(runtime);
+        let host = Host::new(
+            runtime.clone(),
+            "at-plain".into(),
+            "devbox".into(),
+            crate::uploads::Uploads::new(dir.join("bin/uploads")),
+            Arc::default(),
+            Some(Client::for_test(url, PRINCIPAL)),
+        );
+        host.refresh().await.expect("the fleet");
+        (host, runtime)
+    }
+
+    #[tokio::test]
+    async fn a_goals_lead_and_its_worker_start_in_a_folder_outside_git() {
+        let (dir, folder) = plain_folder("start");
+        let (host, runtime) = plain_host("http://127.0.0.1:1", &dir, vec![fake_pane("w1:p1", "w1", Some(&folder))], &[("w1:t2", "w1:p2"), ("w1:t3", "w1:p3")]).await;
+        let roots = crate::launch::Roots { program: "/opt/redil/redil".into(), state: dir.join("state"), user_home: dir.join("home"), hermes_base: dir.join("hermes") };
+        let host = Arc::new(host.with_launch_roots(Some(roots)));
+        let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Report, access: at_proto::Access::Branch, back: None, ask: at_proto::AskWhen::AtBack };
+        let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
+        let lead = host.start_goal_lead("agent-terminal", "40", &codex, None, Some(&terms)).await.expect("the lead is up");
+        assert_eq!(lead.folder, folder, "it works in the folder itself");
+
+        let tree = worktree::make(&lead.folder, "codex", std::slice::from_ref(&lead.profile)).await.expect("no tree of its own");
+        assert_eq!(tree.path, folder);
+        let of = crate::serve::WorkerOf { goal: "40", task: "50", terms: Some(&terms) };
+        host.start_worker(&lead.pane, &codex, "agent-terminal", &tree, Some(of)).await.expect("the worker is up");
+
+        let calls = runtime.calls();
+        let opened: Vec<&String> = calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::CreateTab { cwd: Some(cwd), .. } => Some(cwd),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, [&folder, &folder], "{calls:?}");
+        let held: Vec<(String, String)> = calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::StartAgent { env, .. } => {
+                    let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+                    Some((get("AT_GUARD_BRANCH")?, get("AT_GUARD_WORKTREE")?))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(held, [("goal-40".to_owned(), folder.clone()), (tree.branch.clone(), folder.clone())]);
+        left_alone(&dir, &folder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn workers_in_a_folder_outside_git_retire_and_the_folder_stays() {
+        let (dir, folder) = plain_folder("retire");
+        std::fs::create_dir_all(dir.join("bin")).expect("a folder for the host's own files");
+        let vb = crate::testing::logging_vb(&dir.join("bin"), &dir.join("bin/vb.log"));
+        let (url, saw) = recording_board(vec![("*", "", 200, r#"{"ok":true}"#)]).await;
+        let started = unix_now() - 60;
+        let mut lead = fake_pane("w1:p1", "w1", Some(&folder));
+        lead.labels.insert(crate::board::PROFILE_LABEL.into(), "hermes-lead".into());
+        lead.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+        lead.labels.insert(goals::GOAL_LABEL.into(), "40".into());
+        let worker = |id: &str, profile: &str, goal: &str, driver: bool| {
+            let mut pane = fake_pane(id, "w1", Some(&folder));
+            pane.parent = Some("w1:p1".into());
+            pane.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+            pane.labels.insert(crate::board::PROFILE_LABEL.into(), profile.into());
+            pane.labels.insert(crate::board::STARTED_LABEL.into(), started.to_string());
+            pane.labels.insert(goals::GOAL_LABEL.into(), goal.into());
+            if driver {
+                pane.labels.insert(crate::board::DRIVER_LABEL.into(), "/nowhere.sock".into());
+            }
+            pane
+        };
+        let panes = vec![lead, worker("w1:p2", "codex", "41", false), worker("w1:p3", "codex-2", "40", false), worker("w1:p4", "hermes", "40", true)];
+        let (host, runtime) = plain_host(&url, &dir, panes, &[]).await;
+        let host = Arc::new(host);
+        let drivers = Arc::new(crate::board::drivers::Drivers::new(
+            crate::board::as_profile::Vb::new(vb.display().to_string(), url.clone()),
+            Client::for_test(&url, PRINCIPAL),
+            dir.join("bin"),
+            PathBuf::from("/opt/redil"),
+            None,
+        ));
+        let glue = Glue::new(Client::for_test(&url, PRINCIPAL), vb, host.directory()).with_drivers(Some(drivers));
+        let done: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"51","channel":"agent-terminal","text":"t","labels":{"goal":"41"},"task":{"state":"completed","epoch":1}}}"#,
+        )
+        .expect("task 51");
+        let directory = host.directory();
+        directory.remember_history(
+            "51",
+            channels::Seen::of(&done).expect("seen 51"),
+            channels::History { closer: Some(format!("{PRINCIPAL}+codex")), finished: Some(started + 30), ask: None, started: None },
+        );
+        let mut finished = goal_thread("40", "completed");
+        let terms = at_proto::GoalTerms { done: at_proto::DoneMeans::Report, access: at_proto::Access::Full, back: None, ask: at_proto::AskWhen::AtBack };
+        finished.message.labels.extend(crate::board::terms::labels(&terms));
+        directory.put(CHANNEL, vec![finished, goal_thread("41", "ready"), done]);
+
+        let mut bell = Doorbell::default();
+        let terminals = glue.terminals(&host, PRINCIPAL, &mut bell).await.expect("terminals");
+
+        let part: TaskThread = serde_json::from_str(
+            r#"{"message":{"id":"52","channel":"agent-terminal","text":"t","labels":{"goal":"40"},"task":{"state":"completed","epoch":1,"result":"wrote deadbeef1"}}}"#,
+        )
+        .expect("task 52");
+        let running = directory.tasks(CHANNEL);
+        directory.put(CHANNEL, vec![goal_thread("40", "ready"), part]);
+        glue.settle_goals(&terminals).await;
+        assert!(!lock(&saw).iter().any(|line| line.starts_with("POST")), "with no main to check, the goal is its lead's to complete");
+        directory.put(CHANNEL, running);
+
+        glue.write_receipts(&host).await;
+        let receipts = lock(&saw).iter().filter(|line| line.starts_with("POST /messages/40/labels")).count();
+        assert_eq!(receipts, 1, "the finished goal still gets its receipt");
+
+        glue.retire(&host, &terminals, &BTreeSet::new()).await;
+        glue.end_goals(&host, &terminals, &BTreeSet::new()).await;
+        glue.sweep(&terminals).await;
+        let calls = runtime.calls();
+        for pane in ["w1:p2", "w1:p3", "w1:p4"] {
+            assert!(calls.contains(&Call::ClosePane(pane.into())), "{pane} ends: {calls:?}");
+        }
+        left_alone(&dir, &folder);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

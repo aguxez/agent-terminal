@@ -13,9 +13,13 @@
 //! lacks; bringing the work in is the lead's job. A tree whose terminal is gone
 //! without that ([`leftovers`]) is removed later, once it is clean and its
 //! branch is in `main` ([`verdict`]).
+//!
+//! A folder outside git ([`crate::checkout::plain`]) has no trees: its lead and
+//! the workers work in the folder itself, under the names a branch would carry,
+//! and nothing is ever removed from it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 
@@ -28,7 +32,15 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// keep guessing in.
 const NAMES: usize = 64;
 
-static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static MAKING: tokio::sync::Mutex<Vec<Handed>> = tokio::sync::Mutex::const_new(Vec::new());
+
+/// A worker's name given out in a plain folder, where no branch holds it until
+/// its terminal is in the fleet.
+struct Handed {
+    folder: String,
+    profile: String,
+    at: Instant,
+}
 
 /// The tree a worker starts in, and the branch its commits land on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +54,12 @@ pub struct Made {
 /// The goal's tree beside `checkout`, on `goal-<goal>`, branched from `main`.
 ///
 /// A tree or a branch already there is reused as it is: a lead that starts
-/// again gets its own work back, and two starts of one goal make one tree.
+/// again gets its own work back, and two starts of one goal make one tree. A
+/// plain folder is the goal's tree itself, and its branch only a name.
 pub async fn goal_tree(checkout: &str, goal: &str) -> Result<(String, PathBuf)> {
+    if crate::checkout::plain(checkout).await {
+        return Ok((launch::goal_branch(goal), PathBuf::from(checkout)));
+    }
     let _one_at_a_time = MAKING.lock().await;
     let (branch, path) = launch::goal_tree(Path::new(checkout), goal)
         .ok_or_else(|| anyhow!("{checkout} has no folder name to name goal #{goal}'s tree after"))?;
@@ -69,11 +85,15 @@ pub async fn goal_tree(checkout: &str, goal: &str) -> Result<(String, PathBuf)> 
 /// name nothing else writes as; a name whose branch or folder already exists is
 /// skipped the same way, so a restart never collides with an old tree. A lead
 /// in a linked worktree (a goal's lead) starts its workers at that tree's HEAD,
-/// so their branch holds what the lead has.
+/// so their branch holds what the lead has. In a plain folder the worker works
+/// in the lead's own folder.
 pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> {
     // Starts run on tasks of their own, so two workers for one repo would
     // otherwise both find the same name free.
-    let _one_at_a_time = MAKING.lock().await;
+    let mut handed = MAKING.lock().await;
+    if crate::checkout::plain(lead_cwd).await {
+        return Ok(in_folder(&mut handed, lead_cwd, kind, taken));
+    }
     if crate::checkout::lookup(lead_cwd).await.is_none() {
         bail!("{lead_cwd} is not a git checkout")
     }
@@ -101,6 +121,14 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
     bail!("no free {kind} profile name in {repo} after {NAMES} tries")
 }
 
+fn in_folder(handed: &mut Vec<Handed>, folder: &str, kind: &str, taken: &[String]) -> Made {
+    handed.retain(|name| name.at.elapsed() < BOOT_GRACE);
+    let held = handed.iter().filter(|name| name.folder == folder).map(|name| name.profile.as_str());
+    let profile = launch::free_name(kind, taken.iter().map(String::as_str).chain(held));
+    handed.push(Handed { folder: folder.to_owned(), profile: profile.clone(), at: Instant::now() });
+    Made { branch: branch_of(&profile), path: folder.to_owned(), profile }
+}
+
 /// Whether the worker did something and the lead has all of it: its tree is
 /// clean, its branch moved since it was made (its reflog's first entry), and
 /// merging the branch into `lead_cwd`'s HEAD gives the lead's own tree. That
@@ -108,7 +136,7 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
 /// already has, and fails while any change is missing or the two conflict. A
 /// worker that never committed stays: nothing says it is done.
 pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool> {
-    if !clean(tree).await? {
+    if crate::checkout::plain(lead_cwd).await || crate::checkout::plain(tree).await || !clean(tree).await? {
         return Ok(false);
     }
     let branch = branch_of(profile);
@@ -279,6 +307,9 @@ async fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
 /// The commits `branch` holds over the lead's checkout, oldest first, as full
 /// shas: what a worker's result names so the goal's commits can be checked.
 pub async fn commits(lead_cwd: &str, branch: &str) -> Result<Vec<String>> {
+    if crate::checkout::plain(lead_cwd).await {
+        return Ok(Vec::new());
+    }
     let range = format!("HEAD..{branch}");
     let listed = git(lead_cwd, &["rev-list", "--reverse", &range]).await?;
     Ok(listed.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
@@ -411,12 +442,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A folder with one file and no repository, and its parent.
+    fn plain(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("at-plain-tree-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("notes")).expect("a plain folder");
+        std::fs::write(base.join("notes/idea.md"), "idea\n").expect("a file");
+        base
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).expect("a folder").map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
     #[tokio::test]
-    async fn a_folder_outside_git_is_refused() {
-        let base = repo("plain");
-        let plain = base.join("notes");
-        std::fs::create_dir_all(&plain).expect("a plain folder");
-        let error = make(&plain.to_string_lossy(), "codex", &[]).await.expect_err("refused").to_string();
+    async fn a_worker_in_a_folder_outside_git_works_in_the_folder_itself() {
+        let base = plain("worker");
+        let folder = base.join("notes").to_string_lossy().into_owned();
+        let first = make(&folder, "codex", &[]).await.expect("no tree of its own");
+        assert_eq!(first, Made { profile: "codex".into(), branch: "board/codex".into(), path: folder.clone() });
+        let second = make(&folder, "codex", &["codex-2".to_owned()]).await.expect("a second");
+        assert_eq!(second.profile, "codex-3", "neither the name just given out nor a live terminal's");
+        assert_eq!(second.path, folder);
+        assert_eq!(entries(&base), ["notes"], "nothing is made beside it");
+        assert_eq!(entries(Path::new(&folder)), ["idea.md"], "nor in it");
+        assert_eq!(commits(&folder, &first.branch).await.expect("no commits to read"), Vec::<String>::new());
+        assert!(!absorbed(&folder, &folder, &first.profile).await.expect("nothing to absorb"), "so nothing of it is ever removed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_goal_in_a_folder_outside_git_works_in_the_folder_itself() {
+        let base = plain("goal");
+        let folder = base.join("notes");
+        let made = goal_tree(&folder.to_string_lossy(), "40").await.expect("the folder");
+        assert_eq!(made, ("goal-40".to_owned(), folder.clone()));
+        assert_eq!(entries(&base), ["notes"], "nothing is made beside it");
+        assert_eq!(entries(&folder), ["idea.md"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_not_there_gets_no_worker() {
+        let base = plain("gone");
+        let error = make(&base.join("gone").to_string_lossy(), "codex", &[]).await.expect_err("refused").to_string();
         assert!(error.contains("not a git checkout"), "{error}");
         let _ = std::fs::remove_dir_all(&base);
     }
