@@ -111,6 +111,9 @@ final class NoteCard {
 
   bool get loose => goal == null;
 
+  /// When it was written or said, in unix seconds.
+  int? get at => note?.at ?? said?.at;
+
   /// Its words, or the names of what it carries when it has none.
   String get summary => text.isNotEmpty ? text : media.map(mediaName).join(' · ');
 
@@ -150,6 +153,7 @@ final class ThoughtLine {
   const ThoughtLine({
     required this.thought,
     required this.kind,
+    required this.at,
     this.goal,
     this.choices = const [],
     this.answered,
@@ -159,6 +163,7 @@ final class ThoughtLine {
 
   final String thought;
   final SaidKind kind;
+  final int at;
   final String? goal;
   final List<String> choices;
 
@@ -176,12 +181,13 @@ final class ThoughtLine {
       other is ThoughtLine &&
       other.thought == thought &&
       other.kind == kind &&
+      other.at == at &&
       other.goal == goal &&
       other.answered == answered &&
       other.choices.join('\n') == choices.join('\n');
 
   @override
-  int get hashCode => Object.hash(thought, kind, goal, answered, choices.join('\n'));
+  int get hashCode => Object.hash(thought, kind, at, goal, answered, choices.join('\n'));
 }
 
 /// A thought's cluster on the canvas: the agent that answered, its lines, and
@@ -500,6 +506,7 @@ ThoughtCluster _cluster(AppState state, Thought thought, Map<String, HomeGoal> h
       said: ThoughtLine(
         thought: thought.id,
         kind: line.kind,
+        at: line.at,
         goal: goal?.id,
         choices: line.choices,
         answered: answer,
@@ -509,7 +516,8 @@ ThoughtCluster _cluster(AppState state, Thought thought, Map<String, HomeGoal> h
       action: goal == null || !fileable ? null : 'Add to #${goal.id}',
     ));
   }
-  final line = ThoughtLine(thought: thought.id, kind: SaidKind.plain, notes: thought.notes, by: thought.by);
+  final line =
+      ThoughtLine(thought: thought.id, kind: SaidKind.plain, at: thought.at, notes: thought.notes, by: thought.by);
   switch (thought.state) {
     case ThoughtThinking():
       cards.add(NoteCard(

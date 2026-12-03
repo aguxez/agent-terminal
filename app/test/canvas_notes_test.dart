@@ -603,6 +603,52 @@ void main() {
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-new-goal.png'));
     });
 
+    testWidgets('joins the notes oldest first, however they stand on the canvas', (tester) async {
+      final notes = [
+        {..._note('61', 'Then the gift cards', media: [_pdfMedia]), 'at': 1795340900},
+        {..._note('62', 'First the team page', media: [_photoMedia]), 'at': 1795340200},
+      ];
+      final screen = await gathered(tester, state: _state(_canvas(notes: notes)));
+      final spots = tester.widget<CanvasSurface>(find.byType(CanvasSurface)).controller.layout.notes;
+      final newer = spots['61']!.topLeft;
+      final older = spots['62']!.topLeft;
+      expect(newer.dy < older.dy || newer.dy == older.dy && newer.dx < older.dx, isTrue,
+          reason: 'the newer note stands first');
+
+      expect(_words(tester), 'First the team page\nThen the gift cards');
+      expect(find.text('// goes with it · photo · price-list.pdf'), findsOneWidget);
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(screen.sent.single.notes, ['62', '61']);
+    });
+
+    testWidgets("an agent's line takes its place by when it was said", (tester) async {
+      final thought = {
+        'id': '80',
+        'at': 1795340300,
+        'kind': 'think',
+        'notes': ['60'],
+        'state': {'is': 'answered'},
+        'said': [
+          {'at': 1795340400, 'by': _hermes, 'kind': 'option', 'text': 'Shoot them on Friday'},
+        ],
+      };
+      final notes = [
+        {..._note('61', 'Staff photos on the team page'), 'at': 1795340200},
+        {..._note('62', 'Gift cards'), 'at': 1795340600},
+      ];
+      await _mount(tester, _state(_canvas(notes: notes, thoughts: [thought])));
+      await _toNotes(tester);
+
+      desk(tester).gather(['62', 't80.0', '61']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+
+      expect(_words(tester), 'Staff photos on the team page\nShoot them on Friday\nGift cards');
+    });
+
     testWidgets('Start the goal posts the edited words, the terms and the notes, and lets them go', (tester) async {
       final screen = await gathered(tester);
 

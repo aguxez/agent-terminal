@@ -186,14 +186,23 @@ class CanvasDesk extends ChangeNotifier {
   /// How long the line being typed is: the canvas measures again when it grows.
   int get lines => _lines;
 
-  /// The gathered notes the canvas still draws, top down.
+  /// The gathered notes the canvas still draws, oldest first; those of one
+  /// time, and after them those of none, top down.
   List<NoteCard> get picked {
     final cards = [for (final id in _gathered) ?aside.card(id)];
-    Offset at(NoteCard card) => controller.layout.notes[card.id]?.topLeft ?? Offset.zero;
+    Offset spot(NoteCard card) => controller.layout.notes[card.id]?.topLeft ?? Offset.zero;
+    int age(NoteCard a, NoteCard b) => switch ((a.at, b.at)) {
+          (final first?, final second?) => first.compareTo(second),
+          (null, null) => 0,
+          (null, _) => 1,
+          (_, null) => -1,
+        };
     return cards
       ..sort((a, b) {
-        final down = at(a).dy.compareTo(at(b).dy);
-        return down != 0 ? down : at(a).dx.compareTo(at(b).dx);
+        final older = age(a, b);
+        if (older != 0) return older;
+        final down = spot(a).dy.compareTo(spot(b).dy);
+        return down != 0 ? down : spot(a).dx.compareTo(spot(b).dx);
       });
   }
 
