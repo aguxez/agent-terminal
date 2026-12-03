@@ -58,6 +58,18 @@ pub enum Owed {
     Cancel { by: String },
 }
 
+impl Owed {
+    /// The state the board is told: a hold leaves the task waiting on the person.
+    pub fn ends_as(&self) -> TaskState {
+        match self {
+            Self::Complete { .. } => TaskState::Completed,
+            Self::Hold { .. } => TaskState::InputRequired,
+            Self::Fail { .. } => TaskState::Failed,
+            Self::Cancel { .. } => TaskState::Canceled,
+        }
+    }
+}
+
 /// What the manager does with the board after a driver spoke.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {

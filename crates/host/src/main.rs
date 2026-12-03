@@ -1,11 +1,12 @@
 //! CLI entry point: `serve`, `pair`, `mirror`, `agent`, `a2a`.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, guard, hc, mirror, pair, serve};
+use at_host::{a2a as lead, a2a_events, a2a_log, guard, hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -72,7 +73,28 @@ struct A2aArgs {
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
     #[command(subcommand)]
-    op: A2aOp,
+    op: A2aCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum A2aCommand {
+    #[command(flatten)]
+    Ask(A2aOp),
+    /// What leads and driver workers did, from the host's event log; needs no running host.
+    Log(A2aLogArgs),
+}
+
+#[derive(Debug, Args)]
+struct A2aLogArgs {
+    /// Only what happened this long back, as 90s, 30m, 24h or 7d.
+    #[arg(long, value_parser = a2a_log::parse_since)]
+    since: Option<Duration>,
+    /// The summary as JSON.
+    #[arg(long)]
+    json: bool,
+    /// The log to read, instead of $XDG_STATE_HOME/redil/a2a.jsonl.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -424,7 +446,18 @@ fn main() -> Result<()> {
             }))
         }
         Command::A2a(args) => {
-            let request = match args.op.request(std::env::var("BOARD_PROFILE").ok()) {
+            let op = match args.op {
+                A2aCommand::Ask(op) => op,
+                A2aCommand::Log(log) => {
+                    let path = match log.file {
+                        Some(path) => path,
+                        None => a2a_events::default_path()?,
+                    };
+                    print!("{}", a2a_log::report(&path, log.since, log.json, a2a_events::now_ms())?);
+                    return Ok(());
+                }
+            };
+            let request = match op.request(std::env::var("BOARD_PROFILE").ok()) {
                 Ok(request) => request,
                 Err(usage) => usage.exit(),
             };
@@ -572,12 +605,19 @@ mod tests {
         TaskId(id.into())
     }
 
+    fn op(args: A2aArgs) -> A2aOp {
+        match args.op {
+            A2aCommand::Ask(op) => op,
+            A2aCommand::Log(_) => unreachable!("the argv names a request"),
+        }
+    }
+
     #[test]
     fn a2a_send_takes_a_worker_a_text_a_wait_and_who_it_is_from() {
         let args = a2a(&["send", "new", "fix the build", "--wait", "540", "--as", "lead-1"]);
         assert_eq!(args.socket, None);
         let want = LeadRequest::Send { from: "lead-1".into(), to: "new".into(), text: "fix the build".into(), wait_s: Some(540) };
-        assert_eq!(args.op.request(None).expect("a request"), want);
+        assert_eq!(op(args).request(None).expect("a request"), want);
         let args = a2a(&["send", "hermes-2", "-x looks like a flag", "--socket", "/s/a2a.sock"]);
         assert_eq!(args.socket, Some(PathBuf::from("/s/a2a.sock")));
         assert!(Cli::try_parse_from(["redil", "a2a", "send", "new"]).is_err(), "a send needs its text");
@@ -585,28 +625,41 @@ mod tests {
 
     #[test]
     fn a2a_as_defaults_to_board_profile() {
-        let send = a2a(&["send", "hermes-2", "go"]).op;
+        let send = op(a2a(&["send", "hermes-2", "go"]));
         let want = LeadRequest::Send { from: "lead-1".into(), to: "hermes-2".into(), text: "go".into(), wait_s: None };
         assert_eq!(send.request(Some("lead-1".into())).expect("a request"), want);
-        let error = a2a(&["send", "hermes-2", "go"]).op.request(None).expect_err("nobody to send as");
+        let error = op(a2a(&["send", "hermes-2", "go"])).request(None).expect_err("nobody to send as");
         assert_eq!(error.exit_code(), 2);
-        let own = a2a(&["cancel", "812", "--as", "lead-2"]).op;
+        let own = op(a2a(&["cancel", "812", "--as", "lead-2"]));
         assert_eq!(own.request(Some("lead-1".into())).expect("a request"), LeadRequest::Cancel { from: "lead-2".into(), task: task("812") });
-        assert!(a2a(&["cancel", "812"]).op.request(None).is_err());
+        assert!(op(a2a(&["cancel", "812"])).request(None).is_err());
     }
 
     #[test]
     fn a2a_get_wait_and_cancel_name_a_task() {
-        assert_eq!(a2a(&["get", "812"]).op.request(None).expect("a request"), LeadRequest::Get { task: task("812") });
-        assert_eq!(a2a(&["wait", "812"]).op.request(None).expect("a request"), LeadRequest::Wait { task: task("812"), timeout_s: 540 });
+        assert_eq!(op(a2a(&["get", "812"])).request(None).expect("a request"), LeadRequest::Get { task: task("812") });
+        assert_eq!(op(a2a(&["wait", "812"])).request(None).expect("a request"), LeadRequest::Wait { task: task("812"), timeout_s: 540 });
         assert_eq!(
-            a2a(&["wait", "812", "--timeout", "30"]).op.request(None).expect("a request"),
+            op(a2a(&["wait", "812", "--timeout", "30"])).request(None).expect("a request"),
             LeadRequest::Wait { task: task("812"), timeout_s: 30 }
         );
         assert_eq!(
-            a2a(&["cancel", "812"]).op.request(Some("lead-1".into())).expect("a request"),
+            op(a2a(&["cancel", "812"])).request(Some("lead-1".into())).expect("a request"),
             LeadRequest::Cancel { from: "lead-1".into(), task: task("812") }
         );
         assert!(Cli::try_parse_from(["redil", "a2a", "get"]).is_err());
+    }
+
+    #[test]
+    fn a2a_log_takes_a_time_back_a_form_and_a_file() {
+        let log = |argv: &[&str]| match a2a(argv).op {
+            A2aCommand::Log(log) => log,
+            A2aCommand::Ask(_) => unreachable!("the argv names log"),
+        };
+        let bare = log(&["log"]);
+        assert_eq!((bare.since, bare.json, bare.file), (None, false, None));
+        let asked = log(&["log", "--since", "24h", "--json", "--file", "/tmp/a2a.jsonl"]);
+        assert_eq!((asked.since, asked.json, asked.file), (Some(Duration::from_secs(86_400)), true, Some(PathBuf::from("/tmp/a2a.jsonl"))));
+        assert!(Cli::try_parse_from(["redil", "a2a", "log", "--since", "yesterday"]).is_err());
     }
 }

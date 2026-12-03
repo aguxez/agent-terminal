@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::{timeout_at, Instant};
 
+use crate::a2a_events::{self, Event, Sink};
 use crate::agent::client::{DriverReader, DriverWriter};
 use crate::agent::socket::SocketStamp;
 use crate::board::as_profile::{result_line, Vb};
@@ -97,7 +98,7 @@ pub fn task_file_for(socket: &std::path::Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-const KNOWN_DRIVER_KINDS: [&str; 4] = ["hermes", "agy", "codex", "claude"];
+pub(crate) const KNOWN_DRIVER_KINDS: [&str; 4] = ["hermes", "agy", "codex", "claude"];
 
 /// Which worker harnesses run as headless `redil agent` drivers rather than
 /// TUIs. Defaults to `hermes,codex`; `claude` and `agy` stay TUIs until
@@ -193,7 +194,15 @@ struct Shared {
     guard_log: Option<PathBuf>,
     /// When each task was last sent, so a refusal before an approval does
     /// not hold the turn that ran after it.
-    sent_at: Mutex<HashMap<TaskId, u64>>,
+    sent_at: Mutex<HashMap<TaskId, Sent>>,
+    events: Sink,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    /// Unix seconds, as the guard's log counts.
+    at: u64,
+    since: Instant,
 }
 
 impl Drop for Drivers {
@@ -269,6 +278,7 @@ impl Drivers {
                 settle_backoff: SETTLE_BACKOFF.to_vec(),
                 guard_log: None,
                 sent_at: Mutex::new(HashMap::new()),
+                events: Sink::default(),
             }),
             readers: Mutex::new(Vec::new()),
             starting: Mutex::new(BTreeSet::new()),
@@ -284,6 +294,19 @@ impl Drivers {
             shared.guard_log = log;
         }
         self
+    }
+
+    /// Where what the drivers do is kept. Set, as the guard log is, before
+    /// any driver connects.
+    pub fn with_events(mut self, events: Sink) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.events = events;
+        }
+        self
+    }
+
+    pub fn events(&self) -> &Sink {
+        &self.shared.events
     }
 
     pub fn with_lead_socket(mut self, socket: PathBuf) -> Self {
@@ -364,13 +387,18 @@ impl Drivers {
             labels.push((goals::GOAL_LABEL, goal));
         }
         let lead_cwd = lead_cwd(host, &start.lead).await;
+        let never_came_up = |error: &anyhow::Error| {
+            self.shared.events.record(Event::WorkerGone { worker: profile.to_owned(), why: format!("never came up: {error:#}") });
+        };
         let (_tab, pane) = host
             .open_driver_worker(&start.lead, &start.channel, &tree.path, &argv, &labels)
             .await
-            .map_err(|error| anyhow!(error))?;
+            .map_err(|error| anyhow!(error))
+            .inspect_err(never_came_up)?;
         let (ready, reader, writer) = match connect_ready(&socket, self.ready_within).await {
             Ok(connected) => connected,
             Err(error) => {
+                never_came_up(&error);
                 if let Err(close) = host.close_driver(&pane).await {
                     eprintln!("board: closing the driver {profile} that never came up failed: {close}");
                 }
@@ -389,6 +417,13 @@ impl Drivers {
             conn: 0,
             idle_since: 0,
         };
+        // Said before its reader runs, so nothing it does is logged ahead of it.
+        self.shared.events.record(Event::WorkerStarted {
+            worker: profile.to_owned(),
+            kind: start.kind.clone(),
+            goal: start.goal.clone(),
+            channel: start.channel.clone(),
+        });
         self.connected(worker, &ready, reader, writer);
         Ok(pane)
     }
@@ -477,8 +512,14 @@ impl Drivers {
             }
         }
         // Marked before the send: the driver's first line can beat the send's return.
-        self.registry().sent(profile, task);
-        lock(&self.shared.sent_at).insert(task.clone(), crate::board::glue::unix_now().max(0) as u64);
+        let kind = {
+            let mut registry = self.registry();
+            registry.sent(profile, task);
+            registry.worker(profile).map(|worker| worker.kind.clone()).unwrap_or_default()
+        };
+        let sent_at = Sent { at: crate::board::glue::unix_now().max(0) as u64, since: Instant::now() };
+        lock(&self.shared.sent_at).insert(task.clone(), sent_at);
+        self.shared.events.record(Event::Dispatched { worker: profile.to_owned(), kind, task: task.clone() });
         self.shared.wake();
         let sent = self.shared.sent.fetch_add(1, Ordering::Relaxed) + 1;
         let message = Message {
@@ -614,7 +655,13 @@ impl Drivers {
     /// Let go of `profile` without ending its work: a task it was on goes back
     /// to the board. Its terminal is the caller's to close.
     pub async fn give_back(&self, profile: &str) {
-        let actions = self.registry().give_back(profile);
+        let (known, actions) = {
+            let mut registry = self.registry();
+            (registry.knows(profile), registry.give_back(profile))
+        };
+        if known {
+            self.shared.events.record(Event::WorkerGone { worker: profile.to_owned(), why: "given back by the host".into() });
+        }
         lock(&self.shared.writers).remove(profile);
         self.shared.remove_socket(profile, None);
         run(&self.shared, profile, actions).await;
@@ -626,6 +673,9 @@ impl Drivers {
             let pane = registry.worker(profile).map(|worker| worker.pane.clone());
             (pane, registry.end_worker(profile, "worker ended"))
         };
+        if pane.is_some() {
+            self.shared.events.record(Event::WorkerGone { worker: profile.to_owned(), why: "ended by the host".into() });
+        }
         lock(&self.shared.writers).remove(profile);
         self.shared.remove_socket(profile, None);
         run(&self.shared, profile, actions).await;
@@ -677,7 +727,11 @@ async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: Drive
                 FromDriver::Exited { reason: "driver socket closed".into() }
             }
         };
-        let exited = matches!(msg, FromDriver::Exited { .. });
+        let exited = match &msg {
+            FromDriver::Exited { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        let reported = a2a_events::reported(&msg);
         let held = match &msg {
             FromDriver::TurnEnded { task, stop: StopReason::EndTurn | StopReason::MaxTokens, .. } => hard_line(&shared, task).await,
             _ => None,
@@ -693,8 +747,14 @@ async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: Drive
             shared.forget_writer(&profile, conn);
             return;
         };
+        if let Some((task, state)) = reported {
+            shared.events.record(Event::TaskState { worker: profile.clone(), task, state });
+        }
+        if let Some(reason) = &exited {
+            shared.events.record(Event::WorkerGone { worker: profile.clone(), why: format!("the driver exited: {reason}") });
+        }
         run(&shared, &profile, actions).await;
-        if exited {
+        if exited.is_some() {
             shared.forget_writer(&profile, conn);
             shared.remove_socket(&profile, Some(conn));
             return;
@@ -705,7 +765,7 @@ async fn read(shared: Arc<Shared>, profile: String, conn: u64, mut reader: Drive
 /// The hard line the guard stopped `task`'s turn at, if it did.
 async fn hard_line(shared: &Shared, task: &TaskId) -> Option<String> {
     let log = shared.guard_log.as_ref()?;
-    let since = lock(&shared.sent_at).get(task).copied().unwrap_or(0);
+    let since = lock(&shared.sent_at).get(task).map_or(0, |sent| sent.at);
     let text = match tokio::fs::read_to_string(log).await {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -725,7 +785,10 @@ async fn run(shared: &Shared, profile: &str, actions: Vec<Action>) {
     for action in actions {
         let written = match &action {
             Action::Complete { task, .. } | Action::Fail { task, .. } | Action::Hold { task, .. } => settle(shared, task, &shared.settle_backoff, false).await,
-            Action::Release { profile, task } => shared.vb.release(profile, task).await,
+            Action::Release { profile, task } => {
+                shared.events.record(Event::TaskState { worker: profile.clone(), task: task.clone(), state: TaskState::Submitted });
+                shared.vb.release(profile, task).await
+            }
             Action::Woke(_) => Ok(()),
         };
         if let Err(error) = written {
@@ -754,6 +817,10 @@ async fn settle(shared: &Shared, task: &TaskId, backoff: &[Duration], claim: boo
         }
     };
     shared.registry().settled(task, paid.is_ok());
+    if paid.is_ok() {
+        let ms_since_dispatch = lock(&shared.sent_at).get(task).map(|sent| a2a_events::millis(sent.since.elapsed()));
+        shared.events.record(Event::Settled { task: task.clone(), state: owed.ends_as(), ms_since_dispatch });
+    }
     paid
 }
 
@@ -971,6 +1038,103 @@ mod tests {
         fn cleanup(self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// Each event of `file` as its line, once one starts with `last`, with the
+    /// time a task took left out.
+    async fn said(file: &Path, last: &str) -> Vec<String> {
+        let found = tokio::time::timeout(WAIT, async {
+            loop {
+                let lines: Vec<String> = std::fs::read_to_string(file)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| serde_json::from_str::<a2a_events::Logged>(line).expect("an event").event)
+                    .map(|event| event.to_string().split(" ms_since_dispatch=").next().unwrap_or_default().to_owned())
+                    .collect();
+                if lines.iter().any(|line| line.starts_with(last)) {
+                    return lines;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        found.unwrap_or_else(|_| panic!("no {last} in {:?}", std::fs::read_to_string(file)))
+    }
+
+    #[tokio::test]
+    async fn a_task_is_logged_from_the_workers_start_to_the_boards_end_of_it() {
+        let bench = Bench::new("events").await;
+        let driver = bench.driver();
+        let file = bench.dir.join("a2a.jsonl");
+        let drivers = bench.drivers(NO_BOARD).with_events(Sink::file(file.clone()));
+        drivers.start_governed(&bench.host, &start(Some("40")), &bench.tree(PROFILE), None).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        let lines = said(&file, "settled").await;
+        assert_eq!(
+            lines.iter().map(String::as_str).filter(|line| !line.ends_with("state=working")).collect::<Vec<_>>(),
+            [
+                "worker_started hermes-2 kind=hermes channel=ch goal=40",
+                "dispatched task=7 worker=hermes-2 kind=hermes",
+                "task_state task=7 worker=hermes-2 state=completed",
+                "settled task=7 state=completed",
+            ]
+        );
+        let timed = std::fs::read_to_string(&file).expect("the log");
+        assert!(timed.lines().last().is_some_and(|line| line.contains("\"ms_since_dispatch\":")), "{timed}");
+
+        assert!(drivers.dispatch(PROFILE, &tid("8"), "slow").await.expect("dispatched"));
+        drivers.end(&bench.host, PROFILE).await.expect("ended");
+        let lines = said(&file, "settled task=8").await;
+        assert!(lines.contains(&"worker_gone hermes-2 why=\"ended by the host\"".to_owned()), "{lines:?}");
+        assert_eq!(lines.last().map(String::as_str), Some("settled task=8 state=failed"));
+        drivers.end(&bench.host, PROFILE).await.expect("ending twice is nothing");
+        assert_eq!(said(&file, "settled task=8").await, lines);
+        driver.abort();
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_never_comes_up_or_drops_is_logged_as_gone() {
+        let bench = Bench::new("goneevents").await;
+        let file = bench.dir.join("a2a.jsonl");
+        let silent = bench.drivers(NO_BOARD).with_events(Sink::file(file.clone())).with_ready_within(Duration::from_millis(300));
+        silent.start_governed(&bench.host, &start(None), &bench.tree("agy-3"), None).await.expect_err("nothing listens");
+        let lines = said(&file, "worker_gone agy-3").await;
+        assert!(lines.last().is_some_and(|line| line.contains("never came up") && line.contains("not ready")), "{lines:?}");
+
+        let listener = tokio::net::UnixListener::bind(bench.socket(PROFILE)).expect("a socket");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("the host connects");
+            stream.write_all(&line(&ready(None))).await.expect("ready");
+            let mut sent = [0_u8; 1024];
+            let _ = stream.read(&mut sent).await;
+            let refused = FromDriver::Refused { task: tid("7"), reason: "busy".into() };
+            stream.write_all(&line(&refused)).await.expect("refused");
+        });
+        let drivers = bench.drivers(NO_BOARD).with_events(Sink::file(file.clone()));
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        server.await.expect("the driver ran");
+        let lines = said(&file, "worker_gone hermes-2").await;
+        assert!(lines.contains(&"task_state task=7 worker=hermes-2 state=submitted".to_owned()), "{lines:?}");
+        assert_eq!(lines.last().map(String::as_str), Some("worker_gone hermes-2 why=\"the driver exited: driver socket closed\""));
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_hold_is_logged_as_a_task_waiting_on_the_person() {
+        let bench = Bench::new("holdevents").await;
+        let driver = bench.driver();
+        let guard = bench.dir.join("calls.jsonl");
+        let file = bench.dir.join("a2a.jsonl");
+        let drivers = bench.drivers(NO_BOARD).with_guard_log(Some(guard.clone())).with_events(Sink::file(file.clone()));
+        drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
+        let during = crate::board::glue::unix_now() + 5;
+        std::fs::write(&guard, format!("{{\"at\":{during},\"kind\":\"force-push\",\"task\":\"7\"}}\n")).expect("the log is written");
+        assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
+        assert_eq!(said(&file, "settled").await.last().map(String::as_str), Some("settled task=7 state=input-required"));
+        driver.abort();
+        bench.cleanup();
     }
 
     fn start(goal: Option<&str>) -> workers::Start {

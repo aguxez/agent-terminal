@@ -4,15 +4,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId, TaskState, TaskView};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::OwnedReadHalf;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 
+use crate::a2a_events::{state_word, Asked, Sink};
+use crate::board::as_profile::Via;
 use crate::board::doorbell::Terminal;
 use crate::board::drivers::{Drivers, LONGEST_WAIT};
 use crate::board::{glue, workers};
@@ -85,7 +87,7 @@ impl Server {
 
 /// Answer leads on `listener` until the [`Server`] stops. With no drivers
 /// (no board) every request is refused.
-pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Host>) -> Server {
+pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Host>, events: Sink) -> Server {
     let (stopping, stopped) = watch::channel(false);
     let (open, closed) = mpsc::channel::<()>(1);
     let accept = tokio::spawn(async move {
@@ -94,9 +96,9 @@ pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Ho
             match listener.accept().await {
                 Ok((stream, _)) => {
                     backoff.accepted();
-                    let (drivers, host, stopped, open) = (drivers.clone(), host.clone(), stopped.clone(), open.clone());
+                    let (drivers, host, events, stopped, open) = (drivers.clone(), host.clone(), events.clone(), stopped.clone(), open.clone());
                     tokio::spawn(async move {
-                        if let Err(error) = serve_one(stream, drivers.as_deref(), &host, stopped).await {
+                        if let Err(error) = serve_one(stream, drivers.as_deref(), &host, &events, stopped).await {
                             eprintln!("a2a request failed: {error:#}");
                         }
                         drop(open);
@@ -109,52 +111,88 @@ pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Ho
     Server { stopping, accept, open: closed }
 }
 
-async fn serve_one(stream: UnixStream, drivers: Option<&Drivers>, host: &Host, stopped: watch::Receiver<bool>) -> Result<()> {
+async fn serve_one(stream: UnixStream, drivers: Option<&Drivers>, host: &Host, events: &Sink, stopped: watch::Receiver<bool>) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let line = lines.next_line().await?.unwrap_or_default();
-    let reply = match (at_a2a::decode::<LeadRequest>(&line), drivers) {
-        (Err(error), _) => LeadReply::Error { reason: format!("not a lead request: {error}") },
-        (Ok(_), None) => LeadReply::Error { reason: "this host has no board to hand work through".into() },
-        (Ok(req), Some(drivers)) => {
-            let mut known = match &req {
-                LeadRequest::Get { task } | LeadRequest::Wait { task, .. } => Some(task.clone()),
-                LeadRequest::Send { .. } | LeadRequest::Cancel { .. } => None,
-            };
-            let (created, mut made) = mpsc::unbounded_channel();
-            let handling = handle_reporting(drivers, host, req, Some(&created));
-            tokio::pin!(handling);
-            let stop = until_stopped(stopped);
-            tokio::pin!(stop);
-            let mut stopping = false;
-            loop {
-                tokio::select! {
-                    biased;
-                    Some(task) = made.recv() => {
-                        write.write_all(at_a2a::encode(&LeadReply::Created { task: task.clone() })?.as_bytes()).await?;
-                        write.flush().await?;
-                        if stopping {
-                            break as_it_stands(drivers, &task).await;
-                        }
-                        known = Some(task);
-                    }
-                    reply = &mut handling => break reply,
-                    () = &mut stop, if !stopping => {
-                        stopping = true;
-                        // A send whose task is still being made is answered once it exists.
-                        if let Some(task) = &known {
-                            break as_it_stands(drivers, task).await;
-                        }
-                    }
-                    // A lead that hung up stops waiting, so the task's end goes to it as a note.
-                    () = hung_up(&mut lines) => return Ok(()),
-                }
-            }
-        }
+    let req = match at_a2a::decode::<LeadRequest>(&line) {
+        Ok(req) => req,
+        Err(error) => return send_line(&mut write, &LeadReply::Error { reason: format!("not a lead request: {error}") }).await,
     };
-    write.write_all(at_a2a::encode(&reply)?.as_bytes()).await?;
+    let asked = Asked::of(&req);
+    events.record(asked.request());
+    let began = Instant::now();
+    let mut made = None;
+    let answered = match drivers {
+        None => Ok(Some(LeadReply::Error { reason: "this host has no board to hand work through".into() })),
+        Some(drivers) => answer(drivers, host, req, stopped, &mut lines, &mut write, &mut made).await,
+    };
+    let unanswered = match &answered {
+        Ok(Some(_)) => String::new(),
+        Ok(None) => "the lead hung up before its answer".to_owned(),
+        Err(error) => format!("{error:#}"),
+    };
+    let said = match &answered {
+        Ok(Some(reply)) => Ok(reply),
+        _ => Err(unanswered.as_str()),
+    };
+    events.record(asked.reply(said, made.as_ref(), began.elapsed()));
+    match answered? {
+        Some(reply) => send_line(&mut write, &reply).await,
+        None => Ok(()),
+    }
+}
+
+async fn send_line(write: &mut OwnedWriteHalf, reply: &LeadReply) -> Result<()> {
+    write.write_all(at_a2a::encode(reply)?.as_bytes()).await?;
     write.flush().await?;
     Ok(())
+}
+
+/// The last line `req` is answered with, after naming to the lead any task it
+/// creates, which `made` keeps. `None` when the lead hung up first.
+async fn answer(
+    drivers: &Drivers,
+    host: &Host,
+    req: LeadRequest,
+    stopped: watch::Receiver<bool>,
+    lines: &mut Lines<BufReader<OwnedReadHalf>>,
+    write: &mut OwnedWriteHalf,
+    made: &mut Option<TaskId>,
+) -> Result<Option<LeadReply>> {
+    let mut known = match &req {
+        LeadRequest::Get { task } | LeadRequest::Wait { task, .. } => Some(task.clone()),
+        LeadRequest::Send { .. } | LeadRequest::Cancel { .. } => None,
+    };
+    let (created, mut creations) = mpsc::unbounded_channel();
+    let handling = handle_reporting(drivers, host, req, Some(&created));
+    tokio::pin!(handling);
+    let stop = until_stopped(stopped);
+    tokio::pin!(stop);
+    let mut stopping = false;
+    loop {
+        tokio::select! {
+            biased;
+            Some(task) = creations.recv() => {
+                *made = Some(task.clone());
+                send_line(write, &LeadReply::Created { task: task.clone() }).await?;
+                if stopping {
+                    return Ok(Some(as_it_stands(drivers, &task).await));
+                }
+                known = Some(task);
+            }
+            reply = &mut handling => return Ok(Some(reply)),
+            () = &mut stop, if !stopping => {
+                stopping = true;
+                // A send whose task is still being made is answered once it exists.
+                if let Some(task) = &known {
+                    return Ok(Some(as_it_stands(drivers, task).await));
+                }
+            }
+            // A lead that hung up stops waiting, so the task's end goes to it as a note.
+            () = hung_up(lines) => return Ok(None),
+        }
+    }
 }
 
 /// Once the server stops; never, when it was dropped without stopping.
@@ -213,7 +251,7 @@ async fn send(
         return Ok(LeadReply::Error { reason: format!("{from} is not a lead here") });
     };
     let for_profile = (to != "new").then_some(to);
-    let task = drivers.vb().create(from, &lead.channel, text, lead.goal.as_deref(), for_profile).await?;
+    let task = drivers.vb().create(from, &lead.channel, text, lead.goal.as_deref(), for_profile, Some(Via::A2a)).await?;
     if let Some(created) = created {
         let _ = created.send(task.clone());
     }
@@ -316,17 +354,6 @@ pub fn render(view: &TaskView) -> String {
     out
 }
 
-fn state_word(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Submitted => "submitted",
-        TaskState::Working => "working",
-        TaskState::InputRequired => "input-required",
-        TaskState::Completed => "completed",
-        TaskState::Failed => "failed",
-        TaskState::Canceled => "canceled",
-    }
-}
-
 /// Removes the socket this host bound, if it is still a socket.
 pub fn release(path: &Path) -> std::io::Result<()> {
     crate::pairing::release_mint_socket(path)
@@ -341,6 +368,7 @@ mod tests {
     use at_a2a::{TaskId, TaskState, TaskView};
 
     use super::*;
+    use crate::a2a_events::{Event, Logged};
     use crate::board::as_profile::Vb;
     use crate::board::client::Client;
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, FakeRuntime};
@@ -432,7 +460,7 @@ mod tests {
         let host = host(&dir).await;
         assert_eq!(handle(&drivers, &host, send("lead-1", "new", None)).await, submitted());
         let calls = std::fs::read_to_string(&log).expect("vb ran");
-        assert_eq!(calls, format!("tasks create ch - --label goal=40 --as lead-1 --url {URL} --json <fix the build>\n"));
+        assert_eq!(calls, format!("tasks create ch - --label goal=40 --label via=a2a --as lead-1 --url {URL} --json <fix the build>\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -444,7 +472,7 @@ mod tests {
         let host = host(&dir).await;
         assert_eq!(handle(&drivers, &host, send("lead-1", "hermes-3", None)).await, submitted());
         let calls = std::fs::read_to_string(&log).expect("vb ran");
-        assert_eq!(calls, format!("tasks create ch - --label goal=40 --for hermes-3 --as lead-1 --url {URL} --json <fix the build>\n"));
+        assert_eq!(calls, format!("tasks create ch - --label goal=40 --label via=a2a --for hermes-3 --as lead-1 --url {URL} --json <fix the build>\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -476,7 +504,7 @@ mod tests {
             let mode = std::fs::metadata(&socket).expect("the socket").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        let _server = spawn(listener, Some(Arc::new(drivers(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await));
+        let _server = spawn(listener, Some(Arc::new(drivers(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::default());
         assert_eq!(call(&socket, &send("lead-1", "new", None)).await.expect("answered"), submitted());
         let error = bind(&socket).await.expect_err("a live host keeps its socket");
         assert!(format!("{error:#}").contains("already serving"), "{error:#}");
@@ -484,7 +512,7 @@ mod tests {
         let stale = dir.join("redil").join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&stale).expect("a socket"));
         let listener = bind(&stale).await.expect("a leftover socket is replaced");
-        let _refusing = spawn(listener, None, Arc::new(host(&dir).await));
+        let _refusing = spawn(listener, None, Arc::new(host(&dir).await), Sink::default());
         let reply = call(&stale, &LeadRequest::Get { task: TaskId("812".into()) }).await.expect("answered");
         assert!(matches!(reply, LeadReply::Error { .. }), "{reply:?}");
         release(&stale).expect("removed");
@@ -591,7 +619,7 @@ mod tests {
         // A folder `bind` makes itself, private whatever the umask.
         let socket = dir.join("redil").join("a2a.sock");
         let listener = bind(&socket).await.expect("bound");
-        let server = spawn(listener, Some(Arc::new(working_on_812(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await));
+        let server = spawn(listener, Some(Arc::new(working_on_812(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::default());
         let (mut sending, _held) = ask(&socket, &send("lead-1", "new", Some(500))).await;
         assert_eq!(next(&mut sending).await, LeadReply::Created { task: TaskId("812".into()) }, "the id comes first");
         let (mut waiting, _also_held) = ask(&socket, &LeadRequest::Wait { task: TaskId("812".into()), timeout_s: 500 }).await;
@@ -627,6 +655,79 @@ mod tests {
         let error = call(&socket, &send("lead-1", "new", Some(500))).await.expect_err("nothing was said");
         assert!(format!("{error:#}").contains("without answering"), "{error:#}");
         host.await.expect("the host ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The events in `path`, once it holds `count` of them, without their times.
+    async fn events(path: &Path, count: usize) -> Vec<Event> {
+        let found = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                if text.lines().count() >= count {
+                    return text.lines().map(|line| serde_json::from_str::<Logged>(line).expect("an event").event).collect();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        found.unwrap_or_else(|_| panic!("no {count} events: {:?}", std::fs::read_to_string(path)))
+    }
+
+    #[tokio::test]
+    async fn each_request_and_its_answer_or_refusal_is_logged() {
+        let dir = scratch("logged");
+        let log = dir.join("vb.log");
+        let socket = dir.join("redil").join("a2a.sock");
+        let file = dir.join("a2a.jsonl");
+        let listener = bind(&socket).await.expect("bound");
+        let _server = spawn(listener, Some(Arc::new(drivers(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::file(file.clone()));
+        assert_eq!(call(&socket, &send("lead-1", "new", None)).await.expect("answered"), submitted());
+        call(&socket, &send("nobody", "new", None)).await.expect("refused");
+        let bare = dir.join("redil").join("bare.sock");
+        let listener = bind(&bare).await.expect("bound");
+        let _boardless = spawn(listener, None, Arc::new(host(&dir).await), Sink::file(file.clone()));
+        call(&bare, &LeadRequest::Get { task: TaskId("812".into()) }).await.expect("refused");
+
+        let seen: Vec<String> = events(&file, 6)
+            .await
+            .into_iter()
+            .map(|mut event| {
+                if let Event::LeadReply { ms, .. } = &mut event {
+                    *ms = 0;
+                }
+                event.to_string()
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "lead_request send from=lead-1 to=new",
+                "lead_reply send from=lead-1 task=812 state=submitted ms=0",
+                "lead_request send from=nobody to=new",
+                "lead_reply send from=nobody ms=0 error=\"nobody is not a lead here\"",
+                "lead_request get task=812",
+                "lead_reply get task=812 ms=0 error=\"this host has no board to hand work through\"",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_lead_that_hangs_up_is_logged_with_the_task_it_made() {
+        let dir = scratch("hungup");
+        let log = dir.join("vb.log");
+        let socket = dir.join("redil").join("a2a.sock");
+        let file = dir.join("a2a.jsonl");
+        let listener = bind(&socket).await.expect("bound");
+        let _server = spawn(listener, Some(Arc::new(working_on_812(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::file(file.clone()));
+        let (mut sending, held) = ask(&socket, &send("lead-1", "new", Some(500))).await;
+        assert_eq!(next(&mut sending).await, LeadReply::Created { task: TaskId("812".into()) });
+        drop((sending, held));
+        let reply = events(&file, 2).await.pop().expect("the reply");
+        assert!(
+            matches!(&reply, Event::LeadReply { task: Some(task), error: Some(error), .. } if task.0 == "812" && error.contains("hung up")),
+            "{reply:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

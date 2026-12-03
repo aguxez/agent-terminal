@@ -15,6 +15,23 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 /// How much of an answer's first line a task's result keeps.
 const RESULT_LINE: usize = 300;
 
+const VIA_LABEL: &str = "via";
+
+/// The path a task the host made came through, where the board should say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// A lead's `redil a2a send`.
+    A2a,
+}
+
+impl Via {
+    fn value(self) -> &'static str {
+        match self {
+            Self::A2a => "a2a",
+        }
+    }
+}
+
 /// The CLI and the board it is pointed at.
 #[derive(Debug, Clone)]
 pub struct Vb {
@@ -58,11 +75,16 @@ impl Vb {
     }
 
     /// A task for `channel` made as the lead, naming the worker it is for.
-    pub async fn create(&self, lead: &str, channel: &str, text: &str, goal: Option<&str>, for_profile: Option<&str>) -> Result<TaskId> {
+    /// `via` is the path it was made through, kept as its `via` label.
+    pub async fn create(&self, lead: &str, channel: &str, text: &str, goal: Option<&str>, for_profile: Option<&str>, via: Option<Via>) -> Result<TaskId> {
         let mut args = vec!["tasks".to_owned(), "create".into(), channel.into(), "-".into()];
         if let Some(goal) = goal {
             args.push("--label".into());
             args.push(format!("goal={goal}"));
+        }
+        if let Some(via) = via {
+            args.push("--label".into());
+            args.push(format!("{VIA_LABEL}={}", via.value()));
         }
         if let Some(worker) = for_profile {
             args.push("--for".into());
@@ -273,7 +295,7 @@ mod tests {
         let dir = scratch("create");
         let cli = scripted_vb(&dir, r#"{"task":{"id":"12"},"outcome":"created"}"#, 0);
         let vb = Vb::new(cli.display().to_string(), "U");
-        let id = vb.create("lead-1", "ch", "do it\nnow", Some("g1"), None).await.expect("created");
+        let id = vb.create("lead-1", "ch", "do it\nnow", Some("g1"), None, None).await.expect("created");
         assert_eq!(id, TaskId("12".into()));
         assert_eq!(args(&dir).join(" "), "tasks create ch - --label goal=g1 --as lead-1 --url U --json");
         assert_eq!(std::fs::read_to_string(dir.join("stdin")).expect("stdin"), "do it\nnow");
@@ -284,10 +306,21 @@ mod tests {
         let dir = scratch("for");
         let cli = scripted_vb(&dir, r#"{"task":{"id":"3"}}"#, 0);
         let vb = Vb::new(cli.display().to_string(), "U");
-        vb.create("lead-1", "ch", "t", Some("g1"), Some("w1")).await.expect("created");
+        vb.create("lead-1", "ch", "t", Some("g1"), Some("w1"), None).await.expect("created");
         let seen = args(&dir).join(" ");
         assert!(seen.contains("--for w1"), "{seen}");
         assert!(seen.contains("--as lead-1"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn create_labels_the_path_it_came_through() {
+        let dir = scratch("via");
+        let cli = scripted_vb(&dir, r#"{"task":{"id":"4"}}"#, 0);
+        let vb = Vb::new(cli.display().to_string(), "U");
+        vb.create("lead-1", "ch", "t", Some("g1"), None, Some(Via::A2a)).await.expect("created");
+        assert_eq!(args(&dir).join(" "), "tasks create ch - --label goal=g1 --label via=a2a --as lead-1 --url U --json");
+        vb.create("lead-1", "ch", "t", None, None, Some(Via::A2a)).await.expect("created");
+        assert_eq!(args(&dir).join(" "), "tasks create ch - --label via=a2a --as lead-1 --url U --json");
     }
 
     #[tokio::test]
@@ -427,11 +460,12 @@ mod tests {
         let board = crate::board::served::Served::start(&vb_path, &dir);
         board.wait_ready().await;
         let vb = Vb::new(vb_path.display().to_string(), board.url.clone());
-        let task = vb.create("lead-1", "ch", "do the thing", Some("g1"), None).await.expect("created");
+        let task = vb.create("lead-1", "ch", "do the thing", Some("g1"), None, Some(Via::A2a)).await.expect("created");
         assert!(vb.claim("w1", &task).await.expect("claim"));
         let held = board.cli(&vb_path, &["read", &task.0, "--json"]);
         let principal = held.split(r#""principal":""#).nth(1).and_then(|rest| rest.split('"').next()).expect("a principal");
         assert!(held.contains(&format!(r#""claim":{{"actor":"{principal}+w1""#)), "{held}");
+        assert!(held.contains(r#""via":"a2a""#), "{held}");
         assert!(!vb.claim("w2", &task).await.expect("a second claim is refused"));
         vb.reply("w1", &task, "working").await.expect("reply");
         vb.complete("w1", &task, "- done 0123456").await.expect("complete");
@@ -440,7 +474,7 @@ mod tests {
         let shown = board.cli(&vb_path, &["read", &task.0, "--json"]);
         assert!(shown.contains(r#""state":"completed""#), "{shown}");
         assert!(shown.contains("- done 0123456"), "{shown}");
-        let other = vb.create("lead-1", "ch", "second", None, Some("w1")).await.expect("created");
+        let other = vb.create("lead-1", "ch", "second", None, Some("w1"), None).await.expect("created");
         assert!(vb.claim("w1", &other).await.expect("claim"));
         vb.release("w1", &other).await.expect("release");
         vb.release("w1", &other).await.expect("release twice");

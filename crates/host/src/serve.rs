@@ -3432,6 +3432,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             Some(Arc::new(
                 crate::board::drivers::Drivers::new(vb, client.clone(), dir, exe, options.hermes_home.clone())
                     .with_guard_log(host.guard_log())
+                    .with_events(crate::a2a_events::Sink::at_default())
                     .with_lead_socket(lead_socket),
             ))
         }
@@ -3468,7 +3469,8 @@ pub async fn run(options: ServeOptions) -> Result<()> {
         None => None,
         Some((drivers, path)) => match crate::a2a::bind(&path).await {
             Ok(listener) => {
-                let server = crate::a2a::spawn(listener, Some(drivers), host.clone());
+                let events = drivers.events().clone();
+                let server = crate::a2a::spawn(listener, Some(drivers), host.clone(), events);
                 eprintln!("redil: leads reach this host at {}", path.display());
                 Some((path, server))
             }
