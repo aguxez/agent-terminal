@@ -1,9 +1,0 @@
-[Unit]
-Description=One-way mirror of agent-terminal branches and tags to GitHub
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=%h/src/agent-terminal/scripts/mirror-github.sh
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
