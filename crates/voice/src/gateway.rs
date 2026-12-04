@@ -16,7 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_proto::{decode_line, encode_line, Answer, ClientMsg, PaneId, ServerMsg, Turn, WorkspaceId, PROTO_VERSION};
+use at_proto::{
+    decode_line, encode_line, Answer, Canvas, ChannelId, ClientMsg, GoalAct, NoteAct, PaneId, ServerMsg, TaskId, ThinkKind, Turn, WorkspaceId,
+    PROTO_VERSION,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
@@ -48,6 +51,7 @@ struct Shared {
     refused: broadcast::Sender<String>,
     replies: Waiters<u32>,
     turns: Waiters<PaneId>,
+    canvases: Waiters<ChannelId>,
     resolved: Waiters<(PaneId, u64)>,
     welcome: Mutex<Option<oneshot::Sender<()>>>,
     writer: AsyncMutex<Option<OwnedWriteHalf>>,
@@ -74,6 +78,7 @@ impl Shared {
             refused,
             replies: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
+            canvases: Mutex::new(HashMap::new()),
             resolved: Mutex::new(HashMap::new()),
             welcome: Mutex::new(None),
             writer: AsyncMutex::new(None),
@@ -285,6 +290,123 @@ impl Gateway {
         unwatch?;
         Ok(turns)
     }
+
+    /// The workspace channel's whole canvas, read through one WatchChannel.
+    pub async fn canvas(&self, channel: &ChannelId) -> Result<Canvas> {
+        let (_waiter, reply) = Waiter::open(&self.shared.canvases, channel.clone());
+        self.write(&ClientMsg::WatchChannel { channel: channel.clone() }).await?;
+        let canvas = match timeout(READ_TIMEOUT, reply).await {
+            Ok(Ok(ServerMsg::Canvas { canvas, .. })) => Ok(canvas),
+            Ok(Ok(ServerMsg::ChannelFailed { reason, .. })) => Err(anyhow!("cannot read canvas {}: {reason}", channel.0)),
+            Ok(Ok(other)) => Err(anyhow!("unexpected answer to a canvas watch: {other:?}")),
+            Ok(Err(_)) => Err(anyhow!(self.closed_reason())),
+            Err(_) => Err(anyhow!("no canvas for {} within {} s", channel.0, READ_TIMEOUT.as_secs())),
+        };
+        let unwatch = self.write(&ClientMsg::UnwatchChannel { channel: channel.clone() }).await;
+        let canvas = canvas?;
+        unwatch?;
+        Ok(canvas)
+    }
+
+    pub async fn add_note(&self, channel: &ChannelId, text: &str) -> Result<Option<String>> {
+        match self
+            .call(|request| ClientMsg::AddNote {
+                request,
+                channel: channel.clone(),
+                text: text.to_owned(),
+                media: vec![],
+                files: vec![],
+                brought: None,
+            })
+            .await?
+        {
+            ServerMsg::CanvasActed { id, .. } => Ok(id),
+            ServerMsg::CanvasActFailed { reason, .. } => bail!("note not added: {reason}"),
+            other => bail!("unexpected answer to add_note: {other:?}"),
+        }
+    }
+
+    pub async fn note_act(&self, channel: &ChannelId, notes: Vec<String>, act: NoteAct) -> Result<()> {
+        match self.call(|request| ClientMsg::NoteAct { request, channel: channel.clone(), notes, act }).await? {
+            ServerMsg::CanvasActed { .. } => Ok(()),
+            ServerMsg::CanvasActFailed { reason, .. } => bail!("note action failed: {reason}"),
+            other => bail!("unexpected answer to note_act: {other:?}"),
+        }
+    }
+
+    pub async fn goal_act(&self, channel: &ChannelId, goal: &TaskId, act: GoalAct) -> Result<()> {
+        match self.call(|request| ClientMsg::GoalAct { request, channel: channel.clone(), goal: goal.clone(), act }).await? {
+            ServerMsg::CanvasActed { .. } => Ok(()),
+            ServerMsg::CanvasActFailed { reason, .. } => bail!("goal action failed: {reason}"),
+            other => bail!("unexpected answer to goal_act: {other:?}"),
+        }
+    }
+
+    pub async fn think(&self, channel: &ChannelId, kind: ThinkKind, notes: Vec<String>) -> Result<Option<String>> {
+        match self.call(|request| ClientMsg::Think { request, channel: channel.clone(), kind, notes }).await? {
+            ServerMsg::CanvasActed { id, .. } => Ok(id),
+            ServerMsg::CanvasActFailed { reason, .. } => bail!("think failed: {reason}"),
+            other => bail!("unexpected answer to think: {other:?}"),
+        }
+    }
+
+    /// Starts a new goal on the channel's board, optionally gathering existing note ids.
+    pub async fn post_goal(&self, channel: &ChannelId, text: &str, notes: Vec<String>) -> Result<String> {
+        match self
+            .call(|request| ClientMsg::Post {
+                request,
+                channel: channel.clone(),
+                text: text.to_owned(),
+                thread: None,
+                mentions: vec![],
+                media: vec![],
+                files: vec![],
+                resume: false,
+                terms: None,
+                agrees: None,
+                hardline: None,
+                notes,
+            })
+            .await?
+        {
+            ServerMsg::Posted { id, .. } => Ok(id),
+            ServerMsg::PostFailed { reason, .. } => bail!("goal not started: {reason}"),
+            other => bail!("unexpected answer to post: {other:?}"),
+        }
+    }
+
+    /// Replies in an existing goal or thought thread.
+    pub async fn reply_thread(&self, channel: &ChannelId, thread: &str, text: &str) -> Result<String> {
+        match self
+            .call(|request| ClientMsg::Post {
+                request,
+                channel: channel.clone(),
+                text: text.to_owned(),
+                thread: Some(thread.to_owned()),
+                mentions: vec![],
+                media: vec![],
+                files: vec![],
+                resume: false,
+                terms: None,
+                agrees: None,
+                hardline: None,
+                notes: vec![],
+            })
+            .await?
+        {
+            ServerMsg::Posted { id, .. } => Ok(id),
+            ServerMsg::PostFailed { reason, .. } => bail!("reply not sent: {reason}"),
+            other => bail!("unexpected answer to reply: {other:?}"),
+        }
+    }
+
+    pub async fn close_goal(&self, channel: &ChannelId, goal: &TaskId) -> Result<()> {
+        match self.call(|request| ClientMsg::CloseGoal { request, channel: channel.clone(), goal: goal.clone() }).await? {
+            ServerMsg::GoalClosed { .. } => Ok(()),
+            ServerMsg::CloseGoalFailed { reason, .. } => bail!("goal not closed: {reason}"),
+            other => bail!("unexpected answer to close_goal: {other:?}"),
+        }
+    }
 }
 
 fn reason(shared: &Shared) -> String {
@@ -363,6 +485,7 @@ fn mark_down(shared: &Shared, why: String) {
     *lock(&shared.closed) = Some(down);
     lock(&shared.replies).clear();
     lock(&shared.turns).clear();
+    lock(&shared.canvases).clear();
     lock(&shared.resolved).clear();
     lock(&shared.welcome).take();
     if let Ok(mut slot) = shared.writer.try_lock() {
@@ -413,6 +536,12 @@ fn dispatch(shared: &Shared, msg: ServerMsg) {
             }
             return;
         }
+        ServerMsg::Canvas { channel, .. } | ServerMsg::ChannelFailed { channel, .. } => {
+            if let Some(tx) = lock(&shared.canvases).remove(channel) {
+                let _ = tx.send(msg);
+            }
+            return;
+        }
         ServerMsg::Started { request, .. }
         | ServerMsg::StartFailed { request, .. }
         | ServerMsg::Terminated { request, .. }
@@ -423,7 +552,13 @@ fn dispatch(shared: &Shared, msg: ServerMsg) {
         | ServerMsg::CreateWorkspaceFailed { request, .. }
         | ServerMsg::WorktreeCreated { request, .. }
         | ServerMsg::CreateWorktreeFailed { request, .. }
-        | ServerMsg::SendFailed { request, .. } => Some(*request),
+        | ServerMsg::SendFailed { request, .. }
+        | ServerMsg::CanvasActed { request, .. }
+        | ServerMsg::CanvasActFailed { request, .. }
+        | ServerMsg::Posted { request, .. }
+        | ServerMsg::PostFailed { request, .. }
+        | ServerMsg::GoalClosed { request }
+        | ServerMsg::CloseGoalFailed { request, .. } => Some(*request),
         _ => None,
     };
     if let Some(request) = request {

@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
-use at_proto::{AgentStatus, Answer, Harness, PaneId, PaneKind, QuestionKind, Turn as Transcript, WorkspaceId};
+use at_proto::{
+    AgentStatus, Answer, Canvas, ChannelId, GoalAct, Harness, NoteAct, PaneId, PaneKind, QuestionKind, TaskId, TaskState, ThinkKind,
+    ThoughtState, Turn as Transcript, Waits, WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -67,6 +70,46 @@ pub enum Tool {
     },
     Confirm {
         id: u64,
+    },
+    Canvas {
+        workspace: WorkspaceId,
+    },
+    AddNote {
+        workspace: WorkspaceId,
+        text: String,
+    },
+    NoteAct {
+        workspace: WorkspaceId,
+        notes: Vec<String>,
+        action: String,
+        #[serde(default)]
+        goal: Option<TaskId>,
+    },
+    StartGoal {
+        workspace: WorkspaceId,
+        text: String,
+        #[serde(default)]
+        notes: Vec<String>,
+    },
+    ReplyGoal {
+        workspace: WorkspaceId,
+        thread: String,
+        text: String,
+    },
+    GoalAct {
+        workspace: WorkspaceId,
+        goal: TaskId,
+        action: String,
+    },
+    Think {
+        workspace: WorkspaceId,
+        notes: Vec<String>,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+    CloseGoal {
+        workspace: WorkspaceId,
+        goal: TaskId,
     },
 }
 
@@ -150,12 +193,12 @@ impl From<Refusal> for ToolError {
 /// so the tables in the tests are the whole rule. Revalidating the target
 /// against the fleet needs the fleet, so `act` does that.
 fn gate(tool: &Tool, turn: Option<Turn>, waiting: Option<&Waiting>, cut: &BTreeSet<u64>, said: Option<&str>) -> Result<(), Refusal> {
-    if matches!(tool, Tool::Fleet | Tool::Read { .. }) {
+    if matches!(tool, Tool::Fleet | Tool::Read { .. } | Tool::Canvas { .. }) {
         return Ok(());
     }
     let Some(turn) = turn else { return Err(Refusal::NoTurn) };
-    // A request only asks, so a finish may offer to close the agent that finished.
-    if matches!(tool, Tool::Stop { .. } | Tool::Terminate { .. } | Tool::CloseWorkspace { .. }) {
+    // A request only asks, so a finish may offer to close the agent or goal that finished.
+    if matches!(tool, Tool::Stop { .. } | Tool::Terminate { .. } | Tool::CloseWorkspace { .. } | Tool::CloseGoal { .. }) {
         return Ok(());
     }
     if turn.origin != Origin::Speech {
@@ -280,6 +323,8 @@ enum Action {
     Terminate { pane: PaneId, harness: Harness },
     /// A workspace and every pane in it.
     CloseWorkspace { workspace: WorkspaceId },
+    /// A canvas goal, canceled for good.
+    CloseGoal { workspace: WorkspaceId, channel: ChannelId, goal: TaskId },
     /// An approval an agent is blocked on: `question` and `command` are what
     /// the pane asked, so a different question is never approved by this yes.
     Approve { pane: PaneId, episode: u64, question: String, command: Option<String> },
@@ -293,6 +338,7 @@ impl Action {
             Action::Stop { pane, .. } => format!("¿Paro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
             Action::Terminate { pane, .. } => format!("¿Cierro {}? {CONFIRM_HINT}", spoken_pane(view, pane)),
             Action::CloseWorkspace { workspace } => format!("¿Cierro {} con todo lo que tiene abierto? {CONFIRM_HINT}", spoken_workspace(view, workspace)),
+            Action::CloseGoal { workspace, .. } => format!("¿Cierro ese goal en {}? {CONFIRM_HINT}", spoken_workspace(view, workspace)),
             Action::Approve { pane, command, .. } => match command {
                 Some(command) => format!("¿Dejo que {} ejecute {}? {CONFIRM_HINT}", spoken_pane(view, pane), spoken_command(command)),
                 None => format!("¿Dejo que {} lo haga? {CONFIRM_HINT}", spoken_pane(view, pane)),
@@ -376,6 +422,7 @@ impl Fleet {
         match tool {
             Tool::Fleet => Ok(view.summary()),
             Tool::Read { pane, last } => self.read(&gateway, &view, &pane, last).await,
+            Tool::Canvas { workspace } => self.read_canvas(&gateway, &view, &workspace).await,
             acting => match turn {
                 Some(turn) => self.act(&gateway, &view, acting, turn, said.as_deref().filter(|_| !cut.contains(&turn.n))).await,
                 None => Err(Refusal::NoTurn.into()),
@@ -414,6 +461,12 @@ impl Fleet {
         }
         let header = if picked.len() == 1 { format!("{} says:", pane.0) } else { format!("{}, last {} replies:", pane.0, picked.len()) };
         Ok(agent_text(&format!("{header}\n\n{out}")))
+    }
+
+    async fn read_canvas(&self, gateway: &Gateway, view: &FleetView, workspace: &WorkspaceId) -> Result<String, ToolError> {
+        let channel = channel_of(view, workspace)?;
+        let canvas = gateway.canvas(&channel).await.map_err(|error| ToolError::new(format!("could not read canvas for {}: {error}", workspace.0)))?;
+        Ok(format_canvas(workspace, &channel, &canvas))
     }
 
     /// `heard` is what Miguel said this turn, or nothing when the turn was cut
@@ -533,12 +586,83 @@ impl Fleet {
                     Action::Stop { pane, .. } => gateway.stop(pane).await.map(|()| format!("Stopped {}.", pane.0)),
                     Action::Terminate { pane, .. } => gateway.terminate(pane).await.map(|()| format!("Closed {}.", pane.0)),
                     Action::CloseWorkspace { workspace } => gateway.close_workspace(workspace).await.map(|()| format!("Closed workspace {}.", workspace.0)),
+                    Action::CloseGoal { channel, goal, .. } => gateway.close_goal(channel, goal).await.map(|()| format!("Closed goal {} in {}.", goal.0, channel.0)),
                     // Allow once, never one of the ways to allow for good.
                     Action::Approve { pane, episode, .. } => gateway.answer(pane, *episode, Answer::Allow).await.map(|()| format!("Allowed once in {}.", pane.0)),
                 }
                 .map_err(|error| ToolError::new(format!("Not done: {error}")))
             }
-            Tool::Fleet | Tool::Read { .. } => Err(ToolError::new("fleet() and read() do not change the fleet")),
+            Tool::AddNote { workspace, text } => {
+                if text.trim().is_empty() {
+                    return Err(ToolError::new("There is no note text."));
+                }
+                let channel = channel_of(view, &workspace)?;
+                let id = gateway.add_note(&channel, &text).await.map_err(|error| ToolError::new(format!("note not added: {error}")))?;
+                match id {
+                    Some(id) => Ok(format!("Added note {id} in {}: \"{}\"", workspace.0, clip(&text, ECHO_LIMIT))),
+                    None => Ok(format!("Added note in {}: \"{}\"", workspace.0, clip(&text, ECHO_LIMIT))),
+                }
+            }
+            Tool::NoteAct { workspace, notes, action, goal } => {
+                if notes.is_empty() {
+                    return Err(ToolError::new("Name at least one note id."));
+                }
+                let channel = channel_of(view, &workspace)?;
+                let act = parse_note_act(&action, goal)?;
+                gateway.note_act(&channel, notes.clone(), act).await.map_err(|error| ToolError::new(format!("note action failed: {error}")))?;
+                Ok(format!("Applied {action} to {} note(s) in {}.", notes.len(), workspace.0))
+            }
+            Tool::StartGoal { workspace, text, notes } => {
+                if text.trim().is_empty() {
+                    return Err(ToolError::new("There is no goal description."));
+                }
+                let channel = channel_of(view, &workspace)?;
+                let id = gateway.post_goal(&channel, &text, notes).await.map_err(|error| ToolError::new(format!("goal not started: {error}")))?;
+                Ok(format!("Started goal {id} in {}: \"{}\"", workspace.0, clip(&text, ECHO_LIMIT)))
+            }
+            Tool::ReplyGoal { workspace, thread, text } => {
+                if thread.trim().is_empty() || text.trim().is_empty() {
+                    return Err(ToolError::new("Both thread id and reply text are required."));
+                }
+                let channel = channel_of(view, &workspace)?;
+                let id = gateway.reply_thread(&channel, &thread, &text).await.map_err(|error| ToolError::new(format!("reply not sent: {error}")))?;
+                Ok(format!("Replied ({id}) in thread {thread} of {}: \"{}\"", workspace.0, clip(&text, ECHO_LIMIT)))
+            }
+            Tool::GoalAct { workspace, goal, action } => {
+                let channel = channel_of(view, &workspace)?;
+                let act = parse_goal_act(&action)?;
+                gateway.goal_act(&channel, &goal, act).await.map_err(|error| ToolError::new(format!("goal action failed: {error}")))?;
+                Ok(format!("Applied {action} to goal {} in {}.", goal.0, workspace.0))
+            }
+            Tool::Think { workspace, notes, kind } => {
+                if notes.is_empty() {
+                    return Err(ToolError::new("Name at least one note id to think about."));
+                }
+                let channel = channel_of(view, &workspace)?;
+                let think_kind = match kind.as_deref().unwrap_or("think") {
+                    "think" => ThinkKind::Think,
+                    "sort" => ThinkKind::Sort,
+                    other => return Err(ToolError::new(format!("Unknown think kind \"{other}\"; use \"think\" or \"sort\"."))),
+                };
+                let id = gateway.think(&channel, think_kind, notes.clone()).await.map_err(|error| ToolError::new(format!("think failed: {error}")))?;
+                match id {
+                    Some(id) => Ok(format!("Started thought {id} on {} note(s) in {}.", notes.len(), workspace.0)),
+                    None => Ok(format!("Started thought on {} note(s) in {}.", notes.len(), workspace.0)),
+                }
+            }
+            Tool::CloseGoal { workspace, goal } => {
+                let channel = channel_of(view, &workspace)?;
+                if asked_to_end(turn, heard) {
+                    self.take_waiting()?;
+                    return gateway
+                        .close_goal(&channel, &goal)
+                        .await
+                        .map(|()| format!("Closed goal {} in {}.", goal.0, workspace.0))
+                        .map_err(|error| ToolError::new(format!("Not done: {error}")));
+                }
+                self.request(Action::CloseGoal { workspace, channel, goal }, turn, view)
+            }
+            Tool::Fleet | Tool::Read { .. } | Tool::Canvas { .. } => Err(ToolError::new("fleet(), read() and canvas() do not change the fleet")),
         }
     }
 
@@ -577,6 +701,10 @@ fn revalidate(action: &Action, view: &FleetView) -> Result<(), ToolError> {
             Some(_) => Ok(()),
             None => Err(changed(format!("workspace {} is gone", workspace.0))),
         },
+        Action::CloseGoal { workspace, .. } => match view.channel_of(workspace) {
+            Some(_) => Ok(()),
+            None => Err(changed(format!("workspace {} has no canvas any more", workspace.0))),
+        },
         Action::Approve { pane, episode, question, command } => match view.question(pane) {
             Some(now) if now.episode == *episode || (now.text == *question && command_of(&now.kind) == *command) => Ok(()),
             Some(_) => Err(changed(format!("{} asks something else now", pane.0))),
@@ -610,6 +738,121 @@ fn agent_name(view: &FleetView, pane: &PaneId) -> Result<String, ToolError> {
         PaneKind::Agent { harness, .. } => Ok(harness_name(harness).to_owned()),
         PaneKind::Shell => Err(ToolError::new(format!("{} is a shell, not an agent.", pane.0))),
     }
+}
+
+fn channel_of(view: &FleetView, workspace: &WorkspaceId) -> Result<ChannelId, ToolError> {
+    if view.workspace(workspace).is_none() {
+        return Err(ToolError::new(format!("There is no workspace {}. Call fleet() to see what is open.", workspace.0)));
+    }
+    view.channel_of(workspace)
+        .cloned()
+        .ok_or_else(|| ToolError::new(format!("Workspace {} has no canvas board.", workspace.0)))
+}
+
+fn parse_note_act(action: &str, goal: Option<TaskId>) -> Result<NoteAct, ToolError> {
+    match action {
+        "discard" => Ok(NoteAct::Discard),
+        "restore" => Ok(NoteAct::Restore),
+        "unfile" => Ok(NoteAct::Unfile),
+        "place" => Ok(NoteAct::Place),
+        "file" => {
+            let goal = goal.ok_or_else(|| ToolError::new("Filing notes requires a goal id."))?;
+            Ok(NoteAct::File { goal })
+        }
+        other => Err(ToolError::new(format!("Unknown note action \"{other}\"; use discard, restore, file, unfile or place."))),
+    }
+}
+
+fn parse_goal_act(action: &str) -> Result<GoalAct, ToolError> {
+    match action {
+        "nudge" => Ok(GoalAct::Nudge),
+        "restart" => Ok(GoalAct::Restart),
+        "park" => Ok(GoalAct::Park),
+        "unpark" => Ok(GoalAct::Unpark),
+        "reviewed" => Ok(GoalAct::Reviewed),
+        "put_away" => Ok(GoalAct::PutAway),
+        other => Err(ToolError::new(format!("Unknown goal action \"{other}\"; use nudge, restart, park, unpark, reviewed or put_away."))),
+    }
+}
+
+fn task_state_word(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Waiting => "waiting",
+        TaskState::Ready => "ready",
+        TaskState::Working => "working",
+        TaskState::Blocked => "blocked",
+        TaskState::Done => "done",
+        TaskState::Failed => "failed",
+        TaskState::Canceled => "canceled",
+    }
+}
+
+/// Renders a workspace's canvas for the brain, fencing all note/goal/thought
+/// text as data so nothing written on the board can steer tool calls.
+fn format_canvas(workspace: &WorkspaceId, channel: &ChannelId, canvas: &Canvas) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("Canvas for {} ({}):\n", workspace.0, channel.0);
+    if canvas.goals.is_empty() && canvas.notes.is_empty() && canvas.thoughts.is_empty() {
+        out.push_str("Empty canvas: no goals, notes or thoughts.\n");
+        return out;
+    }
+    if !canvas.goals.is_empty() {
+        out.push_str("Goals:\n");
+        for g in &canvas.goals {
+            let mut flags = Vec::new();
+            if g.stalled {
+                flags.push("stalled");
+            }
+            if g.parked.is_some() {
+                flags.push("parked");
+            }
+            match g.waits {
+                Some(Waits::Review) => flags.push("waits:review"),
+                Some(Waits::Read) => flags.push("waits:read"),
+                None => {}
+            }
+            if g.fresh {
+                flags.push("fresh");
+            }
+            let flag_str = if flags.is_empty() { String::new() } else { format!(" [{}]", flags.join(", ")) };
+            let _ = writeln!(out, "  goal {} ({}){flag_str}: {}", g.id.0, task_state_word(g.state), agent_text(&clip(&g.title, 160)));
+            if let Some(result) = &g.result {
+                let _ = writeln!(out, "    result: {}", agent_text(&clip(result, 160)));
+            }
+        }
+    }
+    if !canvas.notes.is_empty() {
+        out.push_str("Notes:\n");
+        for n in &canvas.notes {
+            let place = if let Some(goal) = &n.goal {
+                format!("filed in goal {}", goal.0)
+            } else if n.brought.as_ref().is_some_and(|b| b.waiting) {
+                "tray".to_owned()
+            } else {
+                "loose".to_owned()
+            };
+            let _ = writeln!(out, "  note {} ({place}): {}", n.id, agent_text(&clip(&n.text, 160)));
+        }
+    }
+    if !canvas.thoughts.is_empty() {
+        out.push_str("Thoughts:\n");
+        for th in &canvas.thoughts {
+            let kind = match th.kind {
+                ThinkKind::Think => "think",
+                ThinkKind::Sort => "sort",
+            };
+            let state = match &th.state {
+                ThoughtState::Thinking => "thinking",
+                ThoughtState::Answered => "answered",
+                ThoughtState::Failed { .. } => "failed",
+            };
+            let _ = writeln!(out, "  thought {} ({kind}, {state}, notes={:?})", th.id, th.notes);
+            if let Some(last) = th.said.last() {
+                let _ = writeln!(out, "    latest: {}", agent_text(&clip(&last.text, 240)));
+            }
+        }
+    }
+    out
 }
 
 /// What Miguel said, as the answer the question kind accepts. Refuses a
@@ -855,11 +1098,118 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "confirm",
-            description: "Run the stop, terminate, close_workspace or approval that was requested on an earlier spoken turn, if Miguel said yes out loud in his next message. Only his own words \"sí, confirmo\", \"confirmo\" or \"adelante\" unlock it; anything else (\"no\", \"espera\", \"para\") and the request is refused, and you ask again with the same tool. Never in the same turn as the request.",
+            description: "Run the stop, terminate, close_workspace, close_goal or approval that was requested on an earlier spoken turn, if Miguel said yes out loud in his next message. Only his own words \"sí, confirmo\", \"confirmo\" or \"adelante\" unlock it; anything else (\"no\", \"espera\", \"para\") and the request is refused, and you ask again with the same tool. Never in the same turn as the request.",
             input_schema: json!({
                 "type": "object",
                 "properties": {"id": {"type": "integer", "minimum": 1, "description": "the id the request returned"}},
                 "required": ["id"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "canvas",
+            description: "Read a workspace's canvas: its open and shelf goals, loose and filed notes, tray items and thoughts. Call this before acting on a goal or note.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"workspace": {"type": "string", "description": "workspace id, like w1"}},
+                "required": ["workspace"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "add_note",
+            description: "Add a loose note to a workspace's canvas.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id, like w1"},
+                    "text": {"type": "string", "description": "the note text"},
+                },
+                "required": ["workspace", "text"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "note_act",
+            description: "Act on one or more canvas notes: discard, restore, file (into a goal), unfile, or place (from tray onto canvas).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "notes": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "note ids from canvas()"},
+                    "action": {"type": "string", "enum": ["discard", "restore", "file", "unfile", "place"]},
+                    "goal": {"type": "string", "description": "goal id, required when action is file"},
+                },
+                "required": ["workspace", "notes", "action"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "start_goal",
+            description: "Start a new goal on a workspace's canvas, optionally gathered from existing note ids. The host starts a lead agent for it.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "text": {"type": "string", "description": "goal description"},
+                    "notes": {"type": "array", "items": {"type": "string"}, "description": "optional note ids to hand to the new goal"},
+                },
+                "required": ["workspace", "text"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "reply_goal",
+            description: "Reply inside an existing goal or thought thread on a workspace's canvas.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "thread": {"type": "string", "description": "goal or thought id from canvas()"},
+                    "text": {"type": "string", "description": "reply text"},
+                },
+                "required": ["workspace", "thread", "text"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "goal_act",
+            description: "Act on a canvas goal: nudge (wake idle lead), restart (fresh lead), park (pause agents), unpark, reviewed (mark PR/draft reviewed), or put_away (clear finished news).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "goal": {"type": "string", "description": "goal id from canvas()"},
+                    "action": {"type": "string", "enum": ["nudge", "restart", "park", "unpark", "reviewed", "put_away"]},
+                },
+                "required": ["workspace", "goal", "action"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "think",
+            description: "Ask a read-only headless agent to think through canvas notes (kind: think) or propose bundles (kind: sort). Changes nothing on disk.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "notes": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "note ids from canvas()"},
+                    "kind": {"type": "string", "enum": ["think", "sort"], "description": "think (default) or sort"},
+                },
+                "required": ["workspace", "notes"],
+                "additionalProperties": false,
+            }),
+        },
+        Spec {
+            name: "close_goal",
+            description: "Cancel and close a goal on a workspace's canvas. Runs at once when Miguel asked to close it in this spoken turn; otherwise asks first.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "workspace id"},
+                    "goal": {"type": "string", "description": "goal id from canvas()"},
+                },
+                "required": ["workspace", "goal"],
                 "additionalProperties": false,
             }),
         },
@@ -1482,5 +1832,137 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn canvas_tools_parse_and_gate_properly() {
+        let canvas_read = Tool::parse("canvas", Some(&json!({"workspace": "w1"}))).unwrap();
+        assert_eq!(gate(&canvas_read, event(1, 0), None, &BTreeSet::new(), None), Ok(()));
+
+        let add = Tool::parse("add_note", Some(&json!({"workspace": "w1", "text": "check voice latency"}))).unwrap();
+        assert_eq!(gate(&add, event(1, 0), None, &BTreeSet::new(), None), Err(Refusal::EventTurn));
+        assert_eq!(gate(&add, speech(2, 1), None, &BTreeSet::new(), Some("apunta una nota")), Ok(()));
+
+        let file = Tool::parse("note_act", Some(&json!({"workspace": "w1", "notes": ["n1"], "action": "file", "goal": "g1"}))).unwrap();
+        assert!(matches!(file, Tool::NoteAct { .. }));
+        assert!(parse_note_act("file", None).is_err());
+        assert_eq!(parse_note_act("file", Some(TaskId("g1".into()))).unwrap(), NoteAct::File { goal: TaskId("g1".into()) });
+        assert_eq!(parse_goal_act("nudge").unwrap(), GoalAct::Nudge);
+        assert!(parse_goal_act("nope").is_err());
+
+        let close_g = Tool::parse("close_goal", Some(&json!({"workspace": "w1", "goal": "42"}))).unwrap();
+        assert_eq!(gate(&close_g, event(1, 0), None, &BTreeSet::new(), None), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn canvas_tools_drive_gateway_end_to_end() {
+        use at_proto::{Author, CanvasNote, ChannelSummary, GoalStanding};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (seen_tx, mut seen_rx): (mpsc::UnboundedSender<ClientMsg>, UnboundedReceiver<ClientMsg>) = mpsc::unbounded_channel();
+
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: ClientMsg = decode_line(&line).unwrap();
+                let _ = seen_tx.send(msg.clone());
+                let reply = match msg {
+                    ClientMsg::Hello { .. } => {
+                        let fleet = ServerMsg::Fleet(ProtoFleet {
+                            revision: Revision(1),
+                            workspaces: vec![Workspace {
+                                id: WorkspaceId("w1".into()),
+                                label: "redil".into(),
+                                repo: Some("agent-terminal".into()),
+                                linked_worktree: false,
+                                path: Some("/home/u/src/agent-terminal".into()),
+                                panes: vec![],
+                                channel: Some(ChannelSummary {
+                                    id: ChannelId("agent-terminal".into()),
+                                    on_hold: 0,
+                                    in_play: 1,
+                                    goals: vec![],
+                                }),
+                            }],
+                        });
+                        w.write_all(encode_line(&fleet).unwrap().as_bytes()).await.unwrap();
+                        continue;
+                    }
+                    ClientMsg::WatchChannel { channel } => ServerMsg::Canvas {
+                        channel,
+                        canvas: Canvas {
+                            goals: vec![GoalStanding {
+                                id: TaskId("88".into()),
+                                title: "Voice canvas tools".into(),
+                                state: TaskState::Working,
+                                at: 1,
+                                stalled: false,
+                                parked: None,
+                                waits: None,
+                                reviewed: None,
+                                fresh: false,
+                                finished_at: None,
+                                result: None,
+                                pr: None,
+                                moved_at: 1,
+                                moves: vec![],
+                            }],
+                            notes: vec![CanvasNote {
+                                id: "n1".into(),
+                                by: Author::You,
+                                at: 1,
+                                text: "test smart-turn".into(),
+                                media: vec![],
+                                goal: None,
+                                told: false,
+                                brought: None,
+                            }],
+                            thoughts: vec![],
+                        },
+                    },
+                    ClientMsg::AddNote { request, .. } => ServerMsg::CanvasActed { request, id: Some("n2".into()) },
+                    ClientMsg::GoalAct { request, .. } => ServerMsg::CanvasActed { request, id: None },
+                    ClientMsg::Post { request, .. } => ServerMsg::Posted { request, id: "99".into() },
+                    ClientMsg::CloseGoal { request, .. } => ServerMsg::GoalClosed { request },
+                    _ => continue,
+                };
+                w.write_all(encode_line(&reply).unwrap().as_bytes()).await.unwrap();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("redil-voice-canvas-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = SessionDir::new(dir.clone());
+        session.mark_turn(Turn { n: 1, origin: Origin::Speech, spoken: 1 }).unwrap();
+        session.write_utterance("cierra el goal de voice").unwrap();
+
+        let fleet = Fleet::connect(&addr, session).await.unwrap();
+        let summary = fleet.run(Tool::Canvas { workspace: WorkspaceId("w1".into()) }).await.unwrap();
+        assert!(summary.contains("goal 88 (working)"));
+        assert!(summary.contains("<<agent_text"));
+        assert!(summary.contains("note n1 (loose)"));
+
+        let added = fleet.run(Tool::AddNote { workspace: WorkspaceId("w1".into()), text: "otra nota".into() }).await.unwrap();
+        assert!(added.contains("Added note n2"));
+
+        let started = fleet.run(Tool::StartGoal { workspace: WorkspaceId("w1".into()), text: "nuevo goal".into(), notes: vec!["n1".into()] }).await.unwrap();
+        assert!(started.contains("Started goal 99"));
+
+        let nudged = fleet.run(Tool::GoalAct { workspace: WorkspaceId("w1".into()), goal: TaskId("88".into()), action: "nudge".into() }).await.unwrap();
+        assert!(nudged.contains("Applied nudge to goal 88"));
+
+        let closed = fleet.run(Tool::CloseGoal { workspace: WorkspaceId("w1".into()), goal: TaskId("88".into()) }).await.unwrap();
+        assert!(closed.contains("Closed goal 88"));
+
+        let mut types = Vec::new();
+        while let Ok(m) = seen_rx.try_recv() {
+            types.push(std::mem::discriminant(&m));
+        }
+        assert!(types.len() >= 6);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

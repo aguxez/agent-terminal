@@ -291,7 +291,13 @@ mod tests {
         send(&mut write, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
         let listed = receive(&mut reader).await;
         let names: Vec<&str> = listed["result"]["tools"].as_array().expect("tools").iter().filter_map(|tool| tool["name"].as_str()).collect();
-        assert_eq!(names, ["fleet", "read", "tell", "start", "new_workspace", "new_worktree", "answer", "stop", "terminate", "close_workspace", "confirm"]);
+        assert_eq!(
+            names,
+            [
+                "fleet", "read", "tell", "start", "new_workspace", "new_worktree", "answer", "stop", "terminate", "close_workspace", "confirm",
+                "canvas", "add_note", "note_act", "start_goal", "reply_goal", "goal_act", "think", "close_goal"
+            ]
+        );
         assert_eq!(listed["result"]["tools"][0]["inputSchema"]["type"], "object");
 
         send(&mut write, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fleet", "arguments": {}}})).await;

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use at_proto::{AgentStatus, Harness, Launcher, Pane, PaneId, PaneKind, Question, QuestionKind, Revision, ServerMsg, Workspace, WorkspaceId};
+use at_proto::{AgentStatus, ChannelId, Harness, Launcher, Pane, PaneId, PaneKind, Question, QuestionKind, Revision, ServerMsg, Workspace, WorkspaceId};
 
 /// Something in the fleet changed in a way the conductor may say out loud.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +106,10 @@ impl FleetView {
         self.workspaces.iter().find(|w| &w.id == id)
     }
 
+    pub fn channel_of(&self, id: &WorkspaceId) -> Option<&ChannelId> {
+        self.workspace(id)?.channel.as_ref().map(|c| &c.id)
+    }
+
     pub fn question(&self, pane: &PaneId) -> Option<&Question> {
         self.questions.get(pane)
     }
@@ -127,6 +131,18 @@ impl FleetView {
             }
             if let Some(path) = &ws.path {
                 let _ = write!(out, " at {path}");
+            }
+            if let Some(ch) = &ws.channel {
+                let _ = write!(out, " [canvas {}:", ch.id.0);
+                if ch.goals.is_empty() {
+                    out.push_str(" no open goals");
+                } else {
+                    let _ = write!(out, " {} open goal(s)", ch.goals.len());
+                }
+                if ch.on_hold > 0 {
+                    let _ = write!(out, ", {} needs you", ch.on_hold);
+                }
+                out.push(']');
             }
             out.push('\n');
             for pane in &ws.panes {
