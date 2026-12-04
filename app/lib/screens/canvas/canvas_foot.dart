@@ -98,6 +98,14 @@ class CanvasFoot extends StatelessWidget {
             Wrap(
               spacing: AtSpace.space1,
               children: [
+                if (desk.thoughtMore case final more?)
+                  TextKey(
+                    'all ${more.count}',
+                    label: 'Gather all ${more.count} notes',
+                    onTap: desk.gatherThoughtAll,
+                    color: AtColors.accText,
+                    padding: 6,
+                  ),
                 TextKey('add to goal…', onTap: desk.aside.homes.isEmpty ? null : onAddToGoal, ink: true, padding: 6),
                 TextKey('discard', onTap: desk.discard, ink: true, padding: 6),
                 TextKey('clear', onTap: desk.clear, ink: true, padding: 6),

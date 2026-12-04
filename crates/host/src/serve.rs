@@ -1132,7 +1132,8 @@ impl Host {
                 Err(error) => return Err(format!("uploading to the board failed: {error}")),
             }
         };
-        let covered = crate::board::notes::carry(&gathered, &mut attachments);
+        let carrying: Vec<_> = gathered.iter().filter(|root| crate::board::notes::is_note(root)).cloned().collect();
+        let covered = crate::board::notes::carry(&carrying, &mut attachments);
         let id = board
             .post_message(&channel.0, &text, thread, &attachments)
             .await
@@ -1158,7 +1159,7 @@ impl Host {
             _ => {}
         }
         if !notes.is_empty() {
-            self.gather(board, &id, notes, &covered).await?;
+            self.gather(board, &id, &gathered, &covered).await?;
             self.directory.bump();
         }
         // A word in a thought's thread asks its agent again.

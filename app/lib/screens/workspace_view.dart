@@ -457,7 +457,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   bool _startGathered(String words) {
     if (!mounted || !_canStart) return false;
-    if (!_postGoal(words, notes: [for (final card in _desk.picked) ?card.note?.id])) return false;
+    if (!_postGoal(words, notes: _desk.handedIds)) return false;
     _desk.clear();
     return true;
   }

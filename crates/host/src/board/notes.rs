@@ -384,7 +384,7 @@ pub fn by_person(message: &Message, principal: &str) -> bool {
 /// The person's message a thought still owes an answer: the thread ends with
 /// it, the root counting when nothing was said, and it has not failed.
 pub fn owed<'a>(root: &'a Message, last: Option<&'a Message>, principal: &str) -> Option<&'a str> {
-    if !is_thought(root) || discarded(root) {
+    if !is_thought(root) || discarded(root) || root.labels.contains_key(BEGAN_LABEL) {
         return None;
     }
     let newest = last.unwrap_or(root);
@@ -459,11 +459,19 @@ pub fn thought(detail: &Detail, open: &[Home], faces: &Faces) -> Thought {
     Thought { id: root.id.clone(), at: at_of(root), kind, notes, state, by, said, bundles }
 }
 
-/// The thought roots a canvas carries: the newest not discarded, oldest first.
+/// The thought roots a canvas carries, oldest first: the newest `THOUGHTS`
+/// that think and the newest `THOUGHTS` sorts, neither pushing out the other,
+/// none discarded or already handed to a goal.
 pub fn shown(thoughts: &[TaskThread]) -> Vec<&TaskThread> {
-    let mut kept: Vec<&TaskThread> = thoughts.iter().filter(|thread| is_thought(&thread.message) && !discarded(&thread.message)).collect();
+    let mut kept: Vec<&TaskThread> = thoughts
+        .iter()
+        .filter(|thread| is_thought(&thread.message) && !discarded(&thread.message) && !thread.message.labels.contains_key(BEGAN_LABEL))
+        .collect();
     kept.sort_by(|left, right| goals::id_rank(&left.message.id).cmp(&goals::id_rank(&right.message.id)));
-    kept.split_off(kept.len().saturating_sub(THOUGHTS))
+    let (sorts, thinks): (Vec<_>, Vec<_>) = kept.into_iter().partition(|thread| kind_of(&thread.message) == ThinkKind::Sort);
+    let mut shown: Vec<&TaskThread> = [sorts, thinks].into_iter().flat_map(|group| group.into_iter().rev().take(THOUGHTS)).collect();
+    shown.sort_by(|left, right| goals::id_rank(&left.message.id).cmp(&goals::id_rank(&right.message.id)));
+    shown
 }
 
 /// What a headless agent is asked: the notes, the open goals, what was said
@@ -716,6 +724,40 @@ mod tests {
         let again = thread(json!({"think": "think", "think.failed": "70"}), &[("72", ME, "try again")]);
         assert_eq!(owed(&again.message, again.replies.last(), ME), Some("72"));
         assert_eq!(owed(&answered.message, answered.replies.last(), ME), None);
+    }
+
+    fn root(id: &str, kind: &str, extra: Value) -> TaskThread {
+        let mut labels = extra;
+        labels[THINK_LABEL] = json!(kind);
+        TaskThread { message: message(json!({"id": id, "text": "think", "labels": labels, "by": {"actor": ME}})), replies: 0, last: None }
+    }
+
+    fn ids(shown: &[&TaskThread]) -> Vec<String> {
+        shown.iter().map(|thread| thread.message.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_thought_that_began_a_goal_is_neither_shown_nor_owed_an_answer() {
+        let began = root("70", "think", json!({BEGAN_LABEL: "80"}));
+        let open = root("71", "think", json!({}));
+        let all = [began.clone(), open];
+        assert_eq!(ids(&shown(&all)), ["71"]);
+        assert_eq!(owed(&began.message, None, ME), None);
+        assert_eq!(owed(&all[1].message, None, ME), Some("71"));
+    }
+
+    #[test]
+    fn sorts_do_not_push_the_thoughts_that_think_off_the_canvas() {
+        let mut all = vec![root("10", "think", json!({})), root("11", "think", json!({}))];
+        all.extend((20..20 + THOUGHTS * 2).map(|id| root(&id.to_string(), "sort", json!({}))));
+        let kept = ids(&shown(&all));
+        assert!(kept.contains(&"10".to_owned()) && kept.contains(&"11".to_owned()), "{kept:?}");
+        assert_eq!(kept.iter().filter(|id| id.as_str() >= "20").count(), THOUGHTS, "{kept:?}");
+        let mut thinks: Vec<_> = (30..30 + THOUGHTS + 2).map(|id| root(&id.to_string(), "think", json!({}))).collect();
+        thinks.push(root("90", "sort", json!({})));
+        let kept = ids(&shown(&thinks));
+        assert_eq!(kept.len(), THOUGHTS + 1, "{kept:?}");
+        assert!(!kept.contains(&"30".to_owned()) && kept.contains(&"90".to_owned()), "{kept:?}");
     }
 
     #[test]

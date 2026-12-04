@@ -720,11 +720,20 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
   final free = {for (final card in loose) card.id};
   final held = <String>{};
   for (final thought in thoughts) {
-    if (thought.kind != ThinkKind.think || thought.state is ThoughtFailed) continue;
+    if (thought.kind != ThinkKind.think || (thought.state is ThoughtFailed && thought.said.isEmpty)) continue;
     for (final (i, note) in thought.notes.indexed) {
       if (!free.contains(note)) continue;
       used[note] = i;
       held.add(note);
+    }
+  }
+
+  // A thought handed to a goal leaves like its notes: each of its cards is put
+  // away with its turn, so it exits with the same motion.
+  for (final thought in thoughts) {
+    if (!gone.contains(thought.id)) continue;
+    for (final card in _cluster(state, thought, byId, free).cards) {
+      used[card.id] = used[thought.id] ?? 0;
     }
   }
 
@@ -735,7 +744,7 @@ CanvasAside canvasAside(AppState state, String workspaceId, WorkspaceModel works
     handed: handed,
     thoughts: [
       for (final thought in thoughts)
-        if (thought.kind == ThinkKind.think) _cluster(state, thought, byId, free),
+        if (thought.kind == ThinkKind.think && !gone.contains(thought.id)) _cluster(state, thought, byId, free),
     ],
     tray: tray,
     shelf: Shelf(waiting: waits, parked: idle, done: done),

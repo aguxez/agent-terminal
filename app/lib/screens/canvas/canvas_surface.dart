@@ -1083,16 +1083,40 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       },
       status: thinking ? AgentStatus.working : AgentStatus.done,
     );
+    final gatherable = [for (final card in thought.cards) if (card.gatherable) card.id];
+    final canGather = _desk.asks() != null && gatherable.isNotEmpty;
+    final allGathered = canGather && gatherable.every(_desk.gathered.contains);
+    void tap() {
+      unawaited(HapticFeedback.selectionClick());
+      _desk.toggleThought(thought.id);
+    }
+
+    final square = Center(child: AgentSquare(agent, size: AtSizes.hit));
     return _Detail(
       handover: _controller.handover,
       lens: _controller.lens,
       inside: false,
       shows: (lens) => lens == CanvasLens.all || lens == CanvasLens.loose || lens == CanvasLens.active && thinking,
-      child: Semantics(
-        container: true,
-        label: agent.said,
-        child: Center(child: AgentSquare(agent, size: AtSizes.hit)),
-      ),
+      child: canGather
+          ? Semantics(
+              container: true,
+              button: true,
+              toggled: allGathered,
+              label: allGathered
+                  ? 'Clear ${gatherable.length} notes from $name'
+                  : 'Gather all ${gatherable.length} notes from $name',
+              excludeSemantics: true,
+              onTap: tap,
+              child: FocusRing(
+                onActivate: tap,
+                child: Pressable(onTap: tap, child: square),
+              ),
+            )
+          : Semantics(
+              container: true,
+              label: agent.said,
+              child: square,
+            ),
     );
   }
 

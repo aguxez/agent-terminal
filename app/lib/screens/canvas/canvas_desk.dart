@@ -297,6 +297,41 @@ class CanvasDesk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Tapping an answered thought's agent tile gathers all of its gatherable
+  /// notes at once, or clears them when all are already gathered.
+  void toggleThought(String thoughtId) {
+    if (asks() == null) return;
+    final cluster = aside.thoughts.where((thought) => thought.id == thoughtId).firstOrNull;
+    if (cluster == null) return;
+    final ids = [for (final card in cluster.cards) if (card.gatherable) card.id];
+    if (ids.isEmpty) return;
+    if (ids.every(_gathered.contains)) {
+      _gathered.removeAll(ids);
+      notifyListeners();
+    } else {
+      gather(ids);
+    }
+  }
+
+  /// When any card of a thought is gathered and that thought still has
+  /// ungathered gatherable cards, offers the full set for `all N`.
+  ({int count, List<String> ids})? get thoughtMore {
+    final thoughts = {for (final card in picked) ?card.said?.thought};
+    if (thoughts.isEmpty) return null;
+    final ids = [
+      for (final cluster in aside.thoughts)
+        if (thoughts.contains(cluster.id))
+          for (final card in cluster.cards)
+            if (card.gatherable) card.id,
+    ];
+    if (ids.isEmpty || ids.every(_gathered.contains)) return null;
+    return (count: ids.length, ids: ids);
+  }
+
+  void gatherThoughtAll() {
+    if (thoughtMore case final more?) gather(more.ids);
+  }
+
   void clear() {
     if (_gathered.isEmpty) return;
     _gathered.clear();
@@ -737,7 +772,33 @@ class CanvasDesk extends ChangeNotifier {
   }
 
   /// The names of what the gathered notes carry, which goes with their goal.
-  List<String> get carried => [for (final card in picked) for (final media in card.media) mediaName(media)];
+  List<String> get carried {
+    final seen = <String>{};
+    final names = <String>[];
+    for (final card in picked) {
+      if (seen.add(card.id)) names.addAll(card.media.map(mediaName));
+      for (final id in card.said?.notes ?? const <String>[]) {
+        final note = aside.asked(id);
+        if (note != null && seen.add(note.id)) names.addAll(note.media.map(mediaName));
+      }
+    }
+    return names;
+  }
+
+  /// What the host is given to hand to a goal for the gathered cards: their
+  /// loose notes, and for each thought its id and the notes it was asked
+  /// about, each once.
+  List<String> get handedIds {
+    final ids = <String>{};
+    for (final card in picked) {
+      if (card.note case final note?) ids.add(note.id);
+      final said = card.said;
+      if (said == null) continue;
+      ids.add(said.thought);
+      ids.addAll(said.notes.where((id) => aside.asked(id) != null));
+    }
+    return ids.toList();
+  }
 
   /// The gathered notes as the start of a goal. They stay gathered until it
   /// goes.

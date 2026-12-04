@@ -1107,6 +1107,191 @@ void main() {
     });
   });
 
+  group('a thought becomes a goal with its notes (goal #11330)', () {
+    Map<String, Object?> thought({String state = 'answered', List<Map<String, Object?>>? said}) => {
+          'id': '80',
+          'at': 1795340300,
+          'kind': 'think',
+          'notes': ['61', '62'],
+          'state': {'is': state, if (state == 'failed') 'reason': 'codex did not start'},
+          'said': ?said,
+        };
+
+    final lines = [
+      {'at': 1795340400, 'by': _hermes, 'kind': 'option', 'text': 'Shoot them on Friday'},
+      {'at': 1795340401, 'by': _hermes, 'kind': 'risk', 'text': 'Light is poor'},
+    ];
+
+    List<Map<String, Object?>> withMedia() => [
+          _note('61', 'Staff photos on the team page', media: [_photoMedia]),
+          _note('62', 'Gift cards', media: [_pdfMedia]),
+          _note('63', 'Opening hours'),
+        ];
+
+    Future<_Screen> thoughtful(WidgetTester tester, {List<Map<String, Object?>>? notes}) async {
+      final screen = await _mount(tester, _state(_canvas(notes: notes ?? _three, thoughts: [thought(said: lines)])));
+      await _toNotes(tester);
+      return screen;
+    }
+
+    Future<void> gatherAndStart(WidgetTester tester, List<String> ids) async {
+      desk(tester).gather(ids);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, ids, handed) in [
+      ('every card of it', ['t80.0', 't80.1'], ['80', '61', '62']),
+      ('one card of it', ['t80.1'], ['80', '61', '62']),
+      ('cards of it with a loose note', ['t80.0', '63', 't80.1'], ['63', '80', '61', '62']),
+    ]) {
+      testWidgets('$name hands the goal the thought and the notes it was asked about, once each', (tester) async {
+        final screen = await thoughtful(tester);
+
+        await gatherAndStart(tester, ids);
+
+        expect(screen.sent.single.notes, handed);
+      });
+    }
+
+    testWidgets('the New goal sheet names what the notes it was asked about carry', (tester) async {
+      await thoughtful(tester, notes: withMedia());
+      desk(tester).gather(['t80.0']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// goes with it · photo · price-list.pdf'), findsOneWidget);
+    });
+
+    testWidgets('a goal on its way takes the thought and its notes off together, none flashing back', (tester) async {
+      final screen = await thoughtful(tester);
+      final sent = postSent(
+        _state(_canvas(notes: _three, thoughts: [thought(said: lines)])),
+        PendingPost(request: 9, channel: 'nails', text: 'Shoot on Friday', notes: ['80', '61', '62']),
+      );
+
+      await tester.pumpWidget(screen.app(sent));
+      await tester.pump();
+      for (final id in ['61', '62']) {
+        expect(_tile(id), findsNothing);
+      }
+      expect(_tile('t80.0'), findsOneWidget, reason: 'it is leaving, not gone');
+      await tester.pump(AtMotion.tExit + AtMotion.tStagger * 2);
+      await tester.pumpAndSettle();
+
+      for (final id in ['t80.0', 't80.1', '61', '62']) {
+        expect(_tile(id), findsNothing);
+      }
+      expect(_tile('63'), findsOneWidget);
+      expect(find.descendant(of: find.byType(StartingRegion), matching: find.text('// starting…')), findsOneWidget);
+    });
+
+    testWidgets('its cards leave in the order they were gathered, as notes do', (tester) async {
+      final screen = await thoughtful(tester);
+      final sent = postSent(
+        _state(_canvas(notes: _three, thoughts: [thought(said: lines)])),
+        PendingPost(request: 9, channel: 'nails', text: 'Shoot on Friday', notes: ['80', '61', '62']),
+      );
+
+      await tester.pumpWidget(screen.app(sent));
+      await tester.pump();
+      await tester.pump(AtMotion.tStagger);
+
+      final aside = canvasAside(sent, 'w17', workspaceModel(sent, 'w17'));
+      expect(aside.used.keys, containsAll(['t80.0', 't80.1']));
+      expect(aside.thoughts, isEmpty);
+      expect(aside.loose.map((card) => card.id), ['63']);
+    });
+
+    testWidgets('one that did not go gives the thought back, its notes still under it', (tester) async {
+      final screen = await thoughtful(tester);
+      final failed = postSent(
+        _state(_canvas(notes: _three, thoughts: [thought(said: lines)])),
+        PendingPost(request: 9, channel: 'nails', text: 'Shoot on Friday', notes: ['80', '61', '62']).failed('no link'),
+      );
+
+      await tester.pumpWidget(screen.app(failed));
+      await tester.pumpAndSettle();
+
+      expect(_tile('t80.0'), findsOneWidget);
+      expect(_tile('t80.1'), findsOneWidget);
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+    });
+
+    testWidgets('a follow-up that failed leaves the notes of a thought that answered under its output', (tester) async {
+      final screen = await thoughtful(tester);
+
+      await tester.pumpWidget(screen.app(_state(_canvas(notes: _three, thoughts: [thought(state: 'failed', said: lines)]))));
+      await tester.pumpAndSettle();
+
+      expect(_tile('t80.0'), findsOneWidget);
+      expect(_tile('61'), findsNothing);
+      expect(_tile('62'), findsNothing);
+
+      await tester.pumpWidget(screen.app(_state(_canvas(notes: _three, thoughts: [thought(state: 'failed')]))));
+      await tester.pumpAndSettle();
+      expect(_tile('61'), findsOneWidget);
+      expect(_tile('62'), findsOneWidget);
+    });
+
+    testWidgets('tapping the thinker tile gathers all notes of the thought and tapping again clears them', (tester) async {
+      final seated = {...thought(said: lines), 'by': _hermes};
+      await _mount(tester, _state(_canvas(notes: _three, thoughts: [seated])), size: const Size(800, 1200));
+
+      final tile = find.byKey(const ValueKey('thought 80'));
+      expect(tile, findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, {'t80.0', 't80.1'});
+      expect(find.text('2 gathered'), findsOneWidget);
+      expect(find.text('all 2'), findsNothing);
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(desk(tester).gathered, isEmpty);
+    });
+
+    testWidgets('gathering one card of a thought offers all N in the gathered bar and converts all to a goal', (tester) async {
+      final screen = await thoughtful(tester);
+
+      desk(tester).gather(['t80.0']);
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 gathered'), findsOneWidget);
+      expect(find.text('all 2'), findsOneWidget);
+
+      await tester.tap(find.text('all 2'));
+      await tester.pumpAndSettle();
+
+      expect(desk(tester).gathered, {'t80.0', 't80.1'});
+      expect(find.text('2 gathered'), findsOneWidget);
+      expect(find.text('all 2'), findsNothing);
+
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(screen.sent.single.notes, ['80', '61', '62']);
+    });
+
+    testWidgets('gathering only loose notes never shows all N', (tester) async {
+      await thoughtful(tester);
+
+      desk(tester).gather(['63']);
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 gathered'), findsOneWidget);
+      expect(find.textContaining('all '), findsNothing);
+    });
+  });
+
   group('an edit on its way (goal #10072)', () {
     final old = _note('61', 'Old words', media: [_photoMedia, _pdfMedia]);
     final kept = Media(id: _photoMedia['id']!, kind: MediaKind.photo);

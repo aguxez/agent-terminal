@@ -357,33 +357,48 @@ impl Host {
         Ok(id)
     }
 
-    /// The notes a new goal is gathered from, when each can be handed to it.
+    /// The notes and thoughts a new goal is gathered from, when each can be
+    /// handed to it. A note is read as its edits left it.
     pub(super) async fn gatherable(&self, channel: &ChannelId, ids: &[String]) -> Result<Vec<Message>, String> {
+        let mut found = Vec::new();
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(found);
         }
-        self.notes_in(self.served_board()?, channel, ids).await
+        let board = self.served_board()?;
+        for id in ids {
+            let thread = self.thread_in(board, channel, id).await?;
+            if notes::is_note(&thread.message) {
+                found.push(notes::current(&thread.message, &thread.replies));
+            } else if notes::is_thought(&thread.message) {
+                found.push(thread.message);
+            } else {
+                return Err(format!("#{id} is not a note or a thought"));
+            }
+        }
+        Ok(found)
     }
 
-    /// Hand `ids` to the goal just posted. Its lead counts as told of those
-    /// in `covered`, whose words and files the goal itself carries.
+    /// Hand `gathered` to the goal just posted. Its lead counts as told of
+    /// the notes in `covered`, whose words and files the goal itself carries;
+    /// a thought is only marked as begun, since it is not for the lead to read.
     pub(super) async fn gather(
         &self,
         board: &client::Client,
         goal: &str,
-        ids: &[String],
+        gathered: &[Message],
         covered: &BTreeSet<&str>,
     ) -> Result<(), String> {
         let now = unix_now().to_string();
-        for id in ids {
-            let mut labels = BTreeMap::from([
-                (notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned()),
-                (notes::BEGAN_LABEL.to_owned(), goal.to_owned()),
-            ]);
-            if covered.contains(id.as_str()) {
-                labels.insert(notes::TOLD_LABEL.to_owned(), now.clone());
+        for root in gathered {
+            let id = &root.id;
+            let mut labels = BTreeMap::from([(notes::BEGAN_LABEL.to_owned(), goal.to_owned())]);
+            if notes::is_note(root) {
+                labels.insert(notes::NOTE_GOAL_LABEL.to_owned(), goal.to_owned());
+                if covered.contains(id.as_str()) {
+                    labels.insert(notes::TOLD_LABEL.to_owned(), now.clone());
+                }
             }
-            board.label(id, &labels).await.map_err(|error| format!("{goal} is posted, but handing it note #{id} failed: {error}"))?;
+            board.label(id, &labels).await.map_err(|error| format!("{goal} is posted, but handing it #{id} failed: {error}"))?;
         }
         Ok(())
     }
@@ -467,6 +482,61 @@ mod tests {
             assert!(line.starts_with(&handed), "{line}");
             assert_eq!(line.contains("note.told"), told, "{line}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_goal_gathered_from_a_thought_and_its_notes_begins_all_of_them_and_carries_the_notes_files() {
+        const THOUGHT: &str = r#"{"message":{"id":"64","channel":"agent-terminal","text":"think #61 #63","labels":{"think":"think"},"by":{"actor":"local:user:ada"}},"replies":[]}"#;
+        let (url, seen) = recording_board(vec![
+            ("GET", "/messages/61", 200, CARRYING),
+            ("GET", "/messages/63", 200, PLAIN),
+            ("GET", "/messages/64", 200, THOUGHT),
+            ("POST", "/messages", 200, r#"{"message":{"id":"70"}}"#),
+            OK,
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let notes = ["64".to_owned(), "61".to_owned(), "63".to_owned()];
+        host.post(Posting {
+            channel: &channel(),
+            text: "Price list page",
+            thread: None,
+            mentions: &[],
+            media: &[],
+            files: &[],
+            resume: false,
+            terms: None,
+            agrees: None,
+            hardline: None,
+            notes: &notes,
+        })
+        .await
+        .expect("a goal");
+        let written = writes(&seen);
+        let [goal, thought, carrying, plain] = written.as_slice() else { panic!("{written:?}") };
+        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2","a3"],"channel":"agent-terminal","text":"Price list page"}"#);
+        assert_eq!(thought, r#"POST /messages/64/labels {"set":{"note.began":"70"}}"#);
+        for (line, note) in [(carrying, "61"), (plain, "63")] {
+            let handed = format!(r#"POST /messages/{note}/labels {{"set":{{"note.began":"70","note.goal":"70","note.told":""#);
+            assert!(line.starts_with(&handed), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thought_and_the_notes_a_goal_began_from_leave_the_canvas() {
+        let notes = r#"{"threads":[
+            {"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.goal":"70","note.began":"70","note.told":"9"}}}]}"#;
+        let thoughts = r#"{"threads":[
+            {"message":{"id":"64","channel":"agent-terminal","text":"think #61","labels":{"think":"think","note.began":"70"},"by":{"actor":"local:user:ada"}}}]}"#;
+        let (url, _) = recording_board(vec![
+            ("GET", "/tasks", 200, r#"{"tasks":[]}"#),
+            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, notes),
+            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, thoughts),
+        ])
+        .await;
+        let (host, _) = goal_host(&url, &[]).await;
+        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        assert!(canvas.notes.is_empty() && canvas.thoughts.is_empty(), "{canvas:?}");
     }
 
     #[tokio::test]
