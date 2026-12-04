@@ -3,12 +3,14 @@
 //! points at. The adapter only says what its own harness takes; the host
 //! writes the files ([`Launch::files`]) and types the line.
 //!
-//! Every file depends on the preset and the harness alone, never on the goal:
-//! what names the goal is the environment ([`Context::env`]), which the guard
+//! Every file depends on the preset and the harness, never on the goal: what
+//! names the goal is the environment ([`Context::env`]), which the guard
 //! reads. So one folder per preset serves every goal, and writing it twice
-//! changes nothing.
+//! changes nothing. The one thing that gathers there is which start folders
+//! are trusted ([`Merge::Trusting`]).
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use at_proto::Access;
 
@@ -94,6 +96,10 @@ pub enum Merge {
     Append(String),
     /// The base with these edits to a YAML file's blocks.
     Yaml(Vec<YamlEdit>),
+    /// A TOML config that keeps folder trust as `[projects."<folder>"]`, as
+    /// Codex's does: the base, then `append`, then each of `folders` marked
+    /// trusted, unless the file already says something about that folder.
+    Trusting { append: String, folders: BTreeSet<PathBuf> },
 }
 
 impl Merge {
@@ -111,7 +117,45 @@ impl Merge {
                 out
             }
             Self::Yaml(edits) => edits.iter().fold(base.to_owned(), |text, edit| edit.apply(&text)),
+            Self::Trusting { append, folders } => folders.iter().fold(Self::Append(append.clone()).apply(base), |text, folder| trust(text, folder)),
         }
+    }
+
+    /// This merge, also keeping the folders an earlier one trusted in the file
+    /// as it is `now`, those `exists` still finds. The file is written again
+    /// for every agent of the preset, and one just started must still find its
+    /// folder in it. Only what follows `append` is ours to keep: what comes
+    /// before it is the person's, read afresh, so trust they withdraw goes.
+    pub fn keeping(&self, now: &str, exists: impl Fn(&Path) -> bool) -> Self {
+        let mut merge = self.clone();
+        if let Self::Trusting { append, folders } = &mut merge {
+            let ours = now.split_once(append.as_str()).map_or("", |(_, ours)| ours);
+            folders.extend(trusted_folders(ours).into_iter().filter(|folder| exists(folder)));
+        }
+        merge
+    }
+}
+
+fn trusted_folders(config: &str) -> Vec<PathBuf> {
+    let Ok(table) = config.parse::<toml::Table>() else { return Vec::new() };
+    let Some(projects) = table.get("projects").and_then(toml::Value::as_table) else { return Vec::new() };
+    projects
+        .iter()
+        .filter(|(_, project)| project.get("trust_level").and_then(toml::Value::as_str) == Some("trusted"))
+        .map(|(folder, _)| PathBuf::from(folder))
+        .collect()
+}
+
+/// `config` with `folder` trusted. A config that already defines the folder,
+/// in any form, is left as it is: a second table would not parse, and what
+/// the person said about it stands.
+fn trust(config: String, folder: &Path) -> String {
+    let key = toml::Value::String(folder.to_string_lossy().into_owned()).to_string();
+    let with = Merge::Append(format!("[projects.{key}]\ntrust_level = \"trusted\"\n")).apply(&config);
+    if with.parse::<toml::Table>().is_ok() {
+        with
+    } else {
+        config
     }
 }
 
@@ -294,6 +338,44 @@ mod tests {
     fn appended_text_follows_a_blank_line() {
         assert_eq!(Merge::Append("[x]\n".into()).apply("a = 1\n"), "a = 1\n\n[x]\n");
         assert_eq!(Merge::Append("[x]\n".into()).apply(""), "[x]\n");
+    }
+
+    fn trusting(folders: &[&str]) -> Merge {
+        Merge::Trusting { append: "[x]\n".into(), folders: folders.iter().map(PathBuf::from).collect() }
+    }
+
+    #[test]
+    fn a_trusted_folder_gets_a_projects_table_of_its_own() {
+        let out = trusting(&["/src/a.b \"c\""]).apply("model = \"m\"\n");
+        let table: toml::Table = out.parse().expect("toml");
+        assert_eq!(table["projects"]["/src/a.b \"c\""]["trust_level"].as_str(), Some("trusted"), "{out}");
+        assert!(out.starts_with("model = \"m\"\n\n[x]\n"), "{out}");
+    }
+
+    #[test]
+    fn a_folder_the_person_already_decided_on_is_left_as_they_said() {
+        for base in ["[projects.\"/src/a\"]\ntrust_level = \"untrusted\"\n", "projects = { \"/src/a\" = { trust_level = \"untrusted\" } }\n"] {
+            let out = trusting(&["/src/a"]).apply(base);
+            assert_eq!(out, Merge::Append("[x]\n".into()).apply(base), "{base}");
+        }
+        let kept = trusting(&["/src/b"]).apply("[projects.\"/src/a\"]\ntrust_level = \"trusted\"\n");
+        let table: toml::Table = kept.parse().expect("toml");
+        assert_eq!(table["projects"].as_table().map(toml::Table::len), Some(2), "{kept}");
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_folders_still_there_and_changes_nothing_the_second_time() {
+        let first = trusting(&["/src/a"]).apply("");
+        let gone = trusting(&["/src/gone"]).keeping(&first, |_| true).apply("");
+        let next = trusting(&["/src/b"]).keeping(&gone, |folder| folder != Path::new("/src/gone")).apply("");
+        assert_eq!(trusted_folders(&next), [PathBuf::from("/src/a"), PathBuf::from("/src/b")]);
+        assert_eq!(trusting(&["/src/a"]).keeping(&next, |_| true).apply(""), next);
+    }
+
+    #[test]
+    fn trust_the_person_withdraws_from_their_file_is_not_kept() {
+        let before = trusting(&["/src/b"]).apply("[projects.\"/src/theirs\"]\ntrust_level = \"trusted\"\n");
+        assert_eq!(trusting(&["/src/b"]).keeping(&before, |_| true).apply(""), trusting(&["/src/b"]).apply(""));
     }
 
     #[test]

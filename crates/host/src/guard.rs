@@ -129,7 +129,7 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
     };
     let call = match adapter.hook_call(payload) {
         Hook::Shell(call) => call,
-        Hook::NotShell => return Judged::allow(adapter.hook_allow(Some(ctx.access)), Vec::new()),
+        Hook::NotShell => return Judged::allow(adapter.hook_unjudged(Some(ctx.access)), Vec::new()),
         Hook::Unreadable => return Judged::refuse(adapter.hook_deny("Refused: the guard could not read this hook's payload. Tell the person."), "unreadable-hook"),
     };
     let dir = call.cwd.clone().unwrap_or_else(|| ctx.worktree.clone());
@@ -265,8 +265,24 @@ mod tests {
 
     #[test]
     fn a_command_that_crosses_nothing_runs() {
+        let safe = CODEX.replace("git push --force origin work", "git push origin goal-3726");
+        assert_ne!(safe, CODEX);
+        assert_eq!(run(&Harness::Codex, &safe, &env(&[]), &OnBranch), HookAnswer::allow());
+    }
+
+    #[test]
+    fn claude_is_told_allow_for_a_cleared_command_on_the_branch_and_under_full_only() {
         let safe = CLAUDE.replace("git push --force origin work", "git push origin goal-3726");
-        assert_eq!(run(&Harness::Claude, &safe, &env(&[]), &OnBranch), HookAnswer::allow());
+        let not_shell = safe.replacen(r#""tool_name": "Bash""#, r#""tool_name": "WebFetch""#, 1);
+        assert_ne!(not_shell, safe);
+        let allow = "\"permissionDecision\":\"allow\"";
+        for access in ["ask", "branch", "full"] {
+            let said = |payload: &str| run(&Harness::Claude, payload, &env(&[("AT_GUARD_ACCESS", access)]), &OnBranch);
+            assert_eq!(said(&safe).stdout.contains(allow), access != "ask", "{access}: {}", said(&safe).stdout);
+            assert_eq!(said(&not_shell), HookAnswer::allow(), "{access}: not judged, so not vouched for");
+            assert!(said(CLAUDE).stdout.contains("\"permissionDecision\":\"deny\""), "{access}");
+        }
+        assert_eq!(run(&Harness::Claude, &safe, &|_| None, &OnBranch), HookAnswer::allow(), "no goal, nothing said");
     }
 
     #[test]

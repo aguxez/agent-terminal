@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use at_harness::launch::{Body, File, Guard, Launch, TreeFile};
+use at_harness::launch::{Guard, Launch, TreeFile};
+use at_harness::permission::Request;
 use at_harness::{guard, Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
 use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
 
@@ -13,6 +14,7 @@ mod working;
 mod subagents;
 mod commands;
 mod models;
+mod permission;
 mod background;
 
 pub use commands::slash_commands;
@@ -40,30 +42,39 @@ impl Adapter for Antigravity {
         guard::HookAnswer::json(serde_json::json!({"decision": decision}))
     }
 
+    fn permission_request(&self, tool_call: &serde_json::Value) -> Request {
+        permission::read(tool_call)
+    }
+
     fn agent(&self) -> &'static str { "agy" }
     fn launch_args(&self) -> &'static [&'static str] { &[] }
 
     /// Ask launches `strict`, so the person answers each tool; stay on the
     /// branch runs `--mode auto` in the sandbox; go full skips permissions.
+    /// Every preset trusts the folder it starts in for that session, since
+    /// `agy` asks about each new path, even under a trusted parent, and every
+    /// goal tree is one. It goes inline: a settings file in the preset's
+    /// folder would be overwritten with the next agent's folder.
     /// Every preset writes the guard's hook into the folder the agent starts in,
     /// kept out of git. Each top-level key of `.agents/hooks.json` is a hook's
     /// name wrapping its events; an event written at the top level is ignored.
     fn launch(&self, access: Access, guard: &Guard) -> Launch {
-        let (args, files) = match access {
-            Access::Ask => {
-                let path = guard.dir.join("agy-settings.json");
-                let settings = serde_json::json!({ "toolPermission": "strict" });
-                let args = vec!["--settings".to_owned(), path.to_string_lossy().into_owned()];
-                (args, vec![File { path, body: Body::Text(format!("{settings:#}\n")) }])
-            }
-            Access::Branch => (["--mode", "auto", "--sandbox"].map(str::to_owned).to_vec(), Vec::new()),
-            Access::Full => (vec!["--dangerously-skip-permissions".to_owned()], Vec::new()),
+        let mode: &[&str] = match access {
+            Access::Ask => &[],
+            Access::Branch => &["--mode", "auto", "--sandbox"],
+            Access::Full => &["--dangerously-skip-permissions"],
         };
+        let mut settings = serde_json::json!({ "trustedWorkspaces": [guard.tree.to_string_lossy()] });
+        if access == Access::Ask {
+            settings["toolPermission"] = "strict".into();
+        }
+        let mut args: Vec<String> = mode.iter().map(|arg| (*arg).to_owned()).collect();
+        args.extend(["--settings".to_owned(), settings.to_string()]);
         let hooks = serde_json::json!({ "redil-guard": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] } });
         Launch {
             args,
             env: Vec::new(),
-            files,
+            files: Vec::new(),
             in_tree: vec![TreeFile { rel: ".agents/hooks.json".into(), text: format!("{hooks:#}\n") }],
         }
     }

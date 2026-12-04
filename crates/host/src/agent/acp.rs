@@ -1,10 +1,12 @@
 //! The ACP (Agent Client Protocol) binding: the client side of `hermes acp`
 //! and `agy acp`, over any byte stream.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use at_a2a::{Choice, Question, StopReason};
+use at_harness::permission::{on_branch, Request};
+use at_harness::Adapter;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -16,6 +18,53 @@ use super::transcript;
 
 /// The ids of permission requests the agent is still waiting on.
 type Asked = Arc<Mutex<Vec<Value>>>;
+
+/// Which permission requests the driver allows by itself (`allow_once`); the
+/// rest are left to the event stream.
+#[derive(Clone)]
+pub enum Allows {
+    Nothing,
+    /// Every file edit: `hermes acp` asks before each write, which its TUI
+    /// never does, and a driver's question reaches nobody yet.
+    Edits,
+    /// A goal's *stay on the branch* or *go full*: what [`on_branch`] allows in
+    /// `tree`, as `adapter` reads each request.
+    OnBranch { adapter: &'static dyn Adapter, tree: PathBuf },
+}
+
+impl Allows {
+    fn allows(&self, tool_call: &Value) -> bool {
+        match self {
+            Allows::Nothing => false,
+            Allows::Edits => tool_call.get("kind").and_then(Value::as_str) == Some("edit"),
+            Allows::OnBranch { adapter, tree } => {
+                let request = match adapter.permission_request(tool_call) {
+                    Request::Edit(paths) => paths.iter().map(|path| resolved(path)).collect::<Option<_>>().map_or(Request::Other, Request::Edit),
+                    other => other,
+                };
+                tree.canonicalize().is_ok_and(|tree| on_branch(&request, &tree))
+            }
+        }
+    }
+}
+
+/// Where a write to `path` lands: the links of the part that exists followed,
+/// the part still to be made kept as written. None for a path that climbs, or
+/// whose existing part does not resolve (a link to nowhere).
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut there = path;
+    let mut missing = Vec::new();
+    while there.symlink_metadata().is_err() {
+        missing.push(there.file_name()?);
+        there = there.parent()?;
+    }
+    let mut real = there.canonicalize().ok()?;
+    real.extend(missing.into_iter().rev());
+    Some(real)
+}
 
 pub struct Acp {
     peer: Peer,
@@ -70,7 +119,7 @@ struct ToolFields {
 #[serde(rename_all = "camelCase")]
 struct PermissionParams {
     options: Vec<PermissionOption>,
-    tool_call: PermissionTool,
+    tool_call: Value,
 }
 
 #[derive(Deserialize)]
@@ -79,12 +128,6 @@ struct PermissionOption {
     option_id: String,
     name: String,
     kind: String,
-}
-
-#[derive(Deserialize)]
-struct PermissionTool {
-    title: Option<String>,
-    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -107,19 +150,17 @@ impl Acp {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start_with(reader, writer, cwd, resume, model, false).await
+        Self::start_with(reader, writer, cwd, resume, model, Allows::Nothing).await
     }
 
-    /// [`Acp::start`], answering the agent's file-edit requests itself when
-    /// `allow_edits`: `hermes acp` asks before every write, which its TUI
-    /// never does, and a driver's question reaches nobody yet.
+    /// [`Acp::start`], answering itself the permission requests `allows` covers.
     pub async fn start_with<R, W>(
         reader: R,
         writer: W,
         cwd: &Path,
         resume: Option<&str>,
         model: Option<&str>,
-        allow_edits: bool,
+        allows: Allows,
     ) -> anyhow::Result<(Acp, String, mpsc::Receiver<Event>)>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -128,7 +169,7 @@ impl Acp {
         let (peer, incoming) = Peer::spawn(reader, writer);
         let (events, events_rx) = mpsc::channel(256);
         let asked = Asked::default();
-        tokio::spawn(pump(peer.clone(), asked.clone(), incoming, events, allow_edits));
+        tokio::spawn(pump(peer.clone(), asked.clone(), incoming, events, allows));
 
         peer.call(
             "initialize",
@@ -227,12 +268,12 @@ async fn set_model(peer: &Peer, session: &str, opened: Value, model: &str) -> an
     Ok(())
 }
 
-async fn pump(peer: Peer, asked: Asked, mut incoming: mpsc::UnboundedReceiver<Incoming>, events: mpsc::Sender<Event>, allow_edits: bool) {
+async fn pump(peer: Peer, asked: Asked, mut incoming: mpsc::UnboundedReceiver<Incoming>, events: mpsc::Sender<Event>, allows: Allows) {
     while let Some(message) = incoming.recv().await {
         let (event, last) = match message {
             Incoming::Notification { method, params } => (notification(&method, params), false),
             Incoming::Request { id, method, params } => {
-                let event = request(&peer, id, &method, params, allow_edits);
+                let event = request(&peer, id, &method, params, &allows);
                 if let (Some(Event::Permission { request, .. }), Ok(mut asked)) = (&event, asked.lock()) {
                     asked.push(request.clone());
                 }
@@ -268,7 +309,7 @@ fn notification(method: &str, params: Value) -> Option<Event> {
     }
 }
 
-fn request(peer: &Peer, id: Value, method: &str, params: Value, allow_edits: bool) -> Option<Event> {
+fn request(peer: &Peer, id: Value, method: &str, params: Value, allows: &Allows) -> Option<Event> {
     let asked = (method == "session/request_permission")
         .then(|| serde_json::from_value::<PermissionParams>(params).ok())
         .flatten();
@@ -278,10 +319,10 @@ fn request(peer: &Peer, id: Value, method: &str, params: Value, allow_edits: boo
         }
         return None;
     };
-    if allow_edits && asked.tool_call.kind.as_deref() == Some("edit") {
+    if allows.allows(&asked.tool_call) {
         if let Some(allow) = asked.options.iter().find(|option| option.kind == "allow_once") {
             if let Err(error) = peer.respond(id, json!({"outcome": {"outcome": "selected", "optionId": allow.option_id}})) {
-                transcript::warn(&format!("could not allow an edit: {error}"));
+                transcript::warn(&format!("could not answer a permission request: {error}"));
             }
             return None;
         }
@@ -291,7 +332,7 @@ fn request(peer: &Peer, id: Value, method: &str, params: Value, allow_edits: boo
             Value::String(text) => text.clone(),
             other => other.to_string(),
         },
-        title: asked.tool_call.title.unwrap_or_default(),
+        title: asked.tool_call.get("title").and_then(Value::as_str).unwrap_or_default().to_owned(),
         options: asked
             .options
             .into_iter()
@@ -452,7 +493,7 @@ mod tests {
         let (read, write) = client;
         let (started, _) = timeout(WAIT, async {
             tokio::join!(
-                Acp::start_with(read, write, Path::new("/work"), None, None, true),
+                Acp::start_with(read, write, Path::new("/work"), None, None, Allows::Edits),
                 fake.handshake(json!({"sessionId": "s1"}))
             )
         })
@@ -500,6 +541,91 @@ mod tests {
         let (_acp, _session, mut events) = started(&mut fake, client).await;
         fake.send(edit_request(9)).await;
         assert!(matches!(next(&mut events).await, Event::Permission { .. }));
+    }
+
+    /// A worker's tree on disk, with a link in it that leads out.
+    fn worker_tree(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("at-acp-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tree/src")).expect("tree");
+        std::fs::create_dir_all(dir.join("outside")).expect("outside");
+        if std::fs::symlink_metadata(dir.join("tree/out")).is_err() {
+            std::os::unix::fs::symlink(dir.join("outside"), dir.join("tree/out")).expect("link out");
+            std::os::unix::fs::symlink(dir.join("nowhere/file"), dir.join("tree/dangling")).expect("link to nowhere");
+        }
+        dir.canonicalize().expect("scratch folder").join("tree")
+    }
+
+    /// One of the requests `agy acp` was captured sending, moved into `tree`.
+    fn captured(id: u64, fixture: &str, tree: &str) -> Value {
+        let mut message: Value = serde_json::from_str(&fixture.replace("/work/tree", tree)).expect("the captured request");
+        message["id"] = json!(id);
+        message
+    }
+
+    const RUN_COMMAND: &str = include_str!("../../../antigravity/tests/fixtures/acp-permission-run-command.json");
+    const EDIT_FILE: &str = include_str!("../../../antigravity/tests/fixtures/acp-permission-edit-file.json");
+    const WRITE_FILE: &str = include_str!("../../../antigravity/tests/fixtures/acp-permission-write-file.json");
+
+    async fn started_on_branch(fake: &mut Fake, client: Client, tree: &Path) -> (Acp, String, mpsc::Receiver<Event>) {
+        let (read, write) = client;
+        let adapter = crate::adapters::by_agent("agy").expect("agy");
+        let allows = Allows::OnBranch { adapter, tree: tree.to_path_buf() };
+        let (started, _) = timeout(WAIT, async {
+            tokio::join!(
+                Acp::start_with(read, write, tree, None, None, allows),
+                fake.handshake(json!({"sessionId": "s1"}))
+            )
+        })
+        .await
+        .expect("start timed out");
+        started.expect("start")
+    }
+
+    #[tokio::test]
+    async fn on_the_branch_agys_commands_and_edits_in_the_tree_are_allowed_once() {
+        let tree = worker_tree("allowed");
+        let at = tree.to_string_lossy().into_owned();
+        let (client, mut fake) = pair();
+        let (_acp, _session, mut events) = started_on_branch(&mut fake, client, &tree).await;
+        let new_folder = format!("{at}/src/new/deeper");
+        for (id, request) in [
+            (1, captured(1, RUN_COMMAND, &at)),
+            (2, captured(2, EDIT_FILE, &at)),
+            (3, captured(3, WRITE_FILE, &at)),
+            (4, captured(4, WRITE_FILE, &new_folder)),
+        ] {
+            fake.send(request).await;
+            let reply = fake.recv().await;
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["result"], json!({"outcome": {"outcome": "selected", "optionId": "allow"}}));
+        }
+        assert!(events.try_recv().is_err(), "nothing is asked");
+    }
+
+    #[tokio::test]
+    async fn on_the_branch_an_edit_that_leaves_the_tree_or_an_unknown_tool_is_asked() {
+        let tree = worker_tree("asked");
+        let at = tree.to_string_lossy().into_owned();
+        let (client, mut fake) = pair();
+        let (_acp, _session, mut events) = started_on_branch(&mut fake, client, &tree).await;
+        let mut unknown = captured(5, RUN_COMMAND, &at);
+        unknown["params"]["toolCall"]["name"] = json!("browser_open");
+        unknown["params"]["toolCall"]["kind"] = json!("fetch");
+        for request in [
+            captured(1, EDIT_FILE, "/etc"),
+            captured(2, WRITE_FILE, &format!("{at}/../outside")),
+            captured(3, WRITE_FILE, &format!("{at}/out")),
+            captured(4, WRITE_FILE, &format!("{at}/.agents")).to_string().replace("notes.txt", "hooks.json").parse().expect("json"),
+            unknown,
+            captured(6, WRITE_FILE, &format!("{at}/dangling")),
+        ] {
+            let id = request["id"].clone();
+            fake.send(request).await;
+            let Event::Permission { request, .. } = next(&mut events).await else {
+                panic!("{id}: expected a permission event");
+            };
+            assert_eq!(request, id);
+        }
     }
 
     #[tokio::test]

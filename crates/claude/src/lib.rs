@@ -35,6 +35,22 @@ impl Adapter for Claude {
         guard::HookAnswer::json(serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
     }
 
+    /// Under branch and full a command the guard cleared is allowed outright:
+    /// `acceptEdits` would still ask for most of what a branch needs (cargo,
+    /// `git commit`, a redirect into `$TMPDIR`). Under ask, and on no goal,
+    /// saying nothing leaves the call to the mode.
+    fn hook_allow(&self, access: Option<Access>) -> guard::HookAnswer {
+        match access {
+            Some(Access::Branch | Access::Full) => guard::HookAnswer::json(serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})),
+            Some(Access::Ask) | None => guard::HookAnswer::allow(),
+        }
+    }
+
+    /// The guard judged nothing, so it vouches for nothing.
+    fn hook_unjudged(&self, _access: Option<Access>) -> guard::HookAnswer {
+        guard::HookAnswer::allow()
+    }
+
     fn agent(&self) -> &'static str {
         "claude"
     }

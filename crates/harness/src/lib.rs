@@ -21,6 +21,7 @@ pub mod launch;
 pub mod list;
 pub mod media;
 pub mod models;
+pub mod permission;
 pub mod process;
 pub mod reply_media;
 pub mod screen;
@@ -178,10 +179,24 @@ pub trait Adapter: Sync {
     /// How this harness's hook refuses a call, in the form the spike showed it
     /// honours under every mode (`docs/HARNESSES.md`, Access presets).
     fn hook_deny(&self, reason: &str) -> guard::HookAnswer;
-    /// How it lets one go, under the goal's `access` (None: on no goal).
-    /// Antigravity wants a `decision` on stdout; the rest say nothing.
+    /// How it lets a command the guard cleared go, under the goal's `access`
+    /// (None: on no goal). Antigravity wants a `decision` on stdout; Claude
+    /// Code is told `allow` under branch and full, where its mode would still
+    /// ask; the rest say nothing.
     fn hook_allow(&self, _access: Option<at_proto::Access>) -> guard::HookAnswer {
         guard::HookAnswer::allow()
+    }
+    /// How it lets a call go that the guard does not judge (not a shell
+    /// command). A harness whose [`Adapter::hook_allow`] vouches for the call
+    /// says here only that it has no objection.
+    fn hook_unjudged(&self, access: Option<at_proto::Access>) -> guard::HookAnswer {
+        self.hook_allow(access)
+    }
+    /// What the tool call in a headless harness's permission request is, as its
+    /// driver weighs it under a goal's access ([`permission::on_branch`]).
+    /// [`permission::Request::Other`] is left to be asked.
+    fn permission_request(&self, _tool_call: &serde_json::Value) -> permission::Request {
+        permission::Request::Other
     }
     /// The harness session the pane runs, so what the host remembers about a
     /// pane's chat ends with it. None when it cannot tell.

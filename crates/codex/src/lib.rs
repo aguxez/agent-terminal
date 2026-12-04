@@ -47,7 +47,9 @@ impl Adapter for Codex {
     /// Codex's own home is made again in the preset's folder: everything of
     /// Miguel's linked in (login, sessions, history, skills) but `config.toml`
     /// (his, plus the guard's hook marked trusted: an untrusted hook does not
-    /// run and says nothing), `hooks.json` (the guard's alone) and `rules/`
+    /// run and says nothing; and the start folder trusted, which rebuilding the
+    /// file would otherwise lose), with the update picker turned off since its
+    /// default runs an install, `hooks.json` (the guard's alone) and `rules/`
     /// (his, plus a `forbidden` rule for force-push). The mode alone does not
     /// hold: `--approve-for-me` let all three stand-ins through in the run.
     fn launch(&self, access: Access, guard: &Guard) -> Launch {
@@ -59,7 +61,7 @@ impl Adapter for Codex {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        args.extend(["-c".to_owned(), "features.hooks=true".to_owned()]);
+        args.extend(["-c", "features.hooks=true", "-c", "check_for_update_on_startup=false"].map(str::to_owned));
         let home = guard.dir.join("codex");
         let base = guard.user_home.join(".codex");
         let hook = guard.hook("codex");
@@ -75,7 +77,7 @@ impl Adapter for Codex {
             env: vec![("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned())],
             files: vec![
                 File { path: home.clone(), body: Body::Links { base: base.clone(), names: Names::Except(vec!["config.toml".into(), "hooks.json".into()]) } },
-                File { path: home.join("config.toml"), body: Body::Derived { base: base.join("config.toml"), merge: Merge::Append(trust) } },
+                File { path: home.join("config.toml"), body: Body::Derived { base: base.join("config.toml"), merge: Merge::Trusting { append: trust, folders: [guard.tree.clone()].into() } } },
                 File { path: home.join("hooks.json"), body: Body::Text(format!("{hooks:#}\n")) },
             ],
             in_tree: Vec::new(),

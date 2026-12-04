@@ -3170,7 +3170,7 @@ pub(crate) mod tests {
                 _ => None,
             })
             .expect("the lead started");
-        assert_eq!(args, ["-a", "never", "-s", "danger-full-access", "-c", "features.hooks=true"]);
+        assert_eq!(args, ["-a", "never", "-s", "danger-full-access", "-c", "features.hooks=true", "-c", "check_for_update_on_startup=false"]);
         let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         assert_eq!(get("AT_GUARD_GOAL"), Some("40"));
         assert_eq!(get("AT_GUARD_TASK"), Some("40"), "a lead's task is the goal: its Allow once is granted there");

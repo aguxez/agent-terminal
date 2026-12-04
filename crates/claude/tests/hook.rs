@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use at_harness::{guard, Adapter};
 use at_claude::Claude;
+use at_proto::Access;
 
 const PAYLOAD: &str = include_str!("fixtures/hook-pretooluse-force-push.json");
 
@@ -31,4 +32,24 @@ fn a_refusal_is_given_in_the_form_the_harness_honours() {
     assert_eq!(answer.exit, 0);
     assert!(answer.stdout.contains(r#""permissionDecision":"deny""#), "{}", answer.stdout);
     assert_eq!(adapter.hook_allow(None), guard::HookAnswer::allow());
+}
+
+#[test]
+fn a_cleared_command_is_allowed_outright_on_the_branch_and_under_full() {
+    let allow = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}"#;
+    for access in [Access::Branch, Access::Full] {
+        let answer = Claude.hook_allow(Some(access));
+        let said: serde_json::Value = serde_json::from_str(&answer.stdout).expect("json");
+        assert_eq!((said, answer.exit), (serde_json::from_str(allow).expect("json"), 0), "{access:?}");
+    }
+    for access in [Some(Access::Ask), None] {
+        assert_eq!(Claude.hook_allow(access), guard::HookAnswer::allow(), "{access:?}: the mode decides");
+    }
+}
+
+#[test]
+fn a_call_the_guard_does_not_judge_is_never_vouched_for() {
+    for access in [Some(Access::Ask), Some(Access::Branch), Some(Access::Full), None] {
+        assert_eq!(Claude.hook_unjudged(access), guard::HookAnswer::allow(), "{access:?}");
+    }
 }

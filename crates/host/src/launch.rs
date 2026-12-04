@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use at_harness::guard::{Context, ENV_GRANTS, ENV_LOG, ENV_POLICY};
 use at_harness::launch::{Body, File, Guard, Launch, TreeFile};
@@ -240,6 +241,8 @@ pub fn hermes_driver_effort(profile: &str, effort: &str, roots: &Roots, tree: &P
     }
 }
 
+static DERIVING: Mutex<()> = Mutex::new(());
+
 fn write_file(file: &File) -> io::Result<()> {
     match &file.body {
         Body::Folder => fs::create_dir_all(&file.path),
@@ -250,7 +253,10 @@ fn write_file(file: &File) -> io::Result<()> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
                 Err(error) => return Err(io::Error::new(error.kind(), format!("{} does not read: {error}", base.display()))),
             };
-            put(&file.path, &merge.apply(&base))
+            // One at a time: a rewrite reads the folders the last one trusted.
+            let _one = DERIVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = fs::read_to_string(&file.path).unwrap_or_default();
+            put(&file.path, &merge.keeping(&now, Path::is_dir).apply(&base))
         }
         Body::Links { base, names } => {
             fs::create_dir_all(&file.path)?;
@@ -399,15 +405,15 @@ mod tests {
             ("claude", Ask, "claude --permission-mode manual --settings", "ask", "claude"),
             ("claude", Branch, "claude --permission-mode acceptEdits --settings", "branch", "claude"),
             ("claude", Full, "claude --permission-mode bypassPermissions --settings", "full", "claude"),
-            ("codex", Ask, "codex -a on-request -s workspace-write -c features.hooks=true", "ask", "codex"),
-            ("codex", Branch, "codex --approve-for-me -c features.hooks=true", "branch", "codex"),
-            ("codex", Full, "codex -a never -s danger-full-access -c features.hooks=true", "full", "codex"),
+            ("codex", Ask, "codex -a on-request -s workspace-write -c features.hooks=true -c check_for_update_on_startup=false", "ask", "codex"),
+            ("codex", Branch, "codex --approve-for-me -c features.hooks=true -c check_for_update_on_startup=false", "branch", "codex"),
+            ("codex", Full, "codex -a never -s danger-full-access -c features.hooks=true -c check_for_update_on_startup=false", "full", "codex"),
             ("hermes", Ask, "hermes --tui", "ask", "hermes"),
             ("hermes", Branch, "hermes --tui", "branch", "hermes"),
             ("hermes", Full, "hermes --tui --yolo", "full", "hermes"),
-            ("agy", Ask, "agy --settings", "ask", "agy"),
-            ("agy", Branch, "agy --mode auto --sandbox", "branch", "agy"),
-            ("agy", Full, "agy --dangerously-skip-permissions", "full", "agy"),
+            ("agy", Ask, r#"agy --settings '{"toolPermission":"strict","trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "ask", "agy"),
+            ("agy", Branch, r#"agy --mode auto --sandbox --settings '{"trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "branch", "agy"),
+            ("agy", Full, r#"agy --dangerously-skip-permissions --settings '{"trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "full", "agy"),
         ];
         for (kind, access, command, word, folder) in cases {
             let own = match kind {
@@ -417,7 +423,6 @@ mod tests {
             };
             let settings = match kind {
                 "claude" => format!(" {}/claude-settings.json", state(word, folder)),
-                "agy" if access == Ask => format!(" {}/agy-settings.json", state(word, folder)),
                 _ => String::new(),
             };
             assert_eq!(line(kind, access, &dir), format!("env {own}{} {command}{settings}", tail(word)), "{kind} under {word}");
@@ -438,7 +443,7 @@ mod tests {
         let governed_codex = governed("codex", Some(&codex_model), Some("xhigh"), &held(at_proto::Access::Branch), &roots(&dir), Path::new("/t")).expect("codex");
         assert_eq!(
             governed_codex.launcher.args,
-            ["--approve-for-me", "-c", "features.hooks=true", "--model", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"xhigh\""]
+            ["--approve-for-me", "-c", "features.hooks=true", "-c", "check_for_update_on_startup=false", "--model", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"xhigh\""]
         );
         assert!(governed_none("bash", &dir));
         let _ = fs::remove_dir_all(&dir);
@@ -523,6 +528,35 @@ mod tests {
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success();
         assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn a_rewrite_of_codexs_config_keeps_the_trust_of_every_start_folder_still_there() {
+        let dir = scratch("codex-trust");
+        let base = dir.join("home/.codex");
+        fs::create_dir_all(&base).expect("codex home");
+        fs::write(base.join("config.toml"), "model = \"m\"\n").expect("config");
+        let config = dir.join("state/launch/branch/codex/codex/config.toml");
+        let launch = |name: &str| {
+            let tree = dir.join(name);
+            fs::create_dir_all(&tree).expect("tree");
+            governed("codex", None, None, &held(at_proto::Access::Branch), &roots(&dir), &tree).expect("codex").write().expect("written");
+            tree
+        };
+        let trusted = || -> Vec<String> {
+            let table: toml::Table = fs::read_to_string(&config).expect("config").parse().expect("toml");
+            assert_eq!(table["model"].as_str(), Some("m"), "his config stays");
+            table["projects"].as_table().expect("projects").keys().cloned().collect()
+        };
+        let word = |tree: &Path| tree.to_string_lossy().into_owned();
+        let first = launch("goal-1");
+        let second = launch("goal-2");
+        assert_eq!(trusted(), [word(&first), word(&second)], "an agent just started still finds its folder");
+        fs::remove_dir_all(&first).expect("its tree is cleaned up");
+        let third = launch("goal-3");
+        assert_eq!(trusted(), [word(&second), word(&third)]);
+        assert_eq!(fs::read_to_string(base.join("config.toml")).expect("his"), "model = \"m\"\n", "his file is not touched");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

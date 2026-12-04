@@ -1,0 +1,38 @@
+{
+ "jsonrpc": "2.0",
+ "method": "session/request_permission",
+ "params": {
+  "sessionId": "7927efe7-5ba7-46a4-81ca-f28dd638a6b4",
+  "toolCall": {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_14528646209016694400",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "git status",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Git status check"
+   },
+   "status": "pending",
+   "kind": "execute",
+   "title": "git status",
+   "rawInput": {
+    "CommandLine": "git status",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Git status check"
+   }
+  },
+  "options": [
+   {
+    "optionId": "allow",
+    "name": "Allow",
+    "kind": "allow_once"
+   },
+   {
+    "optionId": "deny",
+    "name": "Deny",
+    "kind": "reject_once"
+   }
+  ]
+ },
+ "id": "3"
+}

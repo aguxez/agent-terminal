@@ -1,0 +1,48 @@
+{
+ "jsonrpc": "2.0",
+ "method": "session/request_permission",
+ "params": {
+  "sessionId": "7927efe7-5ba7-46a4-81ca-f28dd638a6b4",
+  "toolCall": {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_10620002788765155987",
+   "name": "write_file",
+   "args": {
+    "Content": "hello\n",
+    "Path": "/work/tree/notes.txt"
+   },
+   "status": "pending",
+   "kind": "edit",
+   "title": "File notes.txt",
+   "locations": [
+    {
+     "path": "/work/tree/notes.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "hello\n",
+    "Path": "/work/tree/notes.txt"
+   },
+   "content": [
+    {
+     "type": "diff",
+     "path": "/work/tree/notes.txt",
+     "newText": "hello\n"
+    }
+   ]
+  },
+  "options": [
+   {
+    "optionId": "allow",
+    "name": "Allow",
+    "kind": "allow_once"
+   },
+   {
+    "optionId": "deny",
+    "name": "Deny",
+    "kind": "reject_once"
+   }
+  ]
+ },
+ "id": "2"
+}

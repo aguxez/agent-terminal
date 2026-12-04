@@ -56,12 +56,16 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// What `access` asks of a headless `kind` beyond its preset's environment:
 /// Hermes takes `--yolo` for full access, Codex takes `-c features.hooks=true`
 /// before `app-server`, and Claude keeps its governed launcher's
-/// `--permission-mode <mode> --settings <file>`.
+/// `--permission-mode <mode> --settings <file>`. agy takes its terminal
+/// preset's `--dangerously-skip-permissions` for full access and nothing for
+/// the branch, where its driver answers: headless, `--mode auto` still asks
+/// for everything and `--sandbox` made the tree read-only to `rm`.
 pub fn headless_args(kind: &str, access: at_proto::Access, launcher_args: &[String]) -> Vec<String> {
     match (kind, access) {
         ("hermes", at_proto::Access::Full) => vec!["--yolo".to_owned()],
         ("codex", _) => vec!["-c".to_owned(), "features.hooks=true".to_owned()],
         ("claude", _) => launcher_args.to_vec(),
+        ("agy", at_proto::Access::Full) => vec!["--dangerously-skip-permissions".to_owned()],
         _ => Vec::new(),
     }
 }
@@ -1599,7 +1603,8 @@ mod tests {
             headless_args("claude", at_proto::Access::Branch, &["--permission-mode".into(), "acceptEdits".into(), "--settings".into(), "/s.json".into()]),
             ["--permission-mode", "acceptEdits", "--settings", "/s.json"]
         );
-        assert!(headless_args("agy", at_proto::Access::Full, &[]).is_empty());
+        assert_eq!(headless_args("agy", at_proto::Access::Full, &[]), ["--dangerously-skip-permissions"]);
+        assert!(headless_args("agy", at_proto::Access::Branch, &["--mode".into(), "auto".into(), "--sandbox".into()]).is_empty());
     }
 
     #[test]
@@ -1615,6 +1620,9 @@ mod tests {
         assert_eq!(headless_args("codex", Full, &[]), hooks);
         assert_eq!(headless_args("claude", Branch, &claude("acceptEdits")), claude("acceptEdits"));
         assert_eq!(headless_args("claude", Full, &claude("bypassPermissions")), claude("bypassPermissions"));
+        let preset = ["--mode".to_owned(), "auto".to_owned(), "--sandbox".to_owned()];
+        assert_eq!(headless_args("agy", Branch, &preset), Vec::<String>::new());
+        assert_eq!(headless_args("agy", Full, &["--dangerously-skip-permissions".to_owned()]), ["--dangerously-skip-permissions"]);
     }
 
     #[test]

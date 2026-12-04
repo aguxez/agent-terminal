@@ -1,0 +1,51 @@
+{
+ "jsonrpc": "2.0",
+ "method": "session/request_permission",
+ "params": {
+  "sessionId": "7927efe7-5ba7-46a4-81ca-f28dd638a6b4",
+  "toolCall": {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_9232457712675241844",
+   "name": "edit_file",
+   "args": {
+    "Path": "/work/tree/README.md",
+    "Replacement": "A throwaway repository.\nedited",
+    "Target": "A throwaway repository."
+   },
+   "status": "pending",
+   "kind": "edit",
+   "title": "File README.md",
+   "locations": [
+    {
+     "path": "/work/tree/README.md"
+    }
+   ],
+   "rawInput": {
+    "Path": "/work/tree/README.md",
+    "Replacement": "A throwaway repository.\nedited",
+    "Target": "A throwaway repository."
+   },
+   "content": [
+    {
+     "type": "diff",
+     "path": "/work/tree/README.md",
+     "newText": "A throwaway repository.\nedited",
+     "oldText": "A throwaway repository."
+    }
+   ]
+  },
+  "options": [
+   {
+    "optionId": "allow",
+    "name": "Allow",
+    "kind": "allow_once"
+   },
+   {
+    "optionId": "deny",
+    "name": "Deny",
+    "kind": "reject_once"
+   }
+  ]
+ },
+ "id": "1"
+}

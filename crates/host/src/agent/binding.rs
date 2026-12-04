@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
-use super::acp::Acp;
+use super::acp::{Acp, Allows};
 use super::claude::Claude;
 use super::codex::Codex;
 use super::run::{AgentOptions, Harness};
@@ -87,14 +87,13 @@ pub async fn start(
 ) -> anyhow::Result<Started> {
     match harness {
         Harness::Hermes | Harness::Agy => {
-            // A Hermes TUI never asks before an edit; agy's TUI does, so its driver asks too.
             let (acp, id, events) = Acp::start_with(
                 stdout,
                 stdin,
                 &options.cwd,
                 options.resume.as_deref(),
                 options.model.as_deref(),
-                harness == Harness::Hermes && !options.read_only,
+                allows(options),
             )
             .await?;
             Ok(Started {
@@ -125,6 +124,23 @@ pub async fn start(
                 events,
             })
         }
+    }
+}
+
+/// What an ACP driver answers itself. A Hermes TUI never asks before an edit.
+/// agy asks for every command and edit headless, whatever its mode, so under a
+/// goal's *stay on the branch* or *go full* its driver answers what the preset
+/// would let a terminal do on the branch.
+fn allows(options: &AgentOptions) -> Allows {
+    use at_proto::Access::{Branch, Full};
+    if options.read_only {
+        return Allows::Nothing;
+    }
+    match (options.harness, options.access) {
+        (Harness::Hermes, _) => Allows::Edits,
+        (Harness::Agy, Some(Branch | Full)) => crate::adapters::by_agent(options.harness.name())
+            .map_or(Allows::Nothing, |adapter| Allows::OnBranch { adapter, tree: options.cwd.clone() }),
+        _ => Allows::Nothing,
     }
 }
 
@@ -284,6 +300,33 @@ mod tests {
         }
         let ungoverned = command_line(&options(Harness::Claude));
         assert!(!ungoverned.iter().any(|arg| arg == "--permission-mode"));
+    }
+
+    #[test]
+    fn what_an_acp_driver_answers_itself_per_harness_and_access() {
+        use at_proto::Access::{Ask, Branch, Full};
+        let answers = |harness: Harness, access: Option<at_proto::Access>, read_only: bool| {
+            let mut opts = options(harness);
+            opts.access = access;
+            opts.read_only = read_only;
+            match allows(&opts) {
+                Allows::Nothing => "nothing",
+                Allows::Edits => "edits",
+                Allows::OnBranch { adapter, tree } => {
+                    assert_eq!((adapter.agent(), tree), ("agy", PathBuf::from("/w")));
+                    "on the branch"
+                }
+            }
+        };
+        for access in [None, Some(Ask), Some(Branch), Some(Full)] {
+            assert_eq!(answers(Harness::Hermes, access, false), "edits");
+            assert_eq!(answers(Harness::Hermes, access, true), "nothing");
+            assert_eq!(answers(Harness::Agy, access, true), "nothing", "a thinker is held to reading");
+        }
+        assert_eq!(answers(Harness::Agy, None, false), "nothing");
+        assert_eq!(answers(Harness::Agy, Some(Ask), false), "nothing");
+        assert_eq!(answers(Harness::Agy, Some(Branch), false), "on the branch");
+        assert_eq!(answers(Harness::Agy, Some(Full), false), "on the branch");
     }
 
     #[test]

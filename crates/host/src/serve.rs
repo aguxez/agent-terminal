@@ -6489,7 +6489,7 @@ mod tests {
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
         host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
         let (args, env) = started_with(&runtime).expect("an agent started");
-        assert_eq!(args, ["--approve-for-me", "-c", "features.hooks=true"]);
+        assert_eq!(args, ["--approve-for-me", "-c", "features.hooks=true", "-c", "check_for_update_on_startup=false"]);
         let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         assert_eq!(get("AT_GUARD_GOAL"), Some("40"));
         assert_eq!(get("AT_GUARD_TASK"), Some("42"));
