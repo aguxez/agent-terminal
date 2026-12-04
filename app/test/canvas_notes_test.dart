@@ -1290,6 +1290,51 @@ void main() {
       expect(find.text('1 gathered'), findsOneWidget);
       expect(find.textContaining('all '), findsNothing);
     });
+
+    testWidgets('a thought whose original note is already filed in another goal hands only itself and loose notes', (tester) async {
+      final notes = [
+        _note('61', 'New photos for the team page', goal: '23', media: [_photoMedia]),
+        _note('62', 'Price list too', media: [_pdfMedia]),
+        _note('63', 'Different topic'),
+      ];
+      final screen = await thoughtful(tester, notes: notes);
+
+      desk(tester).gather(['t80.0']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Make a goal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('// goes with it · price-list.pdf'), findsOneWidget);
+      await tester.tap(find.text('Start the goal'));
+      await tester.pumpAndSettle();
+
+      expect(screen.sent.single.notes, ['80', '62']);
+    });
+
+    testWidgets('a failed goal started from a thought does not overlap the thought that came back', (tester) async {
+      final screen = await thoughtful(tester);
+      final failed = postSent(
+        _state(_canvas(notes: _three, thoughts: [thought(said: lines)])),
+        PendingPost(request: 9, channel: 'nails', text: 'Shoot on Friday', notes: ['80', '61', '62']).failed('no link'),
+      );
+
+      await tester.pumpWidget(screen.app(failed));
+      await tester.pumpAndSettle();
+
+      final region = tester.getRect(find.byType(StartingRegion));
+      for (final id in ['t80.0', 't80.1']) {
+        expect(region.overlaps(tester.getRect(_tile(id))), isFalse, reason: '$id overlaps failed goal');
+      }
+    });
+
+    testWidgets('a goal started from a thought stays pending while the canvas still lists the thought', (tester) async {
+      final posted = PendingPost(request: 9, channel: 'nails', text: 'Shoot on Friday', notes: ['80']).posted('23');
+      final stillThere = _state(_canvas(notes: const [], thoughts: [thought(said: lines)]));
+      final gone = _state(_canvas(notes: const [], thoughts: const []));
+
+      expect(posted.settledBy(stillThere), isFalse);
+      expect(posted.settledBy(gone), isTrue);
+    });
   });
 
   group('an edit on its way (goal #10072)', () {

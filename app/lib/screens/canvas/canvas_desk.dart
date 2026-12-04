@@ -759,10 +759,19 @@ class CanvasDesk extends ChangeNotifier {
   /// they are, and they and the rest keep their spots. Read before the canvas
   /// is laid out without them.
   void begun(String name, List<String> notes) {
-    final at = [for (final id in notes) ?controller.layout.notes[id]];
+    final layout = controller.layout;
+    final at = [
+      for (final id in notes) ...[
+        ?layout.notes[id],
+        if (layout.thoughts[id] case final seat? when !seat.isEmpty) seat,
+        for (final cluster in aside.thoughts)
+          if (cluster.id == id)
+            for (final card in cluster.cards) ?layout.notes[card.id],
+      ],
+    ];
     if (at.isEmpty) return;
     _holdLoose();
-    places.putIfAbsent(goalPlace(name), () => goalSpot(at, controller.layout.metrics));
+    places.putIfAbsent(goalPlace(name), () => goalSpot(at, layout.metrics));
   }
 
   /// Where a carried note was put down.
@@ -779,14 +788,14 @@ class CanvasDesk extends ChangeNotifier {
       if (seen.add(card.id)) names.addAll(card.media.map(mediaName));
       for (final id in card.said?.notes ?? const <String>[]) {
         final note = aside.asked(id);
-        if (note != null && seen.add(note.id)) names.addAll(note.media.map(mediaName));
+        if (note != null && note.loose && seen.add(note.id)) names.addAll(note.media.map(mediaName));
       }
     }
     return names;
   }
 
   /// What the host is given to hand to a goal for the gathered cards: their
-  /// loose notes, and for each thought its id and the notes it was asked
+  /// loose notes, and for each thought its id and the loose notes it was asked
   /// about, each once.
   List<String> get handedIds {
     final ids = <String>{};
@@ -795,7 +804,7 @@ class CanvasDesk extends ChangeNotifier {
       final said = card.said;
       if (said == null) continue;
       ids.add(said.thought);
-      ids.addAll(said.notes.where((id) => aside.asked(id) != null));
+      ids.addAll(said.notes.where((id) => aside.asked(id)?.loose ?? false));
     }
     return ids.toList();
   }

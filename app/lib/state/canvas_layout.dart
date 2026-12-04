@@ -321,10 +321,14 @@ CanvasLayout layoutCanvas({
     final tall = head + thought.cards.fold(0.0, (sum, card) => sum + card.height + metrics.noteGap);
     final size = Size(metrics.agentNoteWidth, math.max(tall, metrics.thoughtRoom));
     var kept = places[thoughtPlace(thought.id)];
-    // Seated where a note was that has come back: it steps beside it.
-    if (kept != null && thought.failed) {
+    // Seated where a goal region now stands, or a note that has come back: it
+    // steps into a clear spot.
+    if (kept != null) {
       final covers = kept & Size(size.width, tall);
-      if (thought.about.any((id) => notes[id]?.overlaps(covers) ?? false)) kept = null;
+      if (_hit(covers, regions.values) != null ||
+          (thought.failed && thought.about.any((id) => notes[id]?.overlaps(covers) ?? false))) {
+        kept = null;
+      }
     }
     final about = [for (final id in thought.about) ?notes[id] ?? vacated[id]];
     final at = kept ?? _seat(about, vacated[thought.about.firstOrNull], solid, size, Offset(metrics.left, ground), metrics);

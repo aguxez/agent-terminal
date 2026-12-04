@@ -595,10 +595,14 @@ final class PendingPost extends Mutation {
       entries.any((e) => (e is ChannelGoal && e.id == id) || (e is ChannelTask && e.id == id)) ||
       server.workspaces.any((w) => w.channel?.id == channel && (w.channel!.goals.any((goal) => goal.id == id)));
 
-  /// The canvas still lists a gathered note as loose: letting the post go now
-  /// would draw it back for a moment.
-  bool _notesLoose(AppState server) =>
-      server.canvases[channel]?.notes.any((note) => note.goal == null && notes.contains(note.id)) ?? false;
+  /// The canvas still lists a gathered note as loose or a gathered thought:
+  /// letting the post go now would draw it back for a moment.
+  bool _notesLoose(AppState server) {
+    final canvas = server.canvases[channel];
+    if (canvas == null) return false;
+    return canvas.notes.any((note) => note.goal == null && notes.contains(note.id)) ||
+        canvas.thoughts.any((thought) => notes.contains(thought.id));
+  }
 
   /// The goal in [entries] that is this top-level post, where the board's
   /// answer naming it has not come.
