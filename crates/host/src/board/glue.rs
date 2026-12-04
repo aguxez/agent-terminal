@@ -2486,7 +2486,7 @@ pub(crate) mod tests {
 
         let starts = starts_of_agents(&runtime);
         for (_, args) in &starts {
-            assert_eq!(args, &["--tui", "--provider", "anthropic", "-m", "claude-opus-5-5", "--reasoning", "high"], "the config's lead role");
+            assert_eq!(args, &["--tui", "--provider", "anthropic", "-m", "claude-opus-5-5"], "the config's lead role, its effort in its home");
         }
         let fleet = runtime.snapshot().await.expect("the fleet");
         let goal_of = |pane: &str| fleet.panes.iter().find(|candidate| candidate.id == pane).and_then(|found| found.labels.get("goal").cloned());

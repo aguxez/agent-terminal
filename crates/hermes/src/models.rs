@@ -55,15 +55,17 @@ pub fn efforts() -> Efforts {
     Efforts::fixed(&EFFORTS)
 }
 
-pub fn effort_args(level: &str) -> Vec<String> {
-    vec!["--reasoning".to_owned(), level.to_owned()]
+/// None: `hermes --tui` refuses `--reasoning` ("Unsupported --tui options",
+/// exit 2, no session) and `hermes acp` drops it, so every launch the host
+/// makes takes its effort from [`effort_edits`] in its own home's `config.yaml`.
+pub fn effort_args(_level: &str) -> Vec<String> {
+    Vec::new()
 }
 
-/// `hermes acp` drops `--reasoning` before handing off to `acp_adapter`, and
-/// its ACP session reads `agent.reasoning_effort` (after `agent.reasoning_overrides`)
-/// from `$HERMES_HOME/config.yaml`. These edits put `level` into a driver's
-/// own `config.yaml` and clear per-model overrides so the chosen effort wins,
-/// as `--reasoning` does on the TUI.
+/// The TUI and `hermes acp` both read `agent.reasoning_effort` (after
+/// `agent.reasoning_overrides`) from `$HERMES_HOME/config.yaml`. These edits
+/// put `level` into a launch's own `config.yaml` and clear per-model
+/// overrides so the chosen effort wins.
 pub fn effort_edits(level: &str) -> Vec<YamlEdit> {
     vec![
         YamlEdit {
@@ -121,7 +123,7 @@ mod tests {
     fn hermes_efforts_and_config_edits_match_its_cli_and_acp_reader() {
         assert_eq!(efforts().levels, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
         assert!(efforts().by_model.is_empty());
-        assert_eq!(effort_args("xhigh"), ["--reasoning", "xhigh"]);
+        assert!(effort_args("xhigh").is_empty(), "the TUI refuses --reasoning");
         let base = "agent:\n  max_turns: 40\n  reasoning_effort: low\n  reasoning_overrides:\n    claude-opus-5-5:\n      effort: max\napprovals:\n  mode: smart\n";
         let merged = at_harness::launch::Merge::Yaml(effort_edits("high")).apply(base);
         assert_eq!(merged, "agent:\n  max_turns: 40\n  reasoning_effort: high\n  reasoning_overrides: {}\napprovals:\n  mode: smart\n");

@@ -492,6 +492,29 @@ impl Host {
         Ok(governed)
     }
 
+    /// A launch under no terms: the launcher on `model` and `effort`, and for
+    /// Hermes at an effort a home of its own whose `config.yaml` carries it,
+    /// since `hermes --tui` refuses `--reasoning`.
+    async fn ungoverned(
+        &self,
+        kind: &str,
+        model: Option<&at_harness::models::Model>,
+        effort: Option<&str>,
+        tree: &str,
+    ) -> Result<(at_proto::Launcher, Vec<(String, String)>), String> {
+        let launcher = launch::on_model(kind, model, effort).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        let (Some(effort), Some(roots), "hermes") = (effort, self.launch_roots.as_ref(), kind) else {
+            return Ok((launcher, Vec::new()));
+        };
+        let home = launch::hermes_driver_effort(&format!("tui-{effort}"), effort, roots, std::path::Path::new(tree));
+        let written = home.clone();
+        tokio::task::spawn_blocking(move || written.write())
+            .await
+            .map_err(|error| format!("writing hermes's home failed: {error}"))?
+            .map_err(|error| format!("hermes's home at {effort} was not written: {error}"))?;
+        Ok((launcher, home.env))
+    }
+
     /// A headless worker's launch under its goal's terms and effort: the
     /// preset's files written and its environment, as [`Host::start_worker`]
     /// gives a TUI. `hermes acp` drops `--reasoning`, so a Hermes driver gets
@@ -524,8 +547,7 @@ impl Host {
                 // guard context and effort rather than in the gateway its lead started.
                 let own = (kind == "hermes").then_some(tree.profile.as_str());
                 let governed = launch::governed_as(kind, None, effort, &held, roots, path, own)
-                    .ok_or_else(|| format!("{kind} is not an agent this host starts"))?
-                    .with_hermes_effort(effort);
+                    .ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
                 (governed, Some(terms.access))
             }
             _ => match (kind, effort) {
@@ -2119,7 +2141,7 @@ impl Host {
                 let governed = self.govern(kind, model, effort, &held, &tree.path).await?;
                 (governed.launcher, governed.env)
             }
-            None => (launch::on_model(kind, model, effort).ok_or_else(|| format!("{kind} is not an agent this host starts"))?, Vec::new()),
+            None => self.ungoverned(kind, model, effort, &tree.path).await?,
         };
         let labels: Vec<(&str, &str)> = goal.map(|goal| (goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
@@ -2230,11 +2252,10 @@ impl Host {
                 let governed = self.govern(kind, model, effort, &held, &cwd).await?;
                 (governed.launcher, governed.env, cwd)
             }
-            None => (
-                launch::on_model(kind, model, effort).ok_or_else(|| format!("{kind} is not an agent this host starts"))?,
-                Vec::new(),
-                folder.clone(),
-            ),
+            None => {
+                let (launcher, env) = self.ungoverned(kind, model, effort, &folder).await?;
+                (launcher, env, folder.clone())
+            }
         };
         let recorded = workers.map(crate::channel_settings::labels).unwrap_or_default();
         let mut labels = vec![(goals::GOAL_LABEL, goal)];
@@ -6699,7 +6720,7 @@ mod tests {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let hermes = crate::agents::Role { harness: "hermes".into(), model: Some(model), effort: Some("high".into()) };
         host.start_worker("w1:p1", &hermes, "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
-        assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5", "--reasoning", "high"]);
+        assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5"], "the TUI refuses --reasoning");
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let bare = crate::agents::Role { harness: "hermes".into(), model: None, effort: None };

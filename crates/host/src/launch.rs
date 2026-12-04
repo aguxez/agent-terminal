@@ -140,9 +140,12 @@ pub fn governed_as(
     own: Option<&str>,
 ) -> Option<Governed> {
     let adapter = adapters::by_agent(kind)?;
-    let folder = match own {
-        Some(own) => format!("{kind}-{own}"),
-        None => kind.to_owned(),
+    // A Hermes home's `config.yaml` carries its effort, so a shared home is
+    // one per effort: two leads at different efforts never rewrite each other's.
+    let folder = match (own, effort) {
+        (Some(own), _) => format!("{kind}-{own}"),
+        (None, Some(effort)) if kind == "hermes" => format!("{kind}-{effort}"),
+        (None, _) => kind.to_owned(),
     };
     let guard = Guard {
         program: roots.program.clone(),
@@ -170,20 +173,22 @@ pub fn governed_as(
     if policy.exists() {
         env.push((ENV_POLICY.to_owned(), policy.to_string_lossy().into_owned()));
     }
-    Some(Governed {
+    let governed = Governed {
         launcher: Launcher { kind: kind.to_owned(), args },
         env,
         files,
         in_tree,
         tree: tree.to_path_buf(),
         folders: vec![guards],
-    })
+    };
+    Some(governed.with_hermes_effort(effort))
 }
 
 impl Governed {
-    /// Writes `effort` into a Hermes driver's own `config.yaml`: `hermes acp`
-    /// drops `--reasoning` and reads `agent.reasoning_effort` from its home.
-    pub fn with_hermes_effort(mut self, effort: Option<&str>) -> Self {
+    /// Writes `effort` into a Hermes home's own `config.yaml`: `hermes --tui`
+    /// refuses `--reasoning`, `hermes acp` drops it, and both read
+    /// `agent.reasoning_effort` from their home.
+    fn with_hermes_effort(mut self, effort: Option<&str>) -> Self {
         let Some(effort) = effort else { return self };
         for file in &mut self.files {
             if let Body::Derived { merge: at_harness::launch::Merge::Yaml(edits), .. } = &mut file.body {
@@ -210,9 +215,9 @@ impl Governed {
     }
 }
 
-/// A headless Hermes worker's own home when its goal carries no terms (or it
-/// has no goal) yet its role sets `effort`: `hermes acp` reads its reasoning
-/// effort from `$HERMES_HOME/config.yaml`, not `--reasoning`.
+/// A Hermes worker's own home when its goal carries no terms (or it has no
+/// goal) yet its role sets `effort`: Hermes reads its reasoning effort from
+/// `$HERMES_HOME/config.yaml`, not `--reasoning`, which the TUI refuses.
 pub fn hermes_driver_effort(profile: &str, effort: &str, roots: &Roots, tree: &Path) -> Governed {
     let dir = roots.state.join("launch").join("driver").join(format!("hermes-{profile}"));
     let home = dir.join("hermes");
@@ -439,8 +444,12 @@ mod tests {
         let governed_hermes = governed("hermes", Some(&model), Some("high"), &held(at_proto::Access::Full), &roots(&dir), Path::new("/t")).expect("hermes");
         assert_eq!(
             governed_hermes.launcher.args,
-            ["--tui", "--yolo", "--provider", "anthropic", "-m", "claude-sonnet-5-5", "--reasoning", "high"]
+            ["--tui", "--yolo", "--provider", "anthropic", "-m", "claude-sonnet-5-5"],
+            "the TUI refuses --reasoning: the effort is in the home's config.yaml"
         );
+        governed_hermes.write().expect("written");
+        let yaml = fs::read_to_string(dir.join("state/launch/full/hermes-high/hermes/config.yaml")).expect("config");
+        assert!(yaml.contains("  reasoning_effort: high\n"), "{yaml}");
         let codex_model = at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() };
         let governed_codex = governed("codex", Some(&codex_model), Some("xhigh"), &held(at_proto::Access::Branch), &roots(&dir), Path::new("/t")).expect("codex");
         assert_eq!(
@@ -659,7 +668,8 @@ mod tests {
         let model = at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() };
         assert_eq!(
             on_model("hermes", Some(&model), Some("high")).map(|launcher| launcher.args),
-            Some(vec!["--tui".into(), "--provider".into(), "anthropic".into(), "-m".into(), "claude-sonnet-5-5".into(), "--reasoning".into(), "high".into()])
+            Some(vec!["--tui".into(), "--provider".into(), "anthropic".into(), "-m".into(), "claude-sonnet-5-5".into()]),
+            "the TUI refuses --reasoning"
         );
         assert_eq!(
             on_model("claude", None, Some("max")).map(|launcher| launcher.args),
@@ -684,9 +694,8 @@ mod tests {
         let yaml = fs::read_to_string(dir.join("state/launch/driver/hermes-hermes-2/hermes/config.yaml")).expect("config");
         assert_eq!(yaml, "agent:\n  reasoning_effort: high\n  reasoning_overrides: {}\n");
 
-        let governed_driver = governed_as("hermes", None, None, &held(at_proto::Access::Full), &roots(&dir), &dir.join("tree"), Some("hermes-3"))
-            .expect("hermes")
-            .with_hermes_effort(Some("xhigh"));
+        let governed_driver =
+            governed_as("hermes", None, Some("xhigh"), &held(at_proto::Access::Full), &roots(&dir), &dir.join("tree"), Some("hermes-3")).expect("hermes");
         governed_driver.write().expect("written");
         let yaml = fs::read_to_string(dir.join("state/launch/full/hermes-hermes-3/hermes/config.yaml")).expect("config");
         assert!(yaml.contains("  reasoning_effort: xhigh\n") && yaml.contains("  reasoning_overrides: {}\n") && yaml.contains("  mode: smart\n"), "{yaml}");

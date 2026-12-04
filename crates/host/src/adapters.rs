@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                ("hermes", true, vec!["--reasoning".to_owned(), "high".to_owned()]),
+                ("hermes", true, Vec::new()),
                 ("claude", true, vec!["--effort".to_owned(), "high".to_owned()]),
                 ("codex", true, vec!["-c".to_owned(), "model_reasoning_effort=\"high\"".to_owned()]),
                 ("agy", false, Vec::new()),
