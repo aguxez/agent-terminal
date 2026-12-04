@@ -148,7 +148,6 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
 
   /// How far the yellow had come when the change began.
   late double _from = widget.agent.needsYou ? 1 : 0;
-  bool _down = false;
 
   Duration get _travel => widget.agent.needsYou ? AtMotion.tStateIn : AtMotion.tStateOut;
 
@@ -199,8 +198,6 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
     super.dispose();
   }
 
-  void _press(bool down) => setState(() => _down = down);
-
   @override
   Widget build(BuildContext context) => Semantics(
         container: true,
@@ -210,24 +207,14 @@ class _StripTileState extends State<StripTile> with SingleTickerProviderStateMix
         excludeSemantics: true,
         child: FocusRing(
           onActivate: widget.onTap,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onTapDown: (_) => _press(true),
-            onTapUp: (_) => _press(false),
-            onTapCancel: () => _press(false),
+          child: Pressable(
             onTap: widget.onTap,
-            child: AnimatedScale(
-              scale: _down ? 0.97 : 1,
-              duration: AtMotion.tPress,
-              curve: AtMotion.easeOut,
-              child: AnimatedBuilder(
-                animation: _change,
-                builder: (_, _) {
-                  final now = _now;
-                  return AgentSquare(widget.agent, size: AtSizes.hit, fill: now.fill, edge: now.edge, mark: now.mark);
-                },
-              ),
+            child: AnimatedBuilder(
+              animation: _change,
+              builder: (_, _) {
+                final now = _now;
+                return AgentSquare(widget.agent, size: AtSizes.hit, fill: now.fill, edge: now.edge, mark: now.mark);
+              },
             ),
           ),
         ),

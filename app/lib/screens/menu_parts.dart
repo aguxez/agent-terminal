@@ -71,8 +71,7 @@ class MenuRow extends StatelessWidget {
       toggled: toggled,
       label: semanticsLabel,
       onTap: onTap,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      child: Pressable(
         onTap: onTap,
         child: Container(
           constraints: const BoxConstraints(minHeight: 60),
@@ -168,8 +167,7 @@ class MenuBack extends StatelessWidget {
         Semantics(
           button: true,
           label: label,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
+          child: Pressable(
             onTap: onTap,
             child: SizedBox(
               width: AtSizes.hit,

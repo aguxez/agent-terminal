@@ -125,9 +125,12 @@ class LevelRoute extends PageRoute<void> implements SurfaceSeat {
   SurfaceGesture? swipeAway() {
     final drive = controller;
     if (drive == null || !isActive) return null;
-    final carried = _held ? 1 - drive.value : 0.0;
+    // Still coming in, it is drawn along the entrance's 16px; a finger takes it
+    // from there, now measured across the width.
+    final carried = _held ? 1 - drive.value : _shift * (1 - AtMotion.easeOut.transform(drive.value)) / _LevelCarry._width(this);
     drive.stop();
     _held = true;
+    drive.value = 1 - carried;
     if (_gesture == null) {
       _gesture = navigator;
       _gesture?.didStartUserGesture();

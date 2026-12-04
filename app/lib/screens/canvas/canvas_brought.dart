@@ -7,7 +7,9 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +18,7 @@ import '../../design/tokens.dart';
 import '../../state/canvas_aside.dart';
 import '../focus_ring.dart';
 import '../insets.dart';
+import 'canvas_controller.dart' show canvasSpring;
 import 'canvas_desk.dart';
 import 'dock_panel.dart';
 
@@ -91,8 +94,9 @@ class _BroughtItemState extends State<BroughtItem> {
       desk: widget.desk,
       item: _item,
       pointer: _finger,
+      row: box.localToGlobal(Offset.zero),
       // Where the row would be had it followed the finger from the touch.
-      from: box.localToGlobal(Offset.zero) + details.globalPosition - _from,
+      pulled: details.globalPosition - _from,
       finger: details.globalPosition,
     );
     unawaited(HapticFeedback.selectionClick());
@@ -210,15 +214,18 @@ class _Pulled {
     required this.desk,
     required this.item,
     required this.pointer,
-    required Offset from,
+    required Offset row,
+    required Offset pulled,
     required this._finger,
-  }) {
+  }) : _overlay = overlay {
     final origin = (overlay.context.findRenderObject()! as RenderBox).localToGlobal(Offset.zero);
-    _at = ValueNotifier(from - origin);
+    _at = ValueNotifier(row + pulled - origin);
     _ghost = OverlayEntry(
-      builder: (_) => ValueListenableBuilder(
-        valueListenable: _at,
-        builder: (context, at, child) => Positioned(left: at.dx, top: at.dy, width: _heldAt.dx * 2, child: child!),
+      builder: (_) => _GhostFlight(
+        at: _at,
+        home: row - origin,
+        returning: _returning,
+        onHome: _gone,
         child: IgnorePointer(child: _DragGhost(item: item)),
       ),
     );
@@ -229,6 +236,8 @@ class _Pulled {
   final CanvasDesk desk;
   final TrayItem item;
   final int pointer;
+  final OverlayState _overlay;
+  final _returning = ValueNotifier(false);
   late final ValueNotifier<Offset> _at;
   late final OverlayEntry _ghost;
   Offset _finger;
@@ -246,12 +255,73 @@ class _Pulled {
 
   void _end(Offset? world) {
     GestureBinding.instance.pointerRouter.removeRoute(pointer, _follow);
+    if (world != null) {
+      _gone();
+      desk.placeBrought(item.id, world - _heldAt);
+    } else if (MediaQuery.disableAnimationsOf(_overlay.context)) {
+      _gone();
+    } else {
+      _returning.value = true;
+    }
+  }
+
+  void _gone() {
     _ghost
       ..remove()
       ..dispose();
     _at.dispose();
-    if (world != null) desk.placeBrought(item.id, world - _heldAt);
+    _returning.dispose();
   }
+}
+
+/// Where the ghost is: under the finger, or, let go where nothing takes it,
+/// on BB's spring back to where it was pulled from.
+class _GhostFlight extends StatefulWidget {
+  const _GhostFlight({
+    required this.at,
+    required this.home,
+    required this.returning,
+    required this.onHome,
+    required this.child,
+  });
+
+  final ValueListenable<Offset> at;
+  final Offset home;
+  final ValueListenable<bool> returning;
+  final VoidCallback onHome;
+  final Widget child;
+
+  @override
+  State<_GhostFlight> createState() => _GhostFlightState();
+}
+
+class _GhostFlightState extends State<_GhostFlight> with SingleTickerProviderStateMixin {
+  late final _flight = AnimationController.unbounded(vsync: this);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.returning.addListener(_return);
+  }
+
+  void _return() => unawaited(_flight.animateWith(SpringSimulation(canvasSpring, 0, 1, 0)).then((_) => widget.onHome()));
+
+  @override
+  void dispose() {
+    widget.returning.removeListener(_return);
+    _flight.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: Listenable.merge([widget.at, _flight]),
+        child: widget.child,
+        builder: (_, child) {
+          final at = Offset.lerp(widget.at.value, widget.home, _flight.value)!;
+          return Positioned(left: at.dx, top: at.dy, width: _heldAt.dx * 2, child: child!);
+        },
+      );
 }
 
 /// The copy of a brought-in thing that follows your finger.

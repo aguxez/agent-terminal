@@ -25,7 +25,7 @@ class HoldRing extends StatefulWidget {
 class _HoldRingState extends State<HoldRing> with TickerProviderStateMixin {
   late final _in = AnimationController(vsync: this, duration: AtMotion.tFade);
   late final _full = AnimationController(vsync: this, duration: canvasVoice - AtMotion.tHold);
-  late final _shown = CurvedAnimation(parent: _in, curve: AtMotion.easeOut);
+  late final _shown = CurvedAnimation(parent: _in, curve: AtMotion.easeOut, reverseCurve: AtMotion.reverseEaseOut);
   Offset _at = Offset.zero;
 
   @override

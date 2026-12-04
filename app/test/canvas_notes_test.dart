@@ -2397,6 +2397,36 @@ void main() {
       expect(screen.asks.acted, isEmpty);
       expect(find.text('brought in · 2'), findsOneWidget);
     });
+
+    for (final still in [false, true]) {
+      testWidgets('one let go off the canvas ${still ? 'is gone at once under reduced motion' : 'springs back to where it was pulled from'}',
+          (tester) async {
+        if (still) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+          addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        }
+        await opened(tester);
+        final words = find.text('Footer screenshot');
+        final finger = await tester.startGesture(tester.getCenter(words));
+        await finger.moveBy(const Offset(0, -30));
+        await tester.pumpAndSettle();
+        final home = tester.getTopLeft(words) + const Offset(0, 30);
+        await finger.moveTo(const Offset(200, 10));
+        await tester.pump();
+        final let = tester.getTopLeft(words);
+        await finger.up();
+        await tester.pump();
+        if (!still) {
+          await tester.pump(const Duration(milliseconds: 80));
+          final going = tester.getTopLeft(words);
+          expect((going - home).distance, inExclusiveRange(0, (let - home).distance));
+        } else {
+          expect(words, findsNothing);
+        }
+        await tester.pumpAndSettle();
+        expect(words, findsNothing);
+      });
+    }
   });
 
   testWidgets('words that change under you never lie over the ones they replace', (tester) async {

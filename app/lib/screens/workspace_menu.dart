@@ -330,8 +330,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             6 || 7 || 8 => 'Back to Workspace settings',
             _ => 'Back to ${widget.workspace.label}',
           },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
+          child: Pressable(
             onTap: !enabled
                 ? null
                 : to == 0
@@ -639,8 +638,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
             Semantics(
               button: true,
               label: 'Back to ${widget.workspace.label}',
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
+              child: Pressable(
                 onTap: starting == null ? () => setState(() => _level = 1) : null,
                 child: SizedBox(
                   width: AtSizes.hit,
@@ -745,8 +743,7 @@ class _WorkspaceMenuState extends State<WorkspaceMenu> {
                     Semantics(
                       button: true,
                       label: 'Back to ${workspace.label}',
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
+                      child: Pressable(
                         onTap: _sending ? null : () => setState(() => _level = 1),
                         child: SizedBox(
                           width: AtSizes.hit,

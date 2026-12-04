@@ -175,10 +175,12 @@ void main() {
     await tester.pump();
     await tester.pump(AtMotion.tHold ~/ 2);
     final line = find.descendant(of: _dial('done'), matching: find.byKey(const ValueKey('hold line')));
-    expect(tester.widget<FractionallySizedBox>(line).widthFactor, closeTo(0.5, 0.1));
+    double filled() => tester.widget<Transform>(line).transform.entry(0, 0);
+    expect(filled(), closeTo(0.5, 0.1));
+    expect(tester.getSize(line).width, tester.getSize(_dial('done')).width, reason: 'it grows by transform, never by layout');
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(tester.widget<FractionallySizedBox>(line).widthFactor, 0);
+    expect(filled(), 0);
   });
 
   testWidgets('with reduced motion the list is there at once', (tester) async {

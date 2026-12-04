@@ -173,8 +173,7 @@ class _HomeMenuState extends State<HomeMenu> {
                     Semantics(
                       button: true,
                       label: 'Back to Home menu',
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
+                      child: Pressable(
                         onTap: sending ? null : () => setState(() => _level = 1),
                         child: SizedBox(
                           width: AtSizes.hit,

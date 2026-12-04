@@ -286,18 +286,15 @@ class _Dial extends StatefulWidget {
   State<_Dial> createState() => _DialState();
 }
 
-class _DialState extends State<_Dial> with SingleTickerProviderStateMixin {
+class _DialState extends State<_Dial> with SingleTickerProviderStateMixin, PressDip<_Dial> {
   /// The line along the key's foot, as long as the hold has lasted.
   late final _line = AnimationController(vsync: this);
-  bool _down = false;
 
   @override
   void dispose() {
     _line.dispose();
     super.dispose();
   }
-
-  void _press(bool down) => setState(() => _down = down);
 
   void _fill() {
     if (MediaQuery.disableAnimationsOf(context)) {
@@ -368,12 +365,14 @@ class _DialState extends State<_Dial> with SingleTickerProviderStateMixin {
             height: 2,
             child: AnimatedBuilder(
               animation: _line,
-              builder: (_, _) => FractionallySizedBox(
+              builder: (_, ink) => Transform.scale(
                 key: const ValueKey('hold line'),
                 alignment: Alignment.centerLeft,
-                widthFactor: _line.value,
-                child: ColoredBox(color: AtColors.ink),
+                scaleX: _line.value,
+                scaleY: 1,
+                child: ink,
               ),
+              child: SizedBox.expand(child: ColoredBox(color: AtColors.ink)),
             ),
           ),
         ],
@@ -401,9 +400,9 @@ class _DialState extends State<_Dial> with SingleTickerProviderStateMixin {
             TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
               TapGestureRecognizer.new,
               (tap) => tap
-                ..onTapDown = ((_) => _press(true))
-                ..onTapUp = ((_) => _press(false))
-                ..onTapCancel = (() => _press(false))
+                ..onTapDown = ((_) => pressDown())
+                ..onTapUp = ((_) => pressUp())
+                ..onTapCancel = pressCancel
                 ..onTap = widget.onTap,
             ),
             LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
@@ -417,12 +416,7 @@ class _DialState extends State<_Dial> with SingleTickerProviderStateMixin {
                 },
             ),
           },
-          child: AnimatedScale(
-            scale: _down ? 0.97 : 1,
-            duration: still ? Duration.zero : AtMotion.tPress,
-            curve: AtMotion.easeOut,
-            child: face,
-          ),
+          child: dipped(face),
         ),
       ),
     );

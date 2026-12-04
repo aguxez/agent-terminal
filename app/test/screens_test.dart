@@ -522,8 +522,13 @@ void main() {
     expect(find.text('2 subagents'), findsOneWidget);
     expect(find.text('Lint the repo'), findsNothing);
     expect(find.text('↳ terminal'), findsNothing, reason: 'folded, one activity could not say whose it is');
+    AnimatedRotation chevron() => tester.widget<AnimatedRotation>(
+          find.descendant(of: find.bySemanticsLabel('2 subagents running'), matching: find.byType(AnimatedRotation)),
+        );
+    expect((chevron().turns, chevron().duration), (0, AtMotion.tFade));
     await tester.tap(find.bySemanticsLabel('2 subagents running'));
     await tester.pumpAndSettle();
+    expect(chevron().turns, 0.5);
     expect(find.text('Lint the repo'), findsOneWidget);
     expect(find.text('↳ terminal'), findsOneWidget);
     expect(find.text('27s'), findsOneWidget);

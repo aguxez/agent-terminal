@@ -242,7 +242,29 @@ class Pressable extends StatefulWidget {
   State<Pressable> createState() => _PressableState();
 }
 
-class _PressableState extends State<Pressable> {
+class _PressableState extends State<Pressable> with PressDip<Pressable> {
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled
+          ? (_) {
+              pressDown();
+              widget.onTapDown?.call();
+            }
+          : null,
+      onTapCancel: enabled ? pressCancel : null,
+      onTapUp: enabled ? (_) => pressUp() : null,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
+      child: dipped(widget.child),
+    );
+  }
+}
+
+/// [Pressable]'s press, for a control that has to read its own gestures.
+mixin PressDip<T extends StatefulWidget> on State<T> {
   bool _down = false;
 
   /// Whether the last build drew the control going or gone down.
@@ -250,26 +272,24 @@ class _PressableState extends State<Pressable> {
   bool _sinking = false;
   bool _lifted = false;
 
-  void _press() {
-    setState(() {
-      _sinking = _sinking || !_drawnDown;
-      _lifted = false;
-      _down = true;
-    });
-    widget.onTapDown?.call();
-  }
+  void pressDown() => setState(() {
+        _sinking = _sinking || !_drawnDown;
+        _lifted = false;
+        _down = true;
+      });
 
   /// A tap shorter than the press is still seen going all the way down: in a
-  /// list the finger's landing is only reported as it leaves.
-  void _lift() {
+  /// list, or beside another gesture, the finger's landing is only reported as
+  /// it leaves.
+  void pressUp() {
     if (_sinking && !MediaQuery.disableAnimationsOf(context)) {
       _lifted = true;
     } else {
-      _cancel();
+      pressCancel();
     }
   }
 
-  void _cancel() => setState(() {
+  void pressCancel() => setState(() {
         _sinking = false;
         _down = false;
       });
@@ -281,24 +301,14 @@ class _PressableState extends State<Pressable> {
     setState(() => _down = false);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
+  Widget dipped(Widget child) {
     _drawnDown = _down;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: enabled ? (_) => _press() : null,
-      onTapCancel: enabled ? _cancel : null,
-      onTapUp: enabled ? (_) => _lift() : null,
-      onTap: widget.onTap,
-      onLongPress: widget.onLongPress,
-      child: AnimatedScale(
-        scale: _down ? 0.97 : 1,
-        duration: AtMotion.tPress,
-        curve: AtMotion.easeOut,
-        onEnd: _arrived,
-        child: widget.child,
-      ),
+    return AnimatedScale(
+      scale: _down ? 0.97 : 1,
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tPress,
+      curve: AtMotion.easeOut,
+      onEnd: _arrived,
+      child: child,
     );
   }
 }

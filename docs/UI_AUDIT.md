@@ -292,3 +292,81 @@ None is built.
 | goal stream | 18 / 26 | 18 / 29 |
 
 Inside the budgets of `docs/PERFORMANCE.md` and level with the base.
+
+## 4. review-animations
+
+`file:line` is at base `94c9cd1`, under `app/lib/`. Goal #7581's review (`docs/ANIMATION_AUDIT.md` section 4, at `756ab49`) is the starting point: what it fixed was not repeated, what it left open was checked again, and everything added or changed since (the canvas, goal and workspace views, Levels, holds, the term dials, the agent peek, media picks) was reviewed against the skill's ten standards. `s/` below is `screens/`.
+
+**Verified how.** Rows 1 to 7 have widget tests that fail without the fix (`test/motion_review_test.dart`, `term_dials_test.dart`, `screens_test.dart`, `canvas_notes_test.dart`; row 4's home and workspace back keys share `MenuRow`'s `Pressable` and have no test of their own). On a private headless emulator (Pixel 7 profile, Android 16 / API 36, swiftshader, profile build of a throwaway walkthrough over a fake gateway) I recorded the screen and read it frame by frame at 5 frames a second: the brought-in ghost flying back and slowing into its place (animations slowed 6x); a level caught while coming in holding where it was, then following and returning (6x); a menu row going down under a held finger (real speed); the canvas hold ring coming up and going on release (6x), too faint in the frames to judge its curve. **Not watched:** the agent tile and dial presses, the back keys, the chevron's turn, the dial's hold line. How any of it feels under a finger was not judged, and **no real phone was used**. Every row below row 7 is from code only.
+
+### Part 1: Findings
+
+| # | Severity | Before | After | Why | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | High | `s/level_route.dart:128`: a swipe catching a level still coming in reads it as at rest | It is taken from where it is drawn, then follows the finger | Interruptibility: it jumped up to 16px under the finger | Fixed |
+| 2 | Medium | `s/canvas/canvas_hold_ring.dart:28`: the ring leaves on ease-out run backwards, which is ease-in | `reverseCurve: AtMotion.reverseEaseOut` | No ease-in on UI; `canvas.html` `.holdr` goes both ways on `--ease-out` | Fixed |
+| 3 | Medium | `s/strip_tile.dart:216`, `s/term_dials.dart:404`: a quick tap on an agent tile or a term dial never visibly goes down | `Pressable`'s press, shared as `PressDip`: a lift waits for the 120ms to arrive | Feedback; the landing is reported only as the finger leaves | Fixed |
+| 4 | Medium | `s/menu_parts.dart:74` (`MenuRow`), `:171` (`MenuBack`), `s/workspace_menu.dart:333`, `:642`, `:748`, `s/home_menu.dart:176`: no press | `Pressable`; a disabled row stays still | `sheet.html` draws `dir press` and `wm-back press`, scale .97 on `--t-press` | Fixed (was ANIMATION_AUDIT section 1 row 1) |
+| 5 | Low | `s/terminal.dart:1740`: the background strip's chevron flips | `AnimatedRotation`, `tFade`, `easeOut`; at once under reduced motion | `terminal.html` `.subs-h .chev` turns in `--t-fade` | Fixed (the chevron half of ANIMATION_AUDIT section 1 row 3; the list still appears at once) |
+| 6 | Low | `s/term_dials.dart:371`: the hold line grows by `widthFactor`, a layout each frame | Horizontal scale | Transforms only; `.dial::before` is `scaleX` | Fixed |
+| 7 | Low | `s/canvas/canvas_brought.dart:247`: a brought-in thing let go off the canvas vanishes there | It returns to where it was pulled from on BB's spring; at once under reduced motion | `canvas.html` springs its ghost back; vanishing reads as if something took it | Fixed |
+| 8 | Medium | `s/term_dials.dart:123`: the dial's list opened with ↑ or the context-menu key rises | At once, both ways | No motion on a keyboard action; CH and BF already say so for Levels and the photo stack, but `group.js` animates this one | Needs Open Design |
+| 9 | Medium | `s/canvas/canvas_controller.dart:156`, `:160`: **fit** and the other flights asked from a key fly when the key was pressed on a keyboard | Land at once | As row 8; `canvas-handoff.md` lands flights at once only under reduced motion | Needs Open Design |
+| 10 | Medium | `s/level_route.dart:216`, `s/agent_peek.dart:340`: a level or the peek let go returns or leaves on a fixed curve, dropping the finger's speed; past 40% (`s/surface.dart:22`) or a quarter (`agent_peek.dart:328`) it leaves even when flicked back | BB's spring (stiffness 500, mass 1) seeded with the finger's speed; a flick back of 0.5 px/ms returns | Gestures hand off velocity; the dock and the pane beside already do. CH and `group.css` draw the curves | Needs Open Design |
+| 11 | Medium | `s/switcher_layer.dart:189`, `:198`: opens on `easeDrawer`, closes on `easeOut` | The reverse | Cohesion with the other sheets | Already in ANIMATION_AUDIT.md (#23), needs Open Design |
+| 12 | Medium | `s/conversation.dart:571`: `new below ↓` leaves on ease-in | `reverseEaseOut` | No ease-in on UI | Already in ANIMATION_AUDIT.md (#25), needs Open Design (BS) |
+| 13 | Medium | `s/voice_glyph.dart:329`, `:344`, `s/voice_meter.dart:208`, `:457`: voice off runs on ease-in, about 560ms | Ease-out for the words and bars | Ease-in on a tap, over 300ms | Already in ANIMATION_AUDIT.md (#26), needs Open Design (AT, AU, AV) |
+| 14 | Low | `s/mention_list.dart:27`: the @ list rises on typing | No entrance | Keyboard-initiated | Already in ANIMATION_AUDIT.md (#27), needs Open Design (BS) |
+| 15 | Low | `design/pane.dart:48`, `s/terminal.dart:1543` and the composer tray: padding, width and height animate | Transforms | Layout each frame | Already in ANIMATION_AUDIT.md (#28, F2, F8), needs Open Design |
+| 16 | Low | `design/pane.dart:77`, `:96`: the sheet's scrim fades on Flutter's `Curves.ease` | The sheet's own curves | Cohesion (§7) | Already in ANIMATION_AUDIT.md (#24), left: needs a custom sheet route |
+| 17 | Low | `design/motion.dart:69`: AE's light rebuilds what it falls on for its whole run, now a canvas goal's head too (`s/canvas/goal_region.dart:334`) | Repaint only the coloured layer | Cost | Already in ANIMATION_AUDIT.md (F13), left: rare, and every caller reshapes |
+
+Also still as ANIMATION_AUDIT.md has them: its section 1 rows 3 (the list's height), 4 and 7, and F19 (route switches start with their heaviest build). Its section 1 row 2 and #21 are gone with the files they named, and so is F4's drop reorder.
+
+### Needs Open Design
+
+| Row | Proposal |
+| --- | --- |
+| 8 | CL: "A list opened from the keyboard is there at once, and closes at once," with `group.js` skipping the fold's transition when it is opened or shut from `keydown` |
+| 9 | Canvas handoff, motion: "A flight asked from the keyboard lands at once, as under reduced motion," with `canvas.html` treating a click whose `detail` is 0 as `group.js` does |
+| 10 | CH and CJ: "A level or peek let go goes on or returns on BB's critically damped spring (stiffness 500, mass 1) seeded with the finger's speed, and can be caught; a flick of 0.5 px/ms back returns it, however far it came," in place of `--t-flip` / `--t-enter` `--ease-out` |
+| 11 | §7: "The pane switcher opens on `--ease-out` in `--t-enter` and closes on `--ease-drawer` in `--t-exit`, as every sheet," if the drawing's order was not meant |
+| 12 to 15 | As ANIMATION_AUDIT.md rows #25 to #28 propose |
+
+### Reviewed and kept
+
+- **Docks and the pane beside** (`s/canvas/dock_panel.dart`, `goal_beside.dart`): enter ease-out, leave faster, release on a spring from the finger's speed, catchable, reduced motion at once.
+- **Canvas** (`canvas_surface.dart`, `canvas_controller.dart`): one transform for the world, flights retarget from where they are and a finger catches them, settles and lens changes go on from the current value, used notes leave and return as the handoff times them. The prototype flies on stiffness 260; the spec says BB's 500, which the app has.
+- **Holds** (`hold.dart`, `hold_ring.dart`, `hold_to_terminate.dart`): linear fills, quick ease-out releases, as `group.css`.
+- **State changes** (`strip_tile.dart` fill, `question_block.dart` arrival, `goal_view.dart` folds, `term_dials.dart` turn and rise, `page_turn.dart`, `media_tiles.dart` picks and stack): the design's tokens, reversible from where they are, reduced motion honoured.
+- **Voice's tray** leaves on ease-out where `composer.css` says ease-in. The app is right by the skill; the drawing should follow when #26 is settled.
+
+Left, with why: catching a level's entrance brings its opacity to full at once (one value drives both; the position is what the finger holds). Canvas arrivals that happened off screen play when first panned to. `s/goal_calm.dart:107`'s offer comes in over `tEnter` and goes at once (an exit may be quicker).
+
+Not applicable: hover gating (touch app, no hover motion); CSS `transition: all`, keyframes and `@starting-style` (Flutter's controllers retarget from their current value); `transform-origin` on popovers (the app has sheets and in-place lists, no anchored popover).
+
+### Part 2: Verdict
+
+1. **Feel-breaking regressions:** the level jumping when caught (1) and the ring's ease-in exit (2), both fixed. Ease-in on `new below ↓` and voice off (12, 13) stay as drawn.
+2. **Missed simplifications:** keyboard actions that still animate (8, 9, 14).
+3. **Performance:** the hold line is fixed (6). Layout animations (15) and AE's light (17) stay.
+4. **Interruptibility and timing:** releases that drop the finger's speed (10); otherwise gestures and reversible folds retarget.
+5. **Origin, physicality and cohesion:** missing presses, the chevron and the ghost's return are fixed (3, 4, 5, 7). The switcher's curves and the scrim's (11, 16) stay.
+6. **Accessibility:** every motion added or changed since `756ab49` honours reduced motion; no new finding.
+
+**Block** by the skill's rule at the base. After this step, what still blocks is ease-in and keyboard-started motion that Open Design draws (8, 9, 12, 13, 14); everything fixable without changing the drawing is fixed.
+
+### Long-log benchmark
+
+`PressDip` is what every `Pressable` in a log now draws through. `scripts/perf.sh`'s run, own emulator, base and this step interleaved after a first run right after boot (not counted). Build p90 / p99 in ms:
+
+| phase | base `94c9cd1`, two runs | this step, two runs |
+| --- | --- | --- |
+| zen open | 58 / 58, 79 / 79 | 55 / 55, 53 / 53 |
+| zen fling | 2 / 7, 5 / 15 | 3 / 10, 2 / 13 |
+| zen stream | 3 / 8, 11 / 27 | 8 / 25, 7 / 18 |
+| goal open | 1 / 72, 1 / 137 | 90 / 90, 14 / 78 |
+| goal fling | 2 / 12, 2 / 9 | 2 / 12, 2 / 7 |
+| goal stream | 23 / 41, 20 / 39 | 20 / 42, 23 / 39 |
+
+Level with the base. Goal stream's p90 is 23 against a budget of 20 in one run on each side, and one base run's goal open p99 was over 100; the host was short of memory during these runs.

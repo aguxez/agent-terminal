@@ -1737,8 +1737,10 @@ class _BackgroundStrip extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(child: Lbl(counts.join(' · '), color: AtColors.ink)),
                     if (rows.isNotEmpty)
-                      RotatedBox(
-                        quarterTurns: open ? 2 : 0,
+                      AnimatedRotation(
+                        turns: open ? 0.5 : 0,
+                        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AtMotion.tFade,
+                        curve: AtMotion.easeOut,
                         child: Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
                       ),
                   ],
