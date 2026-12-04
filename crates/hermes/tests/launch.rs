@@ -15,6 +15,8 @@ fn guard() -> Guard {
         user_home: PathBuf::from("/home/u"),
         hermes_base: PathBuf::from("/srv/hermes-board"),
         tree: PathBuf::from("/work/tree"),
+        git_dir: None,
+        saved_settings: None,
     }
 }
 

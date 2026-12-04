@@ -93,6 +93,12 @@ pub trait Adapter: Sync {
     /// environment they need. A goal without terms never asks for this and
     /// launches by [`Adapter::launch_args`] alone.
     fn launch(&self, access: at_proto::Access, guard: &launch::Guard) -> launch::Launch;
+    /// The harness's own settings file, under the user's home, for a preset
+    /// whose inline settings would otherwise drop what is saved there. The
+    /// host reads it into [`launch::Guard::saved_settings`].
+    fn settings_file(&self) -> Option<&'static str> {
+        None
+    }
     /// The slash command that starts a new conversation in the same program,
     /// typed through the composer like any prompt: a lead starts each goal
     /// clean (channels plan, phase 5).

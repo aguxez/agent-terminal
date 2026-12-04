@@ -5,7 +5,7 @@
 //! on any main checkout and group a repo's worktrees under it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -43,6 +43,19 @@ pub async fn lookup(path: &str) -> Option<Checkout> {
         return None;
     }
     parse(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The repository's git folder a linked worktree at `tree` works through: the
+/// one its `.git` file leads to, shared with the main checkout. None for a
+/// checkout that holds its own `.git`, and for a folder outside git.
+pub fn linked_git_dir(tree: &Path) -> Option<PathBuf> {
+    let file = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let own = tree.join(file.strip_prefix("gitdir:")?.trim());
+    let common = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(relative) => own.join(relative.trim()),
+        Err(_) => own,
+    };
+    std::fs::canonicalize(common).ok()
 }
 
 /// Whether `path` or a folder above it holds a repository's `.git`: the file of
@@ -123,6 +136,24 @@ mod tests {
             panes: Vec::new(),
             channel: None,
         }
+    }
+
+    #[test]
+    fn only_a_linked_worktree_leads_to_a_git_folder_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("at-linked-git-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").current_dir(&repo).args(args).output().map(|out| out.status.success())
+        };
+        assert_eq!(git(&["init", "-q", "-b", "main"]).ok(), Some(true));
+        assert_eq!(git(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]).ok(), Some(true));
+        assert_eq!(git(&["worktree", "add", "-q", "-b", "goal-1", "../repo-goal-1"]).ok(), Some(true));
+        let common = std::fs::canonicalize(repo.join(".git")).expect("git dir");
+        assert_eq!(linked_git_dir(&dir.join("repo-goal-1")), Some(common));
+        assert_eq!(linked_git_dir(&repo), None, "its .git is inside it");
+        assert_eq!(linked_git_dir(&dir), None, "outside git");
+        std::fs::remove_dir_all(&dir).expect("cleaned");
     }
 
     #[tokio::test]

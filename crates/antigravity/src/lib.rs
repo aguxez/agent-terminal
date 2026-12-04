@@ -1,5 +1,6 @@
 //! Antigravity CLI (`agy`): cursor-list questions and its conversation's JSONL log.
 
+use std::path::Path;
 use std::time::Duration;
 
 use at_harness::launch::{Guard, Launch, TreeFile};
@@ -20,6 +21,20 @@ mod background;
 pub use commands::slash_commands;
 
 pub struct Antigravity;
+
+/// The permission rules saved in `agy`'s settings, plus one that reads `dir`.
+/// A list passed inline replaces the saved one, so theirs go along.
+fn permissions_reading(saved: Option<&str>, dir: &Path) -> serde_json::Value {
+    let mut permissions = saved
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok())
+        .and_then(|mut settings| settings.get_mut("permissions").map(serde_json::Value::take))
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let mut allow = permissions["allow"].as_array().cloned().unwrap_or_default();
+    allow.push(format!("read_file({})", dir.display()).into());
+    permissions["allow"] = allow.into();
+    permissions
+}
 
 impl Adapter for Antigravity {
     fn harness(&self) -> Harness { Harness::Antigravity }
@@ -51,6 +66,12 @@ impl Adapter for Antigravity {
 
     /// Ask launches `strict`, so the person answers each tool; stay on the
     /// branch runs `--mode auto` in the sandbox; go full skips permissions.
+    /// The sandbox shows only the workspace's folders, so stay on the branch
+    /// lets it read a linked worktree's git folder: git reads work inside it,
+    /// and a write fails read-only as in any checkout, which `agy` runs again
+    /// outside. Leaving `--sandbox` off would not do, since `--mode auto` turns
+    /// the sandbox on by itself, nor would `--add-dir`, which also lets the
+    /// sandbox write the main checkout's git hooks and config.
     /// Every preset trusts the folder it starts in for that session, since
     /// `agy` asks about each new path, even under a trusted parent, and every
     /// goal tree is one. It goes inline: a settings file in the preset's
@@ -68,6 +89,9 @@ impl Adapter for Antigravity {
         if access == Access::Ask {
             settings["toolPermission"] = "strict".into();
         }
+        if let Some(git_dir) = guard.git_dir.as_deref().filter(|_| access == Access::Branch) {
+            settings["permissions"] = permissions_reading(guard.saved_settings.as_deref(), git_dir);
+        }
         let mut args: Vec<String> = mode.iter().map(|arg| (*arg).to_owned()).collect();
         args.extend(["--settings".to_owned(), settings.to_string()]);
         let hooks = serde_json::json!({ "redil-guard": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] } });
@@ -78,6 +102,8 @@ impl Adapter for Antigravity {
             in_tree: vec![TreeFile { rel: ".agents/hooks.json".into(), text: format!("{hooks:#}\n") }],
         }
     }
+    fn settings_file(&self) -> Option<&'static str> { Some(".gemini/antigravity-cli/settings.json") }
+
     fn fresh_command(&self) -> &'static str { "/clear" }
 
     fn models_read(&self) -> at_harness::models::ModelsRead {

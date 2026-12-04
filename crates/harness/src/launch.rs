@@ -31,6 +31,14 @@ pub struct Guard {
     /// The folder the agent starts in. A harness that only reads a hook from
     /// the project writes it there ([`Launch::in_tree`]).
     pub tree: PathBuf,
+    /// The repository's git folder when `tree` is a linked worktree, whose
+    /// `.git` is only a file pointing at it. A harness whose sandbox shows
+    /// nothing but its own folders has to be shown it, or git finds no
+    /// repository.
+    pub git_dir: Option<PathBuf>,
+    /// What [`Adapter::settings_file`](crate::Adapter::settings_file) holds
+    /// now; None when the harness names none or it does not read.
+    pub saved_settings: Option<String>,
 }
 
 impl Guard {
@@ -407,7 +415,7 @@ mod tests {
 
     #[test]
     fn the_hook_line_quotes_a_program_path() {
-        let guard = Guard { program: "/opt/my tools/redil".into(), dir: "/d".into(), user_home: "/h".into(), hermes_base: "/h/.hermes".into(), tree: "/t".into() };
+        let guard = Guard { program: "/opt/my tools/redil".into(), dir: "/d".into(), user_home: "/h".into(), hermes_base: "/h/.hermes".into(), tree: "/t".into(), git_dir: None, saved_settings: None };
         assert_eq!(guard.hook("codex"), "'/opt/my tools/redil' guard --harness codex");
     }
 }

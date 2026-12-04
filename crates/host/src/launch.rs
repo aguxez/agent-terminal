@@ -150,6 +150,8 @@ pub fn governed_as(
         user_home: roots.user_home.clone(),
         hermes_base: roots.hermes_base.clone(),
         tree: tree.to_path_buf(),
+        git_dir: crate::checkout::linked_git_dir(tree),
+        saved_settings: adapter.settings_file().and_then(|file| fs::read_to_string(roots.user_home.join(file)).ok()),
     };
     let Launch { mut args, env: harness_env, files, in_tree } = adapter.launch(held.terms.access, &guard);
     if let Some(model) = model {
@@ -556,6 +558,35 @@ mod tests {
         let third = launch("goal-3");
         assert_eq!(trusted(), [word(&second), word(&third)]);
         assert_eq!(fs::read_to_string(base.join("config.toml")).expect("his"), "model = \"m\"\n", "his file is not touched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_on_the_branch_may_read_a_linked_trees_git_folder_beside_its_saved_rules() {
+        let dir = scratch("agy-linked");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]);
+        git(&repo, &["worktree", "add", "-q", "-b", "goal-3726", "../repo-goal-3726"]);
+        let tree = dir.join("repo-goal-3726");
+        let settings = dir.join("home/.gemini/antigravity-cli/settings.json");
+        fs::create_dir_all(settings.parent().expect("folder")).expect("home");
+        fs::write(&settings, r#"{"permissions":{"deny":["command(rm)"]}}"#).expect("saved");
+        let common = fs::canonicalize(repo.join(".git")).expect("git dir");
+        let rules = |access, at: &Path| {
+            let args = governed("agy", None, None, &held(access), &roots(&dir), at).expect("agy").launcher.args;
+            let inline: serde_json::Value = serde_json::from_str(args.last().expect("settings")).expect("json");
+            inline.get("permissions").cloned()
+        };
+        assert_eq!(
+            rules(at_proto::Access::Branch, &tree),
+            Some(serde_json::json!({ "allow": [format!("read_file({})", common.display())], "deny": ["command(rm)"] }))
+        );
+        assert_eq!(rules(at_proto::Access::Branch, &repo), None, "a main checkout holds its own");
+        assert_eq!(rules(at_proto::Access::Ask, &tree), None);
+        assert_eq!(rules(at_proto::Access::Full, &tree), None);
+        assert_eq!(fs::read_to_string(&settings).expect("his"), r#"{"permissions":{"deny":["command(rm)"]}}"#, "his file is only read");
         let _ = fs::remove_dir_all(&dir);
     }
 
