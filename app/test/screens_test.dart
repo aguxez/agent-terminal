@@ -663,6 +663,39 @@ void main() {
     expect(find.bySemanticsLabel('Stop hermes 01'), findsOneWidget);
   });
 
+  testWidgets("zen: Stop's tap turns the button back to send at once", (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var server = _state(extra: const [_turns, _hermesWorking, _workingBar]);
+    await tester.pumpWidget(frame(StatefulBuilder(
+      builder: (context, setState) => TerminalScreen(
+        state: viewOf(server),
+        paneId: 'w1:p1',
+        native: FakeAtNative(),
+        initialView: TerminalView.zen,
+        openRaw: (_) async => throw StateError('the zen view never opens a session'),
+        onSend: (_) => true,
+        onResend: (_) {},
+        onDelete: (_) {},
+        onAnswer: (_) {},
+        onStop: () => setState(() => server = stopSent(server, 'w1:p1')),
+        onBack: () {},
+        onRetry: () {},
+        onSwitch: (_) {},
+      ),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('contemplating…'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Stop hermes 01'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Stop hermes 01'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.text('contemplating…'), findsNothing);
+    expect(find.text('↵'), findsOneWidget);
+  });
+
   testWidgets('Enter sweeps in from the box side and draws back, reversing mid-way (decision AO)', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;

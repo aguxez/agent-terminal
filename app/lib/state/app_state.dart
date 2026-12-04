@@ -1267,11 +1267,15 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       // Only a registration the host could not read says this host has no
       // notifications: a refusal about anything else leaves it in flight.
       final unsupported = push is PushRegistering && pushRefused(msg.reason) is PushUnsupported;
-      // The host refuses a stale answer with a bare `Refused`: with one answer
-      // in flight, this is it, and its question shows again.
-      final answers = state.mutations.of<AnswerSent>().toList();
+      // The host refuses a stale answer, or a tell it cannot retry, with a bare
+      // `Refused`: with one of a kind in flight, this is it, and what it hid
+      // shows again.
+      var mutations = state.mutations;
+      for (final List<Mutation> sent in [mutations.of<AnswerSent>().toList(), mutations.of<TellSent>().toList()]) {
+        if (sent.length == 1) mutations = mutations.drop(sent.single.id);
+      }
       return state.copyWith(
-        mutations: answers.length == 1 ? state.mutations.drop(answers.single.id) : null,
+        mutations: mutations,
         refused: msg.reason,
         settingsRead: read == null || read.failure != null ? null : SettingsRead(channel: read.channel, failure: msg.reason),
         push: unsupported ? const PushUnsupported() : null,
@@ -1651,10 +1655,19 @@ AppState markOpened(AppState state, String paneId, {int? id}) {
 AppState answerSent(AppState state, AnswerMsg answer, {int? id}) => state.copyWith(
     mutations: state.mutations.add(AnswerSent(id: id ?? state.mutations.nextFree, pane: answer.pane, episode: answer.episode)));
 
-/// An answer the host never resolved: its question shows again.
-AppState answerLapsed(AppState state, int id) {
-  if (state.mutations[id] is! AnswerSent) return state;
-  return state.copyWith(mutations: state.mutations.drop(id));
+/// Records a stop that left the phone: the agent reads not working at once.
+AppState stopSent(AppState state, String pane, {int? id}) =>
+    state.copyWith(mutations: state.mutations.add(StopSent(id: id ?? state.mutations.nextFree, pane: pane)));
+
+/// Records a tell-again that left the phone: its failed line goes at once.
+AppState tellSent(AppState state, String notice, {int? id}) =>
+    state.copyWith(mutations: state.mutations.add(TellSent(id: id ?? state.mutations.nextFree, notice: notice)));
+
+/// The controller's patience with [id] ran out and the host never showed it:
+/// it is dropped, and the screens read as the host has it again.
+AppState patienceLapsed(AppState state, int id) {
+  final mutations = state.mutations.drop(id);
+  return identical(mutations, state.mutations) ? state : state.copyWith(mutations: mutations);
 }
 
 /// Starting an agent needs the link: the host starts it, not the phone.

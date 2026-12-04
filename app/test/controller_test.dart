@@ -66,6 +66,7 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live({
   NotificationKeyStore? notificationKeys,
   void Function(FakeGateway gateway)? prepare,
   PreviewCache? previewCache,
+  Duration answerPatience = const Duration(seconds: 10),
 }) async {
   final gw = await FakeGateway.start();
   prepare?.call(gw);
@@ -76,6 +77,7 @@ Future<(AppController, FakeGateway, FakeAtNative)> _live({
     settingsStore: MemorySettingsStore(),
     syncPatience: const Duration(milliseconds: 300),
     uploadPatience: uploadPatience,
+    answerPatience: answerPatience,
     pushTokens: pushTokens ?? const NoPushTokens(),
     notificationKeys: notificationKeys,
     previewCache: previewCache,
@@ -96,6 +98,27 @@ Future<void> _close(AppController controller, FakeGateway gw, FakeAtNative nativ
 }
 
 void main() {
+  test('a stop and a tell-again are drawn once sent, and lapse with the host silent', () async {
+    final (controller, gw, native) = await _live(answerPatience: const Duration(milliseconds: 300));
+    controller.stop('w1:p1');
+    expect(controller.tellLead('a'), isTrue);
+    await _until(() => gw.received.whereType<StopMsg>().length == 1 && gw.received.whereType<TellLeadMsg>().length == 1);
+    await _until(() => controller.state.mutations.isEmpty);
+    await _close(controller, gw, native);
+  });
+
+  test('a stop or a tell-again that never left the phone draws nothing', () async {
+    final (controller, gw, native) = await _live();
+    await gw.stop();
+    await _until(() => controller.state.connection != Connection.live);
+    controller.stop('w1:p1');
+    expect(controller.tellLead('a'), isFalse);
+    expect(controller.state.mutations.of<StopSent>(), isEmpty);
+    expect(controller.state.mutations.of<TellSent>(), isEmpty);
+    controller.dispose();
+    native.dispose();
+  });
+
   group('decisions from the canvas (goal #8283)', () {
     test('sent now while devbox answers', () async {
       final (controller, gw, native) = await _live();

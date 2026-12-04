@@ -1,7 +1,8 @@
 /// The mutations that draw their effect on the host's state before the host
 /// shows it: each looks exactly as the host's own answer will (an opened
-/// agent's check gone, an answered question gone, a lifted hold answered, a
-/// closed goal canceled, a setting `current`), and dropping one is its rollback.
+/// agent's check gone, an answered question gone, a stopped agent idle, a lead
+/// being told again, a lifted hold answered, a closed goal canceled, a
+/// setting `current`), and dropping one is its rollback.
 library;
 
 import '../proto/messages.dart';
@@ -190,6 +191,91 @@ final class AnswerSent extends Mutation {
   AnswerSent withDelivery(Delivery delivery, {String? reason}) =>
       AnswerSent(id: id, pane: pane, episode: episode, delivery: delivery, reason: reason ?? this.reason);
 }
+
+/// A stop sent to [pane]'s agent: it reads not working at once, so Stop turns
+/// back into send. A link that drops or the controller's patience running out
+/// drops it, and a harness that ignored the stop reads working again.
+final class StopSent extends Mutation {
+  const StopSent({required super.id, required this.pane, super.delivery, super.reason});
+
+  final String pane;
+
+  @override
+  AppState apply(AppState state) {
+    final workspaces = _keep(this, state.workspaces, (List<Workspace> workspaces) {
+      bool busy(Pane p) => p.id == pane && p.status == AgentStatus.working;
+      if (!workspaces.any((w) => w.panes.any(busy))) return workspaces;
+      return [
+        for (final w in workspaces)
+          w.panes.any(busy) ? w.copyWith(panes: [for (final p in w.panes) busy(p) ? _idle(p) : p]) : w,
+      ];
+    });
+    return identical(workspaces, state.workspaces) ? state : state.copyWith(workspaces: workspaces);
+  }
+
+  @override
+  bool settledBy(AppState server) => server.paneById(pane)?.status != AgentStatus.working;
+
+  @override
+  Mutation? dropped() => null;
+
+  @override
+  StopSent withDelivery(Delivery delivery, {String? reason}) =>
+      StopSent(id: id, pane: pane, delivery: delivery, reason: reason ?? this.reason);
+}
+
+Pane _idle(Pane pane) => switch (pane.agent) {
+  final agent? => pane.copyWith(
+    kind: AgentKind(
+      harness: agent.harness,
+      status: AgentStatus.idle,
+      completionSeq: agent.completionSeq,
+      stateChangeSeq: agent.stateChangeSeq,
+    ),
+  ),
+  null => pane,
+};
+
+/// The lead asked to be told again of [notice], which failed (decision CN): it
+/// reads as being told at once, so the failed line goes. A link that drops, a
+/// refusal or the controller's patience running out brings the line back.
+final class TellSent extends Mutation {
+  const TellSent({required super.id, required this.notice, super.delivery, super.reason});
+
+  final String notice;
+
+  @override
+  AppState apply(AppState state) {
+    final notices = _keep(this, state.notices, (Map<String, LeadNotice> notices) {
+      final failed = notices[notice];
+      if (failed == null || failed.state is! NoticeFailed) return notices;
+      return {...notices, notice: _telling(failed)};
+    });
+    return identical(notices, state.notices) ? state : state.copyWith(notices: notices);
+  }
+
+  @override
+  bool settledBy(AppState server) => server.notices[notice]?.state is! NoticeFailed;
+
+  @override
+  Mutation? dropped() => null;
+
+  @override
+  TellSent withDelivery(Delivery delivery, {String? reason}) =>
+      TellSent(id: id, notice: notice, delivery: delivery, reason: reason ?? this.reason);
+}
+
+LeadNotice _telling(LeadNotice notice) => LeadNotice(
+  id: notice.id,
+  pane: notice.pane,
+  at: notice.at,
+  text: notice.text,
+  goal: notice.goal,
+  task: notice.task,
+  lead: notice.lead,
+  leadName: notice.leadName,
+  state: const NoticeTelling(),
+);
 
 /// A hold being lifted with no words: the hold reads answered at once. Its
 /// `resumed` can come before the log says so, so once [acked] it keeps drawing

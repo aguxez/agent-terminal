@@ -1,5 +1,6 @@
 import 'package:agent_terminal/proto/messages.dart';
 import 'package:agent_terminal/state/app_state.dart';
+import 'package:agent_terminal/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 AppState _say(AppState state, ServerMsg msg) => reduce(state, ServerEvent(msg));
@@ -42,7 +43,110 @@ Iterable<HoldResume> _pending(AppState state) => state.mutations.of<HoldResume>(
 
 ChannelGoal _goalOf(AppState state) => _entry(state, '23') as ChannelGoal;
 
+FleetMsg _fleet(int revision, String status) => ServerMsg.fromJson({
+  'type': 'fleet',
+  'revision': revision,
+  'workspaces': [
+    {
+      'id': 'w1',
+      'label': 'nails',
+      'repo': 'nails',
+      'linked_worktree': false,
+      'panes': [
+        {
+          'id': 'p',
+          'tab': 1,
+          'kind': {'kind': 'agent', 'harness': {'name': 'hermes'}, 'status': status, 'completion_seq': 0, 'state_change_seq': 1},
+          'title': '',
+          'size': null,
+          'seen': true,
+        },
+      ],
+    },
+  ],
+}) as FleetMsg;
+
+LeadNoticeMsg _notice(String id, Map<String, Object?> state) => ServerMsg.fromJson({
+  'type': 'lead_notice',
+  'id': id,
+  'pane': 'p',
+  'at': 1762880000,
+  'text': 'use sqlite',
+  'goal': '23',
+  'task': '25',
+  'lead': 't2',
+  'lead_name': 'hermes 01',
+  'state': state,
+}) as LeadNoticeMsg;
+
+const _failed = {'kind': 'failed', 'reason': 'no lead'};
+
 void main() {
+  group('a stop', () {
+    final working = _say(const AppState(connection: Connection.live), _fleet(1, 'working'));
+    AppState sent() => stopSent(working, 'p', id: 1);
+
+    test('reads the agent not working at once; the host state keeps it', () {
+      final state = sent();
+      expect(state.paneById('p')?.status, AgentStatus.working);
+      final view = viewOf(state);
+      expect(view.paneById('p')?.status, AgentStatus.idle);
+      expect(viewOf(state.copyWith(refused: 'x')).workspaces, same(view.workspaces));
+    });
+
+    test('settled once the host shows it not working, or the pane gone', () {
+      expect(_say(sent(), _fleet(2, 'working')).mutations.isEmpty, isFalse);
+      expect(_say(sent(), _fleet(2, 'idle')).mutations.isEmpty, isTrue);
+      expect(_say(sent(), _fleet(2, 'blocked')).mutations.isEmpty, isTrue);
+      expect(_say(sent(), const GoneMsg(revision: 2, pane: 'p')).mutations.isEmpty, isTrue);
+    });
+
+    test('a dropped link or its patience running out reads it working again', () {
+      final dropped = reduce(sent(), const ConnectionEvent(Connection.reconnecting));
+      expect(viewOf(dropped).paneById('p')?.status, AgentStatus.working);
+      expect(viewOf(patienceLapsed(sent(), 1)).paneById('p')?.status, AgentStatus.working);
+    });
+
+    test('a refusal of something else leaves it drawn', () {
+      expect(viewOf(_say(sent(), const RefusedMsg('no'))).paneById('p')?.status, AgentStatus.idle);
+    });
+  });
+
+  group('telling the lead again', () {
+    final failed = _say(const AppState(connection: Connection.live), _notice('a', _failed));
+    AppState sent() => tellSent(failed, 'a', id: 1);
+
+    test('draws the notice as being told at once; the host state keeps the failure', () {
+      final state = sent();
+      expect(state.notices['a']?.state, isA<NoticeFailed>());
+      final view = viewOf(state);
+      expect(view.notices['a']?.state, isA<NoticeTelling>());
+      expect(leadHeard(view, view.notices['a']), isNull);
+      expect(viewOf(state.copyWith(refused: 'x')).notices, same(view.notices));
+    });
+
+    test('settled once the host shows the notice no longer failed', () {
+      expect(_say(sent(), _notice('a', _failed)).mutations.isEmpty, isFalse);
+      expect(_say(sent(), _notice('a', {'kind': 'telling'})).mutations.isEmpty, isTrue);
+      expect(_say(sent(), _notice('a', {'kind': 'told'})).mutations.isEmpty, isTrue);
+    });
+
+    test('a refusal, a dropped link or its patience running out brings the failed line back', () {
+      for (final back in [
+        _say(sent(), const RefusedMsg('that notice did not fail')),
+        reduce(sent(), const ConnectionEvent(Connection.reconnecting)),
+        patienceLapsed(sent(), 1),
+      ]) {
+        expect(viewOf(back).notices['a']?.state, isA<NoticeFailed>());
+      }
+    });
+
+    test('a bare refusal with two tells in flight rolls back neither', () {
+      final two = tellSent(_say(sent(), _notice('b', _failed)), 'b', id: 2);
+      expect(_say(two, const RefusedMsg('no')).mutations.of<TellSent>(), hasLength(2));
+    });
+  });
+
   group('an answer', () {
     const question = Question(pane: 'p', episode: 4, text: 'run it?', kind: ApproveQuestion('ls'));
     final asked = _say(const AppState(connection: Connection.live), const AskedMsg(question));
@@ -60,7 +164,7 @@ void main() {
     test('a refusal, a dropped link or its patience running out shows the question again', () {
       expect(viewOf(_say(sent(), const RefusedMsg('stale episode'))).questions['p'], isNotNull);
       expect(viewOf(reduce(sent(), const ConnectionEvent(Connection.reconnecting))).questions['p'], isNotNull);
-      expect(viewOf(answerLapsed(sent(), 1)).questions['p'], isNotNull);
+      expect(viewOf(patienceLapsed(sent(), 1)).questions['p'], isNotNull);
     });
   });
 

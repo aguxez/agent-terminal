@@ -121,8 +121,8 @@ final class AppController extends ChangeNotifier {
   final Duration syncPatience;
   Timer? _syncTimer;
 
-  /// How long an answer's question stays hidden with no `resolved`: then the
-  /// question shows again, to be answered again.
+  /// How long an answer, a stop or a tell-again stays drawn with the host not
+  /// showing it: then the screens read as the host has it, to be asked again.
   final Duration answerPatience;
 
   /// How long a nudge or a restart draws the goal going again before the goal
@@ -1210,13 +1210,18 @@ final class AppController extends ChangeNotifier {
     if (!(_gateway?.send(msg) ?? false)) return false;
     final id = ++_mutationId;
     _update(answerSent(_state, msg, id: id));
+    _lapseUnanswered(id);
+    return true;
+  }
+
+  /// Drops [id] once [answerPatience] runs out with the host still not showing it.
+  void _lapseUnanswered(int id) {
     late final Timer timer;
     timer = Timer(answerPatience, () {
       _answerTimers.remove(timer);
-      _update(answerLapsed(_state, id));
+      _update(patienceLapsed(_state, id));
     });
     _answerTimers.add(timer);
-    return true;
   }
 
   /// A decision from the canvas: sent now, or held while devbox is away and
@@ -1274,12 +1279,21 @@ final class AppController extends ChangeNotifier {
   }
 
   void stop(String paneId) {
-    _gateway?.send(StopMsg(paneId));
+    if (!(_gateway?.send(StopMsg(paneId)) ?? false)) return;
+    final id = ++_mutationId;
+    _update(stopSent(_state, paneId, id: id));
+    _lapseUnanswered(id);
   }
 
   /// Tell a goal's lead again about a notice that failed (decision CN); the
   /// worker is sent nothing. False when there is no link to ask over.
-  bool tellLead(String notice) => _gateway?.send(TellLeadMsg(notice)) ?? false;
+  bool tellLead(String notice) {
+    if (!(_gateway?.send(TellLeadMsg(notice)) ?? false)) return false;
+    final id = ++_mutationId;
+    _update(tellSent(_state, notice, id: id));
+    _lapseUnanswered(id);
+    return true;
+  }
 
   /// False when the prompt never left the phone, so the composer can keep it.
   bool sendPrompt(String paneId, String text) {
