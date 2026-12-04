@@ -249,6 +249,12 @@ class Pressable extends StatefulWidget {
 
 class _PressableState extends State<Pressable> with PressDip<Pressable> {
   @override
+  void didUpdateWidget(Pressable old) {
+    super.didUpdateWidget(old);
+    if (widget.onTap == null) pressDrop();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
     final target = GestureDetector(
@@ -306,10 +312,21 @@ mixin PressDip<T extends StatefulWidget> on State<T> {
     }
   }
 
-  void pressCancel() => setState(() {
-        _sinking = false;
-        _down = false;
-      });
+  void pressCancel() {
+    if (_down) setState(_rise);
+  }
+
+  /// For a control that goes dead while it is being built: a finger still on
+  /// it is let go here, because the cancel that follows comes mid-build, too
+  /// late to ask for another. A tap already made is still seen going down.
+  void pressDrop() {
+    if (!_lifted) _rise();
+  }
+
+  void _rise() {
+    _sinking = false;
+    _down = false;
+  }
 
   void _arrived() {
     _sinking = false;

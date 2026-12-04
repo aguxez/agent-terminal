@@ -102,4 +102,45 @@ void main() {
     ])));
     expect(await _pressed(tester, find.text('New agent')), 1);
   });
+
+  testWidgets('a control that goes dead under a finger comes back up', (tester) async {
+    final live = ValueNotifier(true);
+    await tester.pumpWidget(frame(_Dies(live)));
+    final finger = await tester.startGesture(tester.getCenter(find.byType(Pressable)));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(_scale(tester), 0.97);
+    live.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(_scale(tester), 1);
+    await finger.up();
+  });
+
+  testWidgets('a quick tap that turns its own control off is still seen going down', (tester) async {
+    final live = ValueNotifier(true);
+    await tester.pumpWidget(frame(_Dies(live, onTap: () => live.value = false)));
+    expect(await _pressed(tester, find.byType(Text)), 0.97);
+  });
+}
+
+double _scale(WidgetTester tester) => tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale;
+
+/// A control that is off once [live] says so.
+class _Dies extends StatelessWidget {
+  const _Dies(this.live, {this.onTap});
+
+  final ValueNotifier<bool> live;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: ValueListenableBuilder<bool>(
+          valueListenable: live,
+          builder: (_, on, _) => Pressable(
+            onTap: on ? onTap ?? () {} : null,
+            child: const SizedBox(width: 100, height: 48, child: Text('go')),
+          ),
+        ),
+      );
 }

@@ -1,6 +1,6 @@
 # UI audit (goal #10656)
 
-Five UI skills run over the Flutter app in `app/`, in order: break-ui, fix-layout-shift, mobile-native, review-animations, emil-design-eng. Each step has its own section. The skills are written for the web; each rule is read as its Flutter equivalent (`min-width: 0` as `Flexible`/`Expanded`, 200% zoom as `textScaler` 2.0, 320px as 320dp). A fix is built only where it leaves what Open Design draws as it is, or brings the app back to it.
+Five UI skills run over the Flutter app in `app/`, in order: break-ui, fix-layout-shift, mobile-native, review-animations, emil-design-eng. Each step has its own section; section 6 is a later pass over motion only (goal #11238). The skills are written for the web; each rule is read as its Flutter equivalent (`min-width: 0` as `Flexible`/`Expanded`, 200% zoom as `textScaler` 2.0, 320px as 320dp). A fix is built only where it leaves what Open Design draws as it is, or brings the app back to it.
 
 ## 1. break-ui
 
@@ -440,9 +440,56 @@ Every `Pressable` in a log now draws through a focus stop. `scripts/perf.sh`, ow
 
 Inside the budgets of `docs/PERFORMANCE.md`.
 
+## 6. review-animations, since step 4 (goal #11238)
+
+`file:line` is at base `546c302`, under `app/lib/`. Since step 4's base `94c9cd1`, only steps 4 and 5's own changes (#251, #252) touched motion; #250, #253 and #254 change nothing under `app/lib/`. The canvas note work and the next question's blur-in (#242 to #246) are older than that base. The blur-in was read and watched again.
+
+**Verified how.** Row 1 has two widget tests in `test/motion_review_test.dart`; the first was seen failing without the fix, the second holds a quick tap's dip against it. On a private headless emulator (Pixel 7 profile, Android 16 / API 36, swiftshader, profile build of a throwaway walkthrough that draws the real widgets over fixed state) I recorded the screen and read the frames or measured the controls in them:
+
+| Watched | Speed | Seen |
+| --- | --- | --- |
+| An agent tile, held and tapped | real | Goes to 0.97 and back, the quick tap too |
+| A back key (`MenuBack`), held and tapped | real | Goes down while held and is at rest afterwards; at 18 by 33px the 1px dip is at the edge of what the frames resolve |
+| A term dial, held and tapped | real | Held: goes down, the line fills left to right, the key lifts as the list opens and the line drains. Tapped: dips, and the new word comes up out of the blur. Row 2 |
+| The background strip's chevron | 8x slower | Turns half a turn on the way open and back on the way shut. The row's own press slides it 14px sideways and back meanwhile |
+| The next question's blur-in (`QuestionBlock`, as zen and the goal's dock use it) | 8x slower | The frame stays; the new words, code and buttons come out of the blur together |
+| A `result` line, held | real | Goes to 0.97, then unfolds |
+| The photo viewer's close and a thumbnail, held | 8x slower | Both go down; close then fades the viewer out |
+
+**Not watched:** the Home and workspace menus' own back keys (the same `Pressable`), the goal screen itself (its question block and result line were drawn alone), the switcher's and the raw tray's second finger, focus rings, the camera, and anything under reduced motion. Step 4's level catch, brought-in ghost, menu row and canvas ring were not recorded again. How any of it feels under a finger was not judged, and **no real phone was used**.
+
+### Findings
+
+| # | Severity | Where (file:line) | Before | After | Why | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Low | `design/style.dart:262` (`Pressable`) | A control turned off under a held finger is cancelled in the middle of its own build: the `setState` throws and it stays at 0.97. Seen in a widget test. A release build has no such assert and, from the framework's source, rebuilds; not run | It is let go as it is turned off; a quick tap that turns its own control off is still seen going down | Interruptibility. Step 4 put menu rows and back keys, which turn off while something is in flight, on this press | Fixed |
+| 2 | Low | `screens/term_dials.dart:320`, `:347` | A dial's words change colour at once while its ground takes `--t-fade`: as the list opens they are light on light, and as it shuts ink on ink, for the first part of the fade | Unchanged: `group.css` transitions only the ground | A state change should never lose the word it is about | Needs Open Design (M1) |
+| 3 | Low | `design/style.dart:301` (`PressDip.pressUp`) | Under reduced motion a quick tap in a list or beside another gesture draws no press: down and up arrive together (code only) | Unchanged | Whether there is a press at all under reduced motion is E1, open | Needs Open Design (M2) |
+
+### Needs Open Design
+
+| Id | Proposal |
+| --- | --- |
+| M1 | `group.css` `.dial`: drop `background-color var(--t-fade) var(--ease-colour)` from the transition, so a dial turns ink, and back, at once with its words (`transition: transform var(--t-press) var(--ease-out)`). Fading the words too would not do: the two colours would cross halfway |
+| M2 | With E1, if the instant 0.97 stays under reduced motion: a press is drawn for at least `--t-press` (120ms), then let go at once |
+
+### Reviewed and kept
+
+- **Presses** (`PressDip`): 120ms `--ease-out`, from a trigger's own centre, retargeting from where they are; none starts from a key.
+- **Dial hold line:** linear over `tHold` as a timer, back in `tPress` on ease-out, a scale and no layout. The key lifting as the hold fires matches `HoldName`.
+- **Chevron:** `tFade`, ease-out, reversible mid-turn, at once under reduced motion.
+- **Next question:** `tFade`, 2px, ease-out, the height snapping, deaf for `tEnter`, at once under reduced motion; one piece for zen and the goal.
+- **#252's other changes:** focus rings and `ExcludeFocus` add no motion; the switcher's and raw tray's drags now sum movement.
+
+Step 4's open rows (8 to 17) stand as written.
+
+**Verdict:** no new blocker. By the skill's rule the app still blocks only on what step 4 listed as drawn by Open Design (4/8, 4/9, 4/12 to 4/14).
+
+**Long-log benchmark:** not run. The change is a check as a `Pressable` is rebuilt; no row builds, lays out or scrolls differently. `test/long_log_guard_test.dart` passes in the full suite.
+
 ## Needs Open Design: the index
 
-Every open proposal of the five steps, by `section/id`. None is built. The section holds the detail.
+Every open proposal of the six steps, by `section/id`. None is built. The section holds the detail.
 
 | Id | Section | Proposal |
 | --- | --- | --- |
@@ -488,3 +535,5 @@ Every open proposal of the five steps, by `section/id`. None is built. The secti
 | 5/E2 | emil-design-eng | Camera: fixed tokens in dark (with 3/N3) and a ring in its own colour |
 | 5/E3 | emil-design-eng | One hollow ring: replace both `.ring` with `.sdot.reconn` |
 | 5/E4 | emil-design-eng | Decide whether the raw foot's `sent …` line is part of the app |
+| 6/M1 | review-animations, since step 4 | A dial turns ink at once with its words |
+| 6/M2 | review-animations, since step 4 | With 5/E1: under reduced motion a press is drawn for at least 120ms |
