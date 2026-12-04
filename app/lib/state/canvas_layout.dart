@@ -112,6 +112,9 @@ String thoughtPlace(String id) => 'thought $id';
 /// they were.
 String goalPlace(String name) => 'goal $name';
 
+/// The key a loose agent tile's own spot is kept under once moved by hand.
+String agentPlace(String id) => 'agent $id';
+
 /// Where a goal begun from the notes at [notes] stands: just above them, its
 /// tasks' inset left of them, so they are under it if they come back.
 Offset goalSpot(Iterable<Rect> notes, CanvasMetrics metrics) {
@@ -248,21 +251,35 @@ CanvasLayout layoutCanvas({
     bottom = math.max(bottom, region.bottom + metrics.gap);
   }
   final under = regions.isEmpty ? metrics.top : bottom + metrics.gap;
-  final tiles = {
-    for (final (i, id) in agents.indexed)
-      id: Rect.fromLTWH(
-        metrics.left + (i % _agentsAcross) * metrics.agentPitch,
-        under + (i ~/ _agentsAcross) * metrics.agentPitch,
-        44,
-        44,
-      ),
-  };
-  final ground = tiles.isEmpty
-      ? under
-      : tiles.values.map((tile) => tile.bottom).reduce(math.max) + metrics.gap;
-
-  // Regions top down, so a note pushed below one is tried against those under it.
+  // Regions top down, so anything pushed below one is tried against those under it.
   final stacked = regions.values.toList()..sort((a, b) => a.top.compareTo(b.top));
+  final tiles = <String, Rect>{};
+  final unplacedAgents = <String>[];
+  for (final id in agents) {
+    final place = places[agentPlace(id)];
+    if (place == null) {
+      unplacedAgents.add(id);
+      continue;
+    }
+    final rect = place & const Size(44, 44);
+    tiles[id] = _hit(rect, stacked) != null
+        ? _below(rect, [...stacked, ...tiles.values], metrics.noteGap) & rect.size
+        : rect;
+  }
+  var ground = under;
+  for (final (i, id) in unplacedAgents.indexed) {
+    var rect = Rect.fromLTWH(
+      metrics.left + (i % _agentsAcross) * metrics.agentPitch,
+      under + (i ~/ _agentsAcross) * metrics.agentPitch,
+      44,
+      44,
+    );
+    for (var hit = _hit(rect, tiles.values); hit != null; hit = _hit(rect, tiles.values)) {
+      rect = Offset(rect.left, hit.bottom + metrics.noteGap) & rect.size;
+    }
+    tiles[id] = rect;
+    ground = math.max(ground, rect.bottom + metrics.gap);
+  }
   final taken = <Rect>[];
   final unplaced = <NoteBox>[];
   final covered = <(String, Rect)>[];
@@ -318,7 +335,8 @@ CanvasLayout layoutCanvas({
   final solid = [...regions.values, ...tiles.values, for (final note in drawn) notes[note.id]!];
   for (final thought in thoughts) {
     final head = thought.seated ? metrics.thoughtHead : 0.0;
-    final tall = head + thought.cards.fold(0.0, (sum, card) => sum + card.height + metrics.noteGap);
+    final stackedCards = [for (final card in thought.cards) if (!places.containsKey(card.id)) card];
+    final tall = head + stackedCards.fold(0.0, (sum, card) => sum + card.height + metrics.noteGap);
     final size = Size(metrics.agentNoteWidth, math.max(tall, metrics.thoughtRoom));
     var kept = places[thoughtPlace(thought.id)];
     // Seated where a goal region now stands, or a note that has come back: it
@@ -335,8 +353,15 @@ CanvasLayout layoutCanvas({
     seats[thought.id] = at & Size.square(thought.seated ? metrics.thoughtTile : 0);
     var y = at.dy + head;
     for (final card in thought.cards) {
-      notes[card.id] = Rect.fromLTWH(at.dx, y, card.width, card.height);
-      y += card.height + metrics.noteGap;
+      if (places[card.id] case final placed?) {
+        final rect = placed & Size(card.width, card.height);
+        final clear = _hit(rect, stacked) != null ? _below(rect, stacked, metrics.noteGap) & rect.size : rect;
+        notes[card.id] = clear;
+        solid.add(clear);
+      } else {
+        notes[card.id] = Rect.fromLTWH(at.dx, y, card.width, card.height);
+        y += card.height + metrics.noteGap;
+      }
     }
     solid.add(at & size);
   }

@@ -4085,4 +4085,204 @@ void main() {
       semantics.dispose();
     });
   });
+
+  group('moving every canvas component (goal #11476)', () {
+    const held = Duration(milliseconds: 550);
+
+    Map<String, Object?> seatedThought() => {
+          'id': '80',
+          'at': 1795340200,
+          'kind': 'think',
+          'notes': ['61', '62'],
+          'by': _hermes,
+          'state': {'is': 'answered'},
+          'said': [
+            {'at': 1795340210, 'by': _hermes, 'kind': 'option', 'text': 'Group photos by stylist'},
+            {'at': 1795340220, 'by': _hermes, 'kind': 'risk', 'text': 'Large files slow the page'},
+          ],
+        };
+
+    testWidgets('holding a Think Through agent tile moves the entire stack together without gathering', (tester) async {
+      await _mount(tester, _state(_canvas(notes: _three, thoughts: [seatedThought()])), size: const Size(1000, 1200));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final camera = _camera(tester);
+      final tileBefore = surface.controller.layout.thoughts['80']!.topLeft;
+      final card0Before = surface.controller.layout.notes['t80.0']!.topLeft;
+      final card1Before = surface.controller.layout.notes['t80.1']!.topLeft;
+
+      final tileFinder = find.byKey(const ValueKey('thought 80'));
+      final from = tester.getCenter(tileFinder);
+      const delta = Offset(180, 120);
+
+      final finger = await tester.startGesture(from);
+      await tester.pump(held);
+      await finger.moveBy(delta);
+      await tester.pump();
+      expect(tester.getCenter(tileFinder), offsetMoreOrLessEquals(from + delta, epsilon: 2));
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      final worldDelta = delta / camera.scale;
+      expect(surface.controller.layout.thoughts['80']!.topLeft, offsetMoreOrLessEquals(tileBefore + worldDelta, epsilon: 2));
+      expect(surface.controller.layout.notes['t80.0']!.topLeft, offsetMoreOrLessEquals(card0Before + worldDelta, epsilon: 2));
+      expect(surface.controller.layout.notes['t80.1']!.topLeft, offsetMoreOrLessEquals(card1Before + worldDelta, epsilon: 2));
+      expect(desk(tester).gathered, isEmpty);
+
+      // Holding the agent tile without moving puts it back without toggling selection.
+      final holdOnly = await tester.startGesture(tester.getCenter(tileFinder));
+      await tester.pump(held);
+      await holdOnly.up();
+      await tester.pumpAndSettle();
+      expect(desk(tester).gathered, isEmpty);
+    });
+
+    testWidgets('dragging one Think Through card moves only that card, then holding the agent tile moves the whole cluster', (tester) async {
+      await _mount(tester, _state(_canvas(notes: _three, thoughts: [seatedThought()])), size: const Size(1000, 1200));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final camera = _camera(tester);
+      final tileBefore = surface.controller.layout.thoughts['80']!.topLeft;
+      final card0Before = surface.controller.layout.notes['t80.0']!.topLeft;
+
+      // Move card 0 individually.
+      final card0Finder = _tile('t80.0');
+      const cardDelta = Offset(220, 40);
+      final finger1 = await tester.startGesture(tester.getCenter(card0Finder));
+      await tester.pump(held);
+      await finger1.moveBy(cardDelta);
+      await tester.pump();
+      await finger1.up();
+      await tester.pumpAndSettle();
+
+      final card0After = surface.controller.layout.notes['t80.0']!.topLeft;
+      expect(card0After, offsetMoreOrLessEquals(card0Before + cardDelta / camera.scale, epsilon: 2));
+      expect(surface.controller.layout.thoughts['80']!.topLeft, tileBefore);
+
+      // Now hold the agent tile and move the whole cluster: both the tile and the individually moved card shift together.
+      final tileFinder = find.byKey(const ValueKey('thought 80'));
+      final card1BeforeStack = surface.controller.layout.notes['t80.1']!.topLeft;
+      const stackDelta = Offset(0, 140);
+      final finger2 = await tester.startGesture(tester.getCenter(tileFinder));
+      await tester.pump(held);
+      await finger2.moveBy(stackDelta);
+      await tester.pump();
+      await finger2.up();
+      await tester.pumpAndSettle();
+
+      final worldStackDelta = stackDelta / camera.scale;
+      expect(surface.controller.layout.thoughts['80']!.topLeft, offsetMoreOrLessEquals(tileBefore + worldStackDelta, epsilon: 2));
+      expect(surface.controller.layout.notes['t80.0']!.topLeft, offsetMoreOrLessEquals(card0After + worldStackDelta, epsilon: 2));
+      expect(surface.controller.layout.notes['t80.1']!.topLeft, offsetMoreOrLessEquals(card1BeforeStack + worldStackDelta, epsilon: 2));
+    });
+
+    testWidgets('holding and dragging a goal region moves it with its handed notes; dragging a handed note off unfiles it', (tester) async {
+      final handedNote = _note('70', 'Handed detail', goal: '23');
+      final screen = await _mount(
+        tester,
+        _state(_canvas(notes: [handedNote, ..._three])),
+        size: const Size(1200, 1200),
+      );
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final camera = _camera(tester);
+      final g23Before = surface.controller.layout.regions['23']!.topLeft;
+      final g24Before = surface.controller.layout.regions['24']!.topLeft;
+      final noteBefore = surface.controller.layout.notes['70']!.topLeft;
+
+      // Hold the head of goal 23 and drag it down into clear space.
+      final goal23Finder = find.byKey(const ValueKey('goal 23'));
+      final start = tester.getTopLeft(goal23Finder) + const Offset(40, 24);
+      const goalDelta = Offset(0, 260);
+      final finger = await tester.startGesture(start);
+      await tester.pump(held);
+      await finger.moveBy(goalDelta);
+      await tester.pump();
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      final worldGoalDelta = goalDelta / camera.scale;
+      expect(surface.controller.layout.regions['23']!.topLeft, offsetMoreOrLessEquals(g23Before + worldGoalDelta, epsilon: 2));
+      expect(surface.controller.layout.notes['70']!.topLeft, offsetMoreOrLessEquals(noteBefore + worldGoalDelta, epsilon: 2));
+      expect(surface.controller.layout.regions['24']!.topLeft, g24Before);
+
+      // Now hold the handed note itself and drag it off the goal to unfile it.
+      final handedFinder = _tile('70');
+      final finger2 = await tester.startGesture(tester.getCenter(handedFinder));
+      await tester.pump(held);
+      await finger2.moveBy(const Offset(420, 0));
+      await tester.pump();
+      await finger2.up();
+      await tester.pumpAndSettle();
+
+      expect(screen.asks.acted.any((a) => a.notes.contains('70') && a.act is UnfileNotes), isTrue);
+    });
+
+    testWidgets('holding and dragging a loose agent tile moves it', (tester) async {
+      const fleetWithLoose = '{"type":"fleet","revision":3,"workspaces":[{"id":"w17","label":"nails","repo":"nails",'
+          '"linked_worktree":false,"path":"/home/aguxez/workspace/nails","panes":['
+          '{"id":"w17:p1","tab":1,"kind":{"kind":"agent","harness":{"name":"hermes"},"status":"working","completion_seq":1,"state_change_seq":1},"title":"Lead","size":{"cols":120,"rows":40},"seen":false,"member":{"lead":true}},'
+          '{"id":"w17:p2","tab":2,"kind":{"kind":"agent","harness":{"name":"codex"},"status":"idle","completion_seq":1,"state_change_seq":1},"title":"Helper","size":{"cols":120,"rows":40},"seen":false}'
+          '],"channel":{"id":"nails","on_hold":0,"in_play":2,"goals":[]}}]}';
+      await _mount(tester, _state(_canvas(notes: _three), fleet: fleetWithLoose), size: const Size(1000, 1000));
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      final camera = _camera(tester);
+      final agentBefore = surface.controller.layout.agents['w17:p2']!.topLeft;
+
+      final agentFinder = find.byKey(const ValueKey('agent w17:p2'));
+      expect(agentFinder, findsOneWidget);
+      const delta = Offset(240, 120);
+      final finger = await tester.startGesture(tester.getCenter(agentFinder));
+      await tester.pump(held);
+      await finger.moveBy(delta);
+      await tester.pump();
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        surface.controller.layout.agents['w17:p2']!.topLeft,
+        offsetMoreOrLessEquals(agentBefore + delta / camera.scale, epsilon: 2),
+      );
+    });
+
+    testWidgets('from far zoom, holding and dragging a goal or the loose pile moves it', (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final screen = _Screen();
+      final notes = [for (var i = 40; i < 55; i++) _note('$i', 'Idea number $i about the booking page')];
+      await tester.pumpWidget(screen.app(_state(_canvas(notes: notes))));
+      await tester.pumpAndSettle();
+      final surface = tester.widget<CanvasSurface>(find.byType(CanvasSurface));
+      expect(surface.controller.handover.value.isFar, isTrue);
+
+      final camera = _camera(tester);
+      final pileBefore = surface.controller.layout.pile!;
+      final pileFinder = find.byKey(const ValueKey('pile'));
+      const pileDelta = Offset(90, 60);
+      final finger = await tester.startGesture(tester.getCenter(pileFinder));
+      await tester.pump(held);
+      await finger.moveBy(pileDelta);
+      await tester.pump();
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        surface.controller.layout.pile!,
+        offsetMoreOrLessEquals(pileBefore + pileDelta / camera.scale, epsilon: 4),
+      );
+
+      final goalBefore = surface.controller.layout.regions['23']!.topLeft;
+      final goalFinder = find.byKey(const ValueKey('goal 23'));
+      const goalDelta = Offset(0, 120);
+      final finger2 = await tester.startGesture(tester.getCenter(goalFinder));
+      await tester.pump(held);
+      await finger2.moveBy(goalDelta);
+      await tester.pump();
+      await finger2.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        surface.controller.layout.regions['23']!.topLeft,
+        offsetMoreOrLessEquals(goalBefore + goalDelta / camera.scale, epsilon: 4),
+      );
+    });
+  });
 }

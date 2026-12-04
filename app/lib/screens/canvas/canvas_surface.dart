@@ -125,9 +125,45 @@ typedef _Noted = ({
   Widget widget,
 });
 
-/// A finger holding notes: the one it came down on, those that move with it,
-/// and where it took them in the world.
-typedef _Carried = ({String held, List<NoteCard> notes, Offset from});
+/// What a finger is carrying on the canvas, and where in the world it took hold.
+sealed class _Carried {
+  const _Carried({required this.from});
+
+  final Offset from;
+}
+
+final class _CarriedNotes extends _Carried {
+  const _CarriedNotes({required this.held, required this.notes, required super.from});
+
+  final String held;
+  final List<NoteCard> notes;
+}
+
+final class _CarriedGoal extends _Carried {
+  const _CarriedGoal({required this.id, required this.handed, required super.from});
+
+  final String id;
+  final List<String> handed;
+}
+
+final class _CarriedAgent extends _Carried {
+  const _CarriedAgent({required this.id, required super.from});
+
+  final String id;
+}
+
+final class _CarriedThought extends _Carried {
+  const _CarriedThought({required this.id, required this.cards, required super.from});
+
+  final String id;
+  final List<NoteCard> cards;
+}
+
+final class _CarriedPile extends _Carried {
+  const _CarriedPile({required this.notes, required super.from});
+
+  final List<String> notes;
+}
 
 class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateMixin {
   late final _settle = AnimationController.unbounded(vsync: this, value: 1);
@@ -456,6 +492,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     for (final MapEntry(key: id, value: rect) in next.agents.entries) {
       travel(_agentKey(id), was.agents[id], rect);
     }
+    for (final MapEntry(key: id, value: rect) in next.thoughts.entries) {
+      travel(_thoughtKey(id), was.thoughts[id], rect);
+    }
     final stood = {for (final id in was.notes.keys) _noteKey(id): was.notes[id]!};
     final stands = <String>{};
     for (final MapEntry(key: id, value: rect) in next.notes.entries) {
@@ -660,25 +699,47 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   String? _noteAt(Offset world) =>
       _layout.notes.entries.toList().reversed.where((note) => note.value.contains(world)).firstOrNull?.key;
 
+  String? _thoughtAt(Offset world) => _layout.thoughts.entries
+      .toList()
+      .reversed
+      .where((thought) => !thought.value.isEmpty && thought.value.contains(world))
+      .firstOrNull
+      ?.key;
+
+  String? _agentAt(Offset world) =>
+      _layout.agents.entries.toList().reversed.where((agent) => agent.value.contains(world)).firstOrNull?.key;
+
   String? _regionAt(Offset world) =>
-      _layout.regions.entries.where((region) => region.value.contains(world)).firstOrNull?.key;
+      _layout.regions.entries.toList().reversed.where((region) => region.value.contains(world)).firstOrNull?.key;
 
   bool _bare(Offset world) =>
-      _regionAt(world) == null &&
-      !_layout.agents.values.followedBy(_layout.thoughts.values).any((rect) => rect.contains(world));
+      _regionAt(world) == null && _agentAt(world) == null && _thoughtAt(world) == null;
 
   CanvasGrab _grabs(Offset at) {
-    if (_desk.asks() == null) return CanvasGrab.canvas;
     final world = _world(at);
     if (_controller.handover.value.isFar) {
+      if (!_fromEdge &&
+          ((_layout.pileRect?.contains(world) ?? false) || _agentAt(world) != null || _regionAt(world) != null)) {
+        return CanvasGrab.item;
+      }
+      if (_desk.asks() == null) return CanvasGrab.canvas;
       final open = _bare(world) && !(_layout.pileRect?.contains(world) ?? false);
       return !_fromEdge && open ? CanvasGrab.open : CanvasGrab.canvas;
     }
     final card = _cards[_noteAt(world)];
     if (card != null) {
-      if (_typingIn(card) != null) return CanvasGrab.none;
-      return !_fromEdge && card.gatherable && !(card.said?.asking ?? false) ? CanvasGrab.note : CanvasGrab.canvas;
+      if (_typingIn(card) != null || _desk.answering == card.id || (card.id == draftNote && _desk.listening != null)) {
+        return CanvasGrab.none;
+      }
+      if (_fromEdge) return CanvasGrab.canvas;
+      return _desk.asks() != null && card.gatherable && !(card.said?.asking ?? false)
+          ? CanvasGrab.note
+          : CanvasGrab.item;
     }
+    if (_thoughtAt(world) != null || _agentAt(world) != null || _regionAt(world) != null) {
+      return !_fromEdge ? CanvasGrab.item : CanvasGrab.canvas;
+    }
+    if (_desk.asks() == null) return CanvasGrab.canvas;
     return !_fromEdge && _bare(world) ? CanvasGrab.ground : CanvasGrab.canvas;
   }
 
@@ -747,6 +808,41 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     }
   }
 
+  _Carried? _pickCarried(Offset world) {
+    if (_controller.handover.value.isFar) {
+      if (_layout.pileRect?.contains(world) ?? false) {
+        return _CarriedPile(notes: [for (final card in widget.aside.loose) card.id], from: world);
+      }
+      if (_agentAt(world) case final id?) return _CarriedAgent(id: id, from: world);
+      if (_regionAt(world) case final id?) {
+        return _CarriedGoal(
+          id: id,
+          handed: [for (final card in widget.aside.handed[id] ?? const <NoteCard>[]) card.id],
+          from: world,
+        );
+      }
+      return null;
+    }
+    if (_cards[_noteAt(world)] case final card?) {
+      final notes = _desk.gathered.contains(card.id) ? _desk.picked : [card];
+      return _CarriedNotes(held: card.id, notes: notes, from: world);
+    }
+    if (_thoughtAt(world) case final id?) {
+      final cluster = widget.aside.thoughts.where((thought) => thought.id == id).firstOrNull;
+      if (cluster == null) return null;
+      return _CarriedThought(id: id, cards: cluster.cards, from: world);
+    }
+    if (_agentAt(world) case final id?) return _CarriedAgent(id: id, from: world);
+    if (_regionAt(world) case final id?) {
+      return _CarriedGoal(
+        id: id,
+        handed: [for (final card in widget.aside.handed[id] ?? const <NoteCard>[]) card.id],
+        from: world,
+      );
+    }
+    return null;
+  }
+
   void _lift(Offset from, CanvasGrab grab) {
     _provisional = false;
     unawaited(HapticFeedback.selectionClick());
@@ -755,16 +851,15 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       if (_desk.canListen) _resting.value = from;
       return;
     }
-    final card = _cards[_noteAt(_world(from))];
-    if (card == null) return;
-    final notes = _desk.gathered.contains(card.id) ? _desk.picked : [card];
+    final carried = _pickCarried(_world(from));
+    if (carried == null) return;
     _carry.value = Offset.zero;
-    setState(() => _carried = (held: card.id, notes: notes, from: _world(from)));
+    setState(() => _carried = carried);
   }
 
   void _gatherHeld(Offset at, bool down) {
     final carried = _carried;
-    if (carried == null) return;
+    if (carried is! _CarriedNotes) return;
     // A finger still down saw nothing happen but this: the tick says it did.
     if (down) unawaited(HapticFeedback.selectionClick());
     _desk.toggle(carried.held);
@@ -790,7 +885,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     if (carried == null) return;
     final world = _world(at);
     _carry.value = world - carried.from;
-    final over = _regionAt(world);
+    final over = switch (carried) {
+      _CarriedNotes(:final notes) when notes.any((card) => card.failure == null && !card.waiting && !card.unsent) =>
+        _regionAt(world),
+      _ => null,
+    };
     if (over != _desk.over.value) {
       _desk.over.value = over;
       if (over != null) unawaited(HapticFeedback.selectionClick());
@@ -814,40 +913,122 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final carried = _carried;
     if (carried == null) return;
     final by = _carry.value;
-    final target = kept ? _regionAt(_world(at)) : null;
-    final landed = {
-      for (final card in carried.notes)
-        if (_layout.notes[card.id] case final rect?) card.id: rect.topLeft + by,
-    };
-    // The lead note's own speed carries into its way home.
-    _push = _speedTowards(velocity / _controller.camera.value.scale, carried.notes.first.id, target, landed);
-    _dropped.addAll({for (final MapEntry(:key, :value) in landed.entries) _noteKey(key): value});
-    _desk.over.value = null;
-    setState(() {
-      _carried = null;
-      _stale = true;
-    });
-    _carry.value = Offset.zero;
-    if (!kept) return;
-    if (target != null) {
-      _desk.file(carried.notes, target);
-      return;
+    final speed = velocity / _controller.camera.value.scale;
+    switch (carried) {
+      case _CarriedNotes(:final notes):
+        final fileable = notes.any((card) => card.failure == null && !card.waiting && !card.unsent);
+        final target = kept && fileable ? _regionAt(_world(at)) : null;
+        final landed = {
+          for (final card in notes)
+            if (_layout.notes[card.id] case final rect?) card.id: rect.topLeft + by,
+        };
+        // The lead note's own speed carries into its way home.
+        _push = _speedTowards(speed, notes.first.id, target, landed);
+        _dropped.addAll({for (final MapEntry(:key, :value) in landed.entries) _noteKey(key): value});
+        _desk.over.value = null;
+        setState(() {
+          _carried = null;
+          _stale = true;
+        });
+        _carry.value = Offset.zero;
+        if (!kept) return;
+        if (target != null) {
+          _desk.file(notes, target);
+          return;
+        }
+        final handed = [for (final card in notes) if (!card.loose) card];
+        _desk.unfile(handed, {for (final card in handed) card.id: ?landed[card.id]});
+        _desk.put({
+          for (final card in notes)
+            if (card.loose) card.id: ?landed[card.id],
+        });
+      case _CarriedThought(:final id, :final cards):
+        final seat = _layout.thoughts[id];
+        if (seat != null) {
+          _push = _speedBetween(speed, seat.topLeft + by, seat.topLeft);
+          _dropped[_thoughtKey(id)] = seat.topLeft + by;
+        }
+        for (final card in cards) {
+          if (_layout.notes[card.id] case final rect?) _dropped[_noteKey(card.id)] = rect.topLeft + by;
+        }
+        _desk.over.value = null;
+        setState(() {
+          _carried = null;
+          _stale = true;
+        });
+        _carry.value = Offset.zero;
+        if (!kept || seat == null) return;
+        _desk.put({
+          thoughtPlace(id): seat.topLeft + by,
+          for (final card in cards)
+            if (_desk.places.containsKey(card.id))
+              if (_layout.notes[card.id] case final rect?) card.id: rect.topLeft + by,
+        });
+      case _CarriedGoal(:final id, :final handed):
+        final rect = _layout.regions[id];
+        if (rect != null) {
+          _push = _speedBetween(speed, rect.topLeft + by, rect.topLeft);
+          _dropped[_goalKey(id)] = rect.topLeft + by;
+        }
+        for (final noteId in handed) {
+          if (_layout.notes[noteId] case final noteRect?) _dropped[_noteKey(noteId)] = noteRect.topLeft + by;
+        }
+        _desk.over.value = null;
+        setState(() {
+          _carried = null;
+          _stale = true;
+        });
+        _carry.value = Offset.zero;
+        if (!kept || rect == null) return;
+        final moved = <String, Offset>{
+          for (final MapEntry(key: other, value: otherRect) in _layout.regions.entries)
+            if (other != id && !_desk.places.containsKey(goalPlace(_names[other] ?? other)))
+              goalPlace(_names[other] ?? other): otherRect.topLeft,
+          goalPlace(_names[id] ?? id): rect.topLeft + by,
+        };
+        _desk.put(moved);
+      case _CarriedAgent(:final id):
+        final rect = _layout.agents[id];
+        if (rect != null) {
+          _push = _speedBetween(speed, rect.topLeft + by, rect.topLeft);
+          _dropped[_agentKey(id)] = rect.topLeft + by;
+        }
+        _desk.over.value = null;
+        setState(() {
+          _carried = null;
+          _stale = true;
+        });
+        _carry.value = Offset.zero;
+        if (!kept || rect == null) return;
+        final moved = <String, Offset>{
+          for (final MapEntry(key: other, value: otherRect) in _layout.agents.entries)
+            if (other != id && !_desk.places.containsKey(agentPlace(other))) agentPlace(other): otherRect.topLeft,
+          agentPlace(id): rect.topLeft + by,
+        };
+        _desk.put(moved);
+      case _CarriedPile(:final notes):
+        _desk.over.value = null;
+        setState(() {
+          _carried = null;
+          _stale = true;
+        });
+        _carry.value = Offset.zero;
+        if (!kept) return;
+        _desk.put({
+          for (final id in notes)
+            if (_layout.notes[id] case final rect?) id: rect.topLeft + by,
+        });
     }
-    final handed = [for (final card in carried.notes) if (!card.loose) card];
-    _desk.unfile(handed, {for (final card in handed) card.id: ?landed[card.id]});
-    _desk.put({
-      for (final card in carried.notes)
-        if (card.loose && card.said == null) card.id: ?landed[card.id],
-      for (final card in carried.notes)
-        if (card.said case final said?)
-          if (_layout.thoughts[said.thought] case final seat?) thoughtPlace(said.thought): seat.topLeft + by,
-    });
   }
 
   double _speedTowards(Offset velocity, String lead, String? target, Map<String, Offset> landed) {
     final from = landed[lead];
     final home = target == null ? _layout.notes[lead]?.topLeft : _layout.regions[target]?.center;
     if (from == null || home == null) return 0;
+    return _speedBetween(velocity, from, home);
+  }
+
+  double _speedBetween(Offset velocity, Offset from, Offset home) {
     final way = home - from;
     if (way.distanceSquared < 1) return 0;
     return ((velocity.dx * way.dx + velocity.dy * way.dy) / way.distanceSquared).clamp(0.0, _fastest);
@@ -977,13 +1158,20 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
         ),
       );
 
+  bool _noteLifted(String id) => switch (_carried) {
+        _CarriedNotes(:final notes) => notes.any((note) => note.id == id),
+        _CarriedThought(:final cards) => cards.any((note) => note.id == id),
+        _CarriedGoal(:final handed) => handed.contains(id),
+        _ => false,
+      };
+
   Widget _note(NoteCard card) {
     final goal = card.goal;
     final typing = _typingIn(card) != null;
     final media = _mediaOf(typing);
     final marked = typing ? _desk.marked : null;
     final going = typing ? _desk.going : null;
-    final lifted = _carried?.notes.any((note) => note.id == card.id) ?? false;
+    final lifted = _noteLifted(card.id);
     final saying = card.id == draftNote && _desk.listening != null;
     final gathered = _desk.gathered.contains(card.id);
     final was = _noted[card.id];
@@ -1134,15 +1322,24 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
           ),
         ),
     ];
+    final on = <Widget>[];
+    final carried = _carried;
     Widget arriving(String key, Widget child) =>
         _Arrive(delay: _arriving[key], onDone: () => _arriving.remove(key), child: child);
     void region(String id, Widget Function() build, {List<CanvasTask> tasks = const []}) {
       final key = _goalKey(id);
       final rect = _layout.regions[id];
-      if (rect == null || !_shown.contains(key)) return;
+      final held = carried is _CarriedGoal && carried.id == id;
+      if (rect == null || !_shown.contains(key) && !held) return;
       final drawn = _regions[key] = build();
-      children.add(CanvasItem(key: ValueKey(key), rect: rect, from: _from[key], child: arriving(key, drawn)));
-      if (_spine(id, rect, tasks) case final spine?) children.add(spine);
+      (held ? on : children).add(CanvasItem(
+        key: ValueKey(key),
+        rect: rect,
+        from: _from[key],
+        lifted: held,
+        child: arriving(key, _Lifted(lifted: held, child: drawn)),
+      ));
+      if (_spine(id, rect, tasks, lifted: held) case final spine?) (held ? on : children).add(spine);
     }
 
     for (final goal in widget.model.goals) {
@@ -1154,22 +1351,27 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     for (final pane in widget.model.loose) {
       final key = _agentKey(pane.id);
       final rect = _layout.agents[pane.id];
-      if (rect == null || !_shown.contains(key)) continue;
+      final held = carried is _CarriedAgent && carried.id == pane.id;
+      if (rect == null || !_shown.contains(key) && !held) continue;
       final waits = pane.shown == AgentStatus.blocked;
-      children.add(CanvasItem(
+      (held ? on : children).add(CanvasItem(
         key: ValueKey(key),
         rect: rect,
         from: _from[key],
-        child: RepaintBoundary(
-          child: LensDim(
-            handover: _controller.handover,
-            lens: _controller.lens,
-            shows: (lens) => switch (lens) {
-              CanvasLens.all || CanvasLens.loose => true,
-              CanvasLens.needsYou => waits,
-              CanvasLens.active => pane.shown == AgentStatus.working,
-            },
-            child: StripTile(agent: _tile(pane), onTap: () => widget.onOpenAgent(pane)),
+        lifted: held,
+        child: _Lifted(
+          lifted: held,
+          child: RepaintBoundary(
+            child: LensDim(
+              handover: _controller.handover,
+              lens: _controller.lens,
+              shows: (lens) => switch (lens) {
+                CanvasLens.all || CanvasLens.loose => true,
+                CanvasLens.needsYou => waits,
+                CanvasLens.active => pane.shown == AgentStatus.working,
+              },
+              child: StripTile(agent: _tile(pane), onTap: () => widget.onOpenAgent(pane)),
+            ),
           ),
         ),
       ));
@@ -1177,17 +1379,22 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     for (final thought in widget.aside.thoughts) {
       final key = _thoughtKey(thought.id);
       final rect = _layout.thoughts[thought.id];
-      if (rect == null || thought.by == null || !_shown.contains(key)) continue;
-      children.add(CanvasItem(key: ValueKey(key), rect: rect, child: _thoughtTile(thought)));
+      final held = carried is _CarriedThought && carried.id == thought.id;
+      if (rect == null || thought.by == null || !_shown.contains(key) && !held) continue;
+      (held ? on : children).add(CanvasItem(
+        key: ValueKey(key),
+        rect: rect,
+        from: _from[key],
+        lifted: held,
+        child: _Lifted(lifted: held, child: _thoughtTile(thought)),
+      ));
     }
-    final lifted = {for (final note in _carried?.notes ?? const <NoteCard>[]) note.id};
     final typing = _desk.typing == null ? null : _desk.typing!.card?.id ?? draftNote;
-    final on = <Widget>[];
     final drawn = <String, ({Widget widget, Rect rect})>{};
     for (final MapEntry(key: id, value: rect) in _layout.notes.entries) {
       final card = _cards[id];
       final key = _noteKey(id);
-      final held = lifted.contains(id);
+      final held = _noteLifted(id);
       // A field with the keyboard and what a finger holds stay built wherever
       // they are.
       if (card == null || !_shown.contains(key) && !held && id != typing && id != _desk.answering) continue;
@@ -1206,19 +1413,24 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       ..clear()
       ..addAll(drawn);
     if (_layout.pileRect case final rect?) {
-      children.add(CanvasItem(
+      final held = carried is _CarriedPile;
+      (held ? on : children).add(CanvasItem(
         key: const ValueKey('pile'),
         rect: rect,
-        child: _Pile(
-          handover: _controller.handover,
-          lens: _controller.lens,
-          size: _layout.metrics.pile,
-          child: LoosePile(
-            count: widget.aside.loose.length,
-            onTap: () {
-              _controller.toPile(still: _still);
-              _desk.offerSort(true);
-            },
+        lifted: held,
+        child: _Lifted(
+          lifted: held,
+          child: _Pile(
+            handover: _controller.handover,
+            lens: _controller.lens,
+            size: _layout.metrics.pile,
+            child: LoosePile(
+              count: widget.aside.loose.length,
+              onTap: () {
+                _controller.toPile(still: _still);
+                _desk.offerSort(true);
+              },
+            ),
           ),
         ),
       ));
@@ -1231,7 +1443,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
 
   /// The hairline down a region from its lead to what was handed to it, broken
   /// around its steps' agent tiles so it never runs through one.
-  Widget? _spine(String goal, Rect region, List<CanvasTask> tasks) {
+  Widget? _spine(String goal, Rect region, List<CanvasTask> tasks, {bool lifted = false}) {
     final notes = [for (final card in widget.aside.handed[goal] ?? const <NoteCard>[]) ?_layout.notes[card.id]];
     if (notes.isEmpty) return null;
     final metrics = _layout.metrics;
@@ -1247,6 +1459,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       key: ValueKey(key),
       rect: rect,
       from: _from[_goalKey(goal)],
+      lifted: lifted,
       child: _Detail(
         handover: _controller.handover,
         lens: _controller.lens,
@@ -1350,6 +1563,21 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
 
 /// A goal outlined while a carried note is over it, and for a beat after
 /// something landed in it.
+class _Lifted extends StatelessWidget {
+  const _Lifted({required this.lifted, required this.child});
+
+  final bool lifted;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedScale(
+        scale: lifted && !MediaQuery.disableAnimationsOf(context) ? 1.03 : 1,
+        duration: AtMotion.tPress,
+        curve: AtMotion.easeOut,
+        child: child,
+      );
+}
+
 class _Outlined extends StatelessWidget {
   const _Outlined({required this.goal, required this.desk, required this.child});
 

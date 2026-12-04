@@ -182,5 +182,45 @@ void main() {
       expect(const CanvasMetrics(textScale: 1.5).rowHeight, metrics.rowHeight * 1.5);
       expect(metrics.row(0).bottom, lessThan(metrics.regionHeight(1)));
     });
+
+    test('placed loose agents stand where put, stepping below any goal they would cover', () {
+      final layout = layoutCanvas(
+        goals: [(id: '1', rows: 2)],
+        agents: ['p1', 'p2'],
+        places: {
+          agentPlace('p1'): const Offset(500, 120),
+          agentPlace('p2'): const Offset(60, 80),
+        },
+      );
+
+      expect(layout.agents['p1']!.topLeft, const Offset(500, 120));
+      expect(layout.agents['p2']!.top, greaterThan(layout.regions['1']!.bottom));
+    });
+
+    test('an individually placed thought card stands at its own spot while siblings stay stacked', () {
+      final layout = layoutCanvas(
+        goals: const [],
+        thoughts: [
+          (
+            id: 't1',
+            about: const [],
+            seated: true,
+            failed: false,
+            cards: [
+              (id: 't1.0', width: 200, height: 60),
+              (id: 't1.1', width: 200, height: 60),
+            ],
+          ),
+        ],
+        places: {
+          thoughtPlace('t1'): const Offset(100, 100),
+          't1.0': const Offset(420, 260),
+        },
+      );
+
+      expect(layout.thoughts['t1']!.topLeft, const Offset(100, 100));
+      expect(layout.notes['t1.0']!.topLeft, const Offset(420, 260));
+      expect(layout.notes['t1.1']!.topLeft, Offset(100, 100 + layout.metrics.thoughtHead));
+    });
   });
 }

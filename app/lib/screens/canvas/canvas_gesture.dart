@@ -27,9 +27,11 @@ const canvasGather = Duration(milliseconds: 1000);
 const canvasVoice = Duration(milliseconds: 1000);
 
 /// What a finger that lands somewhere may do there: [none] leaves the touch to
-/// what is under it, [canvas] only moves the canvas, and [open] is open canvas
-/// seen from far, where resting is listened to but gathers nothing.
-enum CanvasGrab { none, canvas, note, ground, open }
+/// what is under it, [canvas] only moves the canvas, [note] lifts a note (which
+/// can also be gathered by resting), [item] lifts any other canvas component to
+/// move it, and [open] is open canvas seen from far, where resting is listened
+/// to but gathers nothing.
+enum CanvasGrab { none, canvas, note, item, ground, open }
 
 enum _Mode { idle, pan, carry, held, gathered, armed, voice }
 
@@ -171,6 +173,8 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
       _resting = Timer(voice - hold, _listen);
     } else if (_grab == CanvasGrab.ground) {
       _mode = _Mode.carry;
+    } else if (_grab == CanvasGrab.item) {
+      _mode = _Mode.held;
     } else {
       _mode = _Mode.held;
       _resting = Timer(gather - hold, _restOn);
@@ -250,7 +254,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
         case _Mode.carry:
           onDrop(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
         case _Mode.held:
-          if (kept) onGather(focal, false);
+          if (kept && _grab == CanvasGrab.note) onGather(focal, false);
           onDrop(focal, Offset.zero, false);
         case _Mode.gathered || _Mode.armed:
           onDrop(focal, Offset.zero, false);
