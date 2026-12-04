@@ -25,6 +25,7 @@ use crate::audio::capture::Captures;
 use crate::audio::frame::{MIC_RATE, SPEAKER_RATE};
 use crate::audio::server::{forward, serve, ServeConfig, Speech, Transcripts};
 use crate::audio::speech::{default_models_dir, language, Lang, Synthesizer, Transcriber};
+use crate::audio::turn::TurnDetector;
 use crate::brain::{Brain, BrainConfig, HermesBrain};
 use crate::claude::{ClaudeBrain, ClaudeConfig};
 use crate::conductor::{Conductor, Input, Voice};
@@ -56,7 +57,7 @@ struct BrainArgs {
     /// The brain's model: Claude's defaults to sonnet, Hermes's to its profile's own.
     #[arg(long)]
     model: Option<String>,
-    #[arg(long, default_value = "medium")]
+    #[arg(long, default_value = "low")]
     effort: String,
     #[arg(long, default_value = "claude")]
     claude: PathBuf,
@@ -201,13 +202,15 @@ async fn converse<B: Brain + Send>(brain: B, host: Gateway, session: SessionDir)
 /// replayed clip is heard the way the host heard it.
 fn transcribe(wavs: &[PathBuf], models: &Path) -> Result<()> {
     let ears = Transcriber::load(models)?;
+    let turn = TurnDetector::load_optional(models)?;
     for wav in wavs {
         let path = wav.to_str().context("the wav path is not UTF-8")?;
         let wave = sherpa_onnx::Wave::read(path).with_context(|| format!("{path} is not a wav this reads"))?;
         anyhow::ensure!(wave.sample_rate() == MIC_RATE as i32, "{path} is {} Hz; the ears take {MIC_RATE} Hz", wave.sample_rate());
         let started = std::time::Instant::now();
         let text = ears.transcribe(wave.samples());
-        let line = serde_json::json!({ "file": path, "seconds": wave.samples().len() as f64 / f64::from(MIC_RATE), "ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text });
+        let turn_p = turn.as_ref().map(|d| d.predict(wave.samples())).transpose()?;
+        let line = serde_json::json!({ "file": path, "seconds": wave.samples().len() as f64 / f64::from(MIC_RATE), "ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text, "turn_p": turn_p });
         println!("{line}");
     }
     Ok(())
@@ -216,11 +219,17 @@ fn transcribe(wavs: &[PathBuf], models: &Path) -> Result<()> {
 async fn voice(args: BrainArgs, port: u16, models: PathBuf, log_transcripts: Option<PathBuf>, capture_dir: Option<PathBuf>) -> Result<()> {
     let session = open_session(args.session_dir.clone())?;
     let started = std::time::Instant::now();
-    let (ears, mouth) = tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>((Transcriber::load(&models)?, Synthesizer::load(&models)?)))
-        .await
-        .context("loading the speech models")??;
-    eprintln!("[audio] models loaded in {} ms", started.elapsed().as_millis());
-    let speech = Speech { ears: Arc::new(ears), mouth: Arc::new(mouth) };
+    let (ears, mouth, turn) = tokio::task::spawn_blocking(move || {
+        Ok::<_, anyhow::Error>((Transcriber::load(&models)?, Synthesizer::load(&models)?, TurnDetector::load_optional(&models)?))
+    })
+    .await
+    .context("loading the speech models")??;
+    eprintln!(
+        "[audio] models loaded in {} ms (smart-turn: {})",
+        started.elapsed().as_millis(),
+        if turn.is_some() { "on" } else { "off" }
+    );
+    let speech = Speech { ears: Arc::new(ears), mouth: Arc::new(mouth), turn: turn.map(Arc::new) };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("binding 127.0.0.1:{port}"))?;
     eprintln!("[audio] listening on 127.0.0.1:{port}");
     let transcripts = Transcripts::open(log_transcripts.as_deref())?;

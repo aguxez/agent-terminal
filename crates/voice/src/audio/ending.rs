@@ -19,8 +19,9 @@ pub const GRACE: Duration = Duration::from_secs(1);
 pub enum Heard {
     /// The phone heard speech start; a transcript follows.
     Start,
-    /// A segment's transcript, possibly empty.
-    Text(String),
+    /// A segment's transcript, possibly empty, with the acoustic turn
+    /// detector's verdict when available (`None` falls back to punctuation).
+    Text { text: String, complete: Option<bool> },
     /// A segment long enough to hold words came back with none: Miguel said
     /// something the ears missed (a bare "sí" often comes back empty).
     Unclear,
@@ -46,7 +47,7 @@ impl Utterance {
     }
 
     /// The sentence to answer, if this transcript closes it.
-    pub fn heard(&mut self, text: &str) -> Option<String> {
+    pub fn heard(&mut self, text: &str, complete: Option<bool>) -> Option<String> {
         self.speaking = false;
         let text = text.trim();
         let joined = match (self.open.take(), text.is_empty()) {
@@ -58,7 +59,7 @@ impl Utterance {
             (None, false) => text.to_owned(),
             (Some(open), false) => format!("{open} {text}"),
         };
-        if finished(&joined) {
+        if complete.unwrap_or_else(|| finished(&joined)) {
             Some(joined)
         } else {
             self.open = Some(joined);
@@ -116,7 +117,7 @@ pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>,
             }
             // Missed words inside a sentence keep it open, like a silent segment.
             Some(Heard::Unclear) if !utterance.is_open() => {
-                utterance.heard("");
+                utterance.heard("", None);
                 eprintln!("[ear] heard speech but no words");
                 if inputs.send(Input::Unclear).await.is_err() {
                     return;
@@ -124,14 +125,14 @@ pub async fn join(mut heard: mpsc::Receiver<Heard>, inputs: mpsc::Sender<Input>,
                 None
             }
             Some(Heard::Unclear) => {
-                utterance.heard("");
+                utterance.heard("", None);
                 if utterance.waiting() {
                     deadline = Instant::now() + grace;
                 }
                 None
             }
-            Some(Heard::Text(text)) => {
-                let ready = utterance.heard(&text);
+            Some(Heard::Text { text, complete }) => {
+                let ready = utterance.heard(&text, complete);
                 if let Some(joined) = ready.as_deref().filter(|joined| *joined != text.trim()) {
                     log::line(format!("[ear] joined: {} chars", joined.chars().count()));
                 }
@@ -174,13 +175,30 @@ mod tests {
     #[test]
     fn halves_join_into_one_sentence() {
         let mut utterance = Utterance::default();
-        assert_eq!(utterance.heard("me gustaría que le mandaras un mensaje para"), None);
+        assert_eq!(utterance.heard("me gustaría que le mandaras un mensaje para", None), None);
         utterance.started();
         assert!(!utterance.waiting(), "more is being said");
-        assert_eq!(utterance.heard(""), None, "a segment with no words keeps it open");
+        assert_eq!(utterance.heard("", None), None, "a segment with no words keeps it open");
         assert!(utterance.waiting());
-        assert_eq!(utterance.heard("compactar la conversación."), Some("me gustaría que le mandaras un mensaje para compactar la conversación.".to_owned()));
+        assert_eq!(utterance.heard("compactar la conversación.", None), Some("me gustaría que le mandaras un mensaje para compactar la conversación.".to_owned()));
         assert!(!utterance.waiting());
+    }
+
+    #[test]
+    fn acoustic_turn_verdict_overrides_punctuation() {
+        let mut utterance = Utterance::default();
+        // Complete turn without trailing period sends immediately (no 1s grace wait).
+        assert_eq!(
+            utterance.heard("quisiera también ver", Some(true)),
+            Some("quisiera también ver".to_owned())
+        );
+        // Incomplete mid-thought filler with a period stays open for the continuation.
+        assert_eq!(utterance.heard("Sí.", Some(false)), None);
+        assert!(utterance.waiting());
+        assert_eq!(
+            utterance.heard("cambia el límite", Some(true)),
+            Some("Sí. cambia el límite".to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -189,7 +207,7 @@ mod tests {
         let (inputs, mut out) = mpsc::channel(8);
         tokio::spawn(join(rx, inputs, GRACE));
         tx.send(Heard::Start).await.unwrap();
-        tx.send(Heard::Text("Who needs my attention?".into())).await.unwrap();
+        tx.send(Heard::Text { text: "Who needs my attention?".into(), complete: None }).await.unwrap();
         let at = Instant::now();
         assert_eq!(said(out.recv().await), "Who needs my attention?");
         assert_eq!(at.elapsed(), Duration::ZERO);
@@ -200,13 +218,13 @@ mod tests {
         let (tx, rx) = mpsc::channel(8);
         let (inputs, mut out) = mpsc::channel(8);
         tokio::spawn(join(rx, inputs, GRACE));
-        tx.send(Heard::Text("Ask that agent to".into())).await.unwrap();
+        tx.send(Heard::Text { text: "Ask that agent to".into(), complete: None }).await.unwrap();
         tokio::time::sleep(Duration::from_millis(600)).await;
         tx.send(Heard::Start).await.unwrap();
         // the rest takes longer than the grace to say; speech holds the clock
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(out.try_recv().is_err(), "nothing goes while Miguel is still talking");
-        tx.send(Heard::Text("run the tests.".into())).await.unwrap();
+        tx.send(Heard::Text { text: "run the tests.".into(), complete: None }).await.unwrap();
         assert_eq!(said(out.recv().await), "Ask that agent to run the tests.");
     }
 
@@ -215,7 +233,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(8);
         let (inputs, mut out) = mpsc::channel(8);
         tokio::spawn(join(rx, inputs, GRACE));
-        tx.send(Heard::Text("Bueno".into())).await.unwrap();
+        tx.send(Heard::Text { text: "Bueno".into(), complete: None }).await.unwrap();
         let at = Instant::now();
         assert_eq!(said(out.recv().await), "Bueno");
         assert_eq!(at.elapsed(), GRACE);
@@ -230,7 +248,7 @@ mod tests {
         tx.send(Heard::Unclear).await.unwrap();
         assert_eq!(out.recv().await, Some(Input::Unclear));
 
-        tx.send(Heard::Text("Dile al hermes que".into())).await.unwrap();
+        tx.send(Heard::Text { text: "Dile al hermes que".into(), complete: None }).await.unwrap();
         tx.send(Heard::Unclear).await.unwrap();
         assert_eq!(said(out.recv().await), "Dile al hermes que", "the open half goes after the grace, the miss adds nothing");
     }
@@ -240,7 +258,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(8);
         let (inputs, mut out) = mpsc::channel(8);
         tokio::spawn(join(rx, inputs, GRACE));
-        tx.send(Heard::Text("Para".into())).await.unwrap();
+        tx.send(Heard::Text { text: "Para".into(), complete: None }).await.unwrap();
         tx.send(Heard::Start).await.unwrap();
         drop(tx);
         assert_eq!(said(out.recv().await), "Para");

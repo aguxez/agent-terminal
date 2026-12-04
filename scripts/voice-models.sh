@@ -29,4 +29,17 @@ for entry in "${models[@]}"; do
   tar -xjf "$archive" -C "$dir"
   rm "$archive"
 done
+
+# Pipecat smart-turn-v3.2 (acoustic end-of-turn ONNX, ~8.7 MB)
+turn_name="smart-turn-v3.2-cpu.onnx"
+turn_sha="2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
+if [[ -f "$dir/$turn_name" ]]; then
+  echo "have $turn_name"
+else
+  part="$dir/$turn_name.part"
+  echo "downloading $turn_name"
+  curl -fL --retry 3 -o "$part" "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/$turn_name"
+  echo "$turn_sha  $part" | sha256sum -c --quiet -
+  mv "$part" "$dir/$turn_name"
+fi
 echo "models in $dir"

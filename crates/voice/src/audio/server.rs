@@ -29,6 +29,7 @@ use super::capture::{Capture, Captures};
 use super::ending::{join, Heard, GRACE};
 use super::frame::{About, Capturing, Codec, Failure, FrameError, FromHost, FromPhone, Hello, SayMark, Stored, Upload, PROTO};
 use super::speech::{clauses, language, Lang, Intake, MicDecoder, Synthesizer, Transcriber, VoiceEncoder, MAX_SEGMENT_SECONDS, STT};
+use super::turn::TurnDetector;
 use crate::brain::Brain;
 use crate::conductor::{Conductor, Input, Note, Voice};
 use crate::fleet::FleetEvent;
@@ -51,11 +52,12 @@ impl Speak for Synthesizer {
 pub struct Speech<S> {
     pub ears: Arc<Transcriber>,
     pub mouth: Arc<S>,
+    pub turn: Option<Arc<TurnDetector>>,
 }
 
 impl<S> Clone for Speech<S> {
     fn clone(&self) -> Self {
-        Self { ears: Arc::clone(&self.ears), mouth: Arc::clone(&self.mouth) }
+        Self { ears: Arc::clone(&self.ears), mouth: Arc::clone(&self.mouth), turn: self.turn.as_ref().map(Arc::clone) }
     }
 }
 
@@ -306,7 +308,7 @@ where
     }
 
     tokio::spawn(forward(host.events(), inputs.clone(), events_stopped));
-    tokio::spawn(transcribe(Arc::clone(&speech.ears), Arc::clone(&segments), heard, Arc::clone(&transcripts), capture.clone()));
+    tokio::spawn(transcribe(Arc::clone(&speech.ears), speech.turn.clone(), Arc::clone(&segments), heard, Arc::clone(&transcripts), capture.clone()));
     tokio::spawn(join(heard_rx, inputs, GRACE));
     let speaking = tokio::spawn(speak(Arc::clone(&speech.mouth), hello.codec, say_rx, out.clone(), Arc::clone(&barges), capture.clone()));
     let listening = tokio::spawn(listen(reader, hello.codec, segments, say.clone(), barges, Leaving { ended, died }, capture.clone()));
@@ -595,8 +597,16 @@ async fn listen<R: AsyncRead + Unpin>(
 const UNCLEAR_SECONDS: f32 = 0.5;
 
 /// Segments to text, one at a time so it reaches the joiner in the order
-/// Miguel spoke it.
-async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::Sender<Heard>, transcripts: Arc<Transcripts>, capture: Capture) {
+/// Miguel spoke it. When `turn` is loaded, acoustic end-of-turn runs in
+/// parallel with Parakeet so it adds no latency to the critical path.
+async fn transcribe(
+    ears: Arc<Transcriber>,
+    turn: Option<Arc<TurnDetector>>,
+    backlog: Arc<Backlog>,
+    heard: mpsc::Sender<Heard>,
+    transcripts: Arc<Transcripts>,
+    capture: Capture,
+) {
     while let Some(mic) = backlog.pop().await {
         let segment = match mic {
             Mic::Start => {
@@ -608,26 +618,55 @@ async fn transcribe(ears: Arc<Transcriber>, backlog: Arc<Backlog>, heard: mpsc::
             Mic::Segment(segment) => segment,
         };
         let ears = Arc::clone(&ears);
+        let turn = turn.as_ref().map(Arc::clone);
         let seconds = segment.samples.len() as f32 / super::frame::MIC_RATE as f32;
         let filed = segment.filed;
         let recording = capture.clone();
-        let heard_text = tokio::task::spawn_blocking(move || {
+        let decoded = tokio::task::spawn_blocking(move || {
             if let Some(n) = filed {
                 recording.segment(n, &segment.samples);
             }
-            ears.transcribe(&segment.samples)
+            let samples = &segment.samples;
+            std::thread::scope(|scope| {
+                let turn_handle = turn.as_deref().map(|detector| scope.spawn(move || detector.is_complete(samples)));
+                let text = ears.transcribe(samples);
+                let turn_res = turn_handle.and_then(|handle| match handle.join() {
+                    Ok(Ok(verdict)) => Some(verdict),
+                    Ok(Err(error)) => {
+                        eprintln!("[turn] {error:#}");
+                        None
+                    }
+                    Err(_) => {
+                        eprintln!("[turn] detector thread panicked");
+                        None
+                    }
+                });
+                (text, turn_res)
+            })
         });
-        let text = match heard_text.await {
-            Ok(text) => text,
+        let (text, turn_res) = match decoded.await {
+            Ok(pair) => pair,
             Err(error) => {
                 eprintln!("[stt] {error}");
                 continue;
             }
         };
-        log::line(format!("[stt] {seconds:.1} s in {} ms ({} chars)", segment.ended.elapsed().as_millis(), text.chars().count()));
+        let (complete, turn_p) = match turn_res {
+            Some((complete, p)) => (Some(complete), Some(p)),
+            None => (None, None),
+        };
+        let turn_note = turn_p.map_or_else(String::new, |p| format!(" turn={p:.2}"));
+        log::line(format!("[stt] {seconds:.1} s in {} ms ({} chars){turn_note}", segment.ended.elapsed().as_millis(), text.chars().count()));
         transcripts.heard(&text);
-        capture.event("stt", json!({ "segment": filed, "seconds": seconds, "ms": u64::try_from(segment.ended.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text }));
-        let heard_now = if text.is_empty() && seconds >= UNCLEAR_SECONDS { Heard::Unclear } else { Heard::Text(text) };
+        capture.event(
+            "stt",
+            json!({ "segment": filed, "seconds": seconds, "ms": u64::try_from(segment.ended.elapsed().as_millis()).unwrap_or(u64::MAX), "text": text, "turn_p": turn_p }),
+        );
+        let heard_now = if text.is_empty() && seconds >= UNCLEAR_SECONDS {
+            Heard::Unclear
+        } else {
+            Heard::Text { text, complete }
+        };
         if heard.send(heard_now).await.is_err() {
             return;
         }
