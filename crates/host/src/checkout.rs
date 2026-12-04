@@ -5,10 +5,11 @@
 //! on any main checkout and group a repo's worktrees under it.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use at_harness::permission::{on_branch, Request};
 use at_proto::Fleet;
 
 /// A folder's checkout as git sees it.
@@ -56,6 +57,37 @@ pub fn linked_git_dir(tree: &Path) -> Option<PathBuf> {
         Err(_) => own,
     };
     std::fs::canonicalize(common).ok()
+}
+
+/// [`on_branch`] for `request` as it would land on disk: the links in its
+/// paths and in `tree` followed.
+pub fn stays_on_branch(request: &Request, tree: &Path) -> bool {
+    let request = match request {
+        Request::Edit(paths) => match paths.iter().map(|path| resolved(path)).collect::<Option<_>>() {
+            Some(paths) => Request::Edit(paths),
+            None => return false,
+        },
+        other => other.clone(),
+    };
+    resolved(tree).is_some_and(|tree| on_branch(&request, &tree))
+}
+
+/// Where a write to `path` lands: the links of the part that exists followed,
+/// the part still to be made kept as written. None for a path that climbs, or
+/// whose existing part does not resolve (a link to nowhere).
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut there = path;
+    let mut missing = Vec::new();
+    while there.symlink_metadata().is_err() {
+        missing.push(there.file_name()?);
+        there = there.parent()?;
+    }
+    let mut real = there.canonicalize().ok()?;
+    real.extend(missing.into_iter().rev());
+    Some(real)
 }
 
 /// Whether `path` or a folder above it holds a repository's `.git`: the file of

@@ -119,7 +119,7 @@ fn every_preset_writes_a_named_hook_into_a_project_file_that_stays_out_of_the_re
         assert_eq!(
             value,
             serde_json::json!({ "redil-guard": { "PreToolUse": [{
-                "matcher": "run_command",
+                "matcher": "run_command|write_file|edit_file",
                 "hooks": [{ "type": "command", "command": "/opt/redil/redil guard --harness antigravity" }],
             }] } }),
             "{access:?}"

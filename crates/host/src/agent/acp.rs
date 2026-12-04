@@ -1,11 +1,10 @@
 //! The ACP (Agent Client Protocol) binding: the client side of `hermes acp`
 //! and `agy acp`, over any byte stream.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use at_a2a::{Choice, Question, StopReason};
-use at_harness::permission::{on_branch, Request};
 use at_harness::Adapter;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,6 +14,7 @@ use tokio::sync::mpsc;
 use super::binding::Event;
 use super::jsonrpc::{Incoming, Peer, Reply, METHOD_NOT_FOUND};
 use super::transcript;
+use crate::checkout;
 
 /// The ids of permission requests the agent is still waiting on.
 type Asked = Arc<Mutex<Vec<Value>>>;
@@ -37,33 +37,9 @@ impl Allows {
         match self {
             Allows::Nothing => false,
             Allows::Edits => tool_call.get("kind").and_then(Value::as_str) == Some("edit"),
-            Allows::OnBranch { adapter, tree } => {
-                let request = match adapter.permission_request(tool_call) {
-                    Request::Edit(paths) => paths.iter().map(|path| resolved(path)).collect::<Option<_>>().map_or(Request::Other, Request::Edit),
-                    other => other,
-                };
-                tree.canonicalize().is_ok_and(|tree| on_branch(&request, &tree))
-            }
+            Allows::OnBranch { adapter, tree } => checkout::stays_on_branch(&adapter.permission_request(tool_call), tree),
         }
     }
-}
-
-/// Where a write to `path` lands: the links of the part that exists followed,
-/// the part still to be made kept as written. None for a path that climbs, or
-/// whose existing part does not resolve (a link to nowhere).
-fn resolved(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return None;
-    }
-    let mut there = path;
-    let mut missing = Vec::new();
-    while there.symlink_metadata().is_err() {
-        missing.push(there.file_name()?);
-        there = there.parent()?;
-    }
-    let mut real = there.canonicalize().ok()?;
-    real.extend(missing.into_iter().rev());
-    Some(real)
 }
 
 pub struct Acp {

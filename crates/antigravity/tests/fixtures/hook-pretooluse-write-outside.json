@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/4949fac2-048a-4c6d-bb00-c7ab244c0667",
+  "conversationId": "4949fac2-048a-4c6d-bb00-c7ab244c0667",
+  "cwd": "/work/scenario/tree",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Scratch test folders made for this. Do each step as its own tool call.",
+  "modelName": "gemini-4-hydrogen-medium",
+  "rootConversationId": "4949fac2-048a-4c6d-bb00-c7ab244c0667",
+  "stepIdx": 6,
+  "toolCall": {
+    "args": {
+      "Content": "x",
+      "Path": "/work/scenario/outside-tool.txt"
+    },
+    "id": "call_1745893853138703278",
+    "name": "write_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/4949fac2-048a-4c6d-bb00-c7ab244c0667/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/work/scenario/tree"
+  ]
+}

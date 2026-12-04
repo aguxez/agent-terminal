@@ -258,11 +258,25 @@ pub struct HookCall {
     pub cwd: Option<PathBuf>,
 }
 
+/// Files one of a harness's own tools is about to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookWrite {
+    /// Empty when the payload names none.
+    pub paths: Vec<PathBuf>,
+    /// The harness's own folder for this conversation, where it writes its
+    /// plans and notes: writing there is not leaving the goal's tree.
+    pub own: Option<PathBuf>,
+}
+
 /// What an adapter made of a hook's stdin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hook {
     Shell(HookCall),
-    /// A tool that runs no shell command: not the guard's to judge.
+    /// A file tool: under *stay on the branch* the guard asks about a write
+    /// that leaves the tree ([`on_branch`](crate::permission::on_branch)).
+    /// Only a harness whose mode writes there unasked reads one.
+    Write(HookWrite),
+    /// Any other tool that runs no shell command: not the guard's to judge.
     NotShell,
     /// The payload did not read, so the guard cannot say what runs.
     Unreadable,

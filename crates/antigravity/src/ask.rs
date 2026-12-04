@@ -56,8 +56,8 @@ pub(crate) fn read(value: &str) -> Option<Asked> {
 
 fn approval_row(label: &str) -> Option<Row> {
     match label {
-        "Yes, run command" | "Yes, allow access" => Some(Row::Once),
-        "No, cancel" | "No, deny access" => Some(Row::Deny),
+        "Yes, run command" | "Yes, allow access" | "Yes, allow creation" | "Yes, accept this change" => Some(Row::Once),
+        "No, cancel" | "No, deny access" | "No, deny creation" | "No, reject this change" => Some(Row::Deny),
         _ => None,
     }
 }

@@ -181,3 +181,20 @@ fn background_processes_outlive_the_parent_turn_and_leave_when_the_footer_stops_
     let screen = fixture("background-ended");
     assert_eq!(Antigravity.processes(&view(&screen)).live, 0);
 }
+
+#[test]
+fn a_file_edit_and_a_file_creation_are_approvals_that_name_the_file() {
+    for (name, file) in [("file-edit-approval", "/work/scenario/tree/notes.txt"), ("file-create-approval", "/work/scenario/tree/new.txt")] {
+        let screen = fixture(name);
+        let view = view(&screen);
+        let kind = Antigravity.question(&view, 1).expect("approval").kind;
+        let QuestionKind::Approve { command: Some(command), more } = &kind else { panic!("{name}: {kind:?}") };
+        assert!(command.starts_with(file) && more.is_empty(), "{name}: {kind:?}");
+        for (answer, keys) in [(Answer::Allow, vec!["enter"]), (Answer::Deny, vec!["down", "enter"])] {
+            let actions = Antigravity.answer(&view, &answer).expect("answer");
+            let sent: Vec<&str> = actions.iter().filter_map(|action| match action { KeyAction::Keys(keys) => Some(keys), _ => None })
+                .flatten().map(String::as_str).collect();
+            assert_eq!(sent, keys, "{name}: {answer:?}");
+        }
+    }
+}

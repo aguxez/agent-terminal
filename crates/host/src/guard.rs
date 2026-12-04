@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use at_harness::guard::{self, Call, Context, Grants, Hook, HookAnswer, Policy, Verdict, ENV_GRANTS, ENV_LOG, ENV_POLICY, ENV_TASK_FILE};
+use at_harness::guard::{self, Call, Context, Grants, Hook, HookAnswer, HookWrite, Policy, Verdict, ENV_GRANTS, ENV_LOG, ENV_POLICY, ENV_TASK_FILE};
+use at_harness::permission::Request;
 use at_harness::Adapter;
-use at_proto::Harness;
+use at_proto::{Access, Harness};
+
+use crate::checkout;
 
 /// What is checked out where a command runs.
 pub trait Checkout {
@@ -129,6 +132,11 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
     };
     let call = match adapter.hook_call(payload) {
         Hook::Shell(call) => call,
+        Hook::Write(write) => {
+            let asks = ctx.access == Access::Branch && !stays(&write, &ctx.worktree);
+            let answer = if asks { adapter.hook_ask() } else { adapter.hook_allow(Some(ctx.access)) };
+            return Judged::allow(answer, Vec::new());
+        }
         Hook::NotShell => return Judged::allow(adapter.hook_unjudged(Some(ctx.access)), Vec::new()),
         Hook::Unreadable => return Judged::refuse(adapter.hook_deny("Refused: the guard could not read this hook's payload. Tell the person."), "unreadable-hook"),
     };
@@ -147,6 +155,12 @@ pub fn judge(adapter: &dyn Adapter, payload: &str, setup: &Result<Setup, String>
             Judged::refuse(adapter.hook_deny(&words), line.kind())
         }
     }
+}
+
+/// Whether `write` lands in the goal's tree or in the harness's own folder.
+fn stays(write: &HookWrite, worktree: &Path) -> bool {
+    let request = Request::Edit(write.paths.clone());
+    std::iter::once(worktree).chain(write.own.as_deref()).any(|tree| checkout::stays_on_branch(&request, tree))
 }
 
 /// Reads the environment, judges, spends what the run used, logs the verdict.
@@ -298,6 +312,40 @@ mod tests {
         }
         let none = |_: &str| None;
         assert_eq!(run(&Harness::Antigravity, &safe, &none, &OnBranch), HookAnswer::json(serde_json::json!({"decision": "ask"})));
+    }
+
+    #[test]
+    fn antigravitys_file_writes_are_asked_by_access_and_by_where_they_land() {
+        const WRITE: &str = include_str!("../../antigravity/tests/fixtures/hook-pretooluse-write-outside.json");
+        let dir = scratch("writes");
+        let (tree, own, other) = (dir.join("tree"), dir.join("brain"), dir.join("other"));
+        for folder in [&tree, &other] {
+            fs::create_dir_all(folder).expect("folder");
+        }
+        std::os::unix::fs::symlink(&other, tree.join("out")).expect("link");
+        let word = |path: &Path| path.to_string_lossy().into_owned();
+        let said = |path: &Path, access: &str| {
+            let mut payload: serde_json::Value = serde_json::from_str(WRITE).expect("json");
+            payload["toolCall"]["args"]["Path"] = word(path).into();
+            payload["artifactDirectoryPath"] = word(&own).into();
+            let vars = env(&[("AT_GUARD_ACCESS", access), ("AT_GUARD_WORKTREE", &word(&tree))]);
+            run(&Harness::Antigravity, &payload.to_string(), &vars, &OnBranch)
+        };
+        let decision = |word: &str| HookAnswer::json(serde_json::json!({"decision": word}));
+        for (path, on_branch) in [
+            (tree.join("src/new.rs"), "allow"),
+            (own.join("plan.md"), "allow"),
+            (other.join("x"), "force_ask"),
+            (tree.join("out/x"), "force_ask"),
+            (tree.join(".git/config"), "force_ask"),
+            (tree.join(".agents/hooks.json"), "force_ask"),
+        ] {
+            assert_eq!(said(&path, "branch"), decision(on_branch), "{path:?}");
+            assert_eq!(said(&path, "ask"), decision("force_ask"), "{path:?}");
+            assert_eq!(said(&path, "full"), decision("allow"), "{path:?}");
+        }
+        assert_eq!(run(&Harness::Antigravity, WRITE, &|_| None, &OnBranch), decision("ask"), "no goal");
+        fs::remove_dir_all(dir).expect("the scratch folder goes");
     }
 
     #[test]

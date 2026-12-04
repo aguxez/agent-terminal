@@ -2,17 +2,20 @@
 //! stdio control protocol (`--permission-prompt-tool stdio`).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::bail;
 use at_a2a::{Choice, Question, StopReason};
+use at_harness::permission::Request;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::binding::Event;
 use super::transcript;
+use crate::checkout;
 
 /// Pending `can_use_tool` requests: `request_id` → original tool `input` to echo on allow.
 type Asked = Arc<Mutex<HashMap<String, Value>>>;
@@ -38,17 +41,20 @@ impl Claude {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start_with(reader, writer, None, None).await
+        Self::start_with(reader, writer, Path::new("/"), None, None).await
     }
 
     /// [`Claude::start`], answering every `can_use_tool` itself under a goal's
     /// Branch or Full `access`: a driver's question reaches nobody yet, so one
     /// left to the event stream stalls the worker. The `PreToolUse` guard in
     /// the access preset's `--settings` runs before the permission check and
-    /// still refuses the hard lines. Ask access and no access keep asking.
+    /// still refuses the hard lines. Under Branch a file write that leaves
+    /// `tree` is the exception, and is left to be asked. Ask access and no
+    /// access keep asking.
     pub async fn start_with<R, W>(
         reader: R,
         writer: W,
+        tree: &Path,
         resume: Option<&str>,
         access: Option<at_proto::Access>,
     ) -> anyhow::Result<(Claude, String, mpsc::Receiver<Event>)>
@@ -110,7 +116,7 @@ impl Claude {
             cancelled.clone(),
             lines,
             events,
-            answers_itself(access),
+            answers(access, tree),
         ));
 
         let session = resume.unwrap_or_default().to_string();
@@ -218,12 +224,38 @@ async fn write_lines<W: AsyncWrite + Unpin>(
     }
 }
 
-/// Whether a driver started under `access` allows its own tool requests.
-fn answers_itself(access: Option<at_proto::Access>) -> bool {
-    matches!(
-        access,
-        Some(at_proto::Access::Branch | at_proto::Access::Full)
-    )
+/// Which `can_use_tool` requests the driver allows by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Allows {
+    Nothing,
+    Everything,
+    /// Everything but a file write that leaves this tree.
+    OnBranch(PathBuf),
+}
+
+impl Allows {
+    fn allows(&self, request: Option<&Value>) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Everything => true,
+            Self::OnBranch(tree) => {
+                let read = request.zip(crate::adapters::by_agent("claude")).map(|(request, adapter)| adapter.permission_request(request));
+                match read {
+                    Some(edit @ Request::Edit(_)) => checkout::stays_on_branch(&edit, tree),
+                    Some(Request::Command | Request::Other) => true,
+                    None => false,
+                }
+            }
+        }
+    }
+}
+
+fn answers(access: Option<at_proto::Access>, tree: &Path) -> Allows {
+    match access {
+        Some(at_proto::Access::Branch) => Allows::OnBranch(tree.to_path_buf()),
+        Some(at_proto::Access::Full) => Allows::Everything,
+        Some(at_proto::Access::Ask) | None => Allows::Nothing,
+    }
 }
 
 async fn pump<R: AsyncRead + Unpin>(
@@ -232,7 +264,7 @@ async fn pump<R: AsyncRead + Unpin>(
     cancelled: Arc<AtomicBool>,
     mut lines: tokio::io::Lines<BufReader<R>>,
     events: mpsc::Sender<Event>,
-    allow_tools: bool,
+    allows: Allows,
 ) {
     let mut state = TurnState::default();
     loop {
@@ -250,7 +282,7 @@ async fn pump<R: AsyncRead + Unpin>(
                 };
                 if value.get("type").and_then(Value::as_str) == Some("control_request") {
                     if let Some((request_id, input, event)) = control_request(&value) {
-                        if allow_tools {
+                        if allows.allows(value.get("request")) {
                             let _ = writer.send(allow_response(&request_id, input));
                             continue;
                         }
@@ -704,7 +736,7 @@ mod tests {
             let (client, mut fake) = pair();
             let (read, write) = client;
             let (started, _) = timeout(WAIT, async {
-                tokio::join!(Claude::start_with(read, write, None, access), fake.handshake())
+                tokio::join!(Claude::start_with(read, write, Path::new("/src/tree"), None, access), fake.handshake())
             })
             .await
             .expect("start timed out");
@@ -732,12 +764,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_write_that_leaves_the_tree_is_asked_on_the_branch_only() {
+        use at_proto::Access;
+        const OUTSIDE: &str = include_str!("../../../claude/tests/fixtures/control-can-use-tool-write-outside.json");
+        let tree = std::env::temp_dir().join(format!("at-claude-writes-{}", std::process::id()));
+        std::fs::create_dir_all(&tree).expect("tree");
+        let outside: Value = serde_json::from_str(OUTSIDE).expect("json");
+        let mut inside = outside.clone();
+        inside["request"]["input"]["file_path"] = tree.join("in.txt").to_string_lossy().into_owned().into();
+        for (access, request, allowed) in [
+            (Access::Branch, &inside, true),
+            (Access::Branch, &outside, false),
+            (Access::Full, &outside, true),
+        ] {
+            let (client, mut fake) = pair();
+            let (read, write) = client;
+            let (started, _) = timeout(WAIT, async {
+                tokio::join!(Claude::start_with(read, write, &tree, None, Some(access)), fake.handshake())
+            })
+            .await
+            .expect("start timed out");
+            let (_claude, _id, mut events) = started.expect("start");
+            fake.send(request.clone()).await;
+            if allowed {
+                assert_eq!(fake.recv().await["response"]["response"]["behavior"], "allow", "{access:?}");
+                assert!(events.try_recv().is_err(), "{access:?}: nothing is asked");
+            } else {
+                assert!(matches!(next(&mut events).await, Event::Permission { .. }), "{access:?}: left to be asked");
+            }
+        }
+        std::fs::remove_dir_all(&tree).expect("tree goes");
+    }
+
+    #[tokio::test]
     async fn a_driver_allowed_request_does_not_swallow_the_next_turn() {
         let (client, mut fake) = pair();
         let (read, write) = client;
         let (started, _) = timeout(WAIT, async {
             tokio::join!(
-                Claude::start_with(read, write, None, Some(at_proto::Access::Branch)),
+                Claude::start_with(read, write, Path::new("/src/tree"), None, Some(at_proto::Access::Branch)),
                 fake.handshake()
             )
         })

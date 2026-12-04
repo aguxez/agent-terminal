@@ -1,0 +1,14 @@
+● Edited 2 files (notes.txt, new.txt) (ctrl+o to expand)
+
+Create file
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/work/scenario/tree/new.txt  +1
+  1  +  new
+
+Allow creation of this file?
+> 1. Yes, allow creation
+  2. No, deny creation
+
+  ↑/↓ Navigate · f full diff
+esc to cancel                                                                         auto · Gemini 4 Hydrogen · medium

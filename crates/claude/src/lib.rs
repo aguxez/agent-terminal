@@ -4,6 +4,7 @@
 //! footer says `esc to interrupt`. The transcript is the session's JSONL log
 //! under `~/.claude/projects/`.
 
+use at_harness::permission;
 use at_harness::launch::{Body, File, Guard, Launch};
 use at_harness::{guard, Adapter, AnswerError, Attached, Interrupt, KeyAction, PaneView};
 use at_proto::{Access, Answer, Busy, Harness, PaneId, Processes, Question, Subagents, Turn};
@@ -29,6 +30,17 @@ impl Adapter for Claude {
 
     fn hook_call(&self, payload: &str) -> guard::Hook {
         guard::read_hook(payload, "/tool_name", &["Bash"], "/tool_input/command", Some("/cwd"))
+    }
+
+    /// A `can_use_tool` request: the file tools name what they write.
+    fn permission_request(&self, request: &serde_json::Value) -> permission::Request {
+        let key = match request.get("tool_name").and_then(serde_json::Value::as_str) {
+            Some("Write" | "Edit" | "MultiEdit") => "file_path",
+            Some("NotebookEdit") => "notebook_path",
+            _ => return permission::Request::Other,
+        };
+        let path = request.pointer(&format!("/input/{key}")).and_then(serde_json::Value::as_str);
+        permission::Request::Edit(path.map(std::path::PathBuf::from).into_iter().collect())
     }
 
     fn hook_deny(&self, reason: &str) -> guard::HookAnswer {

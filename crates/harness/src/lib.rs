@@ -192,6 +192,11 @@ pub trait Adapter: Sync {
     fn hook_allow(&self, _access: Option<at_proto::Access>) -> guard::HookAnswer {
         guard::HookAnswer::allow()
     }
+    /// How its hook has the person asked about a [`guard::Hook::Write`] that
+    /// leaves the tree. A harness that reads writes and cannot ask refuses.
+    fn hook_ask(&self) -> guard::HookAnswer {
+        self.hook_deny("Refused: this goal stays on its own branch and worktree. Tell the person what you need to write and why.")
+    }
     /// How it lets a call go that the guard does not judge (not a shell
     /// command). A harness whose [`Adapter::hook_allow`] vouches for the call
     /// says here only that it has no objection.

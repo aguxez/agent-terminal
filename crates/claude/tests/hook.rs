@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use at_harness::permission::Request;
 use at_harness::{guard, Adapter};
 use at_claude::Claude;
 use at_proto::Access;
@@ -51,5 +52,19 @@ fn a_cleared_command_is_allowed_outright_on_the_branch_and_under_full() {
 fn a_call_the_guard_does_not_judge_is_never_vouched_for() {
     for access in [Some(Access::Ask), Some(Access::Branch), Some(Access::Full), None] {
         assert_eq!(Claude.hook_unjudged(access), guard::HookAnswer::allow(), "{access:?}");
+    }
+}
+
+#[test]
+fn a_captured_write_request_names_its_file_and_a_command_names_none() {
+    let line: serde_json::Value = serde_json::from_str(include_str!("fixtures/control-can-use-tool-write-outside.json")).expect("json");
+    assert_eq!(Claude.permission_request(&line["request"]), Request::Edit(vec![PathBuf::from("/work/scenario/outside.txt")]));
+    for (tool, key) in [("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")] {
+        let request = serde_json::json!({"tool_name": tool, "input": {key: "/a/b"}});
+        assert_eq!(Claude.permission_request(&request), Request::Edit(vec![PathBuf::from("/a/b")]), "{tool}");
+    }
+    assert_eq!(Claude.permission_request(&serde_json::json!({"tool_name": "Write", "input": {}})), Request::Edit(Vec::new()));
+    for tool in ["Bash", "WebFetch", "Read"] {
+        assert_eq!(Claude.permission_request(&serde_json::json!({"tool_name": tool, "input": {"file_path": "/a"}})), Request::Other, "{tool}");
     }
 }

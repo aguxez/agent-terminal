@@ -1,6 +1,6 @@
 //! Antigravity CLI (`agy`): cursor-list questions and its conversation's JSONL log.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use at_harness::launch::{Guard, Launch, TreeFile};
@@ -36,10 +36,32 @@ fn permissions_reading(saved: Option<&str>, dir: &Path) -> serde_json::Value {
     permissions
 }
 
+/// The tools of `agy` that write a file, each naming it as `Path`.
+const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
+
+fn write(payload: &str) -> Option<guard::HookWrite> {
+    let value = serde_json::from_str::<serde_json::Value>(payload).ok()?;
+    let word = |pointer: &str| value.pointer(pointer).and_then(serde_json::Value::as_str);
+    if !WRITE_TOOLS.contains(&word("/toolCall/name")?) {
+        return None;
+    }
+    Some(guard::HookWrite {
+        paths: word("/toolCall/args/Path").map(PathBuf::from).into_iter().collect(),
+        own: word("/artifactDirectoryPath").map(PathBuf::from),
+    })
+}
+
 impl Adapter for Antigravity {
     fn harness(&self) -> Harness { Harness::Antigravity }
     fn hook_call(&self, payload: &str) -> guard::Hook {
-        guard::read_hook(payload, "/toolCall/name", &["run_command"], "/toolCall/args/CommandLine", Some("/cwd"))
+        match write(payload) {
+            Some(write) => guard::Hook::Write(write),
+            None => guard::read_hook(payload, "/toolCall/name", &["run_command"], "/toolCall/args/CommandLine", Some("/cwd")),
+        }
+    }
+
+    fn hook_ask(&self) -> guard::HookAnswer {
+        guard::HookAnswer::json(serde_json::json!({"decision": "force_ask"}))
     }
 
     fn hook_deny(&self, reason: &str) -> guard::HookAnswer {
@@ -94,7 +116,7 @@ impl Adapter for Antigravity {
         }
         let mut args: Vec<String> = mode.iter().map(|arg| (*arg).to_owned()).collect();
         args.extend(["--settings".to_owned(), settings.to_string()]);
-        let hooks = serde_json::json!({ "redil-guard": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] } });
+        let hooks = serde_json::json!({ "redil-guard": { "PreToolUse": [{ "matcher": format!("run_command|{}", WRITE_TOOLS.join("|")), "hooks": [{ "type": "command", "command": guard.hook("antigravity") }] }] } });
         Launch {
             args,
             env: Vec::new(),

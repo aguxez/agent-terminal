@@ -116,7 +116,7 @@ pub async fn start(
         }
         Harness::Claude => {
             let (claude, id, events) =
-                Claude::start_with(stdout, stdin, options.resume.as_deref(), options.access)
+                Claude::start_with(stdout, stdin, &options.cwd, options.resume.as_deref(), options.access)
                     .await?;
             Ok(Started {
                 session: Session::Claude(claude),
