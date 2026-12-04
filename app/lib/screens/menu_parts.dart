@@ -104,12 +104,12 @@ class MenuRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: AtSpace.space3),
-              ExcludeSemantics(
+              ExcludeFocus(child: ExcludeSemantics(
                 child: trailing ??
                     (toggled == null || onTap == null
                         ? Lbl(action, color: ink)
                         : AtSwitch(label: name, value: toggled, onChanged: (_) => onTap())),
-              ),
+              )),
             ],
           ),
         ),
@@ -134,7 +134,7 @@ class MenuNote extends StatelessWidget {
         child: Row(
           children: [
             if (ring) ...[
-              const StatusDot(hollow: true),
+              const StatusDot(hollow: true, ringWidth: 2),
               const SizedBox(width: 6),
             ],
             Flexible(

@@ -11,7 +11,7 @@ import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 
 Future<T?> _sheet<T>(BuildContext context, WidgetBuilder builder) => atSheet<T>(

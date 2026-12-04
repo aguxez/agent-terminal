@@ -22,7 +22,7 @@ import '../../state/canvas_layout.dart';
 import '../../state/canvas_model.dart';
 import '../../state/derive.dart';
 import '../agent_peek_of.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../strip_tile.dart';
 import 'canvas_controller.dart';
 import 'canvas_desk.dart';

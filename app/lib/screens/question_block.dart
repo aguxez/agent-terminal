@@ -222,13 +222,13 @@ class _ArrivalState extends State<_Arrival> {
   }
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
+  Widget build(BuildContext context) => ExcludeFocus(excluding: _deaf != null, child: IgnorePointer(
         ignoring: _deaf != null,
         child: KeyedSubtree(
           key: ValueKey(widget.arrivalKey),
           child: _swapped ? BlurIn(child: widget.child) : widget.child,
         ),
-      );
+      ));
 }
 
 class _HoldButtons extends StatelessWidget {

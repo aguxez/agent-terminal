@@ -18,7 +18,7 @@ import '../proto/messages.dart';
 import '../state/app_state.dart';
 import '../state/derive.dart' show LeadHeard;
 import 'connection_line.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'markdown_view.dart';
 import 'media_tiles.dart';
 import 'send_options.dart';
@@ -600,7 +600,7 @@ class _RiseOutState extends State<_RiseOut> with SingleTickerProviderStateMixin 
   @override
   Widget build(BuildContext context) {
     if (!widget.shown && _run.isDismissed) return const SizedBox.shrink();
-    return IgnorePointer(
+    return ExcludeFocus(excluding: !widget.shown, child: IgnorePointer(
       ignoring: !widget.shown,
       child: AnimatedBuilder(
         animation: _curve,
@@ -610,7 +610,7 @@ class _RiseOutState extends State<_RiseOut> with SingleTickerProviderStateMixin 
         ),
         child: widget.child,
       ),
-    );
+    ));
   }
 }
 

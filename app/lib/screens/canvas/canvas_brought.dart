@@ -16,7 +16,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_aside.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../insets.dart';
 import 'canvas_controller.dart' show canvasSpring;
 import 'canvas_desk.dart';

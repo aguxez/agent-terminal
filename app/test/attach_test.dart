@@ -89,6 +89,10 @@ void _phone(WidgetTester tester, {double gestureBar = 0}) {
 
 Finder get _camera => find.bySemanticsLabel('Attach media or files');
 
+/// What a screen reader is offered now: [_camera] can still find the node a
+/// folded tray last had.
+void _noCamera({String? reason}) => expect(find.semantics.byLabel('Attach media or files'), findsNothing, reason: reason);
+
 /// The tray's + by its glyph: the composer row carries the same label over the whole row, so a tap by label lands in the box.
 Finder get _trayPlus => find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.plus).last;
 Finder get _mediaRow => find.bySemanticsLabel('Media');
@@ -164,20 +168,20 @@ void main() {
     final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_screen(_state()));
     final closedWidth = tester.getSize(find.byType(TextField)).width;
-    expect(_camera, findsNothing, reason: 'nothing hints at it while closed');
+    _noCamera(reason: 'nothing hints at it while closed');
 
     await _swipe(tester, const Offset(-80, 0));
     expect(_camera, findsOneWidget);
     expect(tester.getSize(find.byType(TextField)).width, lessThan(closedWidth - 40));
 
     await _swipe(tester, const Offset(80, 0));
-    expect(_camera, findsNothing);
+    _noCamera();
     expect(tester.getSize(find.byType(TextField)).width, closedWidth);
 
     await _swipe(tester, const Offset(-80, 0));
     await tester.tapAt(const Offset(200, 400));
     await tester.pumpAndSettle();
-    expect(_camera, findsNothing, reason: 'a tap on the chat puts it back');
+    _noCamera(reason: 'a tap on the chat puts it back');
     semantics.dispose();
   });
 

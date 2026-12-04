@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart' show SelectionArea;
 
+import 'focus_ring.dart';
 import 'pane.dart';
 import 'tokens.dart';
 
@@ -229,14 +230,18 @@ class Rule extends StatelessWidget {
   Widget build(BuildContext context) => Container(height: 1, color: color ?? AtColors.line);
 }
 
-/// Press feedback: 0.97 over 120ms, the design's only motion on a control.
+/// Press feedback: 0.97 over 120ms, the design's only motion on a control. A
+/// keyboard stop with the design's ring, unless a [FocusRing] over it is one.
 class Pressable extends StatefulWidget {
-  const Pressable({required this.child, this.onTap, this.onLongPress, this.onTapDown, super.key});
+  const Pressable({required this.child, this.onTap, this.onLongPress, this.onTapDown, this.ring = true, super.key});
 
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final VoidCallback? onTapDown;
+
+  /// False where the keyboard reaches the control another way.
+  final bool ring;
 
   @override
   State<Pressable> createState() => _PressableState();
@@ -246,7 +251,7 @@ class _PressableState extends State<Pressable> with PressDip<Pressable> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
-    return GestureDetector(
+    final target = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: enabled
           ? (_) {
@@ -259,6 +264,18 @@ class _PressableState extends State<Pressable> with PressDip<Pressable> {
       onTap: widget.onTap,
       onLongPress: widget.onLongPress,
       child: dipped(widget.child),
+    );
+    if (!widget.ring || FocusRing.covering(context)) return target;
+    final tap = widget.onTap;
+    return FocusRing(
+      covers: false,
+      onActivate: tap == null
+          ? null
+          : () {
+              widget.onTapDown?.call();
+              tap();
+            },
+      child: target,
     );
   }
 }
@@ -387,6 +404,7 @@ class StatusDot extends StatelessWidget {
     this.blocked = false,
     this.hollow = false,
     this.hollowColor,
+    this.ringWidth = 1.5,
     super.key,
   });
 
@@ -397,6 +415,10 @@ class StatusDot extends StatelessWidget {
   final bool hollow;
   final Color? hollowColor;
 
+  /// The design's ring is not one width: a connection line's `.sdot.reconn` is
+  /// 1.5, a sheet's and pairing's `.ring` 2, a canvas row's `.sdot.shell` 1.
+  final double ringWidth;
+
   @override
   Widget build(BuildContext context) {
     if (hollow) {
@@ -405,7 +427,7 @@ class StatusDot extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          border: Border.all(color: hollowColor ?? AtColors.ink, width: 2),
+          border: Border.all(color: hollowColor ?? AtColors.ink, width: ringWidth),
         ),
       );
     }
@@ -828,6 +850,7 @@ class AtSwitch extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         toggled: value,
         label: label,
+        onTap: () => onChanged(!value),
         excludeSemantics: true,
         child: SizedBox(
           width: 52,

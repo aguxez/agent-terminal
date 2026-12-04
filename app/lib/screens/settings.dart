@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/pane.dart';
+import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../notify/actions.dart';
@@ -329,7 +330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 onChanged: widget.onCaptureRaw ?? (_) {},
                               ),
                             ),
-                            GestureDetector(
+                            FocusRing(onActivate: widget.onCaptureUpload, child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: widget.onCaptureUpload,
                               child: Padding(
@@ -339,7 +340,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   builder: (context, status, _) => Text(status.line, style: AtText.monoSmall),
                                 ),
                               ),
-                            ),
+                            )),
                           ],
                         ),
                       _section(
@@ -453,6 +454,7 @@ class _MonoButton extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         button: true,
         label: semantics,
+        onTap: onPressed,
         excludeSemantics: true,
         child: Pressable(
           onTap: onPressed,
@@ -623,9 +625,10 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
                   toggled: _details,
                   label: '${model.name}, ${_details ? 'hide' : 'show'} details',
                   value: _details ? model.detail : line,
+                  onTap: () => setState(() => _details = !_details),
                   excludeSemantics: true,
                   // A quiet control: no press scale, so nothing on the row moves.
-                  child: GestureDetector(
+                  child: FocusRing(onActivate: () => setState(() => _details = !_details), child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => setState(() => _details = !_details),
                     child: ConstrainedBox(
@@ -662,13 +665,14 @@ class _ModelRowState extends State<ModelRow> with SingleTickerProviderStateMixin
                         ],
                       ),
                     ),
-                  ),
+                  )),
                 ),
               ),
               const SizedBox(width: 16),
               Semantics(
                 button: true,
                 label: actionLabel,
+                onTap: onAction,
                 excludeSemantics: true,
                 child: Pressable(
                   onTap: onAction,

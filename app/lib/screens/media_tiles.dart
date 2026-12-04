@@ -11,7 +11,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
 import '../state/media.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'photo_viewer.dart';
 
 /// A square crop, or the full frame for a lone photo. Media this phone has no
@@ -825,7 +825,7 @@ class _AttachmentButtonState extends State<_AttachmentButton> {
                 onTap: widget.onPressed,
                 child: face,
               )
-            : Pressable(onTap: widget.onPressed, child: face),
+            : Pressable(ring: false, onTap: widget.onPressed, child: face),
       ),
     );
   }

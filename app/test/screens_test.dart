@@ -945,6 +945,57 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
+  testWidgets('a second finger on the open sheet\'s head does not throw the sheet', (tester) async {
+    _phoneSlop(tester);
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
+    await _swipeUp(tester, up: 500);
+    await tester.pumpAndSettle();
+    final rest = tester.getRect(find.byType(PaneSwitcher)).top;
+    final head = tester.getCenter(find.text('Switch pane'));
+
+    final first = await tester.startGesture(head, pointer: 43);
+    for (var i = 0; i < 10; i++) {
+      await first.moveBy(const Offset(0, 8));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final dragged = tester.getRect(find.byType(PaneSwitcher)).top;
+    expect(dragged, greaterThan(rest + 40));
+
+    // Beside the first finger, 20 px higher up the head.
+    final second = await tester.startGesture(Offset(head.dx + 60, head.dy + (dragged - rest) - 20), pointer: 44);
+    await second.moveBy(const Offset(0, 2));
+    await tester.pump();
+    final after = tester.getRect(find.byType(PaneSwitcher)).top;
+    expect(after, closeTo(dragged + 2, 1));
+    await second.up();
+    await first.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a second finger on the raw box does not decide the key tray', (tester) async {
+    _phoneSlop(tester);
+    await tester.pumpWidget(frame(_twoViews(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpAndSettle();
+    final input = tester.getRect(find.byType(TextField));
+    await tester.timedDragFrom(input.center, const Offset(0, -120), const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.text('Esc'), findsOneWidget);
+
+    final box = tester.getRect(find.byType(TextField));
+    final first = await tester.startGesture(Offset(box.center.dx, box.top - 8), pointer: 45);
+    for (var i = 0; i < 4; i++) {
+      await first.moveBy(const Offset(0, 3));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final second = await tester.startGesture(Offset(box.center.dx + 40, box.bottom + 8), pointer: 46);
+    await second.moveBy(const Offset(0, 1));
+    await tester.pump(const Duration(milliseconds: 100));
+    await second.up();
+    await first.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Esc'), findsOneWidget);
+  });
+
   testWidgets('two fingers win over the scroll at a phone\'s touch slop in raw', (tester) async {
     // Android reports an 8 dp slop and moves arrive a few px at a time; the
     // scroll counts both fingers, so it used to claim them first.
@@ -966,6 +1017,29 @@ void main() {
     await b.up(timeStamp: t);
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsOneWidget);
+  });
+
+  testWidgets('a keyboard picks a pane in the switcher', (tester) async {
+    _phoneSlop(tester);
+    final picked = <String>[];
+    await tester.pumpWidget(frame(_switchable(_state(), (pane) => picked.add(pane.id))));
+    await _swipeUp(tester, up: 500);
+    await tester.pumpAndSettle();
+    final row = find.bySemanticsLabel(RegExp('^codex 01, screens worktree of datfit'));
+    var reached = false;
+    for (var i = 0; i < 40 && !reached; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      final at = FocusManager.instance.primaryFocus?.context;
+      if (at == null) continue;
+      final stop = find.byElementPredicate((element) => element == at);
+      reached = find.descendant(of: stop, matching: find.text('codex 01')).evaluate().isNotEmpty;
+    }
+    expect(reached, isTrue);
+    expect(row, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(picked, ['w2:p1']);
   });
 
   testWidgets('a short flick up from the message box opens the switcher', (tester) async {

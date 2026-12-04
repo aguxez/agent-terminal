@@ -365,7 +365,7 @@ class _Rail extends StatelessWidget {
       host = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const StatusDot(hollow: true),
+          const StatusDot(hollow: true, ringWidth: 2),
           const SizedBox(width: 6),
           Flexible(
             child: Text('// reconnecting …', maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.label.copyWith(color: AtColors.ink)),
@@ -417,6 +417,7 @@ class _Rail extends StatelessWidget {
             Semantics(
               button: true,
               label: 'Session ${state.session}, switch session',
+              onTap: onSessions,
               excludeSemantics: true,
               // A long session name is cut before it can push Settings off the rail.
               child: ConstrainedBox(

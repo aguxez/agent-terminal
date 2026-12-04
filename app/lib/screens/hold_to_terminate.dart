@@ -10,7 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../design/motion.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 
 class HoldToTerminate extends StatefulWidget {
   const HoldToTerminate({required this.onTerminate, super.key});

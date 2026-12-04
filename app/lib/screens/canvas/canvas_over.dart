@@ -14,7 +14,7 @@ import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
 import '../composer.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 import 'canvas_desk.dart';
 import 'canvas_foot.dart' show TextKey;
@@ -72,11 +72,11 @@ class CanvasOver extends StatelessWidget {
         CanvasCard(
           key: const ValueKey('voice note'),
           padding: const EdgeInsets.all(AtSpace.space3),
-          child: GestureDetector(
+          child: FocusRing(inside: true, onActivate: desk.dictation.clearNote, child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: desk.dictation.clearNote,
             child: VoiceNoteLine(note: note, onSettings: onSettings),
-          ),
+          )),
         ),
       ...said,
       if (line != null || sort)

@@ -9,7 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 
 /// What a tile draws.
 final class TileAgent {

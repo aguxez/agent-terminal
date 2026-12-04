@@ -69,6 +69,7 @@ class _AttachRow extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         button: true,
         label: name,
+        onTap: onTap,
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,

@@ -14,7 +14,7 @@ import '../../proto/messages.dart';
 import '../../state/canvas_camera.dart';
 import '../../state/canvas_layout.dart';
 import '../../state/canvas_model.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 import '../send_options.dart' show SendActions;
 import '../strip_tile.dart';
@@ -238,10 +238,10 @@ class StartingRegion extends StatelessWidget {
               bottom: AtSpace.space3,
               child: ValueListenableBuilder<Handover>(
                 valueListenable: handover,
-                builder: (_, now, acts) => IgnorePointer(
+                builder: (_, now, acts) => ExcludeFocus(excluding: now.isFar, child: IgnorePointer(
                   ignoring: now.isFar,
                   child: ExcludeSemantics(excluding: now.isFar, child: Opacity(opacity: now.inside, child: acts)),
-                ),
+                )),
                 child: Row(
                   children: [
                     AtButton(label: 'Try again', onPressed: onRetry, look: ButtonLook.ghost, small: true, expand: false),
@@ -423,7 +423,7 @@ class _TaskMark extends StatelessWidget {
       CanvasTaskState.working => StatusDot(color: AtColors.stWorking),
       CanvasTaskState.done => StatusDot(color: AtColors.stDone),
       CanvasTaskState.failed => StatusDot(color: AtColors.stFailed),
-      CanvasTaskState.waiting || CanvasTaskState.cut => StatusDot(hollow: true, hollowColor: AtColors.mu),
+      CanvasTaskState.waiting || CanvasTaskState.cut => StatusDot(hollow: true, hollowColor: AtColors.mu, ringWidth: 1),
     };
   }
 }

@@ -16,7 +16,7 @@ import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../../state/media.dart';
 import '../composer.dart' show KeyboardFocusGuard;
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import '../media_tiles.dart';
 import 'canvas_foot.dart' show TextKey;
 import 'tap_away.dart';

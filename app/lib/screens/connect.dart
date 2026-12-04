@@ -332,7 +332,7 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (pairing) ...[
-                            const _Pulse(child: StatusDot(hollow: true)),
+                            const _Pulse(child: StatusDot(hollow: true, ringWidth: 2)),
                             const SizedBox(height: 12),
                           ],
                           if (!pairing && camera?.error != null)

@@ -14,7 +14,7 @@ import '../design/style.dart';
 import '../design/tokens.dart';
 import '../state/goal_terms.dart';
 import '../state/term_dials.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 
 /// Key it by workspace, so one workspace's open list and turning words don't
 /// carry into another's.

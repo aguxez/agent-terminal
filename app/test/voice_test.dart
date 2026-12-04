@@ -274,6 +274,8 @@ void main() {
     await tester.tap(find.byWidgetPredicate((w) => w is Glyph && w.shape == GlyphShape.mic));
     await tester.pump();
     expect(_done, findsOneWidget);
+    // The closed tray gives up focus, which rebuilds once more under its layout.
+    await tester.pump();
     expect(tester.hasRunningAnimations, isFalse);
     semantics.dispose();
   });

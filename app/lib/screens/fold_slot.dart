@@ -79,7 +79,7 @@ class _FoldSlotState extends State<FoldSlot> with SingleTickerProviderStateMixin
     final row = _last = widget.row ?? _last;
     if (row == null || widget.row == null && _open.isDismissed) return const SizedBox.shrink();
     // A row folding shut is still drawn but no longer answers: its tap is spent.
-    return IgnorePointer(
+    return ExcludeFocus(excluding: widget.row == null, child: IgnorePointer(
       ignoring: widget.row == null,
       child: SizeTransition(
         sizeFactor: _size,
@@ -105,6 +105,6 @@ class _FoldSlotState extends State<FoldSlot> with SingleTickerProviderStateMixin
           child: row,
         ),
       ),
-    );
+    ));
   }
 }

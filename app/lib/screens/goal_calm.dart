@@ -114,6 +114,7 @@ class _WidenFoldState extends State<WidenFold> {
               child: Semantics(
                 button: true,
                 label: '${grant.title}, ${grant.detail}',
+                onTap: send,
                 excludeSemantics: true,
                 child: SelectionContainer.disabled(
                   child: Pressable(
@@ -203,6 +204,7 @@ class CalmFold extends StatelessWidget {
         button: true,
         expanded: open,
         label: label,
+        onTap: onTap,
         excludeSemantics: true,
         child: SelectionContainer.disabled(
           child: Pressable(

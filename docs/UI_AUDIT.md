@@ -370,3 +370,121 @@ Not applicable: hover gating (touch app, no hover motion); CSS `transition: all`
 | goal stream | 23 / 41, 20 / 39 | 20 / 42, 23 / 39 |
 
 Level with the base. Goal stream's p90 is 23 against a budget of 20 in one run on each side, and one base run's goal open p99 was over 100; the host was short of memory during these runs.
+
+## 5. emil-design-eng
+
+The skill's polish rules (press feedback, popovers and sheets, tooltips and holds, gestures, blur, origin, perceived performance, focus, reduced motion) and Open Design's tokens, read over what steps 1 to 4 did not cover. `file:line` is at base `bbe3ccb`, under `app/lib/`.
+
+**Verified how.** Widget tests: `test/ui_polish_test.dart` (rows 3, 6 and 9 to 13) and `test/screens_test.dart` (rows 1, 2 and the panes of row 4). The tests of rows 1, 2, 10, 11 (the 1.5px ring) and 13 were seen failing without the fix; the others were written with the fix and not run against the base. No test of their own: the workspace headings of row 4, rows 5, 7 and 8, most of the folded-away controls in row 3 (only Enter's is tested), most of row 10's controls (the switch and Stop stand for them; a source sweep found them all) and the 2px and 1px rings of row 11. Two older tests changed with the fixes: `voice_test.dart` pumps once more as the closed tray gives up focus, and `attach_test.dart` reads the tray's absence from the live semantics tree, where a widget finder still saw the node it last had. The emulator ran only the long-log benchmark. Nothing here was judged on a phone or with a hardware keyboard on a device, and how the new rings look beside full-width rows was not looked at.
+
+### Findings
+
+| # | Severity | Where (file:line) | Before | After | Why | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | High | `screens/switcher_layer.dart:453` | A second finger on the open switcher's head throws the sheet by the gap between the fingers | The pull is summed from movement | Multi-touch protection: Flutter hands a drag to the latest finger, and its position was measured from the first one's start | Fixed |
+| 2 | Medium | `screens/terminal.dart:1602` | A second finger resting on the raw box can open or shut the key tray | As row 1; the slop before the drag still counts | As row 1 | Fixed |
+| 3 | High | `design/style.dart:233` (`Pressable`), `:318` (`AtButton`) and their users | About 45 controls, Allow, Deny, Send, menu rows, switches and segments among them, answer a finger only: a keyboard cannot reach them | `Pressable` is a keyboard stop with the design's 2px ink ring, unless a `FocusRing` over it already is. What is drawn but folded away (Enter with nothing to send, the composer's and raw box's trays, the closing switcher, a folding row) takes no stop | DESIGN §7: focus on every interactive element | Fixed |
+| 4 | Medium | `screens/pane_switcher.dart:247`, `:364` | The switcher's agent rows and workspace headings take no keyboard | Ringed; Enter picks, the context-menu key opens what a hold opens | As row 3 | Fixed |
+| 5 | Low | `screens/switcher_layer.dart:313` | The docked switcher's button took focus and drew nothing | Ringed | DESIGN §7 | Fixed |
+| 6 | Medium | `screens/photo_viewer.dart:263` | The viewer's buttons answer with a Material ripple and a grey focus fill | The press, and a 2px paper ring drawn inside | `composer.css` draws `photo-control press` and `.photo-viewer button:focus-visible` in `currentColor`, inset | Fixed |
+| 7 | Medium | `screens/settings.dart:334`, `:630`, `screens/composer.dart:1041`, `screens/canvas/canvas_over.dart:77` | The capture line, a voice model's details, **download in Settings** and the canvas's voice note take no keyboard | Ringed; no press added, as drawn | DESIGN §7 | Fixed |
+| 8 | Medium | `screens/camera_view.dart:212`, `:263`, `:318`, `:338` | (row 3's ink ring would not show on the camera's black) | A paper ring | The viewer's rule, `currentColor`. The drawing has no camera rule (E2) | Fixed |
+| 9 | Medium | `screens/quiet_lines.dart:125` | A goal's `result` / `reason` line that unfolds shows no press | `Pressable`; keyboard and reader can open it | `goalflow.js` draws `button.result press` | Fixed |
+| 10 | High | `design/style.dart:829` (`AtSwitch`), `screens/composer.dart:488` and on (cancel, Stop, tray, done, attached strip), `screens/camera_view.dart`, `media_sheet.dart:275`, `attach_menu.dart:55`, `settings.dart:445`, `home.dart`, `home_menu.dart:273`, `workspace_menu.dart`, `pane_switcher.dart`, `goal_calm.dart`, `terminal.dart:1694`, `slash_list.dart` | A `Semantics` that excludes its subtree drops the control's tap: TalkBack and Switch Access cannot flip a Settings switch, press Stop, send a dictation, attach or take a photo (24 controls) | Each names its own tap | Feedback and flow for whoever is not using a finger | Fixed |
+| 11 | Low | `design/style.dart:408` | Every hollow ring is 2px | 1.5px on connection lines and heads (`.sdot.reconn`, `.cdot.off`), 2px on Home, in sheets and at pairing (`.ring`), 1px on a canvas task that waits (`.sdot.shell`) | A drifted value brought back, screen by screen (E3) | Fixed |
+| 12 | Low | `screens/canvas/dock_panel.dart:249` | The canvas dock's grab bar is 36px wide | 32px | `components.css` `.grab::before`, DESIGN §6 | Fixed |
+| 13 | Low | `screens/question_controls.dart:442` | An option's number is 12.5px mono | 12px | `sheet.html` and `terminal.html` `.opt .n` | Fixed |
+| 14 | Low | `design/style.dart:263` (`PressDip`) | Under reduced motion a press still scales to 0.97, at once | Unchanged | The drawing disagrees with itself (E1); following one page would break another | Needs Open Design |
+| 15 | Low | `screens/camera_view.dart:218` | In the dark palette the camera's close mark is `--paper`, dark, on a dim square over black (code only) | Unchanged: the app is as `.cambtn` draws it | Extends section 3's N3 (E2) | Needs Open Design |
+| 16 | Low | `screens/terminal.dart:1505` (the raw foot) | A raw key or a hidden secret gets no `sent …` line; `app/terminal.html` flashes one for 1.4s (code only) | Unchanged | The prototype draws it, `flow.md` and DESIGN.md do not name it, and a live terminal echoes all but a secret (E4) | Needs Open Design |
+| 17 | Low | `screens/hold.dart:174` | A very short tap on a held name (Home, switcher) lifts before the 0.97 is reached; `Pressable` waits for it | Unchanged | The press starts as the finger lands, so ease-out has covered most of the way by a normal tap's end; waiting means rebuilding the hold's recognizers | Left |
+
+### Needs Open Design
+
+None is built. E ids are this section's.
+
+| # | Where | What happens | Proposal |
+| --- | --- | --- | --- |
+| E1 | `design/style.dart:263`; `app/sheet.html`, `shared/composer.css`, `connect.html`, `settings.html`, `shared/goal.css` against `shared/group.css`, `sheet.html` `.wsr-h`, `.vo-g` and `canvas.html` | Under reduced motion some pages draw no press (`.press:active { transform: none }`), others keep the 0.97, instant. The app keeps it everywhere | One rule in `base.css`. Keep the instant 0.97 everywhere (drop the five `transform: none`): on a touch screen it is the only answer to a finger, and nothing travels |
+| E2 | `screens/camera_view.dart:218`; `shared/composer.css` `.cambtn`, `.cam-bot` | `--paper` and `--ink` flip in dark, and the base focus ring is ink on black | With section 3's N3 (fixed dark tokens for the camera), add `.cam button:focus-visible { outline-color: currentColor; outline-offset: -2px; }`, as the viewer's |
+| E3 | `app/sheet.html` and `connect.html` `.ring`, `shared/components.css` `.sdot.reconn` | DESIGN §7 says one `.sdot` draws every hollow ring, at 1.5px; two pages draw their own at 2px | Replace both `.ring` with `.sdot.reconn` (pairing keeps its 12px size) |
+| E4 | raw foot, `app/terminal.html` `.kfb` | Whether `sent Esc`, `sent Enter`, `sent, hidden` is part of the app | Name it in `flow.md` (most useful for a hidden secret), or remove it from the drawing |
+
+### Held up
+
+- **Sheets and menus:** every sheet takes the same scrim and entrance and exit (`sheetMotion`); the one anchored list, a dial's, rises from its own key; no entrance starts from scale 0.
+- **Gestures:** the peek, the dock, the pane beside, slide to confirm and the canvas follow movement or their own pointer, so a second finger does not jump them; the switcher's pull from the box measures positions, but its scrim covers the box once the pull starts. Boundaries give (switcher past open, peek and dock upward); releases that drop the finger's speed are section 4's row 10.
+- **Blur:** `BlurSwap` and `BlurIn` already mask words that change in place.
+- **Perceived performance:** a press shows as the finger lands, a message draws as sent from the tap (decision 75), and answers, holds and settings draw before the host answers (`state/mutations.dart`).
+- **Suggestion rows** (slash and @ lists) take no keyboard stop of their own: the box keeps it and its arrows walk them.
+- **No press where none is drawn:** the goal row in the peek, a dial's list rows, a goal's task folds, the canvas lenses, holds and the slide, the capture line, a voice model's details, a workspace's agents with no lead.
+
+### Not applicable
+
+- `clip-path`: `ClipRect` and `SweepClip` where it is drawn. `@starting-style`: a first-frame entrance (`BlurIn`). WAAPI and CSS variables: Flutter's controllers and tokens.
+- Tooltips and their delay: neither the app nor the design has one; a hold's ring is its affordance.
+- Hover, `(hover: hover)`: touch app. Popover `transform-origin`: no floating popover beyond the dial's list above.
+
+### Long-log benchmark
+
+Every `Pressable` in a log now draws through a focus stop. `scripts/perf.sh`, own emulator, this step only (the base was not run beside it), the run right after boot not counted (it was over on zen open, 118ms, and goal stream, 32 / 53). Taken before the last two code commits, which add semantic taps and a ring's width and change nothing a log row builds or lays out. Build p90 / p99 in ms:
+
+| phase | this step, two runs | budget |
+| --- | --- | --- |
+| zen open | 56 / 56, 60 / 60 | 100 / 100 |
+| zen fling | 2 / 9, 3 / 12 | 8 / 25 |
+| zen stream | 5 / 12, 3 / 6 | 20 / 45 |
+| goal open | 13 / 61, 1 / 63 | 100 / 100 |
+| goal fling | 2 / 7, 2 / 5 | 8 / 25 |
+| goal stream | 15 / 34, 17 / 33 | 20 / 45 |
+
+Inside the budgets of `docs/PERFORMANCE.md`.
+
+## Needs Open Design: the index
+
+Every open proposal of the five steps, by `section/id`. None is built. The section holds the detail.
+
+| Id | Section | Proposal |
+| --- | --- | --- |
+| 1/O1 | break-ui | Slash list on a short view: the working line and strip step aside |
+| 1/O2 | break-ui | File names cut in the middle, keeping version and extension |
+| 1/O3 | break-ui | A failed camera save says `// couldn't save the photo` |
+| 1/O4 | break-ui | A reader hears `Video, 1 second` |
+| 1/O5 | break-ui | A file with no info says `file`, not its id |
+| 1/O6 | break-ui | Singulars: `1 goal runs`, `sorted 1 note`, `Put away the shipped one` |
+| 1/O7 | break-ui | A button's label may take two lines at large text |
+| 1/O8 | break-ui | Canvas: two-line choices; `+ N more lines` on a long agent note |
+| 1/O9 | break-ui | Two-line dial values |
+| 1/O10 | break-ui | A tile's subagent count tops out at `99+` |
+| 1/O11 | break-ui | The working clock rolls to days |
+| 1/O12 | break-ui | A summary notification names three agents, then `+N more` |
+| 1/O13 | break-ui | Canvas parked line: `· nothing lost` or the tasks left; record which |
+| 2/N1 | layout shift | `last seen` drawn in the space above Home's rows |
+| 2/N2 | layout shift | Close-goal sheet keeps a note line's room under the slide |
+| 2/N3 | layout shift | Bottom sheets keep the height they opened at |
+| 2/N4 | layout shift | Pairing and camera notes drawn over the viewfinder |
+| 2/N5 | layout shift | One line's room above the box for the working and connection lines |
+| 2/N6 | layout shift | Your message does not widen as its sending label grows |
+| 2/N7 | layout shift | The needs-you dot hangs in the row's margin |
+| 2/N8 | layout shift | A fixed column for the working word, or the clock first |
+| 2/N9 | layout shift | A zen head keeps its height while you are scrolled up |
+| 2/N10 | layout shift | A long reply folds only once off screen |
+| 2/N11 | layout shift | The canvas's Show lens and new lines move nothing |
+| 2/N12 | layout shift | A refused photo permission's note goes under the camera tile |
+| 3/N1 | mobile-native | A compact-height arrangement for a phone on its side |
+| 3/N2 | mobile-native | A dark splash |
+| 3/N3 | mobile-native | Fixed dark tokens for the photo viewer and camera |
+| 3/N4 | mobile-native | Selection handles and highlight in ink |
+| 3/N5 | mobile-native | In book posture the docked pane sits past the hinge |
+| 4/8 | review-animations | A dial list opened from the keyboard is there at once |
+| 4/9 | review-animations | A canvas flight asked from the keyboard lands at once |
+| 4/10 | review-animations | A level or peek let go springs with the finger's speed; a flick back returns it |
+| 4/11 | review-animations | The switcher opens on ease-out and closes on the drawer curve |
+| 4/12 | review-animations | `new below ↓` leaves without ease-in (ANIMATION_AUDIT #25) |
+| 4/13 | review-animations | Voice off on ease-out and shorter (ANIMATION_AUDIT #26) |
+| 4/14 | review-animations | The @ list has no entrance (ANIMATION_AUDIT #27) |
+| 4/15 | review-animations | Pane padding, the key tray and composer tray move by transforms (ANIMATION_AUDIT #28, F2, F8) |
+| 5/E1 | emil-design-eng | One rule for a press under reduced motion |
+| 5/E2 | emil-design-eng | Camera: fixed tokens in dark (with 3/N3) and a ring in its own colour |
+| 5/E3 | emil-design-eng | One hollow ring: replace both `.ring` with `.sdot.reconn` |
+| 5/E4 | emil-design-eng | Decide whether the raw foot's `sent …` line is part of the app |

@@ -51,7 +51,7 @@ import 'canvas/steer_sheet.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'fold_slot.dart';
 import 'insets.dart';
 import 'menu_parts.dart' show BlurIn;

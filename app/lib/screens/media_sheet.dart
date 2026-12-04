@@ -275,6 +275,7 @@ class _MediaSheetState extends State<MediaSheet> {
   Widget _cameraTile() => Semantics(
         button: true,
         label: 'Open the camera',
+        onTap: _camera,
         excludeSemantics: true,
         child: Pressable(
           onTap: _camera,
@@ -300,6 +301,7 @@ class _MediaSheetState extends State<MediaSheet> {
       button: true,
       selected: on,
       label: video ? 'Video, ${item.duration} seconds' : 'Photo',
+      onTap: () => _toggle(item),
       excludeSemantics: true,
       child: Pressable(
         onTap: () => _toggle(item),
@@ -339,7 +341,7 @@ class _MediaSheetState extends State<MediaSheet> {
     final videos = _picked.where((id) => byId[id]?.type == AssetType.video || attached[id] == MediaKind.video).length;
     final detail = _note ??
         (videos > 0 ? '${picked - videos} photo${picked - videos == 1 ? '' : 's'} · $videos video${videos == 1 ? '' : 's'}' : '');
-    return IgnorePointer(
+    return ExcludeFocus(excluding: !shown, child: IgnorePointer(
       ignoring: !shown,
       child: ExcludeSemantics(
         excluding: !shown,
@@ -371,6 +373,7 @@ class _MediaSheetState extends State<MediaSheet> {
                 const SizedBox(width: 12),
                 Semantics(
                   label: 'Attach $picked to your message',
+                  onTap: _preparing ? null : _attach,
                   excludeSemantics: true,
                   button: true,
                   child: AtButton(
@@ -385,7 +388,7 @@ class _MediaSheetState extends State<MediaSheet> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 

@@ -115,21 +115,22 @@ class _QuietResultState extends State<QuietResult> {
             _Chevron(open: _open, hidden: fits),
           ],
         );
+        final toggle = fits
+            ? null
+            : () {
+                setState(() => _open = !_open);
+                widget.onChanged(_open);
+              };
         return Semantics(
           button: !fits,
           expanded: fits ? null : _open,
           label: '${widget.verb}: ${widget.text}',
+          onTap: toggle,
           excludeSemantics: true,
           child: Transform.translate(
             offset: const Offset(0, -4),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: fits
-                  ? null
-                  : () {
-                      setState(() => _open = !_open);
-                      widget.onChanged(_open);
-                    },
+            child: Pressable(
+              onTap: toggle,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: AtSizes.hit),
                 child: Padding(

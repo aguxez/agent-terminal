@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/theme.dart';
 import '../design/tokens.dart';
@@ -239,7 +240,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                             selected: index == _index,
                             onPressed: () => _show(index),
                             child: Padding(
-                              padding: const EdgeInsets.all(4),
+                              padding: const EdgeInsets.all(3),
                               child: _ViewerImage(
                                 preview: widget.photos[index],
                                 fit: BoxFit.cover,
@@ -280,17 +281,24 @@ class _ViewerButton extends StatelessWidget {
     button: true,
     label: label,
     selected: selected,
-    child: SizedBox.square(
-      dimension: selected == null ? AtSizes.hit : AtSizes.btnH,
-      child: Ink(
-        decoration: BoxDecoration(
-          color: AtColors.ink,
-          border: selected == true ? Border.all(color: AtColors.paper) : null,
-        ),
-        child: InkWell(
-          autofocus: autofocus,
-          onTap: onPressed,
-          focusColor: AtColors.inkSoft,
+    child: FocusRing(
+      autofocus: autofocus,
+      color: AtColors.paper,
+      inside: true,
+      onActivate: onPressed,
+      child: Pressable(
+        onTap: onPressed,
+        child: Container(
+          width: selected == null ? AtSizes.hit : AtSizes.btnH,
+          height: selected == null ? AtSizes.hit : AtSizes.btnH,
+          // A thumbnail keeps its edge whether or not it is drawn, so picking
+          // it moves nothing.
+          decoration: BoxDecoration(
+            color: AtColors.ink,
+            border: selected == null
+                ? null
+                : Border.all(color: selected == true ? AtColors.paper : AtColors.ink),
+          ),
           child: Center(child: child),
         ),
       ),

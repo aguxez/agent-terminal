@@ -33,7 +33,7 @@ import 'attach_menu.dart' show pickPhoneFiles;
 import 'box_attach.dart';
 import 'composer.dart';
 import 'conversation.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'send_options.dart';
 import 'insets.dart';
 import 'menu_parts.dart' show BlurIn;
@@ -1536,7 +1536,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
               ),
             ),
           if (!_keys.isDismissed)
-            ExcludeSemantics(
+            ExcludeFocus(excluding: !_tray, child: ExcludeSemantics(
               excluding: !_tray,
               child: IgnorePointer(
                 ignoring: !_tray,
@@ -1592,15 +1592,18 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   ),
                 ),
               ),
-            ),
+            )),
           if (pane.agent != null && secret == null) _receiverLine(pane),
           Row(
             children: [
               Expanded(
                 child: GestureDetector(
-                  // Measured from the finger's landing: the drag only starts past the slop.
+                  // Measured from the finger's landing, the drag only starting past
+                  // the slop, then summed from movement, so a second finger that
+                  // takes the drag over adds no distance of its own.
                   onVerticalDragDown: (details) => _trayFrom = details.globalPosition.dy,
-                  onVerticalDragUpdate: (details) => _trayDrag = details.globalPosition.dy - _trayFrom,
+                  onVerticalDragStart: (details) => _trayDrag = details.globalPosition.dy - _trayFrom,
+                  onVerticalDragUpdate: (details) => _trayDrag += details.delta.dy,
                   onVerticalDragEnd: _trayDragEnd,
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
@@ -1725,6 +1728,7 @@ class _BackgroundStrip extends StatelessWidget {
             button: true,
             expanded: open,
             label: '${counts.join(' and ')} running',
+            onTap: rows.isEmpty ? null : onToggle,
             excludeSemantics: true,
             child: Pressable(
               onTap: rows.isEmpty ? null : onToggle,

@@ -5,8 +5,10 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -244,10 +246,14 @@ class _ProjectGroup extends StatelessWidget {
   Widget _heading(Workspace? workspace, Widget child) {
     final open = onMenu;
     if (workspace == null || open == null) return child;
-    return HoldName(
-      label: '${workspace.label}, workspace menu',
-      onOpen: () => open(workspace),
-      child: child,
+    return FocusRing(
+      onActivate: () => open(workspace),
+      onKey: {LogicalKeyboardKey.contextMenu: () => open(workspace)},
+      child: HoldName(
+        label: '${workspace.label}, workspace menu',
+        onOpen: () => open(workspace),
+        child: child,
+      ),
     );
   }
 
@@ -361,12 +367,18 @@ class _PaneRow extends StatelessWidget {
     final hold = onHold;
     final row = _row(agent, name, sub);
     if (agent != null && hold != null) {
-      return HoldName(label: label, selected: current, onTap: onTap, onOpen: hold, child: row);
+      return FocusRing(
+        inside: true,
+        onActivate: onTap,
+        onKey: {LogicalKeyboardKey.contextMenu: hold},
+        child: HoldName(label: label, selected: current, onTap: onTap, onOpen: hold, child: row),
+      );
     }
     return Semantics(
       button: true,
       selected: current,
       label: label,
+      onTap: onTap,
       excludeSemantics: true,
       child: Pressable(onTap: onTap, child: row),
     );

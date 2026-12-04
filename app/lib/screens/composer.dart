@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart' show ClipRectLayer, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
@@ -486,6 +487,7 @@ class ComposerRow extends StatelessWidget {
             child: Semantics(
               button: true,
               label: 'Cancel dictation',
+              onTap: dictation?.phase == DictationPhase.listening ? dictation!.cancel : null,
               excludeSemantics: true,
               child: Pressable(
                 onTap: dictation?.phase == DictationPhase.listening ? dictation!.cancel : null,
@@ -694,6 +696,7 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
               container: true,
               button: true,
               label: 'Stop ${widget.name}',
+              onTap: widget.onStop,
               excludeSemantics: true,
               child: Pressable(onTap: widget.onStop, child: outline),
             )
@@ -704,7 +707,7 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
             builder: (context, fill) => stop && _fill.value == 0
                 ? const SizedBox.shrink()
                 : SweepClip(part: _fill.value, child: fill),
-            child: IgnorePointer(
+            child: ExcludeFocus(excluding: stop || send == null, child: IgnorePointer(
               ignoring: stop || send == null,
               child: _named(
                 ExcludeSemantics(
@@ -712,7 +715,7 @@ class _EnterSlotState extends State<EnterSlot> with SingleTickerProviderStateMix
                   child: AtButton(label: '↵', small: true, onPressed: send ?? _drawnSend),
                 ),
               ),
-            ),
+            )),
           ),
         ],
       ),
@@ -783,7 +786,7 @@ class AttachTray extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ExcludeSemantics(
+    return ExcludeFocus(excluding: !open, child: ExcludeSemantics(
       excluding: !open,
       child: IgnorePointer(
         ignoring: !open,
@@ -806,7 +809,7 @@ class AttachTray extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -821,6 +824,7 @@ class _TrayButton extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         button: true,
         label: label,
+        onTap: onTap,
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,
@@ -982,6 +986,7 @@ class DoneSquare extends StatelessWidget {
         button: true,
         enabled: onTap != null,
         label: 'Stop and transcribe',
+        onTap: onTap,
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,
@@ -1037,13 +1042,13 @@ class VoiceNoteLine extends StatelessWidget {
                     baseline: TextBaseline.alphabetic,
                     child: Semantics(
                       link: true,
-                      child: GestureDetector(
+                      child: FocusRing(onActivate: open, child: GestureDetector(
                         onTap: open,
                         child: Text(
                           'download in Settings',
                           style: style.copyWith(decoration: TextDecoration.underline),
                         ),
-                      ),
+                      )),
                     ),
                   )
                 else
@@ -1112,6 +1117,7 @@ class AttachedStrip extends StatelessWidget {
                     child: Semantics(
                       button: true,
                       label: 'Add more media or files',
+                      onTap: onAdd,
                       excludeSemantics: true,
                       child: Pressable(
                         onTap: onAdd,
@@ -1183,6 +1189,7 @@ class AttachedStrip extends StatelessWidget {
         child: Semantics(
           button: true,
           label: label,
+          onTap: onTap,
           excludeSemantics: true,
           child: Pressable(
             onTap: onTap,

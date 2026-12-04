@@ -11,7 +11,7 @@ import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
 import '../composer.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import 'canvas_desk.dart';
 import 'canvas_over.dart' show CanvasRefused;
 

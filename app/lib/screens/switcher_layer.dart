@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/widgets.dart';
 
+import '../design/focus_ring.dart';
 import '../design/layout.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
@@ -49,6 +50,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
   double _pullFrom = 0;
   double _pulled = 0;
   double _dragFrom = 0;
+  double _headUp = 0;
 
   /// Where a finger landed on the message box (decision AR).
   Offset _composerFrom = Offset.zero;
@@ -310,8 +312,8 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
   /// Decision BD: the pane is out with the screen, and a gesture alone
   /// leaves a keyboard with no way back to it, so the header carries the
   /// control that shuts and reopens it.
-  Widget switcherGlyph() => FocusableActionDetector(
-        actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => toggleSwitcher())},
+  Widget switcherGlyph() => FocusRing(
+        onActivate: toggleSwitcher,
         child: Semantics(
           key: paneSwitcherGlyphKey,
           container: true,
@@ -373,7 +375,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
           fit: StackFit.expand,
           children: [
             if (progress > 0)
-              IgnorePointer(
+              ExcludeFocus(excluding: !switcherOpen, child: IgnorePointer(
                 ignoring: !switcherOpen,
                 child: Align(
                   alignment: Alignment.centerRight,
@@ -382,7 +384,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
                     child: child,
                   ),
                 ),
-              ),
+              )),
             Positioned(
               // Follow the moving seam so a swipe can catch it. At the window
               // edge, leave Android's system Back gesture its own strip.
@@ -423,7 +425,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     builder: (context, sheet) {
       final v = switcherMotion.value;
       if (v <= 0 && !switcherPulling) return const SizedBox.shrink();
-      return IgnorePointer(
+      return ExcludeFocus(excluding: !switcherOpen && !switcherPulling, child: IgnorePointer(
         // While it drops back, taps reach the screen again.
         ignoring: !switcherOpen && !switcherPulling,
         child: Stack(
@@ -450,11 +452,13 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
                     translation: Offset(0, 1 - v),
                     child: GestureDetector(
                       // One finger drags it back down from its head; the list keeps its own scroll.
-                      onVerticalDragStart: (d) {
-                        _dragFrom = d.globalPosition.dy;
+                      onVerticalDragStart: (_) {
+                        _headUp = 0;
                         pullStart();
                       },
-                      onVerticalDragUpdate: (d) => pullTo(_dragFrom - d.globalPosition.dy),
+                      // Summed from movement: a second finger takes the drag
+                      // over from where it landed, and must not throw the sheet.
+                      onVerticalDragUpdate: (d) => pullTo(_headUp -= d.delta.dy),
                       onVerticalDragEnd: (d) => pullEnd(-(d.primaryVelocity ?? 0), opening: false),
                       child: sheet,
                     ),
@@ -464,7 +468,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
             ),
           ],
         ),
-      );
+      ));
     },
   );
 }

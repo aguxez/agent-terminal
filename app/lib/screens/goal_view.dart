@@ -33,7 +33,7 @@ import 'box_attach.dart';
 import 'composer.dart';
 import 'connection_line.dart';
 import 'conversation.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'fold_slot.dart';
 import 'goal_calm.dart';
 import 'insets.dart';
@@ -1519,7 +1519,7 @@ class _FoldState extends State<_Fold> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     if (!widget.open && _run.isDismissed) return const SizedBox.shrink();
-    return IgnorePointer(
+    return ExcludeFocus(excluding: !widget.open, child: IgnorePointer(
       ignoring: !widget.open,
       child: ExcludeSemantics(
         excluding: !widget.open,
@@ -1529,7 +1529,7 @@ class _FoldState extends State<_Fold> with SingleTickerProviderStateMixin {
           child: FadeTransition(opacity: _words, child: widget.child()),
         ),
       ),
-    );
+    ));
   }
 }
 

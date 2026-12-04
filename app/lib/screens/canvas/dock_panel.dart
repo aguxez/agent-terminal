@@ -246,7 +246,7 @@ class DockGrab extends StatelessWidget {
   Widget build(BuildContext context) => ExcludeSemantics(
         child: SizedBox(
           height: AtSpace.space5,
-          child: Center(child: Container(width: 36, height: 3, color: AtColors.line)),
+          child: Center(child: Container(width: 32, height: 3, color: AtColors.line)),
         ),
       );
 }

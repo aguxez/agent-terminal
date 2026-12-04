@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/sketch.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import 'canvas_foot.dart' show TextKey;
 
 const _pen = 3.0;

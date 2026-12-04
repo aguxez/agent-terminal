@@ -11,7 +11,7 @@ import '../design/pane.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../proto/messages.dart';
-import 'focus_ring.dart';
+import '../design/focus_ring.dart';
 import 'hold_to_terminate.dart';
 import 'menu_parts.dart';
 import 'question_block.dart';

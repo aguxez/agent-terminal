@@ -288,6 +288,7 @@ class _Chip extends StatelessWidget {
         button: true,
         selected: selected,
         label: semanticsLabel,
+        onTap: onTap,
         excludeSemantics: true,
         child: Pressable(
           onTap: onTap,

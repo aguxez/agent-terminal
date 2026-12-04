@@ -439,7 +439,7 @@ class _OptionRow extends StatelessWidget {
               if (number case final number?)
                 SizedBox(
                   width: MediaQuery.textScalerOf(context).scale(AtType.textMono) / AtType.textMono * 28,
-                  child: Text('$number', maxLines: 1, style: AtText.mono.copyWith(color: AtColors.mu)),
+                  child: Text('$number', maxLines: 1, style: AtText.mono.copyWith(fontSize: 12, color: AtColors.mu)),
                 ),
               Expanded(child: Text(text, style: onTap == null ? AtText.ui.copyWith(color: AtColors.mu) : AtText.ui)),
             ],

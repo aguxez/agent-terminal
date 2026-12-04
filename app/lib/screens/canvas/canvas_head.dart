@@ -8,7 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../design/style.dart';
 import '../../design/tokens.dart';
-import '../focus_ring.dart';
+import '../../design/focus_ring.dart';
 import 'goal_region.dart' show QuietMark;
 
 class CanvasHead extends StatelessWidget {

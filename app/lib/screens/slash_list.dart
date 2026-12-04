@@ -141,8 +141,11 @@ class SuggestionRow extends StatelessWidget {
         button: true,
         selected: selected,
         label: semanticsLabel,
+        onTap: onTap,
         excludeSemantics: true,
+        // The box keeps the keyboard and its arrows walk these rows.
         child: Pressable(
+          ring: false,
           onTap: onTap,
           child: Container(
             constraints: const BoxConstraints(minHeight: AtSizes.hit),

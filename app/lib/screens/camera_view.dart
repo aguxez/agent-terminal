@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../design/focus_ring.dart';
 import '../design/style.dart';
 import '../design/theme.dart';
 import '../design/tokens.dart';
@@ -207,8 +208,9 @@ class _CameraViewState extends State<CameraView> with WidgetsBindingObserver {
                             Semantics(
                               button: true,
                               label: 'Close camera',
+                              onTap: _close,
                               excludeSemantics: true,
-                              child: Pressable(
+                              child: FocusRing(inside: true, color: AtColors.paper, onActivate: _close, child: Pressable(
                                 onTap: _close,
                                 child: Container(
                                   width: AtSizes.hit,
@@ -217,7 +219,7 @@ class _CameraViewState extends State<CameraView> with WidgetsBindingObserver {
                                   color: const Color(0x8C141414),
                                   child: Glyph(GlyphShape.close, size: 22, color: AtColors.paper),
                                 ),
-                              ),
+                              )),
                             ),
                             if (_recording)
                               Container(
@@ -258,11 +260,12 @@ class _CameraViewState extends State<CameraView> with WidgetsBindingObserver {
                         : _recording
                             ? 'Stop recording'
                             : 'Start recording',
+                    onTap: camera == null ? null : _shutter,
                     excludeSemantics: true,
-                    child: Pressable(
+                    child: FocusRing(color: AtColors.paper, onActivate: camera == null ? null : _shutter, child: Pressable(
                       onTap: camera == null ? null : _shutter,
                       child: _Shutter(mode: _mode, recording: _recording),
-                    ),
+                    )),
                   ),
                 ],
               ),
@@ -308,7 +311,7 @@ class _Trouble extends StatelessWidget {
             const SizedBox(height: 12),
             Text(text, style: AtText.body.copyWith(color: AtColors.paper)),
             const SizedBox(height: 16),
-            Pressable(
+            FocusRing(color: AtColors.paper, onActivate: PhotoManager.openSetting, child: Pressable(
               onTap: PhotoManager.openSetting,
               child: Container(
                 height: 44,
@@ -317,7 +320,7 @@ class _Trouble extends StatelessWidget {
                 decoration: BoxDecoration(border: Border.all(color: AtColors.muInv)),
                 child: Text('Open settings', style: AtText.small.copyWith(color: AtColors.paper)),
               ),
-            ),
+            )),
           ],
         ),
       );
@@ -334,7 +337,7 @@ class _ModeButton extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         button: true,
         selected: selected,
-        child: Pressable(
+        child: FocusRing(inside: true, color: AtColors.paper, onActivate: onTap, child: Pressable(
           onTap: onTap,
           child: Container(
             constraints: const BoxConstraints(minHeight: AtSizes.hit),
@@ -349,7 +352,7 @@ class _ModeButton extends StatelessWidget {
               ),
             ),
           ),
-        ),
+        )),
       );
 }
 
