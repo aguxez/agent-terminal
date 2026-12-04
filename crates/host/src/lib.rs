@@ -8,6 +8,7 @@ mod accept;
 pub(crate) mod adapters;
 pub mod agent;
 pub mod a2a;
+pub mod a2a_dashboard;
 pub mod a2a_events;
 pub mod a2a_log;
 pub(crate) mod agents;

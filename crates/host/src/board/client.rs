@@ -252,6 +252,32 @@ impl Client {
         Ok(threads)
     }
 
+    /// Every channel the token reads, a page at a time: at most
+    /// [`CHANNEL_PAGES`] pages of [`CHANNEL_PAGE`].
+    pub async fn channels(&self) -> Result<Vec<ChannelInfo>> {
+        let mut channels = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..CHANNEL_PAGES {
+            let mut query = vec![("limit", CHANNEL_PAGE.to_string())];
+            if let Some(after) = &after {
+                query.push(("after", after.clone()));
+            }
+            let page: ChannelPage = self.get("/channels", &query).await?;
+            channels.extend(page.channels);
+            match page.next {
+                Some(next) if after.as_deref() != Some(next.as_str()) => after = Some(next),
+                _ => break,
+            }
+        }
+        Ok(channels)
+    }
+
+    /// The latest `limit` threads of `channel`, as the board lists them.
+    pub async fn threads(&self, channel: &str, limit: u32) -> Result<Vec<TaskThread>> {
+        let page: ThreadPage = self.get("/threads", &[("channel", channel.to_owned()), ("limit", limit.to_string())]).await?;
+        Ok(page.threads)
+    }
+
     /// One thread: its root and every reply.
     pub async fn thread(&self, id: &str) -> Result<Detail> {
         self.get(&path_of("messages", id, None)?, &[]).await
@@ -840,6 +866,31 @@ struct MessagePage {
     cursor: Option<String>,
 }
 
+/// A channel as `GET /channels` lists it; the counts are left out by a board
+/// that does not keep them.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub path: String,
+    #[serde(rename = "lastIndex", default)]
+    pub last_index: Option<u64>,
+    #[serde(default)]
+    pub messages: u64,
+    #[serde(default)]
+    pub threads: u64,
+}
+
+#[derive(Deserialize)]
+struct ChannelPage {
+    #[serde(default)]
+    channels: Vec<ChannelInfo>,
+    /// What to read `after` for the next page; null on the last.
+    #[serde(default)]
+    next: Option<String>,
+}
+
+const CHANNEL_PAGE: u32 = 500;
+const CHANNEL_PAGES: usize = 20;
+
 #[derive(Deserialize)]
 struct ThreadPage {
     #[serde(default)]
@@ -1267,6 +1318,69 @@ mod tests {
         let asked = asked.lock().expect("the log").clone();
         assert_eq!(asked.len(), 3, "a short page is the last: {asked:?}");
         assert!(asked.iter().all(|target| target.contains("limit=2") && target.contains("channel=work")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn channels_are_read_page_by_page_and_threads_by_channel() {
+        use std::sync::Mutex;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("the port it took").port();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut buffer = vec![0_u8; 8192];
+                let Ok(read) = socket.read(&mut buffer).await else { continue };
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let body = match target.split('?').next().unwrap_or("/") {
+                    "/api/board" => discovery(WRITTEN_FOR).to_owned(),
+                    "/api/board/me" => ME.to_owned(),
+                    "/api/board/channels" if target.contains("after=p2") => {
+                        r#"{"channels":[{"path":"c"}],"cursor":"9","next":null}"#.to_owned()
+                    }
+                    "/api/board/channels" => {
+                        seen.lock().expect("the log").push(target.clone());
+                        r#"{"channels":[{"path":"a","lastIndex":7,"messages":5,"threads":2},{"path":"b"}],"cursor":"8","next":"p2"}"#.to_owned()
+                    }
+                    _ => {
+                        seen.lock().expect("the log").push(target.clone());
+                        r#"{"threads":[{"message":{"id":"4","channel":"a","text":"t","labels":{"via":"a2a"},"task":{"state":"ready"}},"replies":2,"last":null}],"cursor":"4","older":null}"#.to_owned()
+                    }
+                };
+                let answer = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/api/board");
+        let client = Client::open(&url, Some("token".into())).await.expect("a board").client;
+
+        let channels = client.channels().await.expect("every page");
+        let paths: Vec<&str> = channels.iter().map(|channel| channel.path.as_str()).collect();
+        assert_eq!(paths, ["a", "b", "c"]);
+        assert_eq!((channels[0].last_index, channels[0].messages, channels[0].threads), (Some(7), 5, 2));
+        assert_eq!((channels[1].last_index, channels[1].messages, channels[1].threads), (None, 0, 0), "a board that does not count leaves them out");
+
+        let threads = client.threads("a", 25).await.expect("threads");
+        assert_eq!(threads.len(), 1);
+        assert_eq!((threads[0].message.id.as_str(), threads[0].replies), ("4", 2));
+        assert_eq!(threads[0].message.labels.get("via").map(String::as_str), Some("a2a"));
+        let asked = asked.lock().expect("the log").clone();
+        assert!(asked.iter().any(|target| target.contains("/threads") && target.contains("channel=a") && target.contains("limit=25")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_channel_cursor_that_repeats_ends_the_read() {
+        let url = fake_board(vec![
+            ("/api/board", discovery(WRITTEN_FOR)),
+            ("/api/board/me", ME),
+            ("/api/board/channels", r#"{"channels":[{"path":"a"}],"next":"again"}"#),
+        ])
+        .await;
+        let client = Client::open(&url, Some("token".into())).await.expect("a board").client;
+        let channels = client.channels().await.expect("channels");
+        assert_eq!(channels.len(), 2, "a repeated cursor ends the read after the second page");
     }
 
     /// A board that answers discovery and `/me` always, and a thread only to

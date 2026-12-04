@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, a2a_events, a2a_log, guard, hc, mirror, pair, serve};
+use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, guard, hc, mirror, pair, serve};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -82,6 +82,22 @@ enum A2aCommand {
     Ask(A2aOp),
     /// What leads and driver workers did, from the host's event log; needs no running host.
     Log(A2aLogArgs),
+    /// A read-only web view of agent-to-agent messages, on 127.0.0.1 only.
+    Dashboard(A2aDashboardArgs),
+}
+
+#[derive(Debug, Args)]
+struct A2aDashboardArgs {
+    /// The loopback port to serve on. Env: AT_DASHBOARD_PORT.
+    #[arg(long, env = "AT_DASHBOARD_PORT", default_value_t = 7464)]
+    port: u16,
+    /// The local Board to read threads from, e.g. http://127.0.0.1:4100/api/board;
+    /// without it the page shows the event log alone.
+    #[arg(long = "board-url", env = "BOARD_URL", value_name = "URL")]
+    board_url: Option<String>,
+    /// The log to read, instead of $XDG_STATE_HOME/redil/a2a.jsonl.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -456,6 +472,15 @@ fn main() -> Result<()> {
                     print!("{}", a2a_log::report(&path, log.since, log.json, a2a_events::now_ms())?);
                     return Ok(());
                 }
+                A2aCommand::Dashboard(dashboard) => {
+                    let file = match dashboard.file {
+                        Some(path) => path,
+                        None => a2a_events::default_path()?,
+                    };
+                    let config = a2a_dashboard::Config { port: dashboard.port, board_url: dashboard.board_url, file };
+                    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                    return runtime.block_on(a2a_dashboard::run(config));
+                }
             };
             let request = match op.request(std::env::var("BOARD_PROFILE").ok()) {
                 Ok(request) => request,
@@ -608,7 +633,7 @@ mod tests {
     fn op(args: A2aArgs) -> A2aOp {
         match args.op {
             A2aCommand::Ask(op) => op,
-            A2aCommand::Log(_) => unreachable!("the argv names a request"),
+            A2aCommand::Log(_) | A2aCommand::Dashboard(_) => unreachable!("the argv names a request"),
         }
     }
 
@@ -654,12 +679,32 @@ mod tests {
     fn a2a_log_takes_a_time_back_a_form_and_a_file() {
         let log = |argv: &[&str]| match a2a(argv).op {
             A2aCommand::Log(log) => log,
-            A2aCommand::Ask(_) => unreachable!("the argv names log"),
+            A2aCommand::Ask(_) | A2aCommand::Dashboard(_) => unreachable!("the argv names log"),
         };
         let bare = log(&["log"]);
         assert_eq!((bare.since, bare.json, bare.file), (None, false, None));
         let asked = log(&["log", "--since", "24h", "--json", "--file", "/tmp/a2a.jsonl"]);
         assert_eq!((asked.since, asked.json, asked.file), (Some(Duration::from_secs(86_400)), true, Some(PathBuf::from("/tmp/a2a.jsonl"))));
         assert!(Cli::try_parse_from(["redil", "a2a", "log", "--since", "yesterday"]).is_err());
+    }
+
+    fn dashboard(argv: &[&str]) -> A2aDashboardArgs {
+        match a2a(argv).op {
+            A2aCommand::Dashboard(args) => args,
+            A2aCommand::Ask(_) | A2aCommand::Log(_) => unreachable!("the argv names dashboard"),
+        }
+    }
+
+    #[test]
+    fn a2a_dashboard_takes_a_port_a_board_and_a_file() {
+        let given = dashboard(&["dashboard", "--port", "7500", "--board-url", "http://127.0.0.1:4100/api/board", "--file", "/tmp/a2a.jsonl"]);
+        assert_eq!(
+            (given.port, given.board_url.as_deref(), given.file),
+            (7500, Some("http://127.0.0.1:4100/api/board"), Some(PathBuf::from("/tmp/a2a.jsonl")))
+        );
+        if std::env::var_os("AT_DASHBOARD_PORT").is_none() {
+            assert_eq!(dashboard(&["dashboard"]).port, 7464);
+        }
+        assert!(Cli::try_parse_from(["redil", "a2a", "dashboard", "--port", "70000"]).is_err(), "a port is 16 bits");
     }
 }

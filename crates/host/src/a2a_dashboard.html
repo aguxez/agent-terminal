@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>a2a</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e0f12; --panel: #14161a; --line: #262a31; --text: #d7dae0; --dim: #868c97;
+  --accent: #7aa2f7; --ok: #7ec699; --warn: #e5c07b; --bad: #e06c75;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { margin: 0; font: 600 14px var(--mono); letter-spacing: .04em; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.dot.live { background: var(--ok); }
+.dot.err { background: var(--bad); }
+.status { color: var(--dim); font-size: 12px; }
+.spacer { flex: 1; }
+.pills { display: flex; gap: 6px; }
+button { font: inherit; color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 2px 11px; cursor: pointer; }
+button:hover { color: var(--text); }
+button.on { color: var(--text); border-color: var(--accent); background: #1a2132; }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(220px, 320px); min-height: 0; }
+.divider { background: var(--line); }
+section { overflow-y: auto; min-width: 0; padding: 0 14px 24px; }
+section > h2 { margin: 0; padding: 12px 0 6px; font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
+section > h2 span { display: inline-block; border-bottom: 2px solid var(--accent); padding-bottom: 3px; color: var(--text); }
+.banner { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); font-size: 12px; }
+.empty { color: var(--dim); padding: 18px 0; }
+.msg { border-bottom: 1px solid var(--line); padding: 10px 0; cursor: pointer; }
+.msg:hover .preview { color: #fff; }
+.row1 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.who { font: 600 13px var(--mono); }
+.arrow { color: var(--dim); }
+.meta { color: var(--dim); font: 12px var(--mono); }
+.tag { font: 11px var(--mono); padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); }
+.pill { font: 11px var(--mono); padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); }
+.pill.completed { color: var(--ok); border-color: #2d4a39; }
+.pill.working, .pill.claimed { color: var(--accent); border-color: #2b3b5e; }
+.pill.blocked, .pill.input-required { color: var(--warn); border-color: #5a4b2b; }
+.pill.failed, .pill.canceled { color: var(--bad); border-color: #5a2d33; }
+.badge { font: 11px var(--mono); color: var(--accent); }
+.preview { margin-top: 4px; color: var(--dim); overflow-wrap: anywhere; }
+.replies { margin-top: 2px; color: var(--dim); font-size: 12px; }
+.detail { margin-top: 10px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: default; }
+.detail h3 { margin: 12px 0 4px; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
+.detail h3:first-child { margin-top: 0; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); }
+.reply { border-top: 1px dashed var(--line); padding: 6px 0; }
+.ev { font: 12px var(--mono); color: var(--dim); overflow-wrap: anywhere; padding: 1px 0; }
+.ws { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.ws .name, .all { cursor: pointer; display: block; }
+.ws .name { font: 600 13px var(--mono); }
+.ws.sel > .name, .all.sel, .sess.sel { color: var(--accent); }
+.all { padding: 10px 0; border-bottom: 1px solid var(--line); font: 600 13px var(--mono); }
+.counts { color: var(--dim); font: 12px var(--mono); }
+.sess { cursor: pointer; padding: 3px 0 3px 12px; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.sess:hover, .ws .name:hover, .all:hover { color: var(--accent); }
+.sess small { color: var(--dim); font: 11px var(--mono); display: block; }
+@media (max-width: 720px) {
+  main { grid-template-columns: 1fr; grid-template-rows: auto 1px auto; overflow-y: auto; }
+  main > section { min-height: 0; }
+  main > section { overflow: visible; }
+  .divider { height: 1px; }
+  .ws, .all { padding: 6px 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>a2a</h1>
+  <span class="dot" id="dot"></span><span class="status" id="status">connecting</span>
+  <button id="pause" type="button" aria-pressed="false">pause</button>
+  <span class="spacer"></span>
+  <div class="pills" id="modes">
+    <button type="button" data-mode="all" class="on">All</button>
+    <button type="button" data-mode="a2a">via=a2a</button>
+    <button type="button" data-mode="events">Events</button>
+  </div>
+</header>
+<main>
+  <section id="left" aria-label="Session"><h2><span>Session</span></h2><div id="list"></div></section>
+  <div class="divider"></div>
+  <section id="right" aria-label="Workspace"><h2><span>Workspace</span></h2><div id="spaces"></div></section>
+</main>
+<script>
+"use strict";
+const REFRESH_MS = 3000;
+const state = { mode: "all", workspace: null, session: null, paused: false, open: new Set(), details: new Map(), snap: null, timer: null };
+
+function el(tag, cls, text, ...kids) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  for (const kid of kids) if (kid) node.append(kid);
+  return node;
+}
+
+function ago(when) {
+  const ms = typeof when === "number" ? when : Date.parse(when);
+  if (!Number.isFinite(ms)) return "";
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+
+function query() {
+  const q = new URLSearchParams();
+  if (state.workspace) q.set("workspace", state.workspace);
+  if (state.session) q.set("session", state.session);
+  if (state.mode === "a2a") q.set("a2a_only", "1");
+  return q.toString();
+}
+
+function eventLine(row) {
+  return el("div", "ev", new Date(row.at).toLocaleTimeString() + "  " + row.text);
+}
+
+function detailBox(msg) {
+  const box = el("div", "detail");
+  box.addEventListener("click", (e) => e.stopPropagation());
+  box.append(el("h3", null, "Message"), el("pre", null, msg.text));
+  const d = state.details.get(msg.id);
+  if (msg.result) box.append(el("h3", null, "Result"), el("pre", null, msg.result));
+  if (msg.reason) box.append(el("h3", null, "Reason"), el("pre", null, msg.reason));
+  if (msg.blocked_reason) box.append(el("h3", null, "Blocked"), el("pre", null, msg.blocked_reason));
+  box.append(el("h3", null, "Replies"));
+  if (!d) box.append(el("div", "meta", "loading…"));
+  else if (d.board_error) box.append(el("div", "meta", d.board_error));
+  else if (!d.replies.length) box.append(el("div", "meta", "none"));
+  else for (const r of d.replies) {
+    box.append(el("div", "reply", null, el("div", "meta", r.author + "  " + ago(r.created_at)), el("pre", null, r.text)));
+  }
+  const events = d ? d.events : msg.events;
+  box.append(el("h3", null, "a2a.jsonl"));
+  if (!events.length) box.append(el("div", "meta", "no events for this task"));
+  for (const row of events) box.append(eventLine(row));
+  return box;
+}
+
+function msgRow(msg) {
+  const row = el("div", "msg");
+  row.dataset.id = msg.id;
+  const top = el("div", "row1", null,
+    el("span", "who", msg.from),
+    el("span", "arrow", "→"),
+    el("span", "who", msg.to || "?"),
+    el("span", "pill " + msg.state, msg.state),
+    msg.via_a2a ? el("span", "badge", "via=a2a") : null,
+    el("span", "meta", "#" + msg.id),
+    msg.session ? el("span", "meta", "goal #" + msg.session) : null,
+    el("span", "meta", ago(msg.created_at)),
+    el("span", "tag", msg.workspace));
+  row.append(top, el("div", "preview", msg.preview));
+  if (msg.replies) row.append(el("div", "replies", msg.replies + (msg.replies === 1 ? " reply" : " replies")));
+  if (state.open.has(msg.id)) row.append(detailBox(msg));
+  row.addEventListener("click", () => toggle(msg));
+  return row;
+}
+
+async function loadDetail(id) {
+  try {
+    const res = await fetch("/api/thread/" + encodeURIComponent(id), { cache: "no-store" });
+    state.details.set(id, await res.json());
+  } catch (e) {
+    state.details.set(id, { replies: [], events: [], board_error: String(e) });
+  }
+  renderList();
+}
+
+function toggle(msg) {
+  if (state.open.has(msg.id)) state.open.delete(msg.id);
+  else { state.open.add(msg.id); loadDetail(msg.id); }
+  renderList();
+}
+
+function renderList() {
+  const list = document.getElementById("list");
+  const snap = state.snap;
+  list.replaceChildren();
+  if (!snap) return;
+  if (snap.board_error) list.append(el("div", "banner", "board: " + snap.board_error));
+  if (state.mode === "events") {
+    if (!snap.events.length) list.append(el("div", "empty", "No events in a2a.jsonl."));
+    for (const row of snap.events) list.append(el("div", "msg", null, eventLine(row)));
+    return;
+  }
+  if (!snap.messages.length) list.append(el("div", "empty", "No agent messages here."));
+  for (const msg of snap.messages) list.append(msgRow(msg));
+}
+
+function pick(workspace, session) {
+  state.workspace = workspace;
+  state.session = session;
+  refresh();
+}
+
+function renderSpaces() {
+  const box = document.getElementById("spaces");
+  box.replaceChildren();
+  if (!state.snap) return;
+  const all = el("a", "all" + (!state.workspace ? " sel" : ""), "All workspaces");
+  all.addEventListener("click", () => pick(null, null));
+  box.append(all);
+  for (const ws of state.snap.workspaces) {
+    const sel = state.workspace === ws.name && !state.session;
+    const name = el("span", "name", ws.name);
+    name.addEventListener("click", () => pick(ws.name, null));
+    const node = el("div", "ws" + (sel ? " sel" : ""), null, name,
+      el("div", "counts", ws.threads + " threads · " + ws.a2a_count + " a2a · " + ws.active_count + " active"));
+    for (const s of ws.sessions) {
+      const on = state.workspace === ws.name && state.session === s.goal;
+      const line = el("div", "sess" + (on ? " sel" : ""), "goal #" + s.goal + (s.title ? " " + s.title : ""),
+        el("small", null, s.messages + " msg · " + s.active_count + " active" + (s.agents.length ? " · " + s.agents.join(", ") : "")));
+      line.addEventListener("click", () => pick(ws.name, s.goal));
+      node.append(line);
+    }
+    box.append(node);
+  }
+}
+
+function setStatus(kind, text) {
+  document.getElementById("dot").className = "dot " + kind;
+  document.getElementById("status").textContent = text;
+}
+
+let inflight = false;
+async function refresh() {
+  if (inflight) return;
+  inflight = true;
+  try {
+    const res = await fetch("/api/snapshot?" + query(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    state.snap = await res.json();
+    setStatus(state.paused ? "" : "live", state.paused ? "paused" : "live · " + new Date().toLocaleTimeString());
+    renderSpaces();
+    renderList();
+    for (const id of state.open) if (!state.paused) loadDetail(id);
+  } catch (e) {
+    setStatus("err", "offline: " + e.message);
+  } finally {
+    inflight = false;
+  }
+}
+
+function schedule() {
+  clearInterval(state.timer);
+  state.timer = setInterval(() => { if (!state.paused) refresh(); }, REFRESH_MS);
+}
+
+document.getElementById("pause").addEventListener("click", (e) => {
+  state.paused = !state.paused;
+  e.target.textContent = state.paused ? "resume" : "pause";
+  e.target.setAttribute("aria-pressed", String(state.paused));
+  e.target.classList.toggle("on", state.paused);
+  setStatus(state.paused ? "" : "live", state.paused ? "paused" : "live");
+  if (!state.paused) refresh();
+});
+
+for (const b of document.querySelectorAll("#modes button")) {
+  b.addEventListener("click", () => {
+    state.mode = b.dataset.mode;
+    for (const other of document.querySelectorAll("#modes button")) other.classList.toggle("on", other === b);
+    refresh();
+  });
+}
+
+refresh();
+schedule();
+</script>
+</body>
+</html>
