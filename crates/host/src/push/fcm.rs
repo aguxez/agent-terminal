@@ -279,6 +279,9 @@ mod tests {
                             break (head, String::from_utf8_lossy(&raw[end + 4..end + 4 + wanted]).into_owned());
                         }
                     };
+                    if crate::testing::is_port_probe(&head) {
+                        return;
+                    }
                     let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
                     let authorization = head.lines().find_map(|line| line.strip_prefix("authorization: ").map(str::to_owned));
                     let nth = {

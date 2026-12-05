@@ -2430,6 +2430,9 @@ pub(crate) mod tests {
                             break (head, String::from_utf8_lossy(&buffer[end + 4..end + 4 + length]).into_owned());
                         }
                     };
+                    if crate::testing::is_port_probe(&head) {
+                        return;
+                    }
                     let mut first = head.lines().next().unwrap_or_default().split_whitespace();
                     let method = first.next().unwrap_or_default().to_owned();
                     let full = first.next().unwrap_or_default().trim_start_matches("/api/board").to_owned();
@@ -2567,7 +2570,8 @@ pub(crate) mod tests {
 
         glue.lead_goals(&host, &[]).await;
         until("both leads started", || starts_of_agents(&runtime).len() == 2).await;
-        until("both goals kept for their leads", || lock(&saw).iter().filter(|line| line.contains("/assign")).count() == 2).await;
+        // A lead is queued to be rung after its goal is kept for it: its start is over once it boots no more.
+        until("none booting", || lock(&glue.goals).booting.is_empty()).await;
 
         let starts = starts_of_agents(&runtime);
         for (_, args) in &starts {
@@ -4384,7 +4388,7 @@ pub(crate) mod tests {
         let task = at_a2a::TaskId("50".into());
         assert!(rig.drivers.dispatch(&tree.profile, &task, "ping").await.expect("dispatched"));
         rig.logged("tasks complete 50").await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        until("the settle gives up", || !rig.drivers.registry().settling(&task)).await;
         assert!(rig.drivers.registry().owes(&task), "the board never heard");
         crate::testing::logging_vb(&rig.dir, &rig.log);
         let before = rig.calls().len();

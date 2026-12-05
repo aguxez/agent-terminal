@@ -2,12 +2,14 @@
 //! work to a driver worker, read it, wait on it or cancel it. One request per
 //! connection, each on its own task, so one lead's long wait holds no other.
 
+use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId, TaskState, TaskView};
+use socket2::SockRef;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
@@ -69,6 +71,7 @@ const STOP_READ_WITHIN: Duration = Duration::from_secs(2);
 /// The lead socket being served. [`Server::stop`] answers every open
 /// request with its task as it stands before the host goes.
 pub struct Server {
+    listener: Arc<UnixListener>,
     stopping: watch::Sender<bool>,
     accept: tokio::task::JoinHandle<()>,
     /// Closed once every connection is answered: each holds a sender.
@@ -80,6 +83,11 @@ impl Server {
         let _ = self.stopping.send(true);
         self.accept.abort();
         let _ = (&mut self.accept).await;
+        // Shut, not only closed: a child this host is forking holds the
+        // listener until it execs, and a lead it took meanwhile is never answered.
+        if let Err(error) = SockRef::from(&*self.listener).shutdown(Shutdown::Read) {
+            eprintln!("redil: could not shut the lead socket: {error}");
+        }
         if tokio::time::timeout(STOP_WITHIN, self.open.recv()).await.is_err() {
             eprintln!("redil: a lead's request was still open after {}s; stopping anyway", STOP_WITHIN.as_secs());
         }
@@ -91,10 +99,12 @@ impl Server {
 pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Host>, events: Sink) -> Server {
     let (stopping, stopped) = watch::channel(false);
     let (open, closed) = mpsc::channel::<()>(1);
+    let listener = Arc::new(listener);
+    let accepting = listener.clone();
     let accept = tokio::spawn(async move {
         let mut backoff = crate::accept::AcceptBackoff::new("a2a");
         loop {
-            match listener.accept().await {
+            match accepting.accept().await {
                 Ok((stream, _)) => {
                     backoff.accepted();
                     let (drivers, host, events, stopped, open) = (drivers.clone(), host.clone(), events.clone(), stopped.clone(), open.clone());
@@ -109,7 +119,7 @@ pub fn spawn(listener: UnixListener, drivers: Option<Arc<Drivers>>, host: Arc<Ho
             }
         }
     });
-    Server { stopping, accept, open: closed }
+    Server { listener, stopping, accept, open: closed }
 }
 
 async fn serve_one(stream: UnixStream, drivers: Option<&Drivers>, host: &Host, events: &Sink, stopped: watch::Receiver<bool>) -> Result<()> {
@@ -374,7 +384,7 @@ mod tests {
     use crate::board::client::Client;
     use crate::runtime::fake::{fleet_with, pane as fake_pane, workspace as fake_workspace, FakeRuntime};
     use crate::runtime::{Episode, RuntimeAgent, RuntimePane, Status};
-    use crate::testing::{recording_vb, write_script};
+    use crate::testing::{leftover_socket, recording_vb, write_script};
 
     const URL: &str = "http://127.0.0.1:1/api/board";
 
@@ -511,7 +521,7 @@ mod tests {
         assert!(format!("{error:#}").contains("already serving"), "{error:#}");
 
         let stale = dir.join("redil").join("stale.sock");
-        drop(std::os::unix::net::UnixListener::bind(&stale).expect("a socket"));
+        leftover_socket(&stale);
         let listener = bind(&stale).await.expect("a leftover socket is replaced");
         let _refusing = spawn(listener, None, Arc::new(host(&dir).await), Sink::default());
         let reply = call(&stale, &LeadRequest::Get { task: TaskId("812".into()) }).await.expect("answered");
@@ -619,12 +629,16 @@ mod tests {
         let log = dir.join("vb.log");
         // A folder `bind` makes itself, private whatever the umask.
         let socket = dir.join("redil").join("a2a.sock");
+        let file = dir.join("a2a.jsonl");
         let listener = bind(&socket).await.expect("bound");
-        let server = spawn(listener, Some(Arc::new(working_on_812(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::default());
+        // What a child being forked holds: the listener, past the server's own close of it.
+        let held_by_a_fork = SockRef::from(&listener).try_clone().expect("a second descriptor");
+        let server = spawn(listener, Some(Arc::new(working_on_812(&dir, &creating_vb(&dir, &log)))), Arc::new(host(&dir).await), Sink::file(file.clone()));
         let (mut sending, _held) = ask(&socket, &send("lead-1", "new", Some(500))).await;
         assert_eq!(next(&mut sending).await, LeadReply::Created { task: TaskId("812".into()) }, "the id comes first");
         let (mut waiting, _also_held) = ask(&socket, &LeadRequest::Wait { task: TaskId("812".into()), timeout_s: 500 }).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Both requests are read: a connection the host had not taken would be dropped by the stop.
+        events(&file, 2).await;
         let began = std::time::Instant::now();
         let stopped = tokio::spawn(server.stop());
         let working = LeadReply::Task(TaskView { task: TaskId("812".into()), state: TaskState::Working, worker: Some("hermes-2".into()), reply: None });
@@ -633,6 +647,7 @@ mod tests {
         stopped.await.expect("the stop ran");
         assert!(began.elapsed() < STOP_WITHIN, "{:?}", began.elapsed());
         assert!(UnixStream::connect(&socket).await.is_err(), "nobody is taken after the stop");
+        drop(held_by_a_fork);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

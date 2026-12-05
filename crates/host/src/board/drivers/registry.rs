@@ -278,6 +278,11 @@ impl Registry {
         self.records.get(task).is_some_and(|record| record.owed.is_some())
     }
 
+    #[cfg(test)]
+    pub(crate) fn settling(&self, task: &TaskId) -> bool {
+        self.records.get(task).is_some_and(|record| record.settling)
+    }
+
     /// What is owed for `task`, with whether its reply is posted, taken by
     /// one writer at a time: `None` when nothing is, or a write is under way.
     pub fn take_owed(&mut self, task: &TaskId) -> Option<(Owed, bool)> {

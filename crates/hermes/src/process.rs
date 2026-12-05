@@ -340,6 +340,7 @@ mod tests {
                 .env("HERMES_TUI_ACTIVE_SESSION_FILE", dir.join("active.json"))
                 .spawn()
                 .expect("stand-in hermes");
+            assert!(proc::appears_in_pane("at-proc-test", name, child.id(), Duration::from_secs(10)), "the stand-in is up");
             StandIn { dir, profile: profile.to_owned(), child }
         }
 

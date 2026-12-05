@@ -551,9 +551,14 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let url = format!("http://{}/shot.png", listener.local_addr().expect("addr"));
         tokio::spawn(async move {
-            let Ok((mut socket, _)) = listener.accept().await else { return };
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await;
+            let mut socket = loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut request = [0_u8; 1024];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                if !crate::testing::is_port_probe(&String::from_utf8_lossy(&request[..read])) {
+                    break socket;
+                }
+            };
             let Some(delay) = delay else {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
                 return;

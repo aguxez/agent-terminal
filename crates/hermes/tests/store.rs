@@ -228,6 +228,11 @@ fn a_corrupt_store_gives_no_turns_instead_of_an_empty_chat() {
     assert_eq!(store.turns_for(&view(&banner(), None, "/tmp")), None, "and it stays that way");
 }
 
+fn up(herdr_session: &str, child: &std::process::Child) {
+    let within = std::time::Duration::from_secs(10);
+    assert!(at_harness::process::appears_in_pane(herdr_session, "w1:p1", child.id(), within), "the stand-in is up");
+}
+
 /// A stand-in for a TUI Hermes running a named profile in a herdr pane: a
 /// process with the environment herdr and Hermes give the TUI's node child.
 struct ProfilePane {
@@ -261,6 +266,7 @@ impl ProfilePane {
             .env("HERMES_TUI_ACTIVE_SESSION_FILE", &active)
             .spawn()
             .expect("stand-in hermes");
+        up(&herdr_session, &child);
         ProfilePane { dir, herdr_session, child }
     }
 
@@ -378,6 +384,7 @@ impl ResumedPane {
             .env_remove("HERMES_TUI_ACTIVE_SESSION_FILE")
             .spawn()
             .expect("stand-in hermes");
+        up(&herdr_session, &child);
         ResumedPane { dir, herdr_session, child }
     }
 

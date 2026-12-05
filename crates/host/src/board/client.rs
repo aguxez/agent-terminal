@@ -1287,6 +1287,9 @@ mod tests {
                 let mut buffer = vec![0_u8; 8192];
                 let Ok(read) = socket.read(&mut buffer).await else { continue };
                 let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                if crate::testing::is_port_probe(&request) {
+                    continue;
+                }
                 let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 let body = match target.split('?').next().unwrap_or("/") {
                     "/api/board" => discovery(WRITTEN_FOR).to_owned(),
@@ -1333,6 +1336,9 @@ mod tests {
                 let mut buffer = vec![0_u8; 8192];
                 let Ok(read) = socket.read(&mut buffer).await else { continue };
                 let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                if crate::testing::is_port_probe(&request) {
+                    continue;
+                }
                 let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 let body = match target.split('?').next().unwrap_or("/") {
                     "/api/board" => discovery(WRITTEN_FOR).to_owned(),

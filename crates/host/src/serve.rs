@@ -5121,6 +5121,9 @@ mod tests {
                             break (head, body);
                         }
                     };
+                    if crate::testing::is_port_probe(&head) {
+                        return;
+                    }
                     let mut first = head.lines().next().unwrap_or_default().split_whitespace();
                     let method = first.next().unwrap_or_default().to_owned();
                     let path = first.next().unwrap_or_default().split('?').next().unwrap_or_default().to_owned();

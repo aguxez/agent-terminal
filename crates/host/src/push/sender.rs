@@ -197,8 +197,10 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
 
     fn temp() -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|span| span.as_nanos()).unwrap_or(0);
-        std::env::temp_dir().join(format!("at-push-outbox-{}-{nanos}", std::process::id()))
+        // Counted, not timed: two tests can read the clock at the same instant, and one would remove the other's folder.
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nth = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("at-push-outbox-{}-{nth}", std::process::id()))
     }
 
     fn delivery(kind: NotifyKind) -> Delivery {

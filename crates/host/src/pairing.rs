@@ -1160,9 +1160,20 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
             Limits { enroll: Duration::from_millis(200), ..Limits::default() },
         );
         let (token, _) = pairing.mint().expect("mint");
+        // The limit must not run out before the stub is up. A paused clock stays
+        // put while a blocking task runs, then jumps to the limit.
+        tokio::time::pause();
+        let pid_file = dir.join("pid");
+        let up = tokio::task::spawn_blocking(move || {
+            let began = std::time::Instant::now();
+            while !std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
         let started = std::time::Instant::now();
         let response = answer_pair(&pairing, &request(&token, "Android phone", MIGUEL)).await;
-        assert!(started.elapsed() < Duration::from_secs(5), "the request waits on a hung osewa");
+        up.await.expect("the wait for the stub ran");
+        assert!(started.elapsed() < Duration::from_secs(45), "the request waits on a hung osewa");
         let PairResponse::Refused { reason } = response else { panic!("{response:?}") };
         assert!(reason.contains("did not answer"), "{reason}");
 
@@ -1348,18 +1359,8 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
     async fn a_stale_mint_socket_is_replaced_and_the_new_one_is_private() {
         let dir = scratch("mint-stale");
         let path = dir.join("pair.sock");
-        {
-            let listener = UnixListener::bind(&path).expect("bind");
-            drop(listener);
-        }
+        crate::testing::leftover_socket(&path);
         assert!(path.exists(), "a closed listener leaves its socket file");
-        // A fork on another test thread holds the listener until its child execs.
-        for _ in 0..200 {
-            if UnixStream::connect(&path).await.is_err() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
         let _listener = bind_mint(&path).await.expect("a stale socket is ours to replace");
         let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "only this user mints tokens");

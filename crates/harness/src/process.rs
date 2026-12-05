@@ -72,6 +72,22 @@ pub fn in_pane(scope: &str, pane_id: &str) -> Vec<Process> {
     processes
 }
 
+/// Whether `pid` shows up among the pane's processes within `within`. One just
+/// spawned shows no environment until its exec is over, though `spawn` has
+/// returned, so a test waits for its stand-in here.
+pub fn appears_in_pane(scope: &str, pane_id: &str, pid: u32, within: Duration) -> bool {
+    let began = Instant::now();
+    loop {
+        if in_pane(scope, pane_id).iter().any(|process| process.pid == pid) {
+            return true;
+        }
+        if began.elapsed() >= within {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
 type Key = (String, String, &'static str);
 
 struct Cached {
@@ -198,6 +214,7 @@ mod tests {
                 .env("HC_TERMINAL_ID", terminal)
                 .spawn()
                 .expect("stand-in");
+            assert!(appears_in_pane("at-harness-test.sock", terminal, child.id(), Duration::from_secs(10)), "the stand-in is up");
             StandIn { child }
         }
 

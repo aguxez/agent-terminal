@@ -121,7 +121,6 @@ async fn reply(reader: &mut DriverReader, writer: &mut DriverWriter) -> Result<S
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use super::*;
@@ -167,8 +166,7 @@ host.readline()
     /// Drivers over the fake driver, keeping their files in `dir`.
     fn drivers(dir: &Path) -> Drivers {
         let exe = dir.join("driver.py");
-        std::fs::write(&exe, DRIVER).expect("the driver");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        crate::testing::write_script(&exe, DRIVER);
         let url = "http://127.0.0.1:9/api/board";
         Drivers::new(Vb::new("true", url), Client::for_test(url, "local:user:ada"), dir.to_path_buf(), exe, None)
     }

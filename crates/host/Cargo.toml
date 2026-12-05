@@ -44,3 +44,4 @@ unicode-width = "0.2"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+tokio = { version = "1", features = ["test-util"] }

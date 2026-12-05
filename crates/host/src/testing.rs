@@ -37,6 +37,20 @@ pub fn logging_vb(dir: &Path, log: &Path) -> std::path::PathBuf {
     script
 }
 
+/// A socket file nobody listens on, as a host that died leaves one. Shut
+/// before it is dropped: a child another test thread is forking holds it
+/// until that child execs.
+pub fn leftover_socket(path: &Path) {
+    let listener = std::os::unix::net::UnixListener::bind(path).expect("a socket");
+    socket2::SockRef::from(&listener).shutdown(std::net::Shutdown::Read).expect("shut");
+}
+
+/// Whether `request` is another process on this machine asking a new port
+/// what it serves. No fake here serves `/`, so a fake drops it unrecorded.
+pub fn is_port_probe(request: &str) -> bool {
+    request.starts_with("GET / ")
+}
+
 /// A board that answers `routes` (`"<METHOD> <path>"`, then the JSON body) and
 /// keeps every request as `"<METHOD> <path> <body>"`. Any other route is a 404.
 pub async fn fake_board(routes: Vec<(&'static str, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -51,6 +65,9 @@ pub async fn fake_board(routes: Vec<(&'static str, &'static str)>) -> (String, s
             let mut buffer = vec![0_u8; 8192];
             let Ok(read) = socket.read(&mut buffer).await else { continue };
             let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            if is_port_probe(&request) {
+                continue;
+            }
             let mut words = request.split_whitespace();
             let route = format!("{} {}", words.next().unwrap_or_default(), words.next().unwrap_or_default());
             let body = request.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();

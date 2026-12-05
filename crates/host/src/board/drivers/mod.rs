@@ -1044,6 +1044,16 @@ mod tests {
         }
     }
 
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let found = tokio::time::timeout(WAIT, async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(found.is_ok(), "{what} never happened");
+    }
+
     /// Each event of `file` as its line, once one starts with `last`, with the
     /// time a task took left out.
     async fn said(file: &Path, last: &str) -> Vec<String> {
@@ -1252,7 +1262,7 @@ mod tests {
     #[tokio::test]
     async fn a_bad_line_is_skipped_and_a_stale_socket_costs_one_connect() {
         let bench = Bench::new("badline").await;
-        drop(std::os::unix::net::UnixListener::bind(bench.socket("stale")).expect("a socket"));
+        crate::testing::leftover_socket(&bench.socket("stale"));
         let listener = tokio::net::UnixListener::bind(bench.socket(PROFILE)).expect("a socket");
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("the host connects");
@@ -1322,7 +1332,8 @@ mod tests {
         std::fs::remove_file(&socket).expect("the old file goes");
         let newer = std::os::unix::net::UnixListener::bind(&socket).expect("a newer driver's socket");
         hang_up.send(()).expect("the driver waits");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The reader lets go of the path in one step with deciding whether to remove the file.
+        until("the exit is read", || !lock(&drivers.shared.sockets).contains_key(PROFILE)).await;
         assert!(!drivers.registry().knows(PROFILE), "the exit was read");
         assert!(socket.exists(), "the newer driver's socket stays");
         drop(newer);
@@ -1707,7 +1718,7 @@ mod tests {
         })
         .await;
         assert!(opened.is_ok(), "the driver opened");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        until("the start connects", || accepted.load(Ordering::SeqCst) == 1).await;
         let terminals = [terminal("w1:p1", "lead-1", None, &bench.repo, false), terminal("w1:p2", PROFILE, Some("w1:p1"), &bench.repo, true)];
         drivers.adopt(&terminals).await;
         starting.await.expect("the start ran").expect("the driver starts");
@@ -1733,9 +1744,8 @@ mod tests {
         assert_eq!((view.state, view.worker.as_deref()), (TaskState::Canceled, Some(PROFILE)));
         let requests = lock(&seen).clone();
         assert!(requests.iter().any(|request| request.starts_with("POST /api/board/tasks/7/cancel") && request.contains("cancelled by lead-1")), "{requests:?}");
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        until("the turn's end frees the worker", || drivers.registry().idle_in("ch", None, None).is_some()).await;
         assert!(!bench.calls().iter().any(|call| call.starts_with("tasks complete") || call.starts_with("tasks fail")), "{:?}", bench.calls());
-        assert!(drivers.registry().idle_in("ch", None, None).is_some(), "the turn's end freed the worker");
 
         let view = drivers.wait(&tid("9"), WAIT).await.expect("read from the board");
         assert_eq!((view.state, view.reply.as_deref()), (TaskState::Completed, Some("done 9")));
@@ -1760,7 +1770,7 @@ mod tests {
             let drivers = drivers.clone();
             tokio::spawn(async move { drivers.wait(&tid("7"), WAIT).await })
         };
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        until("the waiter reads the board", || lock(&seen).len() >= 2).await;
         assert!(!waiting.is_finished(), "a submitted task is waited on, not answered at once");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         let view = waiting.await.expect("the waiter ran").expect("a view");
@@ -1790,6 +1800,9 @@ mod tests {
                 let mut buffer = vec![0_u8; 8192];
                 let Ok(read) = socket.read(&mut buffer).await else { continue };
                 let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                if crate::testing::is_port_probe(&request) {
+                    continue;
+                }
                 let answer = if request.starts_with(&route) { answers[answered.min(answers.len() - 1)] } else { None };
                 answered += 1;
                 let (status, body) = match answer {
@@ -1857,7 +1870,7 @@ mod tests {
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         let calls = bench.logged("tasks complete", 3).await;
         assert_eq!(count(&calls, "reply 7 "), 1, "{calls:?}");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        until("the settle is over", || !drivers.registry().settling(&tid("7"))).await;
         assert_eq!(count(&bench.calls(), "tasks complete 7 "), 3, "it stops once the board has it: {:?}", bench.calls());
         assert!(!drivers.registry().owes(&tid("7")));
         driver.abort();
@@ -1873,7 +1886,8 @@ mod tests {
         drivers.start_governed(&bench.host, &start(None), &bench.tree(PROFILE), None).await.expect("the driver starts");
         assert!(drivers.dispatch(PROFILE, &tid("7"), "ping").await.expect("dispatched"));
         bench.logged("tasks complete", 2).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A resettle while the last try is still being written does nothing.
+        until("the settle gives up", || !drivers.registry().settling(&tid("7"))).await;
         assert!(drivers.registry().owes(&tid("7")), "every try failed");
         drivers.resettle(&tid("7")).await.expect("the board answers now");
         let calls = bench.calls();
