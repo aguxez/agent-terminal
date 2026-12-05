@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:redil/state/canvas_camera.dart';
 import 'package:redil/state/canvas_layout.dart';
+import 'package:redil/state/canvas_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _phone = Size(412, 700);
@@ -221,6 +222,50 @@ void main() {
       expect(layout.thoughts['t1']!.topLeft, const Offset(100, 100));
       expect(layout.notes['t1.0']!.topLeft, const Offset(420, 260));
       expect(layout.notes['t1.1']!.topLeft, Offset(100, 100 + layout.metrics.thoughtHead));
+    });
+
+    test('large goals fold quiet done and waiting groups while keeping active tasks inline', () {
+      CanvasTask task(String id, CanvasTaskState state, {CanvasQuestion? question}) =>
+          CanvasTask(id: id, title: 'Task $id', state: state, question: question);
+
+      final small = [
+        task('1', CanvasTaskState.done),
+        task('2', CanvasTaskState.done),
+        task('3', CanvasTaskState.working),
+        task('4', CanvasTaskState.waiting),
+        task('5', CanvasTaskState.waiting),
+      ];
+      expect(canvasRegionRows(small).every((r) => r is CanvasTaskRow), isTrue);
+
+      final large = [
+        task('1', CanvasTaskState.done),
+        task('2', CanvasTaskState.cut),
+        task('3', CanvasTaskState.done),
+        task('4', CanvasTaskState.waiting, question: (by: 'codex 01', words: 'Ship it?')),
+        task('5', CanvasTaskState.working),
+        task('6', CanvasTaskState.failed),
+        task('7', CanvasTaskState.waiting),
+        task('8', CanvasTaskState.waiting),
+      ];
+      final displayed = canvasRegionRows(large);
+      expect(displayed, hasLength(5));
+      expect((displayed[0] as CanvasFoldRow).kind, CanvasTaskFoldKind.done);
+      expect((displayed[0] as CanvasFoldRow).tasks.map((t) => t.id), ['1', '2', '3']);
+      expect((displayed[1] as CanvasTaskRow).task.id, '4');
+      expect((displayed[2] as CanvasTaskRow).task.id, '5');
+      expect((displayed[3] as CanvasTaskRow).task.id, '6');
+      expect((displayed[4] as CanvasFoldRow).kind, CanvasTaskFoldKind.waiting);
+      expect((displayed[4] as CanvasFoldRow).tasks.map((t) => t.id), ['7', '8']);
+
+      final counts = canvasRegionCounts(displayed);
+      expect(counts, (rows: 3, folds: 2));
+
+      final layout = layoutCanvas(
+        goals: [(id: '1', rows: counts.rows)],
+        folds: {'1': counts.folds},
+      );
+      expect(layout.regions['1']!.height, layout.metrics.regionHeight(3, folds: 2));
+      expect(layout.regions['1']!.height, lessThan(layout.metrics.regionHeight(large.length)));
     });
   });
 }

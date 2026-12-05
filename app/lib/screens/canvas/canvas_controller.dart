@@ -166,12 +166,12 @@ class CanvasController {
   }
 
   /// To [goal]'s task row [row], or its head.
-  void reveal(String goal, {int? row, double down = 0.3, required bool still}) {
+  void reveal(String goal, {int? row, List<bool>? isFold, double down = 0.3, required bool still}) {
     final region = layout.regions[goal];
     if (region == null) return;
     final target = row == null
         ? Offset(region.center.dx, region.top + layout.metrics.headHeight / 2)
-        : layout.metrics.row(row).center + region.topLeft;
+        : (isFold != null ? layout.metrics.rowAt(isFold, row) : layout.metrics.row(row)).center + region.topLeft;
     flyTo(pointCamera(camera.value, target, viewport, down: down), still: still);
   }
 

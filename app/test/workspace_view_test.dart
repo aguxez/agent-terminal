@@ -653,6 +653,45 @@ void main() {
       expect(find.text('#9 · working · claude 01 · in #23'), findsNothing);
     });
 
+    testWidgets('a large goal folds done and waiting tasks on the canvas and opens them in a sheet', (tester) async {
+      final doneTasks = [
+        for (var i = 101; i <= 106; i++)
+          '{"kind":"task","id":"$i","by":{"kind":"agent","pane":"p1","profile":"hermes-1"},"at":${1795340100 + i},"goal":"23","title":"Done step $i","state":"done"}',
+      ];
+      final waitingTasks = [
+        for (var i = 201; i <= 204; i++)
+          '{"kind":"task","id":"$i","by":{"kind":"agent","pane":"p1","profile":"hermes-1"},"at":${1795340200 + i},"goal":"23","title":"Queued step $i","state":"waiting"}',
+      ];
+      final state = _state(
+        log: _log(more: [
+          ...doneTasks,
+          '{"kind":"task","id":"9","by":{"kind":"agent","pane":"p1","profile":"hermes-1"},"at":1795340180,"goal":"23","title":"Write the template","state":"working","holder":{"kind":"agent","pane":"p3","profile":"claude-1"}}',
+          ...waitingTasks,
+        ]),
+      );
+      await _mount(tester, state);
+      await _zoomTo(tester, _head23);
+
+      // Active tasks stay inline; quiet groups fold to 1-line summary rows.
+      expect(find.text('Can I commit the migration?'), findsOneWidget);
+      expect(find.text('Write the template'), findsOneWidget);
+      expect(find.text('6 done'), findsOneWidget);
+      expect(find.text('4 waiting'), findsOneWidget);
+      expect(find.text('Done step 101'), findsNothing);
+      expect(find.text('Queued step 201'), findsNothing);
+
+      // Tapping a fold opens the sheet with its tasks; tapping a task steers it.
+      await tester.tap(find.bySemanticsLabel('6 done tasks. Open list.'));
+      await tester.pumpAndSettle();
+      expect(find.text('// #23 · 6 done'), findsOneWidget);
+      expect(find.text('Done step 101'), findsOneWidget);
+
+      await tester.tap(find.text('Done step 101'));
+      await tester.pumpAndSettle();
+      expect(find.text('// #23 · 6 done'), findsNothing);
+      expect(find.text('#101 · done · in #23'), findsOneWidget);
+    });
+
     testWidgets('with reduced motion drags still track, and nothing carries on or flies', (tester) async {
       phone(tester);
       await tester.pumpWidget(_app(Builder(

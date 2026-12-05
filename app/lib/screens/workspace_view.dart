@@ -661,8 +661,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     final still = MediaQuery.disableAnimationsOf(context);
     switch (item) {
       case AskWaiting(ask: Ask(:final goal?, :final task)):
-        final row = _read?.canvas.goal(goal)?.tasks.indexWhere((each) => each.id == task?.id) ?? -1;
-        _canvas.reveal(goal, row: row < 0 ? null : row, down: row < 0 ? 0.14 : 0.22, still: still);
+        final tasks = _read?.canvas.goal(goal)?.tasks ?? const <CanvasTask>[];
+        final displayed = canvasRegionRows(tasks);
+        final row = displayed.indexWhere((each) => switch (each) {
+              CanvasTaskRow(task: final eachTask) => eachTask.id == task?.id,
+              CanvasFoldRow(:final tasks) => tasks.any((eachTask) => eachTask.id == task?.id),
+            });
+        final isFold = row < 0 ? null : [for (final each in displayed) each is CanvasFoldRow];
+        _canvas.reveal(goal, row: row < 0 ? null : row, isFold: isFold, down: row < 0 ? 0.14 : 0.22, still: still);
       case AskWaiting(ask: Ask(:final pane?)):
         _canvas.revealAgent(pane.id, down: 0.22, still: still);
       case StallWaiting(:final goal):

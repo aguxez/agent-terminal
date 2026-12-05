@@ -29,6 +29,10 @@ final class CanvasMetrics {
   double get rowHeight => 72 * _scale;
   double get rowPitch => rowHeight + 8;
 
+  /// One-line folded summary row (done / waiting) inside a large goal region.
+  double get foldHeight => 44 * _scale;
+  double get foldPitch => foldHeight + 8;
+
   /// Where a task and the lead's line start, past the tiles.
   double get inset => 68;
   double get tileX => 12;
@@ -59,15 +63,24 @@ final class CanvasMetrics {
   /// spot is picked with this much room under it.
   double get thoughtRoom => 420 * _scale;
 
-  double regionHeight(int rows) => headHeight + leadHeight + rows * rowPitch;
+  double regionHeight(int rows, {int folds = 0}) => headHeight + leadHeight + rows * rowPitch + folds * foldPitch;
 
   /// What the notes on a goal's hairline add to its region.
   double handedExtent(List<NoteBox> notes) =>
       notes.fold(0.0, (sum, note) => sum + note.height + noteGap) + (notes.isEmpty ? 0 : 4);
 
-  /// A task row's rect inside its region.
+  /// A task row's rect inside its region when no rows above it are folded.
   Rect row(int index) =>
       Rect.fromLTWH(inset, headHeight + leadHeight + index * rowPitch, regionWidth - inset - 12, rowHeight);
+
+  /// The rect of item [index] inside a region whose rows have [isFold] flags.
+  Rect rowAt(List<bool> isFold, int index) {
+    var top = headHeight + leadHeight;
+    for (var i = 0; i < index; i++) {
+      top += isFold[i] ? foldPitch : rowPitch;
+    }
+    return Rect.fromLTWH(inset, top, regionWidth - inset - 12, isFold[index] ? foldHeight : rowHeight);
+  }
 
   @override
   bool operator ==(Object other) => other is CanvasMetrics && other.textScale == textScale;
@@ -194,6 +207,7 @@ final class CanvasLayout {
 /// beside the notes it is about.
 CanvasLayout layoutCanvas({
   required List<({String id, int rows})> goals,
+  Map<String, int> folds = const {},
   List<String> agents = const [],
   List<List<String>> kept = const [],
   Set<String> away = const {},
@@ -210,7 +224,8 @@ CanvasLayout layoutCanvas({
     for (var i = 0; i < canvasColumns; i++)
       <String>[if (i < kept.length) ...kept[i].where((id) => rows.containsKey(id) || away.contains(id))],
   ];
-  double tallOf(String id) => metrics.regionHeight(rows[id]!) + metrics.handedExtent(handed[id] ?? const []);
+  double regionTall(String id) => metrics.regionHeight(rows[id]!, folds: folds[id] ?? 0);
+  double tallOf(String id) => regionTall(id) + metrics.handedExtent(handed[id] ?? const []);
   double height(List<String> column) =>
       column.where(rows.containsKey).fold(0, (sum, id) => sum + tallOf(id) + metrics.gap);
   for (final column in columns) {
@@ -225,7 +240,7 @@ CanvasLayout layoutCanvas({
   final notes = <String, Rect>{};
   void stand(String id, Rect region) {
     regions[id] = region;
-    var under = region.top + metrics.regionHeight(rows[id]!);
+    var under = region.top + regionTall(id);
     for (final note in handed[id] ?? const <NoteBox>[]) {
       notes[note.id] = Rect.fromLTWH(region.left + metrics.inset, under, metrics.handedWidth, note.height);
       under += note.height + metrics.noteGap;

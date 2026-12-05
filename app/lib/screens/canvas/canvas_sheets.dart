@@ -11,6 +11,7 @@ import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
+import '../../state/canvas_model.dart';
 import '../../design/focus_ring.dart';
 import '../menu_parts.dart';
 
@@ -428,6 +429,112 @@ class _BundleRow extends StatelessWidget {
               ),
           },
         ],
+      ),
+    );
+  }
+}
+
+/// The tasks folded behind a one-line summary row on a large goal region.
+/// Tapping any task closes the sheet and steers or answers it.
+Future<void> showGoalTasksSheet(
+  BuildContext context, {
+  required CanvasGoal goal,
+  required CanvasFoldRow fold,
+  required ValueChanged<CanvasTask> onTask,
+}) =>
+    _sheet(
+      context,
+      (context) => SheetSurface(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: AtSpace.space3),
+              Semantics(
+                liveRegion: true,
+                child: Lbl('// #${goal.id} · ${fold.tasks.length} ${fold.kind.word}', maxLines: 2),
+              ),
+              const SizedBox(height: AtSpace.space2),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  itemCount: fold.tasks.length,
+                  itemBuilder: (context, index) {
+                    final task = fold.tasks[index];
+                    return _FoldTaskSheetRow(
+                      task: task,
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        onTask(task);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+class _FoldTaskSheetRow extends StatelessWidget {
+  const _FoldTaskSheetRow({required this.task, required this.onTap});
+
+  final CanvasTask task;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final over = task.state == CanvasTaskState.done || task.state == CanvasTaskState.cut;
+    final dot = switch (task.state) {
+      CanvasTaskState.done => StatusDot(color: AtColors.stDone),
+      CanvasTaskState.working => StatusDot(color: AtColors.stWorking),
+      CanvasTaskState.failed => StatusDot(color: AtColors.stFailed),
+      CanvasTaskState.waiting || CanvasTaskState.cut => StatusDot(hollow: true, hollowColor: AtColors.mu, ringWidth: 1),
+    };
+    return Semantics(
+      container: true,
+      button: true,
+      label: 'task ${task.id}, ${task.title}, ${task.state.word}. Steer it.',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: onTap,
+        child: Pressable(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 54),
+            padding: const EdgeInsets.symmetric(vertical: AtSpace.space2),
+            decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    dot,
+                    const SizedBox(width: AtSpace.space2),
+                    Expanded(child: Lbl(task.label)),
+                  ],
+                ),
+                const SizedBox(height: AtSpace.space1),
+                Text(
+                  task.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AtText.small.copyWith(
+                    height: AtType.leadingUi,
+                    color: over ? AtColors.mu : AtColors.ink,
+                    decoration: task.state == CanvasTaskState.cut ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

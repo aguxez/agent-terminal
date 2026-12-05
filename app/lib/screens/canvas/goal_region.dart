@@ -62,6 +62,7 @@ class GoalRegion extends StatelessWidget {
     required this.onHead,
     required this.onTask,
     required this.onAgent,
+    this.onFold,
     super.key,
   });
 
@@ -81,9 +82,14 @@ class GoalRegion extends StatelessWidget {
   final ValueChanged<CanvasTask> onTask;
   final ValueChanged<Pane> onAgent;
 
+  /// Opens the sheet for a folded `done` or `waiting` group.
+  final ValueChanged<CanvasFoldRow>? onFold;
+
   @override
   Widget build(BuildContext context) {
-    final height = metrics.regionHeight(goal.tasks.length);
+    final displayed = canvasRegionRows(goal.tasks);
+    final counts = canvasRegionCounts(displayed);
+    final height = metrics.regionHeight(counts.rows, folds: counts.folds);
     return Stack(
       clipBehavior: Clip.hardEdge,
       fit: StackFit.expand,
@@ -103,7 +109,7 @@ class GoalRegion extends StatelessWidget {
             ignoring: now.isFar,
             child: Opacity(opacity: now.inside, child: inside),
           ),
-          child: _inside(),
+          child: _inside(displayed),
         ),
         _GrownHead(
           handover: handover,
@@ -115,41 +121,56 @@ class GoalRegion extends StatelessWidget {
     );
   }
 
-  Widget _inside() => Stack(
-        children: [
-          if (goal.lead case final lead?)
-            Positioned(
-              left: metrics.tileX,
-              top: metrics.headHeight,
-              child: StripTile(agent: tile(lead, leads: goal.id), onTap: () => onAgent(lead)),
-            ),
+  Widget _inside(List<CanvasRegionRow> displayed) {
+    final isFold = [for (final item in displayed) item is CanvasFoldRow];
+    return Stack(
+      children: [
+        if (goal.lead case final lead?)
           Positioned(
-            left: metrics.inset,
-            top: metrics.headHeight + 4,
-            width: metrics.regionWidth - metrics.inset - 12,
-            child: Text(
-              goal.line,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: AtText.small.copyWith(color: AtColors.mu, height: AtType.leadingUi),
-            ),
+            left: metrics.tileX,
+            top: metrics.headHeight,
+            child: StripTile(agent: tile(lead, leads: goal.id), onTap: () => onAgent(lead)),
           ),
-          for (final (i, task) in goal.tasks.indexed) ...[
-            Positioned.fromRect(
-              key: ValueKey('task ${task.id}'),
-              rect: metrics.row(i),
-              child: _TaskRow(task: task, onTap: () => onTask(task)),
-            ),
-            if (task.agent case final agent?)
-              Positioned(
-                key: ValueKey('holder ${agent.id}'),
-                left: metrics.tileX,
-                top: metrics.row(i).center.dy - AtSizes.hit / 2,
-                child: StripTile(agent: tile(agent), onTap: () => onAgent(agent)),
+        Positioned(
+          left: metrics.inset,
+          top: metrics.headHeight + 4,
+          width: metrics.regionWidth - metrics.inset - 12,
+          child: Text(
+            goal.line,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AtText.small.copyWith(color: AtColors.mu, height: AtType.leadingUi),
+          ),
+        ),
+        for (final (i, item) in displayed.indexed) ...switch (item) {
+          CanvasTaskRow(:final task) => [
+              Positioned.fromRect(
+                key: ValueKey('task ${task.id}'),
+                rect: metrics.rowAt(isFold, i),
+                child: _TaskRow(task: task, onTap: () => onTask(task)),
               ),
-          ],
-        ],
-      );
+              if (task.agent case final agent?)
+                Positioned(
+                  key: ValueKey('holder ${agent.id}'),
+                  left: metrics.tileX,
+                  top: metrics.rowAt(isFold, i).center.dy - AtSizes.hit / 2,
+                  child: StripTile(agent: tile(agent), onTap: () => onAgent(agent)),
+                ),
+            ],
+          final CanvasFoldRow fold => [
+              Positioned.fromRect(
+                key: ValueKey('fold ${fold.kind.name}'),
+                rect: metrics.rowAt(isFold, i),
+                child: _FoldRow(
+                  fold: fold,
+                  onTap: () => onFold?.call(fold),
+                ),
+              ),
+            ],
+        },
+      ],
+    );
+  }
 }
 
 /// A region's head, grown to stay readable as the canvas is pinched away.
@@ -425,5 +446,59 @@ class _TaskMark extends StatelessWidget {
       CanvasTaskState.failed => StatusDot(color: AtColors.stFailed),
       CanvasTaskState.waiting || CanvasTaskState.cut => StatusDot(hollow: true, hollowColor: AtColors.mu, ringWidth: 1),
     };
+  }
+}
+
+/// One-line summary row for folded `done` or `waiting` tasks inside a large
+/// goal region. Tapping opens the list in a sheet.
+class _FoldRow extends StatelessWidget {
+  const _FoldRow({required this.fold, required this.onTap});
+
+  final CanvasFoldRow fold;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = fold.tasks.length;
+    final words = '$count ${fold.kind.word}';
+    final isDone = fold.kind == CanvasTaskFoldKind.done;
+    return Semantics(
+      container: true,
+      button: true,
+      label: '$words tasks. Open list.',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: FocusRing(
+        onActivate: onTap,
+        child: Pressable(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: AtSpace.space3),
+            decoration: BoxDecoration(
+              color: isDone ? null : AtColors.tile,
+              border: Border.all(color: AtColors.line),
+            ),
+            child: Row(
+              children: [
+                isDone
+                    ? StatusDot(color: AtColors.stDone)
+                    : StatusDot(hollow: true, hollowColor: AtColors.mu, ringWidth: 1),
+                const SizedBox(width: AtSpace.space2),
+                Expanded(
+                  child: BlurSwap(
+                    child: Lbl(words, key: ValueKey(words)),
+                  ),
+                ),
+                const SizedBox(width: AtSpace.space2),
+                RotatedBox(
+                  quarterTurns: 3,
+                  child: Glyph(GlyphShape.chevronDown, size: 14, color: AtColors.mu),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

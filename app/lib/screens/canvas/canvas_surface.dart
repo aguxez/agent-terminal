@@ -30,6 +30,7 @@ import 'draw_pad.dart';
 import 'canvas_gesture.dart';
 import 'canvas_hold_ring.dart';
 import 'canvas_note.dart';
+import 'canvas_sheets.dart' show showGoalTasksSheet;
 import 'canvas_world.dart';
 import 'goal_region.dart';
 
@@ -419,11 +420,18 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final kept = _columns(was.columns.isEmpty ? widget.memory.columns : was.columns);
     _names = {for (final goal in model.goals) goal.id: ?goal.born};
     final draftAt = _desk.typing?.card == null ? _desk.typing?.at ?? _desk.listening : null;
+    final goalCounts = {
+      for (final goal in model.goals) goal.id: canvasRegionCounts(canvasRegionRows(goal.tasks)),
+    };
     final next = layoutCanvas(
       goals: [
-        for (final goal in model.goals) (id: goal.id, rows: goal.tasks.length),
+        for (final goal in model.goals) (id: goal.id, rows: goalCounts[goal.id]!.rows),
         for (final goal in model.starting) (id: goal.id, rows: 0),
       ],
+      folds: {
+        for (final entry in goalCounts.entries)
+          if (entry.value.folds > 0) entry.key: entry.value.folds,
+      },
       agents: [for (final pane in model.loose) pane.id],
       kept: kept,
       pins: _pins,
@@ -1134,6 +1142,9 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
             lit: lit,
             onHead: () => _head(goal.id),
             onTask: (task) => _task(goal.id, task),
+            onFold: (fold) => unawaited(
+              showGoalTasksSheet(context, goal: goal, fold: fold, onTask: (task) => _task(goal.id, task)),
+            ),
             onAgent: (pane) => widget.onOpenAgent(pane),
           ),
         ),
@@ -1450,9 +1461,12 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     final key = _spineKey(goal);
     final from = metrics.headHeight + metrics.leadHeight;
     final ties = [for (final note in notes) note.top - region.top + math.min(note.height / 2, 24)];
+    final displayed = canvasRegionRows(tasks);
+    final isFold = [for (final item in displayed) item is CanvasFoldRow];
     final holders = [
-      for (final (i, task) in tasks.indexed)
-        if (task.agent != null) metrics.row(i).center.dy - AtSizes.hit / 2,
+      for (final (i, item) in displayed.indexed)
+        if (item case CanvasTaskRow(:final task) when task.agent != null)
+          metrics.rowAt(isFold, i).center.dy - AtSizes.hit / 2,
     ];
     final rect = Rect.fromLTWH(region.left, region.top, metrics.inset, region.height);
     return CanvasItem(

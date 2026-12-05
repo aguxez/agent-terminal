@@ -128,6 +128,89 @@ final class CanvasTask {
   String get words => question?.words ?? title;
 }
 
+/// Above this many tasks, a goal's quiet done/waiting runs fold into one-line
+/// summary rows on the canvas so active work stays in view.
+const canvasFoldThreshold = 5;
+
+enum CanvasTaskFoldKind {
+  done('done'),
+  waiting('waiting');
+
+  const CanvasTaskFoldKind(this.word);
+
+  final String word;
+}
+
+/// One row drawn inside a goal's region on the canvas: either a full task row
+/// or a folded summary of quiet tasks that opens in a sheet.
+sealed class CanvasRegionRow {
+  const CanvasRegionRow();
+}
+
+final class CanvasTaskRow extends CanvasRegionRow {
+  const CanvasTaskRow(this.task);
+
+  final CanvasTask task;
+}
+
+final class CanvasFoldRow extends CanvasRegionRow {
+  const CanvasFoldRow({required this.kind, required this.tasks});
+
+  final CanvasTaskFoldKind kind;
+  final List<CanvasTask> tasks;
+}
+
+/// How [tasks] are drawn inside a goal's canvas region: small goals draw every
+/// task inline; larger goals fold quiet `done`/`cut` and `waiting` groups of
+/// two or more into one-line rows while keeping active work inline.
+List<CanvasRegionRow> canvasRegionRows(List<CanvasTask> tasks) {
+  if (tasks.length <= canvasFoldThreshold) {
+    return [for (final task in tasks) CanvasTaskRow(task)];
+  }
+  final done = <CanvasTask>[];
+  final waiting = <CanvasTask>[];
+  final active = <CanvasTask>[];
+  for (final task in tasks) {
+    if (task.question != null) {
+      active.add(task);
+    } else if (task.state == CanvasTaskState.done || task.state == CanvasTaskState.cut) {
+      done.add(task);
+    } else if (task.state == CanvasTaskState.waiting) {
+      waiting.add(task);
+    } else {
+      active.add(task);
+    }
+  }
+  final foldDone = done.length >= 2;
+  final foldWaiting = waiting.length >= 2;
+  if (!foldDone && !foldWaiting) {
+    return [for (final task in tasks) CanvasTaskRow(task)];
+  }
+  return [
+    if (foldDone) CanvasFoldRow(kind: CanvasTaskFoldKind.done, tasks: done) else for (final t in done) CanvasTaskRow(t),
+    for (final t in active) CanvasTaskRow(t),
+    if (foldWaiting)
+      CanvasFoldRow(kind: CanvasTaskFoldKind.waiting, tasks: waiting)
+    else
+      for (final t in waiting) CanvasTaskRow(t),
+  ];
+}
+
+/// Counts full task rows and folded summary rows for region sizing.
+({int rows, int folds}) canvasRegionCounts(List<CanvasRegionRow> displayed) {
+  var rows = 0;
+  var folds = 0;
+  for (final item in displayed) {
+    switch (item) {
+      case CanvasTaskRow():
+        rows++;
+      case CanvasFoldRow():
+        folds++;
+    }
+  }
+  return (rows: rows, folds: folds);
+}
+
 final class CanvasGoal {
   const CanvasGoal({
     required this.source,
