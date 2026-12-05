@@ -1,6 +1,6 @@
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/goal_terms.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/goal_terms.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

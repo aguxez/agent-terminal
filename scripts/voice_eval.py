@@ -38,7 +38,7 @@ FLEET = [
     workspace("w2", "nails", "nails-development", [agent("w2:p1", 1, "hermes", "done", "Booking tests"), agent("w2:p2", 2, "claude", "blocked")]),
     workspace("w3", "screens", None, [agent("w3:p1", 1, "hermes", "idle")]),
     workspace("w4", "notes", None, [agent("w4:p1", 1, "hermes", "idle"), agent("w4:p2", 2, "hermes", "idle")]),
-    workspace("w5", "redil", "agent-terminal", [agent("w5:p1", 1, "claude", "blocked")]),
+    workspace("w5", "redil", "redil", [agent("w5:p1", 1, "claude", "blocked")]),
 ]
 ASKED = [
     {"type": "asked", "pane": "w2:p2", "episode": 40, "text": "Run git push origin main?", "kind": {"kind": "approve", "command": "git push origin main"}},

@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import 'package:agent_terminal/design/pane.dart';
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/design/tokens.dart';
+import 'package:redil/design/pane.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/design/tokens.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

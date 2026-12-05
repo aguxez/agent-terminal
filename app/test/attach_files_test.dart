@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/attach_files.dart';
-import 'package:agent_terminal/state/media.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/attach_files.dart';
+import 'package:redil/state/media.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 

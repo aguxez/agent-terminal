@@ -260,7 +260,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   help: "Blocked in the phone's settings.",
                                   control: _MonoButton(
                                     label: 'Open settings',
-                                    semantics: "Open the phone's notification settings for agent terminal",
+                                    semantics: "Open the phone's notification settings for Redil",
                                     onPressed: () => unawaited(widget.notification.openSettings()),
                                   ),
                                 ),

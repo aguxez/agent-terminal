@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn title_prefix_keeps_the_session_title_only() {
         assert_eq!(title_prefix("✓ Two-way content creation ap… · claude-opus-5-5 · …space/nails"), "Two-way content creation ap");
-        assert_eq!(title_prefix("⏳ Agent-terminal tech archite… · claude · ~/workspace"), "Agent-terminal tech archite");
+        assert_eq!(title_prefix("⏳ Redil tech archite… · claude · ~/workspace"), "Redil tech archite");
         assert_eq!(title_prefix("aguxez@devbox: ~/workspace/nails"), "");
     }
 

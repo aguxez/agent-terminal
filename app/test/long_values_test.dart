@@ -2,21 +2,21 @@
 /// part that tells two apart (docs/UI_AUDIT.md, break-ui).
 library;
 
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/canvas/canvas_head.dart';
-import 'package:agent_terminal/screens/conversation.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/screens/home.dart';
-import 'package:agent_terminal/screens/markdown_view.dart';
-import 'package:agent_terminal/screens/media_tiles.dart';
-import 'package:agent_terminal/screens/question_controls.dart';
-import 'package:agent_terminal/screens/quiet_lines.dart';
-import 'package:agent_terminal/screens/slash_list.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/canvas/canvas_head.dart';
+import 'package:redil/screens/conversation.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/home.dart';
+import 'package:redil/screens/markdown_view.dart';
+import 'package:redil/screens/media_tiles.dart';
+import 'package:redil/screens/question_controls.dart';
+import 'package:redil/screens/quiet_lines.dart';
+import 'package:redil/screens/slash_list.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

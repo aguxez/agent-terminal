@@ -1,6 +1,6 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/strip_tile.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/strip_tile.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

@@ -898,10 +898,10 @@ mod tests {
             vec![
                 RuntimeWorkspace {
                     id: "w1".into(),
-                    label: "Agent Terminal".into(),
+                    label: "Redil".into(),
                     worktree: Some(RuntimeWorktree {
-                        repo_key: "/home/u/src/agent-terminal/.git".into(),
-                        checkout_path: "/home/u/src/agent-terminal".into(),
+                        repo_key: "/home/u/src/redil/.git".into(),
+                        checkout_path: "/home/u/src/redil".into(),
                         linked: false,
                     }),
                 },
@@ -913,7 +913,7 @@ mod tests {
         let built = crate::fleet::build(&fleet, &crate::fleet::Seen::default(), at_proto::Revision(1));
         assert_eq!(
             crate::board::channel::served(&built.workspaces).into_iter().collect::<Vec<_>>(),
-            ["agent-terminal", "scratch"],
+            ["redil", "scratch"],
             "a workspace herdr names no repo for takes its folder, as the phone is told"
         );
     }

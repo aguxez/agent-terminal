@@ -6,9 +6,9 @@ library;
 
 import 'dart:convert';
 
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/app_state.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/app_state.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

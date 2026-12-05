@@ -26,10 +26,10 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>dev.aguxez.agentterminal.pair</string>
+			<string>com.redil.mobile.pair</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>agentterminal</string>
+				<string>redil</string>
 			</array>
 		</dict>
 	</array>

@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:agent_terminal/pairing/pairing_service.dart';
-import 'package:agent_terminal/screens/connect.dart';
+import 'package:redil/pairing/pairing_service.dart';
+import 'package:redil/screens/connect.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -93,7 +93,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(_preview), findsOneWidget);
 
-      const first = 'agentterminal://pair?d=first';
+      const first = 'redil://pair?d=first';
       camera.scan(first);
       await tester.pump();
       expect(attempts, [first]);
@@ -109,7 +109,7 @@ void main() {
       await tester.pump();
       expect(attempts, [first]);
 
-      const fresh = 'agentterminal://pair?d=fresh';
+      const fresh = 'redil://pair?d=fresh';
       camera.scan(fresh);
       await tester.pumpAndSettle();
       expect(attempts, [first, fresh]);

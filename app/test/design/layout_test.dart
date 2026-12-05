@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:agent_terminal/design/layout.dart';
-import 'package:agent_terminal/design/tokens.dart';
+import 'package:redil/design/layout.dart';
+import 'package:redil/design/tokens.dart';
 
 void main() {
   test('a docked pane follows the window between its bounds', () {

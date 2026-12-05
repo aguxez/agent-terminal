@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:agent_terminal/pairing/saved_pairing.dart';
+import 'package:redil/pairing/saved_pairing.dart';
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 

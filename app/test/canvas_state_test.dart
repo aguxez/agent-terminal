@@ -1,7 +1,7 @@
 import 'dart:ui';
 
-import 'package:agent_terminal/state/canvas_camera.dart';
-import 'package:agent_terminal/state/canvas_layout.dart';
+import 'package:redil/state/canvas_camera.dart';
+import 'package:redil/state/canvas_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _phone = Size(412, 700);

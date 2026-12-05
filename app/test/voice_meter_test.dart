@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/voice_meter.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/screens/voice_meter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';

@@ -1,4 +1,4 @@
-import 'package:agent_terminal/design/tokens.dart';
+import 'package:redil/design/tokens.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// The app's own frame around a screen under test: the same theme, background

@@ -1,7 +1,7 @@
 /// The phone's notification key: one pair, kept, and the halves agree.
 library;
 
-import 'package:agent_terminal/notify/key.dart';
+import 'package:redil/notify/key.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 

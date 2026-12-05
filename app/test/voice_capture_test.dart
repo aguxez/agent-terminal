@@ -4,11 +4,11 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:agent_terminal/state/settings.dart';
-import 'package:agent_terminal/voice/voice_capture.dart';
-import 'package:agent_terminal/voice/voice_engine.dart';
-import 'package:agent_terminal/voice/voice_platform.dart';
-import 'package:agent_terminal/voice/voice_session.dart';
+import 'package:redil/state/settings.dart';
+import 'package:redil/voice/voice_capture.dart';
+import 'package:redil/voice/voice_engine.dart';
+import 'package:redil/voice/voice_platform.dart';
+import 'package:redil/voice/voice_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Uint8List _silence(int ms) => Uint8List(ms * 32);

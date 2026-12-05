@@ -1,19 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_terminal/app.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/notify/actions.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_peek.dart';
-import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
-import 'package:agent_terminal/screens/canvas/dock_panel.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/screens/question_block.dart';
-import 'package:agent_terminal/screens/workspace_menu.dart';
-import 'package:agent_terminal/screens/workspace_view.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/app.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/notify/actions.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/agent_peek.dart';
+import 'package:redil/screens/canvas/canvas_surface.dart';
+import 'package:redil/screens/canvas/dock_panel.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/question_block.dart';
+import 'package:redil/screens/workspace_menu.dart';
+import 'package:redil/screens/workspace_view.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,7 +96,7 @@ void main() {
       native.dispose();
       await gw.stop();
     });
-    await tester.pumpWidget(AgentTerminalApp(
+    await tester.pumpWidget(RedilApp(
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
@@ -148,7 +148,7 @@ void main() {
       native.dispose();
       await gw.stop();
     });
-    await tester.pumpWidget(AgentTerminalApp(
+    await tester.pumpWidget(RedilApp(
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
@@ -252,7 +252,7 @@ void main() {
       await gw.stop();
     });
     final shade = FakePoster();
-    await tester.pumpWidget(AgentTerminalApp(
+    await tester.pumpWidget(RedilApp(
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),
@@ -334,7 +334,7 @@ void main() {
       await gw.stop();
     });
     final shade = FakePoster();
-    await tester.pumpWidget(AgentTerminalApp(
+    await tester.pumpWidget(RedilApp(
       native: native,
       pairStore: MemoryPairStore(pairing(gw.port)),
       settingsStore: MemorySettingsStore(),

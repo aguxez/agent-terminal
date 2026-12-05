@@ -1,19 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_terminal/app.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screen_awake.dart';
-import 'package:agent_terminal/screens/agent_peek.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/screens/hold_to_terminate.dart';
-import 'package:agent_terminal/screens/pane_switcher.dart';
-import 'package:agent_terminal/screens/strip_tile.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/screens/workspace_view.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/app.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screen_awake.dart';
+import 'package:redil/screens/agent_peek.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/hold_to_terminate.dart';
+import 'package:redil/screens/pane_switcher.dart';
+import 'package:redil/screens/strip_tile.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/screens/workspace_view.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -124,7 +124,7 @@ Future<FakeGateway> _app(WidgetTester tester, {bool waiting = false}) async {
     native.dispose();
     await gw.stop();
   });
-  await tester.pumpWidget(AgentTerminalApp(
+  await tester.pumpWidget(RedilApp(
     native: native,
     pairStore: MemoryPairStore(pairing(gw.port)),
     settingsStore: MemorySettingsStore(),

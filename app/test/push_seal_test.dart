@@ -6,10 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/notify/key.dart';
-import 'package:agent_terminal/notify/seal.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
+import 'package:redil/notify/key.dart';
+import 'package:redil/notify/seal.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 

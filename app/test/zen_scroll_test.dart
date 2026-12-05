@@ -1,15 +1,15 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/conversation.dart' show SlowSends;
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/conversation.dart' show SlowSends;
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

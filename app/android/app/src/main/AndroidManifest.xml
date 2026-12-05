@@ -47,7 +47,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="agentterminal" android:host="pair"/>
+                <data android:scheme="redil" android:host="pair"/>
             </intent-filter>
             <!-- What other apps share waits in a workspace's tray (goal #8283). -->
             <intent-filter>

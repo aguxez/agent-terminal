@@ -1,4 +1,4 @@
-package dev.aguxez.agent_terminal
+package com.redil.mobile
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 private const val TAG = "VoiceService"
 private const val CHANNEL_ID = "voice"
 private const val NOTIFICATION_ID = 1
-private const val STOP_ACTION = "dev.aguxez.agent_terminal.VOICE_STOP"
+private const val STOP_ACTION = "com.redil.mobile.VOICE_STOP"
 private const val SAMPLE_RATE = 24_000
 private const val BYTES_PER_SAMPLE = 2
 private const val TRACK_BUFFER_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE / 2

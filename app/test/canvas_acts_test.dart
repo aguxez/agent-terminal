@@ -1,11 +1,11 @@
 import 'dart:convert';
 
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/canvas_acts.dart';
-import 'package:agent_terminal/state/canvas_aside.dart';
-import 'package:agent_terminal/state/workspace_goals.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/canvas_acts.dart';
+import 'package:redil/state/canvas_aside.dart';
+import 'package:redil/state/workspace_goals.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _welcome =

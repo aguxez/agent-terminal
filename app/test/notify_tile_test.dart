@@ -1,8 +1,8 @@
 import 'dart:ui' as ui;
 import 'dart:typed_data';
 
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/notify/tile.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/notify/tile.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The RGBA of one pixel of a decoded PNG.

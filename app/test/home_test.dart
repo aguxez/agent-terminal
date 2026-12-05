@@ -1,9 +1,9 @@
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/home.dart';
-import 'package:agent_terminal/screens/home_row.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/derive.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/home.dart';
+import 'package:redil/screens/home_row.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

@@ -1,7 +1,7 @@
-import 'package:agent_terminal/notify/actions.dart';
-import 'package:agent_terminal/notify/background.dart';
-import 'package:agent_terminal/notify/post.dart';
-import 'package:agent_terminal/proto/messages.dart';
+import 'package:redil/notify/actions.dart';
+import 'package:redil/notify/background.dart';
+import 'package:redil/notify/post.dart';
+import 'package:redil/proto/messages.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -381,17 +381,17 @@ void main() {
           host: 'devbox',
           session: 'pi',
           at: 1,
-          channel: 'agent-terminal',
+          channel: 'redil',
           goal: '30',
           agent: 'hermes-3',
-          place: 'agent-terminal › #30',
+          place: 'redil › #30',
           reason: "gave up: the voice lab host isn't reachable.",
         ),
         answerWhileLocked: true,
       )!;
       expect(plan.kind, NotifyKind.failed);
       expect(plan.title, '#30 failed');
-      expect(plan.body, "hermes-3 · agent-terminal › #30\ngave up: the voice lab host isn't reachable.");
+      expect(plan.body, "hermes-3 · redil › #30\ngave up: the voice lab host isn't reachable.");
       expect(plan.actions, isEmpty);
     });
 

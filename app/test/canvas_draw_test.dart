@@ -2,12 +2,12 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/box_attach.dart';
-import 'package:agent_terminal/state/attach_files.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/preview_cache.dart';
-import 'package:agent_terminal/state/sketch.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/box_attach.dart';
+import 'package:redil/state/attach_files.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/preview_cache.dart';
+import 'package:redil/state/sketch.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 

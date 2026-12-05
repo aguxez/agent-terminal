@@ -411,44 +411,44 @@ mod tests {
     use crate::serve::Posting;
     use at_proto::{ChannelEntry, ThoughtState};
 
-    const GOAL: &str = r#"{"message":{"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}},"replies":[]}"#;
-    const NOTE: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.brought":"text"},"by":{"actor":"local:user:ada"}},"replies":[]}"#;
+    const GOAL: &str = r#"{"message":{"id":"21","channel":"redil","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}},"replies":[]}"#;
+    const NOTE: &str = r#"{"message":{"id":"61","channel":"redil","text":"Spanish dates too","labels":{"note":"1","note.brought":"text"},"by":{"actor":"local:user:ada"}},"replies":[]}"#;
     const OK: (&str, &str, u16, &str) = ("*", "", 200, r#"{"ok":true}"#);
 
     fn channel() -> ChannelId {
-        ChannelId("agent-terminal".into())
+        ChannelId("redil".into())
     }
 
     #[tokio::test]
     async fn the_canvas_carries_the_notes_and_thoughts_the_log_leaves_out() {
-        let tasks = r#"{"tasks":[{"message":{"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}}}]}"#;
-        let notes = r#"{"threads":[{"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.brought":"text"},"by":{"actor":"local:user:ada"}}}]}"#;
-        let thoughts = r#"{"threads":[{"message":{"id":"62","channel":"agent-terminal","text":"think #61","labels":{"think":"think"},"by":{"actor":"local:user:ada"}}}]}"#;
+        let tasks = r#"{"tasks":[{"message":{"id":"21","channel":"redil","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}}}]}"#;
+        let notes = r#"{"threads":[{"message":{"id":"61","channel":"redil","text":"Spanish dates too","labels":{"note":"1","note.brought":"text"},"by":{"actor":"local:user:ada"}}}]}"#;
+        let thoughts = r#"{"threads":[{"message":{"id":"62","channel":"redil","text":"think #61","labels":{"think":"think"},"by":{"actor":"local:user:ada"}}}]}"#;
         let log = r#"{"messages":[
-            {"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"}},
-            {"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1"}},
-            {"id":"63","channel":"agent-terminal","text":"and months","re":"62"}]}"#;
+            {"id":"21","channel":"redil","text":"Add Spanish to bookings","labels":{"goal":"21"}},
+            {"id":"61","channel":"redil","text":"Spanish dates too","labels":{"note":"1"}},
+            {"id":"63","channel":"redil","text":"and months","re":"62"}]}"#;
         let (url, _) = recording_board(vec![
             ("GET", "/tasks", 200, tasks),
             ("GET", "/messages", 200, log),
-            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, notes),
-            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, thoughts),
+            ("GET", "/threads?channel=redil&label=note&limit=100", 200, notes),
+            ("GET", "/threads?channel=redil&label=think&limit=100", 200, thoughts),
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let canvas = host.canvas("redil").await.expect("a canvas");
         assert_eq!(canvas.goals.len(), 1);
         let suggested = canvas.notes[0].brought.as_ref().and_then(|brought| brought.suggested.clone());
         assert_eq!(suggested, Some(TaskId("21".into())));
         assert_eq!(canvas.thoughts[0].state, ThoughtState::Thinking);
-        let entries = host.channel_log("agent-terminal").await.expect("the log").entries;
+        let entries = host.channel_log("redil").await.expect("the log").entries;
         assert!(matches!(entries.as_slice(), [ChannelEntry::Goal(goal)] if goal.id.0 == "21"), "{entries:?}");
     }
 
     #[tokio::test]
     async fn a_goal_gathered_from_notes_carries_their_files_and_leaves_what_did_not_fit_to_be_told() {
-        const PHOTOS: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"","labels":{"note":"1"},"attachments":[{"id":"a1"},{"id":"a2"}]},"replies":[]}"#;
-        const MANY: &str = r#"{"message":{"id":"62","channel":"agent-terminal","text":"the rest","labels":{"note":"1"},"attachments":[{"id":"b1"},{"id":"b2"},{"id":"b3"},{"id":"b4"},{"id":"b5"},{"id":"b6"},{"id":"b7"},{"id":"b8"},{"id":"b9"}]},"replies":[]}"#;
+        const PHOTOS: &str = r#"{"message":{"id":"61","channel":"redil","text":"","labels":{"note":"1"},"attachments":[{"id":"a1"},{"id":"a2"}]},"replies":[]}"#;
+        const MANY: &str = r#"{"message":{"id":"62","channel":"redil","text":"the rest","labels":{"note":"1"},"attachments":[{"id":"b1"},{"id":"b2"},{"id":"b3"},{"id":"b4"},{"id":"b5"},{"id":"b6"},{"id":"b7"},{"id":"b8"},{"id":"b9"}]},"replies":[]}"#;
         let (url, seen) = recording_board(vec![
             ("GET", "/messages/61", 200, PHOTOS),
             ("GET", "/messages/62", 200, MANY),
@@ -476,7 +476,7 @@ mod tests {
         .expect("a goal");
         let written: Vec<String> = crate::state::lock(&seen).iter().filter(|line| line.starts_with("POST")).cloned().collect();
         let [goal, photos, many, plain] = written.as_slice() else { panic!("{written:?}") };
-        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2"],"channel":"agent-terminal","text":"New photos for the team page"}"#);
+        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2"],"channel":"redil","text":"New photos for the team page"}"#);
         for (line, note, told) in [(photos, "61", true), (many, "62", false), (plain, "63", true)] {
             let handed = format!(r#"POST /messages/{note}/labels {{"set":{{"note.began":"70","note.goal":"70""#);
             assert!(line.starts_with(&handed), "{line}");
@@ -486,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_goal_gathered_from_a_thought_and_its_notes_begins_all_of_them_and_carries_the_notes_files() {
-        const THOUGHT: &str = r#"{"message":{"id":"64","channel":"agent-terminal","text":"think #61 #63","labels":{"think":"think"},"by":{"actor":"local:user:ada"}},"replies":[]}"#;
+        const THOUGHT: &str = r#"{"message":{"id":"64","channel":"redil","text":"think #61 #63","labels":{"think":"think"},"by":{"actor":"local:user:ada"}},"replies":[]}"#;
         let (url, seen) = recording_board(vec![
             ("GET", "/messages/61", 200, CARRYING),
             ("GET", "/messages/63", 200, PLAIN),
@@ -514,7 +514,7 @@ mod tests {
         .expect("a goal");
         let written = writes(&seen);
         let [goal, thought, carrying, plain] = written.as_slice() else { panic!("{written:?}") };
-        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2","a3"],"channel":"agent-terminal","text":"Price list page"}"#);
+        assert_eq!(goal, r#"POST /messages {"attachments":["a1","a2","a3"],"channel":"redil","text":"Price list page"}"#);
         assert_eq!(thought, r#"POST /messages/64/labels {"set":{"note.began":"70"}}"#);
         for (line, note) in [(carrying, "61"), (plain, "63")] {
             let handed = format!(r#"POST /messages/{note}/labels {{"set":{{"note.began":"70","note.goal":"70","note.told":""#);
@@ -525,47 +525,47 @@ mod tests {
     #[tokio::test]
     async fn a_thought_and_the_notes_a_goal_began_from_leave_the_canvas() {
         let notes = r#"{"threads":[
-            {"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.goal":"70","note.began":"70","note.told":"9"}}}]}"#;
+            {"message":{"id":"61","channel":"redil","text":"Spanish dates too","labels":{"note":"1","note.goal":"70","note.began":"70","note.told":"9"}}}]}"#;
         let thoughts = r#"{"threads":[
-            {"message":{"id":"64","channel":"agent-terminal","text":"think #61","labels":{"think":"think","note.began":"70"},"by":{"actor":"local:user:ada"}}}]}"#;
+            {"message":{"id":"64","channel":"redil","text":"think #61","labels":{"think":"think","note.began":"70"},"by":{"actor":"local:user:ada"}}}]}"#;
         let (url, _) = recording_board(vec![
             ("GET", "/tasks", 200, r#"{"tasks":[]}"#),
-            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, notes),
-            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, thoughts),
+            ("GET", "/threads?channel=redil&label=note&limit=100", 200, notes),
+            ("GET", "/threads?channel=redil&label=think&limit=100", 200, thoughts),
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let canvas = host.canvas("redil").await.expect("a canvas");
         assert!(canvas.notes.is_empty() && canvas.thoughts.is_empty(), "{canvas:?}");
     }
 
     #[tokio::test]
     async fn the_notes_a_goal_began_from_leave_the_canvas_and_one_filed_later_stays() {
-        let tasks = r#"{"tasks":[{"message":{"id":"21","channel":"agent-terminal","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}}}]}"#;
+        let tasks = r#"{"tasks":[{"message":{"id":"21","channel":"redil","text":"Add Spanish to bookings","labels":{"goal":"21"},"task":{"state":"ready"}}}]}"#;
         let notes = r#"{"threads":[
-            {"message":{"id":"61","channel":"agent-terminal","text":"Spanish dates too","labels":{"note":"1","note.goal":"21","note.began":"21","note.told":"9"}}},
-            {"message":{"id":"63","channel":"agent-terminal","text":"and months","labels":{"note":"1","note.goal":"21"}}}]}"#;
+            {"message":{"id":"61","channel":"redil","text":"Spanish dates too","labels":{"note":"1","note.goal":"21","note.began":"21","note.told":"9"}}},
+            {"message":{"id":"63","channel":"redil","text":"and months","labels":{"note":"1","note.goal":"21"}}}]}"#;
         let (url, _) = recording_board(vec![
             ("GET", "/tasks", 200, tasks),
-            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, notes),
-            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, r#"{"threads":[]}"#),
+            ("GET", "/threads?channel=redil&label=note&limit=100", 200, notes),
+            ("GET", "/threads?channel=redil&label=think&limit=100", 200, r#"{"threads":[]}"#),
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let canvas = host.canvas("redil").await.expect("a canvas");
         let drawn: Vec<&str> = canvas.notes.iter().map(|note| note.id.as_str()).collect();
         assert_eq!(drawn, ["63"]);
     }
 
     /// A loose note carrying a photo, a file and another photo.
-    const CARRYING: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"price list","labels":{"note":"1"},"attachments":[
+    const CARRYING: &str = r#"{"message":{"id":"61","channel":"redil","text":"price list","labels":{"note":"1"},"attachments":[
         {"id":"a1","name":"1111111111111111111111111111111111111111111111111111111111111111.jpg"},
         {"id":"a2","name":"prices.log","size":3},
         {"id":"a3","name":"2222222222222222222222222222222222222222222222222222222222222222.jpg"}]},"replies":[]}"#;
     const FIRST_PHOTO: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const SECOND_PHOTO: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
-    const PLAIN: &str = r#"{"message":{"id":"63","channel":"agent-terminal","text":"words","labels":{"note":"1"}},"replies":[]}"#;
+    const PLAIN: &str = r#"{"message":{"id":"63","channel":"redil","text":"words","labels":{"note":"1"}},"replies":[]}"#;
 
     fn sha(bytes: &[u8]) -> String {
         use sha2::Digest as _;
@@ -664,7 +664,7 @@ mod tests {
 
     /// `CARRYING` after an edit dropped the log, added a file and took the words
     /// out: its files are on reply 70, with an agent's word after it.
-    const REVISED: &str = r#"{"message":{"id":"61","channel":"agent-terminal","text":"price list","labels":{"note":"1","note.files":"70","note.blank":"1"},"attachments":[
+    const REVISED: &str = r#"{"message":{"id":"61","channel":"redil","text":"price list","labels":{"note":"1","note.files":"70","note.blank":"1"},"attachments":[
         {"id":"a1","name":"1111111111111111111111111111111111111111111111111111111111111111.jpg"},
         {"id":"a2","name":"prices.log","size":3}]},"replies":[
         {"id":"70","re":"61","text":"files","attachments":[
@@ -679,15 +679,15 @@ mod tests {
         let listed: &'static str = Box::leak(listed.to_string().into_boxed_str());
         let (url, seen) = recording_board(vec![
             ("GET", "/tasks", 200, r#"{"tasks":[]}"#),
-            ("GET", "/threads?channel=agent-terminal&label=note&limit=100", 200, listed),
-            ("GET", "/threads?channel=agent-terminal&label=think&limit=100", 200, r#"{"threads":[]}"#),
+            ("GET", "/threads?channel=redil&label=note&limit=100", 200, listed),
+            ("GET", "/threads?channel=redil&label=think&limit=100", 200, r#"{"threads":[]}"#),
             ("GET", "/messages/61", 200, REVISED),
             ("POST", "/messages", 200, r#"{"message":{"id":"80"}}"#),
             OK,
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let canvas = host.canvas("agent-terminal").await.expect("a canvas");
+        let canvas = host.canvas("redil").await.expect("a canvas");
         let [note] = canvas.notes.as_slice() else { panic!("{:?}", canvas.notes) };
         let media: Vec<&str> = note.media.iter().map(|item| item.id.as_str()).collect();
         assert_eq!((note.id.as_str(), note.text.as_str(), media), ("61", "", vec![FIRST_PHOTO, SECOND_PHOTO]));
@@ -706,7 +706,7 @@ mod tests {
         })
         .await
         .expect("a goal");
-        assert_eq!(writes(&seen)[0], r#"POST /messages {"attachments":["a1","a3"],"channel":"agent-terminal","text":"New photos for the team page"}"#);
+        assert_eq!(writes(&seen)[0], r#"POST /messages {"attachments":["a1","a3"],"channel":"redil","text":"New photos for the team page"}"#);
     }
 
     #[tokio::test]
@@ -804,7 +804,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_edit_is_refused_before_anything_is_written() {
-        let filed = r#"{"message":{"id":"62","channel":"agent-terminal","text":"x","labels":{"note":"1","note.goal":"21"}},"replies":[]}"#;
+        let filed = r#"{"message":{"id":"62","channel":"redil","text":"x","labels":{"note":"1","note.goal":"21"}},"replies":[]}"#;
         let (url, seen) = recording_board(vec![("GET", "/messages/21", 200, GOAL), ("GET", "/messages/61", 200, CARRYING), ("GET", "/messages/62", 200, filed), OK]).await;
         let (host, _) = goal_host(&url, &[]).await;
         let unknown = ["4".repeat(64)];
@@ -821,7 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_note_is_posted_labelled_and_filed_in_an_open_goal_only() {
-        let over = r#"{"message":{"id":"20","channel":"agent-terminal","text":"g","labels":{"goal":"20"},"task":{"state":"completed"}},"replies":[]}"#;
+        let over = r#"{"message":{"id":"20","channel":"redil","text":"g","labels":{"goal":"20"},"task":{"state":"completed"}},"replies":[]}"#;
         let (url, seen) = recording_board(vec![
             ("GET", "/messages/20", 200, over),
             ("GET", "/messages/21", 200, GOAL),
@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(
             written,
             [
-                r#"POST /messages {"channel":"agent-terminal","labels":{"note":"1"},"text":"dark mode"}"#,
+                r#"POST /messages {"channel":"redil","labels":{"note":"1"},"text":"dark mode"}"#,
                 r#"POST /messages/61/labels {"set":{"note.goal":"21"}}"#,
             ]
         );

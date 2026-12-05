@@ -5165,14 +5165,14 @@ mod tests {
     }
 
     async fn host_granting(url: &str, bound: bool, grants: Arc<crate::board::hardline::Store>) -> Arc<Host> {
-        let mut pane = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
+        let mut pane = fake_pane("w1:p1", "w1", Some("/home/u/src/redil"));
         let mut fleet = fleet_with(
-            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
+            vec![fake_workspace("w1", "redil", Some(("/home/u/src/redil", false)))],
             Vec::new(),
             Vec::new(),
         );
         if bound {
-            pane.labels = channels::labels("codex-2", "agent-terminal");
+            pane.labels = channels::labels("codex-2", "redil");
             fleet.panes.push(pane);
             fleet.agents.push(RuntimeAgent {
                 pane_id: "w1:p1".into(),
@@ -5226,15 +5226,15 @@ mod tests {
         (host, runtime)
     }
 
-    /// `w1`'s fleet, whose channel is `agent-terminal`.
+    /// `w1`'s fleet, whose channel is `redil`.
     fn channel_fleet(panes: Vec<RuntimePane>, agents: Vec<RuntimeAgent>) -> RuntimeFleet {
         fleet_with(
             vec![RuntimeWorkspace {
                 id: "w1".into(),
-                label: "agent-terminal".into(),
+                label: "redil".into(),
                 worktree: Some(RuntimeWorktree {
-                    repo_key: "/home/u/src/agent-terminal/.git".into(),
-                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    repo_key: "/home/u/src/redil/.git".into(),
+                    checkout_path: "/home/u/src/redil".into(),
                     linked: false,
                 }),
             }],
@@ -5285,7 +5285,7 @@ mod tests {
         let board = host.board.as_ref().expect("a board");
         host.directory.remember_blocked("6", "local:user:ada+codex-2", 1_700_000_000);
         let thread: client::TaskThread = serde_json::from_str(
-            r#"{"message":{"id":"6","channel":"agent-terminal","text":"t","task":{"state":"blocked","epoch":1,"blocked":{"reason":"may I force-push?"}}}}"#,
+            r#"{"message":{"id":"6","channel":"redil","text":"t","task":{"state":"blocked","epoch":1,"blocked":{"reason":"may I force-push?"}}}}"#,
         )
         .expect("a held task");
 
@@ -5301,18 +5301,18 @@ mod tests {
     async fn a_mention_of_an_agent_with_no_binding_joins_it_to_the_channel() {
         let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"80"}}"#)]).await;
         let fleet = channel_fleet(
-            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/redil"))],
             vec![runtime_agent("w1:p1", "codex", None)],
         );
         let (host, runtime) = host_over(&url, fleet).await;
 
-        let id = mention(&host, "agent-terminal", "w1:p1", "@[w1:p1] take a look").await.expect("the post");
+        let id = mention(&host, "redil", "w1:p1", "@[w1:p1] take a look").await.expect("the post");
 
         assert_eq!(id, "80");
         assert_eq!(posted_text(&seen), "@[local:user:ada+codex] take a look", "the mention is the board's own token");
         let labels = labels_of(&runtime, "w1:p1");
         assert_eq!(labels.get(crate::board::PROFILE_LABEL).map(String::as_str), Some("codex"));
-        assert_eq!(labels.get(crate::board::CHANNEL_LABEL).map(String::as_str), Some("agent-terminal"));
+        assert_eq!(labels.get(crate::board::CHANNEL_LABEL).map(String::as_str), Some("redil"));
         assert_eq!(labels.get(crate::board::LEAD_LABEL).map(String::as_str), Some("1"), "the channel had no lead, so it is one");
         assert_eq!(labels.get(hc::NAME_LABEL).map(String::as_str), Some("codex"), "the name the app draws does not change");
         assert_eq!(host.take_introductions(), vec!["codex".to_owned()], "its terminal never knew the board");
@@ -5328,15 +5328,15 @@ mod tests {
     #[tokio::test]
     async fn a_joiner_takes_a_profile_no_other_terminal_writes_as_and_does_not_take_the_lead() {
         let (url, seen) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"81"}}"#)]).await;
-        let mut lead = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
-        lead.labels = channels::labels("codex", "agent-terminal");
+        let mut lead = fake_pane("w1:p1", "w1", Some("/home/u/src/redil"));
+        lead.labels = channels::labels("codex", "redil");
         let fleet = channel_fleet(
-            vec![lead, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![lead, fake_pane("w1:p5", "w1", Some("/home/u/src/redil"))],
             vec![runtime_agent("w1:p1", "codex", None), runtime_agent("w1:p5", "codex", None)],
         );
         let (host, runtime) = host_over(&url, fleet).await;
 
-        mention(&host, "agent-terminal", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
+        mention(&host, "redil", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
 
         assert_eq!(posted_text(&seen), "@[local:user:ada+codex-2] take a look", "the second codex is `codex-2`");
         let labels = labels_of(&runtime, "w1:p5");
@@ -5352,16 +5352,16 @@ mod tests {
     #[tokio::test]
     async fn a_joiner_leads_a_channel_that_had_no_lead() {
         let (url, _) = board_pages(vec![Page::ok("POST", "/api/board/messages", r#"{"message":{"id":"82"}}"#)]).await;
-        let mut worker = fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"));
-        worker.labels = channels::labels("codex", "agent-terminal");
+        let mut worker = fake_pane("w1:p1", "w1", Some("/home/u/src/redil"));
+        worker.labels = channels::labels("codex", "redil");
         worker.parent = Some("w1:p0".into());
         let fleet = channel_fleet(
-            vec![worker, fake_pane("w1:p5", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![worker, fake_pane("w1:p5", "w1", Some("/home/u/src/redil"))],
             vec![runtime_agent("w1:p1", "codex", None), runtime_agent("w1:p5", "claude", None)],
         );
         let (host, runtime) = host_over(&url, fleet).await;
 
-        mention(&host, "agent-terminal", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
+        mention(&host, "redil", "w1:p5", "@[w1:p5] take a look").await.expect("the post");
 
         assert_eq!(labels_of(&runtime, "w1:p5").get(crate::board::LEAD_LABEL).map(String::as_str), Some("1"));
         let state = host.state.read().await;
@@ -5376,10 +5376,10 @@ mod tests {
     #[tokio::test]
     async fn a_mention_of_a_shell_is_refused_and_binds_nothing() {
         let (url, seen) = board_pages(Vec::new()).await;
-        let fleet = channel_fleet(vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))], Vec::new());
+        let fleet = channel_fleet(vec![fake_pane("w1:p1", "w1", Some("/home/u/src/redil"))], Vec::new());
         let (host, runtime) = host_over(&url, fleet).await;
 
-        let error = mention(&host, "agent-terminal", "w1:p1", "@[w1:p1] hello").await.expect_err("a shell cannot join");
+        let error = mention(&host, "redil", "w1:p1", "@[w1:p1] hello").await.expect_err("a shell cannot join");
 
         assert!(error.contains("shell, not an agent"), "{error}");
         assert!(labels_of(&runtime, "w1:p1").is_empty(), "nothing was labelled");
@@ -5393,10 +5393,10 @@ mod tests {
             vec![
                 RuntimeWorkspace {
                     id: "w1".into(),
-                    label: "agent-terminal".into(),
+                    label: "redil".into(),
                     worktree: Some(RuntimeWorktree {
-                        repo_key: "/home/u/src/agent-terminal/.git".into(),
-                        checkout_path: "/home/u/src/agent-terminal".into(),
+                        repo_key: "/home/u/src/redil/.git".into(),
+                        checkout_path: "/home/u/src/redil".into(),
                         linked: false,
                     }),
                 },
@@ -5415,7 +5415,7 @@ mod tests {
         );
         let (host, _) = host_over(&url, fleet).await;
 
-        let error = mention(&host, "agent-terminal", "w2:p1", "@[w2:p1] hello").await.expect_err("another workspace is not this channel");
+        let error = mention(&host, "redil", "w2:p1", "@[w2:p1] hello").await.expect_err("another workspace is not this channel");
 
         assert!(error.contains("w2:p1") && error.contains("not an agent bound"), "{error}");
         assert!(seen.lock().expect("the request log").is_empty(), "nothing reached the board");
@@ -5429,7 +5429,7 @@ mod tests {
                 pane: "t9".into(),
                 profile: "hermes".into(),
                 actor: "local:user:ada+hermes".into(),
-                channel: "agent-terminal".into(),
+                channel: "redil".into(),
                 kind: Some("hermes".into()),
                 parent: None,
                 lead: None,
@@ -5445,7 +5445,7 @@ mod tests {
                 pane: "t5".into(),
                 profile: "codex".into(),
                 actor: "local:user:ada+codex".into(),
-                channel: "agent-terminal".into(),
+                channel: "redil".into(),
                 kind: Some("codex".into()),
                 parent: None,
                 lead: Some(false),
@@ -5458,7 +5458,7 @@ mod tests {
                 driver: false,
             },
         ];
-        let lead = crate::board::workers::lead_of("agent-terminal", &workers).expect("a lead");
+        let lead = crate::board::workers::lead_of("redil", &workers).expect("a lead");
         assert_eq!(lead.pane, "t9", "the joined t5 does not displace the older lead");
     }
 
@@ -5775,7 +5775,7 @@ mod tests {
         phone
             .say(&ClientMsg::Post {
                 request: 8,
-                channel: ChannelId("agent-terminal".into()),
+                channel: ChannelId("redil".into()),
                 text: "@[w1:p1] take a look".into(),
                 thread: None,
                 mentions: vec![PaneId("w1:p1".into())],
@@ -6160,8 +6160,8 @@ mod tests {
     #[tokio::test]
     async fn a_goal_that_is_not_this_channels_or_is_over_is_not_closed() {
         let (url, seen) = board_pages(vec![Page::ok("GET", "/api/board/messages/40", GOAL_40)]).await;
-        match close_goal(&url, 21, "agent-terminal", "40").await {
-            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "#40 is not a goal of agent-terminal"),
+        match close_goal(&url, 21, "redil", "40").await {
+            ServerMsg::CloseGoalFailed { reason, .. } => assert_eq!(reason, "#40 is not a goal of redil"),
             other => panic!("expected a refusal, got {other:?}"),
         }
         let task = r#"{"message":{"id":"7","channel":"nails","text":"a task","task":{"state":"ready"}},"replies":[]}"#;
@@ -6287,14 +6287,14 @@ mod tests {
         let fleet = fleet_with(
             vec![RuntimeWorkspace {
                 id: "w1".into(),
-                label: "agent-terminal".into(),
+                label: "redil".into(),
                 worktree: Some(RuntimeWorktree {
-                    repo_key: "/home/u/src/agent-terminal/.git".into(),
-                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    repo_key: "/home/u/src/redil/.git".into(),
+                    checkout_path: "/home/u/src/redil".into(),
                     linked: false,
                 }),
             }],
-            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/redil"))],
             Vec::new(),
         );
         let runtime = Arc::new(FakeRuntime::new(fleet));
@@ -6307,10 +6307,10 @@ mod tests {
             Some(client::Client::for_test("http://127.0.0.1:4100/api/board", "local:user:ada")),
         );
         host.refresh().await.expect("the workspace is in the fleet");
-        assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("agent-terminal"));
+        assert_eq!(host.channel_of(&WorkspaceId("w1".into())).await.as_deref(), Some("redil"));
 
         let name = host
-            .start_when_shell_ready(&at_proto::Launcher { kind: "codex".into(), args: vec!["--tui".to_owned()] }, "w1:p1", Vec::new(), Some("agent-terminal"), None, &[])
+            .start_when_shell_ready(&at_proto::Launcher { kind: "codex".into(), args: vec!["--tui".to_owned()] }, "w1:p1", Vec::new(), Some("redil"), None, &[])
             .await
             .expect("codex starts");
         assert_eq!(name, "codex");
@@ -6324,7 +6324,7 @@ mod tests {
             Some(crate::board::Binding {
                 url: "http://127.0.0.1:4100/api/board".into(),
                 profile: "codex".into(),
-                channel: "agent-terminal".into(),
+                channel: "redil".into(),
             }),
             "{calls:?}"
         );
@@ -6412,8 +6412,8 @@ mod tests {
     #[tokio::test]
     async fn a_host_with_no_board_starts_an_agent_unbound() {
         let fleet = fleet_with(
-            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
-            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![fake_workspace("w1", "redil", Some(("/home/u/src/redil", false)))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/redil"))],
             Vec::new(),
         );
         let runtime = Arc::new(FakeRuntime::new(fleet));
@@ -6434,10 +6434,10 @@ mod tests {
         let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
-            path: "/home/u/src/agent-terminal-codex-2".into(),
+            path: "/home/u/src/redil-codex-2".into(),
         };
         let pane = host
-            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "agent-terminal", &tree, None)
+            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "redil", &tree, None)
             .await
             .expect("the worker starts");
         assert_eq!(pane, PaneId("w1:p2".into()));
@@ -6445,7 +6445,7 @@ mod tests {
         let carried = channels::starts_of(&fleet);
         assert_eq!(
             carried.iter().map(|start| (&start.channel[..], &start.lead.0[..], &start.worker.0[..])).collect::<Vec<_>>(),
-            vec![("agent-terminal", "w1:p1", "w1:p2")],
+            vec![("redil", "w1:p1", "w1:p2")],
             "the terminal itself says when the host started it, so a restarted host still draws the line"
         );
 
@@ -6455,7 +6455,7 @@ mod tests {
                 call,
                 Call::CreateTab { workspace, cwd, parent, .. }
                     if workspace == "w1"
-                        && cwd.as_deref() == Some("/home/u/src/agent-terminal-codex-2")
+                        && cwd.as_deref() == Some("/home/u/src/redil-codex-2")
                         && parent.as_deref() == Some("w1:p1")
             )),
             "the worker joins its lead's workspace, in its own tree, under the lead: {calls:?}"
@@ -6468,7 +6468,7 @@ mod tests {
                         && kind == "codex"
                         && pane == "w1:p2"
                         && binding.profile == "codex-2"
-                        && binding.channel == "agent-terminal"
+                        && binding.channel == "redil"
             )),
             "the profile is the branch's, and the channel is the lead's: {calls:?}"
         );
@@ -6487,7 +6487,7 @@ mod tests {
         worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
-            path: "/home/u/src/agent-terminal-codex-2".into(),
+            path: "/home/u/src/redil-codex-2".into(),
         }
     }
 
@@ -6509,7 +6509,7 @@ mod tests {
         let host = host.with_launch_roots(Some(roots));
         let terms = branch_terms();
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
+        host.start_worker("w1:p1", &codex, "redil", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) })).await.expect("the worker starts");
         let (args, env) = started_with(&runtime).expect("an agent started");
         assert_eq!(args, ["--approve-for-me", "-c", "features.hooks=true", "-c", "check_for_update_on_startup=false"]);
         let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
@@ -6518,7 +6518,7 @@ mod tests {
         assert_eq!(get("AT_GUARD_ACCESS"), Some("branch"));
         assert_eq!(get("AT_GUARD_DONE"), Some("pr"));
         assert_eq!(get("AT_GUARD_BRANCH"), Some("board/codex-2"));
-        assert_eq!(get("AT_GUARD_WORKTREE"), Some("/home/u/src/agent-terminal-codex-2"));
+        assert_eq!(get("AT_GUARD_WORKTREE"), Some("/home/u/src/redil-codex-2"));
         assert!(get("CODEX_HOME").is_some_and(|home| home.ends_with("/state/launch/branch/codex/codex")), "{env:?}");
         assert!(dir.join("state/launch/branch/codex/codex/hooks.json").is_file(), "the hook is there before the line is typed");
         let _ = std::fs::remove_dir_all(&dir);
@@ -6528,7 +6528,7 @@ mod tests {
     async fn a_worker_is_labelled_with_the_task_it_was_started_for() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        host.start_worker("w1:p1", &codex, "redil", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let labelled = runtime.calls().into_iter().find_map(|call| match call {
             Call::Label { labels, .. } if labels.contains_key(crate::board::STARTED_LABEL) => Some(labels),
             _ => None,
@@ -6540,7 +6540,7 @@ mod tests {
     async fn a_worker_without_terms_starts_exactly_as_before() {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &codex, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        host.start_worker("w1:p1", &codex, "redil", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let (args, env) = started_with(&runtime).expect("an agent started");
         assert_eq!(args, ["--approve-for-me"]);
         assert!(env.is_empty(), "{env:?}");
@@ -6551,7 +6551,7 @@ mod tests {
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let terms = branch_terms();
         let error = host
-            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "agent-terminal", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
+            .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "redil", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
             .await
             .expect_err("no unguarded agent");
         assert!(error.contains("no folder to keep an access preset's files in"), "{error}");
@@ -6564,10 +6564,10 @@ mod tests {
         let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
-            path: "/home/u/src/agent-terminal-codex-2".into(),
+            path: "/home/u/src/redil-codex-2".into(),
         };
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &codex, "agent-terminal", &tree, None).await.expect("the worker starts");
+        host.start_worker("w1:p1", &codex, "redil", &tree, None).await.expect("the worker starts");
         let mut turned = runtime_agent("w1:p2", "codex", Some("codex-2"));
         turned.status = Status::Working;
         turned.episode = Episode(2);
@@ -6577,17 +6577,17 @@ mod tests {
     }
 
     const TEAM_TASKS: &str = r#"{"tasks":[
-        {"message":{"id":"23","channel":"agent-terminal","text":"remind","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+hermes-7","until":"2026-12-02T11:00:00.000Z"}}},"replies":0},
-        {"message":{"id":"25","channel":"agent-terminal","text":"column","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+codex-2","until":"2026-12-02T11:00:00.000Z"}}},"replies":0}
+        {"message":{"id":"23","channel":"redil","text":"remind","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+hermes-7","until":"2026-12-02T11:00:00.000Z"}}},"replies":0},
+        {"message":{"id":"25","channel":"redil","text":"column","labels":{"goal":"23"},"task":{"state":"claimed","claim":{"actor":"local:user:ada+codex-2","until":"2026-12-02T11:00:00.000Z"}}},"replies":0}
     ],"cursor":"9"}"#;
 
     /// Goal #23: `hermes-7` leads it in `w1:p1` and `codex-2` in `w1:p2` holds
     /// its task #25.
     async fn goal_team(url: &str) -> (Arc<Host>, Arc<FakeRuntime>) {
         let member = |pane: &str, profile: &str, parent: Option<&str>| {
-            let mut made = fake_pane(pane, "w1", Some("/home/u/src/agent-terminal"));
+            let mut made = fake_pane(pane, "w1", Some("/home/u/src/redil"));
             made.parent = parent.map(str::to_owned);
-            made.labels = channels::labels(profile, "agent-terminal");
+            made.labels = channels::labels(profile, "redil");
             made.labels.insert(goals::GOAL_LABEL.to_owned(), "23".to_owned());
             made
         };
@@ -6597,7 +6597,7 @@ mod tests {
         );
         let (host, runtime) = host_over(url, fleet).await;
         let tasks = serde_json::from_str::<serde_json::Value>(TEAM_TASKS).expect("tasks");
-        host.directory.put("agent-terminal", serde_json::from_value(tasks["tasks"].clone()).expect("task threads"));
+        host.directory.put("redil", serde_json::from_value(tasks["tasks"].clone()).expect("task threads"));
         (host, runtime)
     }
 
@@ -6624,7 +6624,7 @@ mod tests {
         assert_eq!(notice.lead, Some(PaneId("w1:p1".into())));
         assert_eq!(notice.lead_name.as_deref(), Some("hermes 01"));
 
-        let log = host.channel_log("agent-terminal").await.expect("the log");
+        let log = host.channel_log("redil").await.expect("the log");
         let lines: Vec<&HostDid> = log.entries.iter().filter_map(|entry| match entry {
             ChannelEntry::Host { did: did @ HostDid::Wrote { .. }, .. } => Some(did),
             _ => None,
@@ -6639,7 +6639,7 @@ mod tests {
         late.say(&ClientMsg::TellLead { notice: notice.id.clone() }).await;
         late.until(|message| matches!(message, ServerMsg::LeadNotice(again) if again.state == NoticeState::Telling)).await;
         assert_eq!(prompts_to(&runtime, "w1:p2"), ["use sqlite"], "a retry sends the worker nothing");
-        assert_eq!(host.notices.of("agent-terminal").len(), 1, "and records no second line");
+        assert_eq!(host.notices.of("redil").len(), 1, "and records no second line");
         late.say(&ClientMsg::TellLead { notice: "nope".into() }).await;
         late.until(|message| matches!(message, ServerMsg::Refused { .. })).await;
     }
@@ -6650,7 +6650,7 @@ mod tests {
         host.send_from_app(&PaneId("w1:p1".into()), "how is it going", &[], &[]).await.expect("sent");
         host.ring("w1:p2", "board: task #25 is ready").await.expect("rung");
         assert_eq!(prompts_to(&runtime, "w1:p2").len(), 1);
-        assert!(host.notices.of("agent-terminal").is_empty());
+        assert!(host.notices.of("redil").is_empty());
         host.refresh().await.expect("the fleet");
         let state = host.state.read().await;
         let tells = |pane: &str| {
@@ -6671,10 +6671,10 @@ mod tests {
         let tree = worktree::Made {
             profile: "codex-2".into(),
             branch: "board/codex-2".into(),
-            path: "/home/u/src/agent-terminal-codex-2".into(),
+            path: "/home/u/src/redil-codex-2".into(),
         };
         let codex = crate::agents::Role { harness: "codex".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &codex, "agent-terminal", &tree, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
+        host.start_worker("w1:p1", &codex, "redil", &tree, Some(WorkerOf { goal: "40", task: "42", terms: None })).await.expect("the worker starts");
         let started = channels::starts_of(&runtime.snapshot().await.expect("the fleet"));
 
         assert!(host.retire_worker("w1:p2", "w1:p1", 1).await.expect("the worker ends"));
@@ -6691,7 +6691,7 @@ mod tests {
         assert_eq!(ends.len(), 1, "{ends:?}");
         assert_eq!(
             (&ends[0].channel[..], &ends[0].lead.0[..], &ends[0].worker.0[..], &ends[0].name[..]),
-            ("agent-terminal", "w1:p1", "w1:p2", "codex 01")
+            ("redil", "w1:p1", "w1:p2", "codex 01")
         );
         assert_eq!(ends[0].started, started.first().map(|start| start.at), "the start outlives the worker's own label");
         assert_eq!(channels::starts_of_ends(&ends).len(), 1, "and draws the started line after a restart");
@@ -6703,7 +6703,7 @@ mod tests {
         let tree = |profile: &str| worktree::Made {
             profile: profile.into(),
             branch: format!("board/{profile}"),
-            path: format!("/home/u/src/agent-terminal-{profile}"),
+            path: format!("/home/u/src/redil-{profile}"),
         };
         let args_of = |runtime: &FakeRuntime| {
             runtime
@@ -6719,22 +6719,22 @@ mod tests {
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let hermes = crate::agents::Role { harness: "hermes".into(), model: Some(model), effort: Some("high".into()) };
-        host.start_worker("w1:p1", &hermes, "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
+        host.start_worker("w1:p1", &hermes, "redil", &tree("hermes-2"), None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui", "--provider", "anthropic", "-m", "claude-sonnet-5-5"], "the TUI refuses --reasoning");
 
         let (host, runtime) = host_that_starts_into_w1(true).await;
         let bare = crate::agents::Role { harness: "hermes".into(), model: None, effort: None };
-        host.start_worker("w1:p1", &bare, "agent-terminal", &tree("hermes-2"), None).await.expect("the worker starts");
+        host.start_worker("w1:p1", &bare, "redil", &tree("hermes-2"), None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui"], "no config, the argv it always had");
     }
 
-    /// A host ready to start an agent into `w1` (the agent-terminal checkout),
+    /// A host ready to start an agent into `w1` (the redil checkout),
     /// with a board when `board`, and a runtime that opens the tab `w1:t2` and
     /// puts the pane `w1:p2` in it.
     async fn host_that_starts_into_w1(board: bool) -> (Host, Arc<FakeRuntime>) {
         let fleet = fleet_with(
-            vec![fake_workspace("w1", "agent-terminal", Some(("/home/u/src/agent-terminal", false)))],
-            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/agent-terminal"))],
+            vec![fake_workspace("w1", "redil", Some(("/home/u/src/redil", false)))],
+            vec![fake_pane("w1:p1", "w1", Some("/home/u/src/redil"))],
             Vec::new(),
         );
         let runtime = Arc::new(FakeRuntime::new(fleet).with_tab("w1:t2", "w1:p2"));
@@ -6774,7 +6774,7 @@ mod tests {
         assert_eq!(pane, PaneId("w1:p2".into()));
         assert_eq!(
             prompts_to(&runtime, "w1:p2"),
-            vec!["You are board profile hermes. Work in /home/u/src/agent-terminal. Pass --url http://127.0.0.1:4100/api/board --as hermes to every vb command.".to_owned()],
+            vec!["You are board profile hermes. Work in /home/u/src/redil. Pass --url http://127.0.0.1:4100/api/board --as hermes to every vb command.".to_owned()],
             "its tools never see the terminal's folder or BOARD_PROFILE"
         );
     }
@@ -6792,16 +6792,16 @@ mod tests {
     async fn a_ring_is_typed_into_the_agent_and_entered() {
         use crate::runtime::{RuntimeWorktree, RuntimeWorkspace};
 
-        let mut pane = fake_pane("t1", "w1", Some("/home/u/src/agent-terminal"));
+        let mut pane = fake_pane("t1", "w1", Some("/home/u/src/redil"));
         pane.labels.insert(crate::board::PROFILE_LABEL.into(), "codex".into());
-        pane.labels.insert(crate::board::CHANNEL_LABEL.into(), "agent-terminal".into());
+        pane.labels.insert(crate::board::CHANNEL_LABEL.into(), "redil".into());
         let fleet = fleet_with(
             vec![RuntimeWorkspace {
                 id: "w1".into(),
-                label: "agent-terminal".into(),
+                label: "redil".into(),
                 worktree: Some(RuntimeWorktree {
-                    repo_key: "/home/u/src/agent-terminal/.git".into(),
-                    checkout_path: "/home/u/src/agent-terminal".into(),
+                    repo_key: "/home/u/src/redil/.git".into(),
+                    checkout_path: "/home/u/src/redil".into(),
                     linked: false,
                 }),
             }],
@@ -6821,7 +6821,7 @@ mod tests {
         let host = host_with_runtime(runtime.clone());
         let line = crate::board::doorbell::Note::Ready {
             id: "12".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             assigned: None,
             wanted: None,
             goal: None,

@@ -1,6 +1,6 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/home_row.dart';
-import 'package:agent_terminal/state/workspace_goals.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/screens/home_row.dart';
+import 'package:redil/state/workspace_goals.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

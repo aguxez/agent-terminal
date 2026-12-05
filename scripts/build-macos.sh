@@ -93,7 +93,7 @@ case $mode in
 	run) flutter run -d macos --dart-define=AT_NATIVE_DIR="$out" ;;
 	build)
 		flutter build macos --release --dart-define=AT_NATIVE_DIR="$out"
-		echo "$root/app/build/macos/Build/Products/Release/agent_terminal.app"
+		echo "$root/app/build/macos/Build/Products/Release/redil.app"
 		;;
 	*) echo "usage: $0 [build|run]" >&2; exit 1 ;;
 esac

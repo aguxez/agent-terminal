@@ -1,5 +1,5 @@
-import 'package:agent_terminal/screens/fold_slot.dart';
-import 'package:agent_terminal/screens/page_turn.dart';
+import 'package:redil/screens/fold_slot.dart';
+import 'package:redil/screens/page_turn.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/notify/key.dart';
-import 'package:agent_terminal/proto/messages.dart';
+import 'package:redil/notify/key.dart';
+import 'package:redil/proto/messages.dart';
 import 'package:cryptography/cryptography.dart';
 
 /// The host's half of the construction, written here from `at-proto`'s

@@ -4,11 +4,11 @@
 /// another.
 library;
 
-import 'package:agent_terminal/notify/actions.dart';
-import 'package:agent_terminal/notify/inbox.dart';
-import 'package:agent_terminal/notify/key.dart';
-import 'package:agent_terminal/notify/post.dart';
-import 'package:agent_terminal/proto/messages.dart';
+import 'package:redil/notify/actions.dart';
+import 'package:redil/notify/inbox.dart';
+import 'package:redil/notify/key.dart';
+import 'package:redil/notify/post.dart';
+import 'package:redil/proto/messages.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';

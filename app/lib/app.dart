@@ -64,8 +64,8 @@ import 'voice/voice_input.dart';
 import 'voice/voice_model.dart';
 import 'voice/voice_native.dart';
 
-class AgentTerminalApp extends StatefulWidget {
-  const AgentTerminalApp({
+class RedilApp extends StatefulWidget {
+  const RedilApp({
     required this.native,
     required this.pairStore,
     required this.settingsStore,
@@ -99,10 +99,10 @@ class AgentTerminalApp extends StatefulWidget {
   final ShareSource? shares;
 
   @override
-  State<AgentTerminalApp> createState() => _AgentTerminalAppState();
+  State<RedilApp> createState() => _RedilAppState();
 }
 
-class _AgentTerminalAppState extends State<AgentTerminalApp> {
+class _RedilAppState extends State<RedilApp> {
   late final AppController _controller = AppController(
     native: widget.native,
     pairStore: widget.pairStore,
@@ -274,7 +274,7 @@ class _AgentTerminalAppState extends State<AgentTerminalApp> {
   }
 
   void _onLink(Uri uri) {
-    if (uri.scheme != 'agentterminal' || uri.host != 'pair') return;
+    if (uri.scheme != 'redil' || uri.host != 'pair') return;
     final link = uri.toString();
     if (!_controller.isPaired) {
       setState(() => _incomingLink = link);

@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:agent_terminal/notify/actions.dart';
-import 'package:agent_terminal/notify/post.dart';
+import 'package:redil/notify/actions.dart';
+import 'package:redil/notify/post.dart';
 
 /// What the app asked the shade to do, as a list: the plugin itself is not
 /// reachable from a test, so the seam is [NotificationPoster].

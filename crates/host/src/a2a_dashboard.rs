@@ -915,8 +915,8 @@ mod tests {
     #[test]
     fn the_query_is_decoded_and_unknown_keys_are_ignored() {
         assert_eq!(Filter::parse(""), Filter::default());
-        let filter = Filter::parse("workspace=agent%2Dterminal&session=40&a2a_only=true&junk=1&x");
-        assert_eq!(filter, Filter { workspace: Some("agent-terminal".into()), session: Some("40".into()), a2a_only: true });
+        let filter = Filter::parse("workspace=redil%2Dapp&session=40&a2a_only=true&junk=1&x");
+        assert_eq!(filter, Filter { workspace: Some("redil-app".into()), session: Some("40".into()), a2a_only: true });
         assert_eq!(Filter::parse("workspace=my+space%2Fx&a2a_only=0").workspace.as_deref(), Some("my space/x"));
         assert_eq!(Filter::parse("workspace=&session=").workspace, None);
         assert!(!Filter::parse("a2a_only=no").a2a_only);

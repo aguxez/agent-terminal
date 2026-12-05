@@ -1,4 +1,4 @@
-# agent-terminal: rules for agents
+# redil: rules for agents
 
 A phone client for herdr. Read `docs/ARCHITECTURE.md` first, then `docs/DECISIONS.md`.
 
@@ -75,9 +75,9 @@ Every tap that asks the host for something shows its effect at the tap, never af
 
 ## Git
 
-- **A worktree before the first edit.** Reading, searching, planning, reviewing and answering need no worktree; the first change to a file under `crates/`, `app/`, `packages/`, `scripts/`, `fixtures/` or `docs/` does. That change goes in your own worktree and branch (`git worktree add ../agent-terminal-<wp> -b <wp>`) and never in the main checkout, which stays on `main`. Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
+- **A worktree before the first edit.** Reading, searching, planning, reviewing and answering need no worktree; the first change to a file under `crates/`, `app/`, `packages/`, `scripts/`, `fixtures/` or `docs/` does. That change goes in your own worktree and branch (`git worktree add ../redil-<wp> -b <wp>`) and never in the main checkout, which stays on `main`. Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
 - Commit messages: imperative subject, body says why.
-- **Leave nothing behind.** The change that merges a PR also removes what the work made: `git worktree remove ../agent-terminal-<wp>`, `git branch -D <wp>` (a squash merge never marks the branch merged, so `-d` refuses), its scratch files (`$TMPDIR/<wp>-*`, `PROGRESS-<wp>.md`, capture scripts, logs), and the herdr sessions, `devbox-expose` slots, emulators, `systemd-run` units and `at-dev-*` device lines it started. Keep one only while a later step still needs it (an APK worktree, a branch waiting on Miguel to review) and say which and why in the reply. `git worktree list` goes back to the checkouts that were already there before you started.
+- **Leave nothing behind.** The change that merges a PR also removes what the work made: `git worktree remove ../redil-<wp>`, `git branch -D <wp>` (a squash merge never marks the branch merged, so `-d` refuses), its scratch files (`$TMPDIR/<wp>-*`, `PROGRESS-<wp>.md`, capture scripts, logs), and the herdr sessions, `devbox-expose` slots, emulators, `systemd-run` units and `at-dev-*` device lines it started. Keep one only while a later step still needs it (an APK worktree, a branch waiting on Miguel to review) and say which and why in the reply. `git worktree list` goes back to the checkouts that were already there before you started.
 
 ## Design
 

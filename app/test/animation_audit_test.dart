@@ -1,16 +1,16 @@
 import 'dart:async';
 
-import 'package:agent_terminal/design/motion.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/native/phone_sized_session.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/fold_slot.dart';
-import 'package:agent_terminal/screens/menu_parts.dart';
-import 'package:agent_terminal/screens/surface.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart' show TerminalView;
+import 'package:redil/design/motion.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/native/phone_sized_session.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/fold_slot.dart';
+import 'package:redil/screens/menu_parts.dart';
+import 'package:redil/screens/surface.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart' show TerminalView;
 import 'package:at_native/at_native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

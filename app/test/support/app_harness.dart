@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:agent_terminal/screen_awake.dart';
+import 'package:redil/screen_awake.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';

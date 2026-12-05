@@ -1,12 +1,12 @@
 import 'dart:convert';
 
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Long conversations as the app holds them, for the guards in `flutter test`

@@ -747,7 +747,7 @@ mod tests {
         let binding = Binding {
             url: "http://127.0.0.1:4100/api/board".into(),
             profile: "codex-2".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
         };
         assert_eq!(
             agent_line("codex", &["--tui".to_owned()], Some(&binding), None, &[]),
@@ -767,7 +767,7 @@ mod tests {
         let binding = Binding {
             url: "http://127.0.0.1:4100/api/board".into(),
             profile: "hermes-3".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
         };
         let args = ["--tui".to_owned()];
         assert_eq!(
@@ -797,7 +797,7 @@ mod tests {
         let binding = Binding {
             url: "http://127.0.0.1:4100/api/board".into(),
             profile: "hermes-3".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
         };
         let env = [
             ("HERMES_HOME".to_owned(), "/state/launch/branch/hermes/hermes".to_owned()),

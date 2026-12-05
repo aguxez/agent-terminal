@@ -3,10 +3,10 @@
 /// reachable from a test, so the seam is the data map a message carries.
 library;
 
-import 'package:agent_terminal/notify/actions.dart';
-import 'package:agent_terminal/notify/fcm.dart';
-import 'package:agent_terminal/notify/inbox.dart';
-import 'package:agent_terminal/notify/key.dart';
+import 'package:redil/notify/actions.dart';
+import 'package:redil/notify/fcm.dart';
+import 'package:redil/notify/inbox.dart';
+import 'package:redil/notify/key.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/notifications.dart';

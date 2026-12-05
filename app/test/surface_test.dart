@@ -1,7 +1,7 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/level_route.dart';
-import 'package:agent_terminal/screens/page_turn.dart';
-import 'package:agent_terminal/screens/surface.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/screens/level_route.dart';
+import 'package:redil/screens/page_turn.dart';
+import 'package:redil/screens/surface.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

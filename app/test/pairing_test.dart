@@ -1,9 +1,9 @@
 import 'dart:convert';
 
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/pairing/pairing_service.dart';
-import 'package:agent_terminal/proto/pair.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/pairing/pairing_service.dart';
+import 'package:redil/proto/pair.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -152,7 +152,7 @@ void main() {
 
     test('a pair link with a broken payload is named as such', () async {
       final service = _service(MockClient((_) async => http.Response('{}', 200)));
-      final outcome = await service.pairFromLink('agentterminal://pair?d=bm90IGpzb24');
+      final outcome = await service.pairFromLink('redil://pair?d=bm90IGpzb24');
       expect((outcome as PairFailed).kind, PairProblemKind.badPayload);
     });
   });

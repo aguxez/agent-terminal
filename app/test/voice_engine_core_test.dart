@@ -1,6 +1,6 @@
-import 'package:agent_terminal/voice/voice_engine_core.dart';
-import 'package:agent_terminal/voice/voice_frames.dart';
-import 'package:agent_terminal/voice/voice_session.dart';
+import 'package:redil/voice/voice_engine_core.dart';
+import 'package:redil/voice/voice_frames.dart';
+import 'package:redil/voice/voice_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The reducer-driven head of every test: voice on and ready.

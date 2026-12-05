@@ -64,7 +64,7 @@ impl Terminal {
         !self.ready || busy(self.status)
     }
 
-    /// An idle, ready terminal in `agent-terminal`, for tests to adjust with
+    /// An idle, ready terminal in `redil`, for tests to adjust with
     /// struct update.
     #[cfg(test)]
     pub(crate) fn test(pane: &str, profile: &str) -> Self {
@@ -72,7 +72,7 @@ impl Terminal {
             pane: pane.into(),
             profile: profile.into(),
             actor: format!("local:user:ada+{profile}"),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             kind: None,
             parent: None,
             lead: None,
@@ -600,18 +600,18 @@ mod tests {
     }
 
     fn ready(id: &str, assigned: Option<&str>) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: assigned.map(str::to_owned), wanted: None, goal: None }
+        Note::Ready { id: id.into(), channel: "redil".into(), assigned: assigned.map(str::to_owned), wanted: None, goal: None }
     }
 
     fn ready_for(id: &str, kind: &str) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: Some(kind.into()), goal: None }
+        Note::Ready { id: id.into(), channel: "redil".into(), assigned: None, wanted: Some(kind.into()), goal: None }
     }
 
     fn mention(id: &str, profile: &str) -> Note {
         Note::Mention {
             id: id.into(),
             root: "40".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             actor: format!("local:user:ada+{profile}"),
         }
     }
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(ring.pane, "t1");
         assert_eq!(
             ring.line,
-            "board: task #12 is ready in channel agent-terminal; read it with vb read 12, \
+            "board: task #12 is ready in channel redil; read it with vb read 12, \
              claim it with vb tasks claim 12, then do it and complete it with vb tasks complete 12. \
              If you need an answer, put the task on hold with vb tasks block 12 \"<question>\", not on your screen"
         );
@@ -703,7 +703,7 @@ mod tests {
     fn a_goals_opening_ring_says_to_ask_with_a_hold_too() {
         let mut lead = terminal("t5", "hermes-2", Status::Idle, 1);
         lead.goal = Some("40".into());
-        let opened = |terms: Option<&str>| Note::Opened { goal: "40".into(), channel: "agent-terminal".into(), terms: terms.map(str::to_owned) };
+        let opened = |terms: Option<&str>| Note::Opened { goal: "40".into(), channel: "redil".into(), terms: terms.map(str::to_owned) };
         let ask = "If you need an answer, put the task on hold with vb tasks block 40 \"<question>\", not on your screen";
         let ring = Doorbell::new().note(opened(None), std::slice::from_ref(&lead)).expect("a ring");
         assert!(ring.line.ends_with(ask), "{}", ring.line);
@@ -716,7 +716,7 @@ mod tests {
         let stuck = Note::Stuck {
             id: "289".into(),
             thread: "289/stuck".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             lead: "local:user:ada+hermes".into(),
             worker: "hermes 02".into(),
             holder: "local:user:ada+hermes-3".into(),
@@ -738,31 +738,31 @@ mod tests {
         let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
         worker.parent = Some("t2".into());
         let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
-        let said = Note::said("25", "25", "agent-terminal", None, None);
+        let said = Note::said("25", "25", "redil", None, None);
         let mut bell = Doorbell::new();
         let ring = bell.note(said.clone(), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2", "the lead, not the worker idle longest");
-        assert_eq!(ring.line, "board: a message for you, the lead, in #25 in channel agent-terminal; read it with vb read 25");
+        assert_eq!(ring.line, "board: a message for you, the lead, in #25 in channel redil; read it with vb read 25");
         assert_eq!(Doorbell::new().note(said, &terminals[..1]), None, "a channel with no lead bound here rings nobody");
     }
 
     #[test]
     fn a_reply_in_a_task_thread_names_the_task_in_its_line() {
         let terminals = vec![terminal("t2", "hermes", Status::Idle, 20)];
-        let with_goal = Note::said("61", "60", "agent-terminal", Some("40"), Some("60"));
+        let with_goal = Note::said("61", "60", "redil", Some("40"), Some("60"));
         assert_eq!(
             with_goal.line(),
-            "board: a message for you, the lead of goal #40, in #61 on task #60 in channel agent-terminal; read it with vb read 61"
+            "board: a message for you, the lead of goal #40, in #61 on task #60 in channel redil; read it with vb read 61"
         );
-        let without = Note::said("61", "60", "agent-terminal", None, Some("60"));
+        let without = Note::said("61", "60", "redil", None, Some("60"));
         let ring = Doorbell::new().note(without, &terminals).expect("a ring");
-        assert_eq!(ring.line, "board: a message for you, the lead, in #61 on task #60 in channel agent-terminal; read it with vb read 61");
+        assert_eq!(ring.line, "board: a message for you, the lead, in #61 on task #60 in channel redil; read it with vb read 61");
     }
 
     #[test]
     fn a_reply_while_no_lead_is_up_is_held_and_rung_when_one_comes() {
         let mut bell = Doorbell::new();
-        let said = Note::said("44", "40", "agent-terminal", Some("40"), None);
+        let said = Note::said("44", "40", "redil", Some("40"), None);
         let mut other = terminal("t6", "hermes-3", Status::Idle, 1);
         other.goal = Some("41".into());
         assert_eq!(bell.note(said, std::slice::from_ref(&other)), None, "goal 40's lead is not up");
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn a_reply_held_for_a_finished_goals_lead_goes_to_the_channels_lead() {
         let mut bell = Doorbell::new();
-        let said = Note::said("44", "40", "agent-terminal", Some("40"), None);
+        let said = Note::said("44", "40", "redil", Some("40"), None);
         let channel_lead = terminal("t2", "hermes", Status::Idle, 20);
         assert_eq!(bell.note(said, std::slice::from_ref(&channel_lead)), None);
         bell.release_finished(std::slice::from_ref(&channel_lead), |_, goal| goal == "41");
@@ -787,7 +787,7 @@ mod tests {
         let rings = bell.observe(&[channel_lead]);
         assert_eq!(rings.len(), 1);
         assert_eq!(rings[0].pane, "t2");
-        assert_eq!(rings[0].line, "board: a message for you, the lead, in #44 in channel agent-terminal; read it with vb read 44");
+        assert_eq!(rings[0].line, "board: a message for you, the lead, in #44 in channel redil; read it with vb read 44");
     }
 
     #[test]
@@ -797,7 +797,7 @@ mod tests {
         goal_lead.goal = Some("40".into());
         let channel_lead = terminal("t2", "hermes", Status::Idle, 20);
         let terminals = vec![goal_lead, channel_lead];
-        assert_eq!(bell.note(Note::said("44", "40", "agent-terminal", Some("40"), None), &terminals), None);
+        assert_eq!(bell.note(Note::said("44", "40", "redil", Some("40"), None), &terminals), None);
         bell.release_finished(&terminals, |_, _| true);
         assert_eq!(bell.observe(&terminals), Vec::new(), "its lead is still there, mid-turn");
     }
@@ -808,12 +808,12 @@ mod tests {
         let mut lead = terminal("t5", "hermes-2", Status::Idle, 1);
         lead.goal = Some("40".into());
         let terminals = vec![lead];
-        assert!(bell.note(Note::said("44", "40", "agent-terminal", Some("40"), None), &terminals).is_some());
+        assert!(bell.note(Note::said("44", "40", "redil", Some("40"), None), &terminals).is_some());
         assert!(
-            bell.note(Note::said("45", "40", "agent-terminal", Some("40"), None), &terminals).is_some(),
+            bell.note(Note::said("45", "40", "redil", Some("40"), None), &terminals).is_some(),
             "the lead's turn came and went between passes: no pass saw it busy"
         );
-        assert_eq!(bell.note(Note::said("45", "40", "agent-terminal", Some("40"), None), &terminals), None, "the same reply is not rung twice");
+        assert_eq!(bell.note(Note::said("45", "40", "redil", Some("40"), None), &terminals), None, "the same reply is not rung twice");
     }
 
     #[test]
@@ -822,14 +822,14 @@ mod tests {
         worker.parent = Some("t2".into());
         let working = vec![worker.clone(), terminal("t2", "hermes", Status::Working, 20)];
         let mut bell = Doorbell::new();
-        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &working), None, "a working lead waits");
+        assert_eq!(bell.note(Note::done("12", "redil", "codex-2", None), &working), None, "a working lead waits");
         let idle = vec![worker, terminal("t2", "hermes", Status::Idle, 30)];
         let rings = bell.observe(&idle);
         assert_eq!(rings.len(), 1);
         assert_eq!(rings[0].pane, "t2");
         assert_eq!(
             rings[0].line,
-            "board: codex-2 completed task #12 in channel agent-terminal on branch board/codex-2; \
+            "board: codex-2 completed task #12 in channel redil on branch board/codex-2; \
              review it and bring it into your branch"
         );
     }
@@ -839,7 +839,7 @@ mod tests {
         let mut worker = terminal("t3", "codex-2", Status::Idle, 5);
         worker.parent = Some("t2".into());
         let mut bell = Doorbell::new();
-        assert_eq!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &[worker.clone()]), None);
+        assert_eq!(bell.note(Note::done("12", "redil", "codex-2", None), &[worker.clone()]), None);
         let rings = bell.observe(&[worker, terminal("t8", "hermes", Status::Idle, 40)]);
         assert_eq!(rings.iter().map(|ring| ring.pane.as_str()).collect::<Vec<_>>(), ["t8"], "the lead that came hears it");
     }
@@ -851,7 +851,7 @@ mod tests {
         let terminals = vec![worker, terminal("t2", "hermes", Status::Idle, 20)];
         let mut bell = Doorbell::new();
         assert!(bell.note(ready("12", None), &terminals).is_some(), "the idle lead is told the task is ready");
-        assert!(bell.note(Note::done("12", "agent-terminal", "codex-2", None), &terminals).is_some());
+        assert!(bell.note(Note::done("12", "redil", "codex-2", None), &terminals).is_some());
     }
 
     #[test]
@@ -1007,7 +1007,7 @@ mod tests {
         let mut bell = Doorbell::new();
         let ring = bell.note(mention("40", "codex-2"), &terminals).expect("a ring");
         assert_eq!(ring.pane, "t2");
-        assert_eq!(ring.line, "board: you were mentioned in #40 in channel agent-terminal; read it with vb read 40");
+        assert_eq!(ring.line, "board: you were mentioned in #40 in channel redil; read it with vb read 40");
         assert_eq!(bell.note(mention("40", "codex-2"), &terminals), None, "one ring per thread and idle stretch");
     }
 
@@ -1046,7 +1046,7 @@ mod tests {
         let later = Note::Mention {
             id: "41".into(),
             root: "41".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             actor: "local:user:ada+codex-2".into(),
         };
         let ring = bell.note(later.clone(), &idle).expect("another ring");
@@ -1075,7 +1075,7 @@ mod tests {
         let mut bell = Doorbell::new();
         let ring = bell.note(mention("40", "codex-2"), &idle).expect("a ring");
         assert_eq!(ring.introduction, None);
-        assert_eq!(ring.line, "board: you were mentioned in #40 in channel agent-terminal; read it with vb read 40");
+        assert_eq!(ring.line, "board: you were mentioned in #40 in channel redil; read it with vb read 40");
     }
 
     #[test]

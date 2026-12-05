@@ -101,8 +101,8 @@ mod tests {
 
     #[test]
     fn a_squash_subject_names_its_pull_request_on_the_remotes_forge() {
-        let pr = merged_pr("Optimistic UI (goal #3410) (#173)", "https://user:tok@devbox.example:8451/aguxez/agent-terminal.git");
-        assert_eq!(pr, Some(PullRequest { number: 173, url: "https://devbox.example:8451/aguxez/agent-terminal/pulls/173".into(), state: PullState::Merged }));
+        let pr = merged_pr("Optimistic UI (goal #3410) (#173)", "https://user:tok@devbox.example:8451/aguxez/redil.git");
+        assert_eq!(pr, Some(PullRequest { number: 173, url: "https://devbox.example:8451/aguxez/redil/pulls/173".into(), state: PullState::Merged }));
         assert_eq!(merged_pr("Fix the thing", "https://forge/a/b"), None);
         assert_eq!(merged_pr("Fix (#2)", "git@forge:a/b.git"), None, "an ssh remote has no web address the host is sure of");
     }

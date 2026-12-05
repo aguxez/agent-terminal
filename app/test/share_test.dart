@@ -3,16 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/app_controller.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/share/share_in.dart';
-import 'package:agent_terminal/share/share_inbox.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/app_controller.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/share/share_in.dart';
+import 'package:redil/share/share_inbox.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_gateway.dart';

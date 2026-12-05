@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.aguxez.agent_terminal"
+    namespace = "com.redil.mobile"
     // flutter_local_notifications 23 needs 37; Flutter's default lags it.
     compileSdk = 37
     ndkVersion = "28.2.13676358"

@@ -1,13 +1,13 @@
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_peek.dart';
-import 'package:agent_terminal/screens/agent_peek_of.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/workspace_goals.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/agent_peek.dart';
+import 'package:redil/screens/agent_peek_of.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/workspace_goals.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -58,10 +58,10 @@ AppState _state(
       workspaces: [
         Workspace(
           id: 'w1',
-          label: 'agent-terminal',
-          repo: 'agent-terminal',
+          label: 'redil',
+          repo: 'redil',
           linkedWorktree: false,
-          path: '/home/aguxez/src/agent-terminal',
+          path: '/home/aguxez/src/redil',
           panes: [
             Pane(
               id: _paneId,

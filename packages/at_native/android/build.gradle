@@ -4,7 +4,7 @@
 // module copies them into a jniLibs source set so `flutter build apk` packages
 // lib/<abi>/libosewa.so and lib/<abi>/libghostty-vt.so.
 
-group = "dev.agentterminal.at_native"
+group = "com.redil.at_native"
 version = "1.0"
 
 buildscript {
@@ -34,7 +34,7 @@ def abis = (System.getenv("AT_ABIS") ?: "arm64-v8a x86_64").tokenize()
 def stagedJniLibs = new File(layout.buildDirectory.get().asFile, "stagedJniLibs")
 
 android {
-    namespace = "dev.agentterminal.at_native"
+    namespace = "com.redil.at_native"
 
     compileSdk = 36
     // The highest NDK any plugin in the app asks for (jni wants 28.2); the .so files here are prebuilt.

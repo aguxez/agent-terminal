@@ -1,16 +1,16 @@
 import 'dart:convert';
 
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/screens/markdown_view.dart';
-import 'package:agent_terminal/screens/media_tiles.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/markdown_view.dart';
+import 'package:redil/screens/media_tiles.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_terminal_carries_its_profile_and_channel_as_labels() {
         let labels: BTreeMap<String, String> =
-            [(PROFILE_LABEL.to_owned(), "codex-2".to_owned()), (CHANNEL_LABEL.to_owned(), "agent-terminal".to_owned())]
+            [(PROFILE_LABEL.to_owned(), "codex-2".to_owned()), (CHANNEL_LABEL.to_owned(), "redil".to_owned())]
                 .into_iter()
                 .collect();
         assert_eq!(
@@ -203,7 +203,7 @@ mod tests {
             Some(Binding {
                 url: "http://127.0.0.1:4100/api/board".into(),
                 profile: "codex-2".into(),
-                channel: "agent-terminal".into(),
+                channel: "redil".into(),
             })
         );
     }

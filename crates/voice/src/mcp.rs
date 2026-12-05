@@ -228,7 +228,7 @@ mod tests {
                 workspaces: vec![Workspace {
                     id: WorkspaceId("w1".into()),
                     label: "lab".into(),
-                    repo: Some("agent-terminal".into()),
+                    repo: Some("redil".into()),
                     linked_worktree: false,
                     path: Some("/tmp/lab".into()),
                     panes: vec![Pane {

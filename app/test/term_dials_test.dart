@@ -1,8 +1,8 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/goal_terms.dart';
-import 'package:agent_terminal/state/term_dials.dart';
-import 'package:agent_terminal/screens/term_dials.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/goal_terms.dart';
+import 'package:redil/state/term_dials.dart';
+import 'package:redil/screens/term_dials.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

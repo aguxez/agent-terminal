@@ -1240,8 +1240,8 @@ mod tests {
 
     #[tokio::test]
     async fn tasks_and_events_decode_into_typed_shapes() {
-        let claim = r#"{"tasks":[{"message":{"id":"12","channel":"agent-terminal","text":"fix it","by":{"actor":"local:user:ada+codex-2","principal":"local:user:ada","profile":"codex-2"},"task":{"state":"claimed","epoch":2,"claim":{"actor":"local:user:ada+codex-2","until":"2026-11-22T09:28:35.443Z"}}},"replies":0,"last":null}],"cursor":"9"}"#;
-        let events = r#"{"events":[{"cursor":"7","type":"task.ready","payload":{"id":"12"},"message":{"id":"12","channel":"agent-terminal","text":"fix it"}}],"cursor":"7"}"#;
+        let claim = r#"{"tasks":[{"message":{"id":"12","channel":"redil","text":"fix it","by":{"actor":"local:user:ada+codex-2","principal":"local:user:ada","profile":"codex-2"},"task":{"state":"claimed","epoch":2,"claim":{"actor":"local:user:ada+codex-2","until":"2026-11-22T09:28:35.443Z"}}},"replies":0,"last":null}],"cursor":"9"}"#;
+        let events = r#"{"events":[{"cursor":"7","type":"task.ready","payload":{"id":"12"},"message":{"id":"12","channel":"redil","text":"fix it"}}],"cursor":"7"}"#;
         let url = fake_board(vec![
             ("/api/board", discovery(WRITTEN_FOR)),
             ("/api/board/me", ME),
@@ -1252,7 +1252,7 @@ mod tests {
         let opened = Client::open(&url, Some("token".into())).await.expect("a board");
         let client = opened.client;
 
-        let claims = client.tasks("claimed", Some("agent-terminal")).await.expect("tasks decode");
+        let claims = client.tasks("claimed", Some("redil")).await.expect("tasks decode");
         let task = claims.first().and_then(|message| message.task.as_ref()).expect("a task");
         assert_eq!(task.state, "claimed");
         assert_eq!(task.claim.as_ref().map(|claim| claim.actor.as_str()), Some("local:user:ada+codex-2"));

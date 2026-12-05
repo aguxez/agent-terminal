@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/paste_media.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/paste_media.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A 160x120 PNG.

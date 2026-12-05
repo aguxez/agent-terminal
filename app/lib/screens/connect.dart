@@ -481,7 +481,7 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration.collapsed(
-              hintText: 'agentterminal://pair?d=…',
+              hintText: 'redil://pair?d=…',
               hintStyle: AtText.mono.copyWith(fontSize: 16, color: AtColors.mu),
             ),
           ),

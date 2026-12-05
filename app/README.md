@@ -1,4 +1,4 @@
-# agent_terminal
+# redil
 
 The Redil phone app (Flutter, Android first). See `docs/ARCHITECTURE.md` at the repo root.
 
@@ -16,5 +16,5 @@ in, so keep that folder. It runs unsandboxed and keeps its pairing in the
 login keychain.
 
 To pair, run `redil pair` on the host and open the link it prints on the
-Mac (the QR code needs a camera): `open 'agentterminal://pair?…'`.
+Mac (the QR code needs a camera): `open 'redil://pair?…'`.
 Camera, photos and voice are phone-only.

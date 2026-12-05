@@ -1,5 +1,5 @@
-import 'package:agent_terminal/voice/voice_native.dart';
-import 'package:agent_terminal/voice/voice_platform.dart';
+import 'package:redil/voice/voice_native.dart';
+import 'package:redil/voice/voice_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

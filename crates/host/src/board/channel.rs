@@ -1,8 +1,8 @@
 //! A workspace's channel: the board path its agents post to.
 //!
 //! A board channel is lowercase segments of `[a-z0-9][a-z0-9_-]*` joined by
-//! `/`, which a folder name is not always: `Agent Terminal` would be refused,
-//! so it is `agent-terminal`. Every workspace has one, made from the checkout
+//! `/`, which a folder name is not always: `Redil App` would be refused,
+//! so it is `redil-app`. Every workspace has one, made from the checkout
 //! it is (the repo's own name, so a worktree shares its main checkout's
 //! channel), else its folder, else its label.
 
@@ -64,10 +64,10 @@ mod tests {
 
     #[test]
     fn a_repo_names_the_channel_its_worktrees_share() {
-        assert_eq!(of(Some("/home/u/src/agent-terminal/.git"), "agent-terminal", None), "agent-terminal");
+        assert_eq!(of(Some("/home/u/src/redil/.git"), "redil", None), "redil");
         assert_eq!(
-            of(Some("/home/u/src/agent-terminal/.git"), "board-glue", Some("/home/u/src/agent-terminal-board-glue")),
-            "agent-terminal",
+            of(Some("/home/u/src/redil/.git"), "board-glue", Some("/home/u/src/redil-board-glue")),
+            "redil",
             "a worktree serves its repo's channel"
         );
         assert_eq!(of(None, "notes", Some("/home/u/.herdr/worktrees/nails/feat-sms")), "feat-sms");
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn an_awkward_folder_name_becomes_a_channel_the_board_takes() {
-        assert_eq!(of(None, "Agent Terminal", Some("/home/u/src/Agent Terminal")), "agent-terminal");
+        assert_eq!(of(None, "Redil App", Some("/home/u/src/Redil App")), "redil-app");
         assert_eq!(of(None, "Notes", Some("/home/u/notes/")), "notes");
         assert_eq!(of(None, "nails_2", None), "nails_2");
         assert_eq!(of(None, "dev env (copy)", None), "dev-env-copy");
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn every_segment_the_board_reads_is_one_it_accepts() {
-        for name in ["Agent Terminal", "src/../..", "café", "-x-", "a b c", "..."].map(slug) {
+        for name in ["Redil App", "src/../..", "café", "-x-", "a b c", "..."].map(slug) {
             assert!(!name.is_empty());
             let first = name.chars().next().unwrap_or('-');
             assert!(first.is_ascii_lowercase() || first.is_ascii_digit(), "{name}");

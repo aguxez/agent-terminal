@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 pub const PROTO_VERSION: u16 = 1;
 pub const GATEWAY_PORT: u16 = 7461;
 pub const PAIR_PORT: u16 = 7462;
-/// Scheme of the pairing link inside the QR code: `agentterminal://pair?d=<base64url(JSON PairCode)>`.
-pub const PAIR_SCHEME: &str = "agentterminal";
+/// Scheme of the pairing link inside the QR code: `redil://pair?d=<base64url(JSON PairCode)>`.
+pub const PAIR_SCHEME: &str = "redil";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -1236,7 +1236,7 @@ pub struct PushEnvelope {
 }
 
 pub const PUSH_VERSION: u16 = 1;
-pub const PUSH_INFO: &[u8] = b"agent-terminal push v1";
+pub const PUSH_INFO: &[u8] = b"redil push v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
@@ -1582,7 +1582,7 @@ pub struct SessionSummary {
     pub blocked: u32,
 }
 
-/// What the QR code carries, JSON inside base64url in `agentterminal://pair?d=`.
+/// What the QR code carries, JSON inside base64url in `redil://pair?d=`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairCode {
     pub v: u16,

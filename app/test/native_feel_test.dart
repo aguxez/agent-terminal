@@ -1,23 +1,23 @@
 // How the app behaves as a phone app: the system's insets and bars, touch, text
 // fields (docs/UI_AUDIT.md section 3).
-import 'package:agent_terminal/app.dart';
-import 'package:agent_terminal/design/layout.dart';
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/design/theme.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/pairing/pairing_service.dart';
-import 'package:agent_terminal/screens/attach_menu.dart';
-import 'package:agent_terminal/screens/camera_view.dart';
-import 'package:agent_terminal/screens/composer.dart';
-import 'package:agent_terminal/screens/connect.dart';
-import 'package:agent_terminal/screens/home.dart';
-import 'package:agent_terminal/screens/media_sheet.dart';
-import 'package:agent_terminal/screens/photo_viewer.dart';
-import 'package:agent_terminal/screens/question_controls.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/app.dart';
+import 'package:redil/design/layout.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/design/theme.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/pairing/pairing_service.dart';
+import 'package:redil/screens/attach_menu.dart';
+import 'package:redil/screens/camera_view.dart';
+import 'package:redil/screens/composer.dart';
+import 'package:redil/screens/connect.dart';
+import 'package:redil/screens/home.dart';
+import 'package:redil/screens/media_sheet.dart';
+import 'package:redil/screens/photo_viewer.dart';
+import 'package:redil/screens/question_controls.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,7 +100,7 @@ void main() {
       native.dispose();
       await gateway.stop();
     });
-    await tester.pumpWidget(AgentTerminalApp(
+    await tester.pumpWidget(RedilApp(
       native: native,
       pairStore: MemoryPairStore(pairing(gateway.port)),
       settingsStore: MemorySettingsStore(const Settings(theme: ThemeChoice.dark)),

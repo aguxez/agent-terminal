@@ -4,10 +4,10 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:agent_terminal/voice/voice_engine.dart';
-import 'package:agent_terminal/voice/voice_frames.dart';
-import 'package:agent_terminal/voice/voice_platform.dart';
-import 'package:agent_terminal/voice/voice_session.dart';
+import 'package:redil/voice/voice_engine.dart';
+import 'package:redil/voice/voice_frames.dart';
+import 'package:redil/voice/voice_platform.dart';
+import 'package:redil/voice/voice_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// 16 kHz mono silence, [ms] long.

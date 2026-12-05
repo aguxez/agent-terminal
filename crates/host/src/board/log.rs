@@ -1207,13 +1207,13 @@ mod tests {
     fn a_goal_whose_lead_never_started_reads_failed_while_its_task_stays_open() {
         let (messages, tasks) = goal_channel();
         let facts = GoalFacts {
-            unstarted: BTreeMap::from([("21".to_owned(), "no workspace serves agent-terminal".to_owned()), ("15".to_owned(), "stale".to_owned())]),
+            unstarted: BTreeMap::from([("21".to_owned(), "no workspace serves redil".to_owned()), ("15".to_owned(), "stale".to_owned())]),
             ..goal_facts()
         };
         let entries = entries(&messages, &tasks, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &faces(&[]), &facts, &[]);
         let line = goal_line(&entries, "21");
         assert_eq!(line.state, TaskState::Failed);
-        assert_eq!(line.result.as_deref(), Some("its lead didn't start · no workspace serves agent-terminal"));
+        assert_eq!(line.result.as_deref(), Some("its lead didn't start · no workspace serves redil"));
         assert_eq!((line.lead, line.closed, line.waiting), (None, None, None));
         assert_eq!(goal_line(&entries, "15").state, TaskState::Done, "a finished goal keeps the board's state whatever the host remembers");
     }

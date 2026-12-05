@@ -5,8 +5,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
 
 /// A gateway on 127.0.0.1 that answers Hello from the fixture lines, exactly
 /// like `redil serve` answers on its loopback port.

@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/voice/model_shelf.dart';
-import 'package:agent_terminal/voice/voice_model.dart';
+import 'package:redil/voice/model_shelf.dart';
+import 'package:redil/voice/voice_model.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 

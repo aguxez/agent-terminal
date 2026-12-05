@@ -1,4 +1,4 @@
-name: agent_terminal
+name: redil
 description: A phone client for herdr agents on a remote machine.
 publish_to: 'none'
 version: 0.1.0+1

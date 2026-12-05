@@ -1,4 +1,4 @@
-package dev.aguxez.agent_terminal
+package com.redil.mobile
 
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo

@@ -341,7 +341,7 @@ mod tests {
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), host.directory());
         let read: Vec<TaskThread> =
             serde_json::from_value(serde_json::from_str::<serde_json::Value>(tasks).expect("tasks")["tasks"].clone()).expect("threads");
-        glue.directory.put("agent-terminal", read);
+        glue.directory.put("redil", read);
         let mut bell = Doorbell::new();
         glue.tend_goals(&host, &mut bell, terminals).await;
         let closed = runtime
@@ -358,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_parked_goal_ends_its_idle_agents_and_leaves_one_mid_turn() {
-        let parked = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","goal.parked":"5"},"task":{"state":"ready"}}}]}"#;
+        let parked = r#"{"tasks":[{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40","goal.parked":"5"},"task":{"state":"ready"}}}]}"#;
         let mut terminals = goal_terminals();
         terminals.iter_mut().filter(|terminal| terminal.pane == "t7").for_each(|worker| worker.status = Status::Working);
         let (closed, _) = tended(parked, &terminals).await;
@@ -367,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_ends_the_lead_alone_and_marks_the_goal_restarted() {
-        let restart = r#"{"tasks":[{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40","goal.restart":"5"},"task":{"state":"claimed"}}}]}"#;
+        let restart = r#"{"tasks":[{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40","goal.restart":"5"},"task":{"state":"claimed"}}}]}"#;
         let (closed, written) = tended(restart, &goal_terminals()).await;
         assert_eq!(closed, ["t5"]);
         assert!(written.iter().any(|line| line.starts_with("POST /messages/40/labels") && line.contains("goal.restarted")), "{written:?}");
@@ -381,8 +381,8 @@ mod tests {
     fn thinker_with(kinds: DriverKinds, workers: Role) -> Option<Role> {
         let client = Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada");
         let glue = Glue::new(client, PathBuf::from("true"), crate::board::channels::Shared::new()).with_driver_kinds(kinds);
-        glue.settings.set("agent-terminal", AgentRole::Workers, Some(workers)).expect("the workers choice");
-        glue.thinker("agent-terminal")
+        glue.settings.set("redil", AgentRole::Workers, Some(workers)).expect("the workers choice");
+        glue.thinker("redil")
     }
 
     fn bare(harness: &str) -> Role {
@@ -412,12 +412,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_lead_and_a_thinker_read_a_note_as_its_edits_left_it() {
-        let listed = r#"{"threads":[{"message":{"id":"61","channel":"agent-terminal","text":"old words","labels":{"note":"1","note.blank":"1","note.files":"70"}},"replies":1,
+        let listed = r#"{"threads":[{"message":{"id":"61","channel":"redil","text":"old words","labels":{"note":"1","note.blank":"1","note.files":"70"}},"replies":1,
             "last":{"id":"70","re":"61","text":"files","attachments":[{"id":"a2","name":"prices.pdf"}]}}]}"#;
         let (url, seen) = recording_board(vec![("GET", "/threads", 200, listed)]).await;
         let (host, _) = goal_host(&url, &[]).await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), host.directory());
-        let read = glue.note_threads(&host, "agent-terminal").await.expect("the notes");
+        let read = glue.note_threads(&host, "redil").await.expect("the notes");
         let names: Vec<&str> = read[0].message.attachments.iter().map(|file| file.name.as_str()).collect();
         assert_eq!((read[0].message.text.as_str(), names), ("", vec!["prices.pdf"]));
         assert_eq!(lock(&seen).len(), 1, "the listing's last reply holds the files");
@@ -425,10 +425,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_note_and_a_thought_open_no_goal() {
-        let note = r#"{"message":{"id":"61","channel":"agent-terminal","text":"dark mode","labels":{"note":"1"}},"replies":[]}"#;
+        let note = r#"{"message":{"id":"61","channel":"redil","text":"dark mode","labels":{"note":"1"}},"replies":[]}"#;
         let (url, seen) = recording_board(vec![("GET", "/messages/61", 200, note), ("*", "", 200, r#"{"ok":true}"#)]).await;
         let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), crate::board::channels::Shared::new());
-        glue.open_goal("61", "agent-terminal").await;
+        glue.open_goal("61", "redil").await;
         assert_eq!(*lock(&seen), ["GET /messages/61"]);
     }
 }

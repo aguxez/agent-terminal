@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
-import 'package:agent_terminal/design/layout.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/pane_switcher.dart';
-import 'package:agent_terminal/screens/switcher_layer.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/layout.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/pane_switcher.dart';
+import 'package:redil/screens/switcher_layer.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

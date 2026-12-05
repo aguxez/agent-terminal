@@ -29,7 +29,7 @@ Future<void> main() async {
           forwardTarget: _fakeHost.isEmpty ? null : (_fakeHost, _fakePort),
         )
       : AtNative.load();
-  runApp(AgentTerminalApp(
+  runApp(RedilApp(
     native: native,
     pairStore: SecurePairStore(),
     settingsStore: SecureSettingsStore(),

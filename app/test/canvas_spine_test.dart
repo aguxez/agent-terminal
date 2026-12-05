@@ -1,4 +1,4 @@
-import 'package:agent_terminal/state/canvas_layout.dart';
+import 'package:redil/state/canvas_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

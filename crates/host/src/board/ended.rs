@@ -299,7 +299,7 @@ mod tests {
     fn end(worker: &str, at: i64) -> End {
         End {
             at,
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             lead: PaneId("t5".into()),
             worker: PaneId(worker.into()),
             name: "hermes 02".into(),
@@ -352,7 +352,7 @@ mod tests {
             ended.record(end(&format!("t{n}"), 1_795_340_000 + n)).expect("written");
         }
         ended.record(End { channel: "other".into(), ..end("t9", 1) }).expect("written");
-        let kept = |ends: Vec<End>| ends.into_iter().filter(|end| end.channel == "agent-terminal").map(|end| end.worker.0).collect::<Vec<_>>();
+        let kept = |ends: Vec<End>| ends.into_iter().filter(|end| end.channel == "redil").map(|end| end.worker.0).collect::<Vec<_>>();
         let here = kept(ended.all());
         assert_eq!(here.len(), 500, "the newest page's worth");
         assert_eq!(here.first().map(String::as_str), Some("t2"), "the two oldest went");
@@ -373,17 +373,17 @@ mod tests {
         let path = dir.join("board-ended.jsonl");
         std::fs::create_dir_all(&dir).expect("a folder");
         // A file an older host wrote holds worker lines only.
-        std::fs::write(&path, "{\"channel\":\"agent-terminal\",\"lead\":\"t5\",\"worker\":\"t7\",\"name\":\"hermes 02\",\"at\":10}\n").expect("an old file");
+        std::fs::write(&path, "{\"channel\":\"redil\",\"lead\":\"t5\",\"worker\":\"t7\",\"name\":\"hermes 02\",\"at\":10}\n").expect("an old file");
         let ended = Ended::open(path.clone());
-        let lead = LeadEnd { at: 20, channel: "agent-terminal".into(), goal: "19".into(), lead: PaneId("t5".into()), name: "hermes 03".into() };
+        let lead = LeadEnd { at: 20, channel: "redil".into(), goal: "19".into(), lead: PaneId("t5".into()), name: "hermes 03".into() };
         ended.record_lead(lead).expect("written");
         ended.record_lead(LeadEnd { at: 21, channel: "other".into(), goal: "4".into(), lead: PaneId("t9".into()), name: "codex 01".into() }).expect("written");
         drop(ended);
 
         let again = Ended::open(path);
-        assert_eq!(again.leads_of("agent-terminal"), [("19".to_owned(), "hermes 03".to_owned())].into());
+        assert_eq!(again.leads_of("redil"), [("19".to_owned(), "hermes 03".to_owned())].into());
         assert_eq!(again.all().len(), 1, "a lead is no ended worker: its channel draws no ended line for it");
-        assert_eq!(again.of("agent-terminal")[0].worker, PaneId("t7".into()), "the old line still reads");
+        assert_eq!(again.of("redil")[0].worker, PaneId("t7".into()), "the old line still reads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

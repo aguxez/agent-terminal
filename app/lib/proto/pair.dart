@@ -5,10 +5,10 @@ import 'dart:convert';
 
 import 'json.dart';
 
-const pairScheme = 'agentterminal';
+const pairScheme = 'redil';
 const pairHost = 'pair';
 
-/// What the QR code carries: base64url JSON inside `agentterminal://pair?d=`.
+/// What the QR code carries: base64url JSON inside `redil://pair?d=`.
 final class PairCode {
   const PairCode({
     required this.v,
@@ -131,7 +131,7 @@ final class PairRefused extends PairResponse {
 
 /// Why a scanned link could not become a [PairCode].
 enum PairLinkError {
-  /// Not an `agentterminal://pair` link at all.
+  /// Not a `redil://pair` link at all.
   notACode,
 
   /// The link, but its payload is not a pair code.
@@ -155,7 +155,7 @@ final class LinkRejected extends PairLinkResult {
 }
 
 abstract final class PairLink {
-  /// `agentterminal://pair?d=<base64url JSON PairCode>`, the exact string the QR code holds.
+  /// `redil://pair?d=<base64url JSON PairCode>`, the exact string the QR code holds.
   static String encode(PairCode code) {
     final payload = base64Url.encode(utf8.encode(jsonEncode(code.toJson()))).replaceAll('=', '');
     return '$pairScheme://$pairHost?d=$payload';

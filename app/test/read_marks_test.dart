@@ -1,9 +1,9 @@
 
-import 'package:agent_terminal/app_controller.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/state/channel_reads.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/app_controller.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/state/channel_reads.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 

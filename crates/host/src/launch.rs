@@ -386,17 +386,17 @@ mod tests {
             task: Some("3740".into()),
             terms: GoalTerms { done: at_proto::DoneMeans::Pr, access, back: None, ask: at_proto::AskWhen::AtBack },
             branch: "board/codex-2".into(),
-            worktree: "/src/agent-terminal-codex-2".into(),
+            worktree: "/src/redil-codex-2".into(),
         }
     }
 
     fn line(kind: &str, access: at_proto::Access, dir: &Path) -> String {
-        let governed = governed(kind, None, None, &held(access), &roots(dir), Path::new("/src/agent-terminal-codex-2")).expect("a known agent");
+        let governed = governed(kind, None, None, &held(access), &roots(dir), Path::new("/src/redil-codex-2")).expect("a known agent");
         crate::runtime::core::hc::agent_line(kind, &governed.launcher.args, None, None, &governed.env)
     }
 
     /// What every preset's line carries about the goal, whatever the harness.
-    const GOAL_ENV: &str = "AT_GUARD_GOAL=3726 AT_GUARD_ACCESS=<access> AT_GUARD_DONE=pr AT_GUARD_BRANCH=board/codex-2 AT_GUARD_WORKTREE=/src/agent-terminal-codex-2 AT_GUARD_TASK=3740";
+    const GOAL_ENV: &str = "AT_GUARD_GOAL=3726 AT_GUARD_ACCESS=<access> AT_GUARD_DONE=pr AT_GUARD_BRANCH=board/codex-2 AT_GUARD_WORKTREE=/src/redil-codex-2 AT_GUARD_TASK=3740";
 
     fn goal_env(access: &str) -> String {
         GOAL_ENV.replace("<access>", access)
@@ -418,9 +418,9 @@ mod tests {
             ("hermes", Ask, "hermes --tui", "ask", "hermes"),
             ("hermes", Branch, "hermes --tui", "branch", "hermes"),
             ("hermes", Full, "hermes --tui --yolo", "full", "hermes"),
-            ("agy", Ask, r#"agy --settings '{"toolPermission":"strict","trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "ask", "agy"),
-            ("agy", Branch, r#"agy --mode auto --sandbox --settings '{"trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "branch", "agy"),
-            ("agy", Full, r#"agy --dangerously-skip-permissions --settings '{"trustedWorkspaces":["/src/agent-terminal-codex-2"]}'"#, "full", "agy"),
+            ("agy", Ask, r#"agy --settings '{"toolPermission":"strict","trustedWorkspaces":["/src/redil-codex-2"]}'"#, "ask", "agy"),
+            ("agy", Branch, r#"agy --mode auto --sandbox --settings '{"trustedWorkspaces":["/src/redil-codex-2"]}'"#, "branch", "agy"),
+            ("agy", Full, r#"agy --dangerously-skip-permissions --settings '{"trustedWorkspaces":["/src/redil-codex-2"]}'"#, "full", "agy"),
         ];
         for (kind, access, command, word, folder) in cases {
             let own = match kind {
@@ -478,8 +478,8 @@ mod tests {
     #[test]
     fn a_goals_lead_works_on_the_goals_branch_beside_its_checkout() {
         assert_eq!(
-            goal_tree(Path::new("/home/u/src/agent-terminal"), "3726"),
-            Some(("goal-3726".to_owned(), PathBuf::from("/home/u/src/agent-terminal-goal-3726")))
+            goal_tree(Path::new("/home/u/src/redil"), "3726"),
+            Some(("goal-3726".to_owned(), PathBuf::from("/home/u/src/redil-goal-3726")))
         );
         assert_eq!(goal_tree(Path::new("/"), "3726"), None);
     }

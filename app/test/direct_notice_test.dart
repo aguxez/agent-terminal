@@ -1,9 +1,9 @@
 import 'dart:io';
 
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/derive.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Decision CN: a message to a worker is told to its goal's lead.

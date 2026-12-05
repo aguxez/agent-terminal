@@ -1,4 +1,4 @@
-package dev.aguxez.agent_terminal
+package com.redil.mobile
 
 import android.annotation.SuppressLint
 import android.content.Context

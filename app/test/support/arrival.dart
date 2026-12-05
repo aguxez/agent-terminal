@@ -1,6 +1,6 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/menu_parts.dart';
-import 'package:agent_terminal/screens/question_block.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/screens/menu_parts.dart';
+import 'package:redil/screens/question_block.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

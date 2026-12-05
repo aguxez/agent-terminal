@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 enum NotificationPermissionStatus {
-  /// The OS lets agent terminal notify.
+  /// The OS lets Redil notify.
   allowed,
 
   /// The phone's own settings block it: `// notifications` is one row.

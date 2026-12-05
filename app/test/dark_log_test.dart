@@ -1,7 +1,7 @@
-import 'package:agent_terminal/design/theme.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/screens/markdown_view.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/design/theme.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/screens/markdown_view.dart';
+import 'package:redil/state/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/long_log.dart';

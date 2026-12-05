@@ -1,10 +1,10 @@
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/home.dart';
-import 'package:agent_terminal/screens/voice_glyph.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/voice/voice_session.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/home.dart';
+import 'package:redil/screens/voice_glyph.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/voice/voice_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';

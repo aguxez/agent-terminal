@@ -1,12 +1,12 @@
 import 'dart:convert';
 
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/goal_view.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/derive.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/goal_view.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

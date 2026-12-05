@@ -116,7 +116,7 @@ mod tests {
     fn a_status_mark_comes_off_a_title() {
         assert_eq!(strip_status_glyph("✓ Two-way content"), "Two-way content");
         assert_eq!(strip_status_glyph("✳ Screenshots pipeline"), "Screenshots pipeline");
-        assert_eq!(strip_status_glyph("⠹ Fix landscape tablet underline | agent-terminal"), "Fix landscape tablet underline | agent-terminal");
+        assert_eq!(strip_status_glyph("⠹ Fix landscape tablet underline | redil"), "Fix landscape tablet underline | redil");
         assert_eq!(strip_status_glyph("✓ ⠼ two marks"), "two marks");
         assert_eq!(strip_status_glyph("aguxez@devbox: /tmp"), "aguxez@devbox: /tmp");
         assert_eq!(strip_status_glyph("  ✓  spaced"), "spaced");

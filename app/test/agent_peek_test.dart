@@ -1,9 +1,9 @@
-import 'package:agent_terminal/design/motion.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_peek.dart';
-import 'package:agent_terminal/screens/hold_to_terminate.dart';
-import 'package:agent_terminal/screens/question_block.dart';
-import 'package:agent_terminal/screens/strip_tile.dart';
+import 'package:redil/design/motion.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/agent_peek.dart';
+import 'package:redil/screens/hold_to_terminate.dart';
+import 'package:redil/screens/question_block.dart';
+import 'package:redil/screens/strip_tile.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

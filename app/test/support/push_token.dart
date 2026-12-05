@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:agent_terminal/notify/registrar.dart';
+import 'package:redil/notify/registrar.dart';
 
 /// A push token that can rotate, as FCM does on a reinstall.
 final class FakePushToken implements PushTokenSource {

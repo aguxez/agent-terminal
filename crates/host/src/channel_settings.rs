@@ -517,16 +517,16 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
         let dir = scratch("round-trip");
         let path = dir.join("redil").join("channel-settings.json");
         let store = Store::at(path.clone());
-        assert_eq!(store.own("agent-terminal").expect("no file is no settings"), Own::default());
+        assert_eq!(store.own("redil").expect("no file is no settings"), Own::default());
 
         let codex = role_with_effort("codex", Some((None, "gpt-6.2-sol")), "high");
         let hermes = role_with_effort("hermes", Some((Some("anthropic"), "claude-opus-5-5")), "xhigh");
-        store.set("agent-terminal", AgentRole::Workers, Some(codex.clone())).expect("set");
-        store.set("agent-terminal", AgentRole::Lead, Some(hermes.clone())).expect("set");
+        store.set("redil", AgentRole::Workers, Some(codex.clone())).expect("set");
+        store.set("redil", AgentRole::Lead, Some(hermes.clone())).expect("set");
         store.set("nails", AgentRole::Lead, Some(role("claude", None))).expect("set");
 
         let reread = Store::at(path.clone());
-        assert_eq!(reread.own("agent-terminal").expect("read"), Own { lead: Some(hermes), workers: Some(codex) });
+        assert_eq!(reread.own("redil").expect("read"), Own { lead: Some(hermes), workers: Some(codex) });
         assert_eq!(reread.own("nails").expect("read").lead, Some(role("claude", None)));
         let mode = std::fs::metadata(&path).expect("the file").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -574,13 +574,13 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
         let path = dir.join("channel-settings.json");
         std::fs::write(&path, "{ not json").expect("a bad file");
         let store = Store::at(path.clone());
-        let read = format!("{:#}", store.own("agent-terminal").expect_err("refused"));
+        let read = format!("{:#}", store.own("redil").expect_err("refused"));
         assert!(read.contains(&path.display().to_string()), "{read}");
-        let set = format!("{:#}", store.set("agent-terminal", AgentRole::Lead, None).expect_err("refused"));
+        let set = format!("{:#}", store.set("redil", AgentRole::Lead, None).expect_err("refused"));
         assert!(set.contains(&path.display().to_string()), "{set}");
         assert_eq!(std::fs::read_to_string(&path).expect("the file"), "{ not json", "a set never overwrites what it could not read");
-        std::fs::write(&path, r#"{"agent-terminal":{"lead":{"harness":"hermes"},"colour":1}}"#).expect("an unknown key");
-        assert!(format!("{:#}", store.own("agent-terminal").expect_err("refused")).contains("colour"));
+        std::fs::write(&path, r#"{"redil":{"lead":{"harness":"hermes"},"colour":1}}"#).expect("an unknown key");
+        assert!(format!("{:#}", store.own("redil").expect_err("refused")).contains("colour"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -669,7 +669,7 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
 
     #[test]
     fn workers_with_nothing_chosen_show_the_next_leads_harness() {
-        let channel = ChannelId("agent-terminal".into());
+        let channel = ChannelId("redil".into());
         let shown_for = |own: &Own, config: Option<&AgentsConfig>| match shown(channel.clone(), own, config, Some("codex")) {
             ServerMsg::ChannelSettings { lead, workers, .. } => (lead, workers),
             other => panic!("expected settings, got {other:?}"),
@@ -756,7 +756,7 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
             }),
         };
         let (mut write, mut lines) = phone(store.clone(), lists(vec![("codex", Ok(codex_catalog))])).await;
-        let channel = ChannelId("agent-terminal".into());
+        let channel = ChannelId("redil".into());
 
         say(&mut write, &ClientMsg::ReadChannelSettings { channel: channel.clone() }).await;
         match answer(&mut lines).await {
@@ -780,7 +780,7 @@ models = [{ id = "gpt-6.2-sol" }, { id = "gpt-6.2-terra" }]
             ServerMsg::ChannelSettings { workers, .. } => assert_eq!(workers, RoleSetting { choice: terra, own: true }),
             other => panic!("expected the fresh settings, got {other:?}"),
         }
-        assert_eq!(store.own("agent-terminal").expect("kept").workers, Some(role_with_effort("codex", Some((None, "gpt-6.2-terra")), "high")));
+        assert_eq!(store.own("redil").expect("kept").workers, Some(role_with_effort("codex", Some((None, "gpt-6.2-terra")), "high")));
 
         let typed = RoleChoice { harness: "codex".into(), model: Some(at_proto::Model { provider: None, id: "gpt-5".into() }), effort: None };
         say(&mut write, &ClientMsg::SetChannelSettings { request: 8, channel: channel.clone(), role: AgentRole::Lead, choice: Some(typed.clone()) }).await;

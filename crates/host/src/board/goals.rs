@@ -259,7 +259,7 @@ mod tests {
         Terminal {
             kind: Some("hermes".into()),
             parent: parent.map(str::to_owned),
-            cwd: Some("/home/u/src/agent-terminal".into()),
+            cwd: Some("/home/u/src/redil".into()),
             goal: goal.map(str::to_owned),
             ..Terminal::test(pane, &format!("hermes-{pane}"))
         }
@@ -276,13 +276,13 @@ mod tests {
     fn task(id: &str, goal: &str, state: &str, result: Option<&str>) -> TaskThread {
         let result = result.map_or_else(|| "null".to_owned(), |result| format!("\"{result}\""));
         thread(&format!(
-            r#"{{"message":{{"id":"{id}","channel":"agent-terminal","text":"t","labels":{{"goal":"{goal}"}},"task":{{"state":"{state}","by":"local:user:ada+hermes","result":{result}}}}}}}"#
+            r#"{{"message":{{"id":"{id}","channel":"redil","text":"t","labels":{{"goal":"{goal}"}},"task":{{"state":"{state}","by":"local:user:ada+hermes","result":{result}}}}}}}"#
         ))
     }
 
     #[test]
     fn a_goal_with_an_open_task_is_unfinished_and_its_own_root_does_not_count() {
-        let root = thread(r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"},"task":{"state":"claimed"}}}"#);
+        let root = thread(r#"{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40"},"task":{"state":"claimed"}}}"#);
         let tasks = [root.clone(), task("41", "40", "completed", Some("abc1234")), task("42", "40", "blocked", None), task("43", "50", "ready", None)];
         assert!(unfinished("40", &tasks), "a held task is not finished");
         let done = [root, task("41", "40", "completed", Some("abc1234")), task("42", "40", "canceled", None)];
@@ -321,7 +321,7 @@ mod tests {
         let goals: Vec<Goal> = (40..50).map(|id| goal(&id.to_string(), "ready")).collect();
         let none = BTreeSet::new();
         let expected: Vec<String> = (40..50).map(|id| id.to_string()).collect();
-        assert_eq!(plan("agent-terminal", &goals, &[], &none, &none), expected, "ten goals, ten leads, nobody waits");
+        assert_eq!(plan("redil", &goals, &[], &none, &none), expected, "ten goals, ten leads, nobody waits");
     }
 
     #[test]
@@ -329,7 +329,7 @@ mod tests {
         let goals = vec![goal("40", "claimed"), goal("41", "ready"), goal("42", "ready"), goal("43", "ready")];
         let booting: BTreeSet<String> = ["42".to_owned()].into();
         let up = vec![terminal("t5", Some("40"), None), terminal("t6", Some("41"), None)];
-        assert_eq!(plan("agent-terminal", &goals, &up, &booting, &BTreeSet::new()), ["43"]);
+        assert_eq!(plan("redil", &goals, &up, &booting, &BTreeSet::new()), ["43"]);
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
         let goals = vec![goal("40", "completed"), goal("41", "ready")];
         let leads = vec![terminal("t5", Some("40"), None)];
         let none = BTreeSet::new();
-        assert_eq!(plan("agent-terminal", &goals, &leads, &none, &none), ["41"]);
+        assert_eq!(plan("redil", &goals, &leads, &none, &none), ["41"]);
         assert_eq!(plan("other", &goals[1..], &leads, &none, &none), ["41"], "another channel's leads are not this one's");
     }
 
@@ -345,20 +345,20 @@ mod tests {
     fn another_channels_booting_lead_is_no_goal_here() {
         let goals = vec![goal("40", "ready"), goal("41", "ready"), goal("42", "ready")];
         let booting: BTreeSet<String> = ["90".to_owned()].into();
-        assert_eq!(plan("agent-terminal", &goals, &[], &booting, &BTreeSet::new()), ["40", "41", "42"]);
+        assert_eq!(plan("redil", &goals, &[], &booting, &BTreeSet::new()), ["40", "41", "42"]);
     }
 
     #[test]
     fn a_goal_whose_start_failed_waits_for_a_restart_not_a_retry() {
         let gave_up: BTreeSet<String> = ["40".to_owned()].into();
-        let plan = plan("agent-terminal", &[goal("40", "ready"), goal("41", "ready")], &[], &BTreeSet::new(), &gave_up);
+        let plan = plan("redil", &[goal("40", "ready"), goal("41", "ready")], &[], &BTreeSet::new(), &gave_up);
         assert_eq!(plan, ["41"]);
     }
 
     #[test]
     fn a_finished_goals_lead_ends_once_idle_holding_nothing_owed_nothing_and_without_workers() {
         let goals: BTreeMap<String, Vec<Goal>> =
-            [("agent-terminal".to_owned(), vec![goal("40", "completed"), goal("41", "canceled"), goal("42", "claimed")])].into();
+            [("redil".to_owned(), vec![goal("40", "completed"), goal("41", "canceled"), goal("42", "claimed")])].into();
         let terminals = vec![
             terminal("t5", Some("40"), None),
             terminal("t6", Some("41"), None),
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_finished_goals_lead_ends_on_the_pass_after_its_last_worker_retires() {
-        let goals: BTreeMap<String, Vec<Goal>> = [("agent-terminal".to_owned(), vec![goal("40", "completed")])].into();
+        let goals: BTreeMap<String, Vec<Goal>> = [("redil".to_owned(), vec![goal("40", "completed")])].into();
         let lead = terminal("t5", Some("40"), None);
         let worker = terminal("t6", Some("40"), Some("t5"));
         let with_worker = vec![lead.clone(), worker];
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn an_open_goals_lead_stays_while_its_task_waits_on_the_person() {
-        let goals: BTreeMap<String, Vec<Goal>> = [("agent-terminal".to_owned(), vec![goal("41", "blocked")])].into();
+        let goals: BTreeMap<String, Vec<Goal>> = [("redil".to_owned(), vec![goal("41", "blocked")])].into();
         let terminals = vec![terminal("t5", Some("41"), None)];
         let holding: BTreeSet<String> = ["local:user:ada+hermes-t5".to_owned()].into();
         assert_eq!(ending(&goals, &terminals, &holding, &BTreeSet::new()), Vec::new());
@@ -400,16 +400,16 @@ mod tests {
     #[test]
     fn a_finished_goal_leaves_only_its_own_root_and_nothing_open() {
         let lead = terminal("t5", Some("40"), None);
-        let made: TaskThread = thread(r#"{"message":{"id":"51","channel":"agent-terminal","text":"t","task":{"state":"blocked","by":"local:user:ada+hermes-t5"}}}"#);
+        let made: TaskThread = thread(r#"{"message":{"id":"51","channel":"redil","text":"t","task":{"state":"blocked","by":"local:user:ada+hermes-t5"}}}"#);
         let tasks = vec![
-            thread(r#"{"message":{"id":"40","channel":"agent-terminal","text":"g","labels":{"goal":"40"},"task":{"state":"canceled"}}}"#),
+            thread(r#"{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40"},"task":{"state":"canceled"}}}"#),
             task("50", "40", "blocked", None),
             task("52", "40", "ready", None),
             task("53", "40", "completed", Some("abc1234")),
             task("54", "40", "canceled", None),
             made,
             task("60", "41", "ready", None),
-            thread(r#"{"message":{"id":"61","channel":"agent-terminal","text":"no task"}}"#),
+            thread(r#"{"message":{"id":"61","channel":"redil","text":"no task"}}"#),
         ];
         assert_eq!(
             open_tasks("40", &tasks, std::slice::from_ref(&lead)),

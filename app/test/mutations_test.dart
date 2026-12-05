@@ -1,5 +1,5 @@
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/app_state.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Draws [host] as the state's host until the server's host is [host].

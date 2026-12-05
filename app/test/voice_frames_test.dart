@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:agent_terminal/voice/voice_frames.dart';
+import 'package:redil/voice/voice_frames.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Uint8List _host(int kind, List<int> payload) {

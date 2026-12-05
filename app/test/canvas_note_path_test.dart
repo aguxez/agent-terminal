@@ -1,24 +1,24 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_terminal/app.dart';
-import 'package:agent_terminal/app_controller.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/pairing/pair_store.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screen_awake.dart';
-import 'package:agent_terminal/screens/canvas/canvas_desk.dart';
-import 'package:agent_terminal/screens/canvas/canvas_foot.dart';
-import 'package:agent_terminal/screens/canvas/canvas_surface.dart';
-import 'package:agent_terminal/screens/canvas/canvas_note.dart';
-import 'package:agent_terminal/screens/workspace_view.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/canvas_acts.dart';
-import 'package:agent_terminal/state/canvas_aside.dart';
-import 'package:agent_terminal/state/media.dart';
-import 'package:agent_terminal/state/settings.dart';
-import 'package:agent_terminal/voice/voice_input.dart';
+import 'package:redil/app.dart';
+import 'package:redil/app_controller.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/pairing/pair_store.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screen_awake.dart';
+import 'package:redil/screens/canvas/canvas_desk.dart';
+import 'package:redil/screens/canvas/canvas_foot.dart';
+import 'package:redil/screens/canvas/canvas_surface.dart';
+import 'package:redil/screens/canvas/canvas_note.dart';
+import 'package:redil/screens/workspace_view.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/canvas_acts.dart';
+import 'package:redil/state/canvas_aside.dart';
+import 'package:redil/state/media.dart';
+import 'package:redil/state/settings.dart';
+import 'package:redil/voice/voice_input.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -222,7 +222,7 @@ Future<FakeGateway> _inWorkspace(WidgetTester tester, void Function(FakeGateway 
     native.dispose();
     await gw.stop();
   });
-  await tester.pumpWidget(AgentTerminalApp(
+  await tester.pumpWidget(RedilApp(
     native: native,
     pairStore: MemoryPairStore(pairing(gw.port)),
     settingsStore: MemorySettingsStore(),

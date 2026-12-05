@@ -1,4 +1,4 @@
-import 'package:agent_terminal/screens/two_fingers.dart';
+import 'package:redil/screens/two_fingers.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 

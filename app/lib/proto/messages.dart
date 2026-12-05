@@ -4370,4 +4370,4 @@ final class PushEnvelope {
 }
 
 const pushVersion = 1;
-const pushInfo = 'agent-terminal push v1';
+const pushInfo = 'redil push v1';

@@ -1,5 +1,5 @@
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/markdown_view.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/markdown_view.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

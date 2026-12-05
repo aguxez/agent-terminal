@@ -1,12 +1,12 @@
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/design/tokens.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/canvas/canvas_hold_ring.dart';
-import 'package:agent_terminal/screens/level_route.dart';
-import 'package:agent_terminal/screens/menu_parts.dart';
-import 'package:agent_terminal/screens/strip_tile.dart';
-import 'package:agent_terminal/screens/term_dials.dart';
-import 'package:agent_terminal/state/term_dials.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/design/tokens.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/canvas/canvas_hold_ring.dart';
+import 'package:redil/screens/level_route.dart';
+import 'package:redil/screens/menu_parts.dart';
+import 'package:redil/screens/strip_tile.dart';
+import 'package:redil/screens/term_dials.dart';
+import 'package:redil/state/term_dials.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

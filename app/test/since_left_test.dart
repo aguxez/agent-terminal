@@ -1,5 +1,5 @@
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/state/since_left.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/state/since_left.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final _now = DateTime(2026, 11, 14, 10, 24);

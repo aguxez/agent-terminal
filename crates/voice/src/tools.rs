@@ -1428,7 +1428,7 @@ mod tests {
                 workspaces: vec![Workspace {
                     id: WorkspaceId("w1".into()),
                     label: "lab".into(),
-                    repo: Some("agent-terminal".into()),
+                    repo: Some("redil".into()),
                     linked_worktree: false,
                     path: Some("/tmp/lab".into()),
                     panes: vec![hermes("w1:p1", "notes"), shell("w1:p2")],
@@ -1876,12 +1876,12 @@ mod tests {
                             workspaces: vec![Workspace {
                                 id: WorkspaceId("w1".into()),
                                 label: "redil".into(),
-                                repo: Some("agent-terminal".into()),
+                                repo: Some("redil".into()),
                                 linked_worktree: false,
-                                path: Some("/home/u/src/agent-terminal".into()),
+                                path: Some("/home/u/src/redil".into()),
                                 panes: vec![],
                                 channel: Some(ChannelSummary {
-                                    id: ChannelId("agent-terminal".into()),
+                                    id: ChannelId("redil".into()),
                                     on_hold: 0,
                                     in_play: 1,
                                     goals: vec![],

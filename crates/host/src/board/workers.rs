@@ -255,7 +255,7 @@ mod tests {
         Terminal {
             kind: Some(kind.into()),
             parent: parent.map(str::to_owned),
-            cwd: Some("/home/u/src/agent-terminal".into()),
+            cwd: Some("/home/u/src/redil".into()),
             ..Terminal::test(pane, pane)
         }
     }
@@ -265,11 +265,11 @@ mod tests {
     }
 
     fn ready(id: &str, wanted: Option<&str>) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: wanted.map(str::to_owned), goal: None }
+        Note::Ready { id: id.into(), channel: "redil".into(), assigned: None, wanted: wanted.map(str::to_owned), goal: None }
     }
 
     fn ready_in(id: &str, goal: &str) -> Note {
-        Note::Ready { id: id.into(), channel: "agent-terminal".into(), assigned: None, wanted: None, goal: Some(goal.into()) }
+        Note::Ready { id: id.into(), channel: "redil".into(), assigned: None, wanted: None, goal: Some(goal.into()) }
     }
 
     fn goal_lead(pane: &str, goal: &str) -> Terminal {
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn a_worker_whose_harness_exited_retires_without_a_finished_task() {
         let mut gone = exited_worker("t3", "t2");
-        gone.cwd = Some("/home/u/src/agent-terminal-t3".into());
+        gone.cwd = Some("/home/u/src/redil-t3".into());
         let terminals = vec![lead(), gone];
         let retired = retirable(&terminals, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(retired.iter().map(|retire| (&retire.pane[..], &retire.lead[..])).collect::<Vec<_>>(), [("t3", "t2")]);
@@ -319,9 +319,9 @@ mod tests {
     #[test]
     fn a_goal_lead_is_never_the_channels_lead() {
         let terminals = vec![goal_lead("t1", "40"), terminal("t9", "codex", None)];
-        assert_eq!(lead_of("agent-terminal", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
-        assert_eq!(lead_for("agent-terminal", Some("40"), &terminals).map(|lead| lead.pane.as_str()), Some("t1"));
-        assert_eq!(lead_of("agent-terminal", &terminals[..1]), None, "a channel of goal leads has no lead for old threads");
+        assert_eq!(lead_of("redil", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
+        assert_eq!(lead_for("redil", Some("40"), &terminals).map(|lead| lead.pane.as_str()), Some("t1"));
+        assert_eq!(lead_of("redil", &terminals[..1]), None, "a channel of goal leads has no lead for old threads");
     }
 
     #[test]
@@ -329,7 +329,7 @@ mod tests {
         let mut worker = finished_worker("t7");
         worker.parent = Some("t5".into());
         let mut goal = goal_lead("t5", "40");
-        goal.cwd = Some("/home/u/src/agent-terminal".into());
+        goal.cwd = Some("/home/u/src/redil".into());
         let retired = retirable(&[lead(), goal, worker], &BTreeSet::new(), &BTreeSet::new(), &everyone());
         assert_eq!(retired.iter().map(|retire| &retire.lead[..]).collect::<Vec<_>>(), ["t5"], "its goal's lead, not the channel's");
     }
@@ -340,7 +340,7 @@ mod tests {
         let starts = plan(&[ready("12", None)], &terminals, &Ledger::default());
         assert_eq!(
             starts,
-            vec![Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None }]
+            vec![Start { channel: "redil".into(), kind: "codex".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None }]
         );
     }
 
@@ -391,7 +391,7 @@ mod tests {
         let terminals = vec![lead()];
         let assigned = Note::Ready {
             id: "12".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             assigned: Some("local:user:ada+claude-2".into()),
             wanted: None,
             goal: None,
@@ -405,7 +405,7 @@ mod tests {
         let mention = Note::Mention {
             id: "40".into(),
             root: "40".into(),
-            channel: "agent-terminal".into(),
+            channel: "redil".into(),
             actor: "local:user:ada+codex".into(),
         };
         assert_eq!(plan(&[mention], &terminals, &Ledger::default()), Vec::new());
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn a_failed_driver_start_is_tried_again_once_its_wait_is_over() {
         let terminals = vec![lead()];
-        let start = Start { channel: "agent-terminal".into(), kind: "hermes".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None };
+        let start = Start { channel: "redil".into(), kind: "hermes".into(), lead: "t2".into(), task: "12".into(), goal: None, model: None, effort: None };
         let mut ledger = Ledger::default();
         ledger.record(&start);
         ledger.failed(&start, std::time::Duration::from_secs(600));
@@ -488,7 +488,7 @@ mod tests {
         let mut joined = terminal("t5", "claude", None);
         joined.lead = Some(false);
         let terminals = vec![joined, terminal("t9", "codex", None)];
-        assert_eq!(lead_of("agent-terminal", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
+        assert_eq!(lead_of("redil", &terminals).map(|lead| lead.pane.as_str()), Some("t9"));
     }
 
     #[test]
@@ -498,7 +498,7 @@ mod tests {
         let mut joined_now = terminal("t7", "codex", None);
         joined_now.lead = Some(true);
         assert_eq!(
-            lead_of("agent-terminal", &[joined_before, joined_now]).map(|lead| lead.pane.as_str()),
+            lead_of("redil", &[joined_before, joined_now]).map(|lead| lead.pane.as_str()),
             Some("t7"),
             "an agent marked not the lead stays one when the lead that made it so is gone"
         );
@@ -512,12 +512,12 @@ mod tests {
     }
 
     fn start(task: &str) -> Start {
-        Start { channel: "agent-terminal".into(), kind: "codex".into(), lead: "t2".into(), task: task.into(), goal: None, model: None, effort: None }
+        Start { channel: "redil".into(), kind: "codex".into(), lead: "t2".into(), task: task.into(), goal: None, model: None, effort: None }
     }
 
     fn finished_worker(pane: &str) -> Terminal {
         let mut worker = terminal(pane, "codex", Some("t2"));
-        worker.cwd = Some(format!("/home/u/src/agent-terminal-{pane}"));
+        worker.cwd = Some(format!("/home/u/src/redil-{pane}"));
         worker
     }
 
@@ -543,10 +543,10 @@ mod tests {
                 pane: "t3".into(),
                 since: 1,
                 profile: "t3".into(),
-                channel: "agent-terminal".into(),
-                tree: "/home/u/src/agent-terminal-t3".into(),
+                channel: "redil".into(),
+                tree: "/home/u/src/redil-t3".into(),
                 lead: "t2".into(),
-                lead_cwd: "/home/u/src/agent-terminal".into(),
+                lead_cwd: "/home/u/src/redil".into(),
             }]
         );
     }

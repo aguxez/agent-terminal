@@ -1,9 +1,9 @@
 import 'dart:io';
 
-import 'package:agent_terminal/proto/json.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/proto/pair.dart';
-import 'package:agent_terminal/state/derive.dart';
+import 'package:redil/proto/json.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/proto/pair.dart';
+import 'package:redil/state/derive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Every shape the Rust side puts on the wire, exactly as it emits it.
@@ -335,7 +335,7 @@ void main() {
   test('a pair link carries the code and rejects everything else', () {
     final code = PairCode.fromJson(lines.firstWhere((l) => l.containsKey('gateway_port')));
     final link = PairLink.encode(code);
-    expect(link, startsWith('agentterminal://pair?d='));
+    expect(link, startsWith('redil://pair?d='));
     final decoded = PairLink.decode(link);
     expect(decoded, isA<LinkCode>());
     expect((decoded as LinkCode).code.toJson(), equals(code.toJson()));
@@ -345,7 +345,7 @@ void main() {
       isA<LinkRejected>().having((r) => r.error, 'error', PairLinkError.notACode),
     );
     expect(
-      PairLink.decode('agentterminal://pair?d=%21%21'),
+      PairLink.decode('redil://pair?d=%21%21'),
       isA<LinkRejected>().having((r) => r.error, 'error', PairLinkError.badPayload),
     );
   });

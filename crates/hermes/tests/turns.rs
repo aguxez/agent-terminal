@@ -170,7 +170,7 @@ fn a_streaming_reply_is_incomplete() {
 #[test]
 fn every_tool_call_gets_a_title_from_its_arguments() {
     let turns = turns_from_messages(&[
-        calls("skill_view", r#"{"name":"agent-terminal-dev"}"#),
+        calls("skill_view", r#"{"name":"redil-dev"}"#),
         calls("execute_code", r#"{"code":"\nimport sqlite3, json\ndb = 1"}"#),
         calls("browser_exec", r##"{"code":"# Searching Amazon for paper towels\nnew_tab(1)","timeout_s":60}"##),
         calls("vision_analyze", r#"{"image_url":"/tmp/shot.png","question":"what is on the left?"}"#),
@@ -190,7 +190,7 @@ fn every_tool_call_gets_a_title_from_its_arguments() {
     assert_eq!(
         lines,
         [
-            "loaded agent-terminal-dev",
+            "loaded redil-dev",
             "ran import sqlite3, json",
             "ran # Searching Amazon for paper towels",
             "vision_analyze /tmp/shot.png",

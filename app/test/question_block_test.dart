@@ -1,6 +1,6 @@
-import 'package:agent_terminal/design/style.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/question_block.dart';
+import 'package:redil/design/style.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/question_block.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

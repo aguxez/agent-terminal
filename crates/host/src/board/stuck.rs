@@ -398,7 +398,7 @@ mod tests {
     }
 
     fn nudge(unled: bool) -> Act {
-        Act::Nudge { pane: "t7".into(), profile: "hermes-3".into(), task: "289".into(), epoch: 1, channel: "agent-terminal".into(), unled }
+        Act::Nudge { pane: "t7".into(), profile: "hermes-3".into(), task: "289".into(), epoch: 1, channel: "redil".into(), unled }
     }
 
     fn nudged(at: i64) -> Mark {
@@ -483,7 +483,7 @@ mod tests {
                 profile: "hermes-3".into(),
                 task: "289".into(),
                 epoch: 1,
-                channel: "agent-terminal".into(),
+                channel: "redil".into(),
                 lead: "local:user:ada+hermes".into(),
                 goal: None,
             }]

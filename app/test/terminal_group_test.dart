@@ -1,13 +1,13 @@
 import 'dart:typed_data';
 
-import 'package:agent_terminal/native/fake_at_native.dart';
-import 'package:agent_terminal/proto/messages.dart';
-import 'package:agent_terminal/screens/agent_peek.dart';
-import 'package:agent_terminal/screens/question_block.dart';
-import 'package:agent_terminal/screens/receiver_line.dart';
-import 'package:agent_terminal/screens/terminal.dart';
-import 'package:agent_terminal/state/app_state.dart';
-import 'package:agent_terminal/state/settings.dart';
+import 'package:redil/native/fake_at_native.dart';
+import 'package:redil/proto/messages.dart';
+import 'package:redil/screens/agent_peek.dart';
+import 'package:redil/screens/question_block.dart';
+import 'package:redil/screens/receiver_line.dart';
+import 'package:redil/screens/terminal.dart';
+import 'package:redil/state/app_state.dart';
+import 'package:redil/state/settings.dart';
 import 'package:at_native/at_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

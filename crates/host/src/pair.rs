@@ -21,7 +21,7 @@ pub struct PairOptions {
     pub mint_socket: Option<PathBuf>,
 }
 
-/// The link a phone opens: `agentterminal://pair?d=<base64url(JSON PairCode)>`.
+/// The link a phone opens: `redil://pair?d=<base64url(JSON PairCode)>`.
 pub fn link_for(code: &PairCode) -> Result<String> {
     let json = serde_json::to_vec(code)?;
     Ok(format!("{}://pair?d={}", PAIR_SCHEME, URL_SAFE_NO_PAD.encode(json)))
@@ -98,7 +98,7 @@ mod tests {
     fn the_link_is_the_scheme_plus_base64url_json() {
         let link = link_for(&code()).expect("link");
         let payload = link
-            .strip_prefix("agentterminal://pair?d=")
+            .strip_prefix("redil://pair?d=")
             .expect("the documented prefix");
         assert!(!payload.contains('='), "base64url without padding");
         let raw = URL_SAFE_NO_PAD.decode(payload).expect("base64url");

@@ -19,7 +19,7 @@ final class FakeAtNative implements AtNative {
   }) : _rawText = rawText ??
             const [
               r'$ cargo build',
-              '   Compiling agent-terminal v0.1.0',
+              '   Compiling redil v0.1.0',
               '    Finished `dev` profile in 1.42s',
               r'$ ',
             ];
