@@ -276,7 +276,7 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/home-sessions.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('home-sessions.png'));
     });
   });
 }

@@ -636,8 +636,8 @@ void main() {
         await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
       }
 
-      testWidgets('menu', (tester) => shot(tester, menu(state()), '../docs/screens/workspace-menu.png'));
-      testWidgets('form', (tester) => shot(tester, menu(state(), startAt: 4, worktreeStart: 'hermes'), '../docs/screens/workspace-new-worktree.png', before: () async {
+      testWidgets('menu', (tester) => shot(tester, menu(state()), 'workspace-menu.png'));
+      testWidgets('form', (tester) => shot(tester, menu(state(), startAt: 4, worktreeStart: 'hermes'), 'workspace-new-worktree.png', before: () async {
             await tester.enterText(find.bySemanticsLabel('Branch'), 'feat/sms');
             await tester.pump();
             FocusManager.instance.primaryFocus?.unfocus();
@@ -670,7 +670,7 @@ void main() {
           freshWorkspace: 'w9',
         )));
         await tester.pump(const Duration(milliseconds: 600));
-        await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/home-new-worktree-lit.png'));
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('home-new-worktree-lit.png'));
         await tester.pumpAndSettle();
       });
     });

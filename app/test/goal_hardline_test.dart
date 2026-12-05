@@ -107,7 +107,7 @@ void main() {
       expect(find.text('1 question waits for ${_clock(_back)}'), findsOneWidget);
       expect(find.byType(QuestionBlock), findsNothing);
       expect(find.textContaining('May I force-push'), findsNothing, reason: 'the question is held for the check-back time');
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/goal-question-parked.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goal-question-parked.png'));
     });
 
     testWidgets('asked, the goal reads needs you and the question has Deny, Allow and Widen', (tester) async {
@@ -119,7 +119,7 @@ void main() {
       expect(find.text('The other tasks are done.'), findsOneWidget);
       expect(find.text('Resume'), findsNothing, reason: 'a hard line has its own answers');
       expect(find.text('Force-push, for #40'), findsNothing, reason: 'the grant unfolds on a tap');
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/goal-question-asks.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goal-question-asks.png'));
 
       await tester.tap(find.text('Allow'));
       await tester.pumpAndSettle();
@@ -134,7 +134,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(answers, isEmpty, reason: 'opening Widen answers nothing');
       expect(find.text('until #40 closes'), findsOneWidget);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/goal-question-widen.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goal-question-widen.png'));
       await tester.tap(find.text('Force-push, for #40'));
       await tester.pumpAndSettle();
       expect(answers, [('44', HardLineAnswer.widen)]);
@@ -173,7 +173,7 @@ void main() {
 
       expect(find.text('Nothing past a hard line without you'), findsOneWidget);
       expect(find.text('you allowed force-push · delete-data'), findsOneWidget);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/goal-receipt-past.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goal-receipt-past.png'));
     });
   });
 

@@ -287,6 +287,6 @@ void main() {
     await _dictate(tester);
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pump(const Duration(seconds: 7));
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-voice.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-voice.png'));
   });
 }

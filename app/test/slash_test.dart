@@ -268,7 +268,7 @@ void main() {
     await tester.pumpAndSettle();
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-slash.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-slash.png'));
   });
 
   testWidgets('a sent command shows in mono', (tester) async {

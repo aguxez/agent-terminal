@@ -325,12 +325,12 @@ void main() {
     testWidgets('draws as screenshots for review, led and with no lead', (tester) async {
       await _mount(tester, _state());
       await tester.pumpAndSettle();
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/workspace.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('workspace.png'));
 
       await tester.pumpWidget(const SizedBox());
       await _mount(tester, _state(led: false));
       await tester.pumpAndSettle();
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/workspace-no-lead.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('workspace-no-lead.png'));
     });
 
     testWidgets("a lead's tile asks for its peek", (tester) async {
@@ -691,7 +691,7 @@ void main() {
     });
 
     testWidgets('a theme switched while it is open leaves no colour behind', (tester) async {
-      await switchesWhileOpen(tester, () => _app(_view(busy(), _Calls())), darkPath: '../docs/screens/workspace-dark.png');
+      await switchesWhileOpen(tester, () => _app(_view(busy(), _Calls())), darkPath: 'workspace-dark.png');
     });
 
     testWidgets('moving the camera builds no region again', (tester) async {

@@ -347,7 +347,7 @@ void main() {
         onRetry: () {},
         onPairAgain: () {},
       ),
-      '../docs/screens/home.png',
+      'home.png',
     );
   });
 
@@ -368,7 +368,7 @@ void main() {
         onRetry: () {},
         onPairAgain: () {},
       ),
-      '../docs/screens/home-offline.png',
+      'home-offline.png',
     );
   });
 
@@ -386,12 +386,12 @@ void main() {
 
   testWidgets('agent peek, approve', (tester) async {
     final state = _state(extra: const [_askedApprove]);
-    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w1:p1'), '../docs/screens/peek-approve.png');
+    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w1:p1'), 'peek-approve.png');
   });
 
   testWidgets('agent peek, choose', (tester) async {
     final state = _state(extra: const [_askedChoose]);
-    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w1:p2'), '../docs/screens/peek-choose.png');
+    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w1:p2'), 'peek-choose.png');
   });
 
   testWidgets('agent peek, a hold on a task of no goal: Resume and Reply', (tester) async {
@@ -399,7 +399,7 @@ void main() {
       r'{"type":"fleet","revision":4,"workspaces":[{"id":"w17","label":"nails","repo":"nails","linked_worktree":false,"panes":[{"id":"w17:p2","tab":2,"kind":{"kind":"agent","harness":{"name":"claude"},"status":"blocked","completion_seq":1,"state_change_seq":2},"title":"Backups","size":{"cols":120,"rows":40},"seen":false,"member":{"hold":"45"}}],"channel":{"id":"nails","on_hold":1,"in_play":1}}]}',
       r'{"type":"channel","channel":"nails","from":0,"entries":[{"kind":"task","id":"45","by":{"kind":"you"},"at":1795340210,"title":"Rotate the backups","state":"blocked","holder":{"kind":"agent","pane":"w17:p2","profile":"claude"},"hold":{"by":{"kind":"agent","pane":"w17:p2","profile":"claude"},"text":"Keep seven days of backups, or thirty?","at":1795340300}}]}',
     ]);
-    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w17:p2'), '../docs/screens/peek-hold.png');
+    await _screenshot(tester, _PeekOver(homeBehind(state), state, 'w17:p2'), 'peek-hold.png');
     expect(find.text('Resume'), findsOneWidget);
     expect(find.text('Reply'), findsOneWidget);
   });
@@ -416,7 +416,7 @@ void main() {
         onAnswer: (_) => fail('a secret is never answered from the peek'),
         onOpenTerminal: () => opened++,
       ),
-      '../docs/screens/peek-secret.png',
+      'peek-secret.png',
     );
     expect(find.text('hermes 01 needs your sudo password.'), findsOneWidget);
     expect(find.text('🔐 sudo password required'), findsOneWidget);
@@ -451,7 +451,7 @@ void main() {
     expect(tester.widget<TextField>(field).obscureText, isTrue);
     await tester.enterText(field, ' hunter 2 ');
     await tester.pump();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-secret.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-zen-secret.png'));
     await tester.tap(find.text('Send'));
     expect(answers.single, isA<ReplyAnswer>().having((a) => a.text, 'text', ' hunter 2 '));
   });
@@ -532,7 +532,7 @@ void main() {
     expect(find.text('Lint the repo'), findsOneWidget);
     expect(find.text('↳ terminal'), findsOneWidget);
     expect(find.text('27s'), findsOneWidget);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-subagents.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-zen-subagents.png'));
   });
 
   testWidgets('zen, background processes: counted beside the subagents, listed after them', (tester) async {
@@ -552,7 +552,7 @@ void main() {
     expect(find.text('↳ ready in 412 ms'), findsOneWidget);
     expect(find.text('5m 12s'), findsOneWidget);
     expect(find.text('sleep 240'), findsOneWidget);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-processes.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-zen-processes.png'));
   });
 
   testWidgets('terminal zen', (tester) async {
@@ -575,7 +575,7 @@ void main() {
         onRetry: () {},
         onSwitch: (_) {},
       ),
-      '../docs/screens/terminal-zen.png',
+      'terminal-zen.png',
     );
   });
 
@@ -603,7 +603,7 @@ void main() {
     )));
     await tester.enterText(find.byType(TextField), 'check the onboarding screens too');
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-offline.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-offline.png'));
   });
 
   testWidgets('zen says it is syncing until the turns arrive', (tester) async {
@@ -644,7 +644,7 @@ void main() {
       onSwitch: (_) {},
     )));
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-zen-working.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-zen-working.png'));
     expect(find.text('contemplating…'), findsOneWidget);
     expect(find.text('10m 1s'), findsOneWidget);
     expect(find.text('opus 5.5 · 22% context'), findsOneWidget);
@@ -880,7 +880,7 @@ void main() {
         onRetry: () {},
         onSwitch: (_) {},
       ),
-      '../docs/screens/terminal-zen-queue.png',
+      'terminal-zen-queue.png',
     );
   });
 
@@ -912,7 +912,7 @@ void main() {
         onRetry: () {},
         onSwitch: (_) {},
       ),
-      '../docs/screens/terminal-raw.png',
+      'terminal-raw.png',
     );
   });
 
@@ -923,7 +923,7 @@ void main() {
         pair: (_) async => const PairFailed(PairProblemKind.notACode),
         initial: ConnectState.scan,
       ),
-      '../docs/screens/connect-scan.png',
+      'connect-scan.png',
     );
   }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
@@ -936,7 +936,7 @@ void main() {
     await tester.pumpAndSettle();
     await expectLater(
       find.byType(MaterialApp),
-      matchesGoldenFile('../docs/screens/terminal-switcher.png'),
+      matchesGoldenFile('terminal-switcher.png'),
     );
   });
 
@@ -1453,7 +1453,7 @@ void main() {
         pair: (_) async => const PairFailed(PairProblemKind.notACode),
         initial: ConnectState.expired,
       ),
-      '../docs/screens/connect-expired.png',
+      'connect-expired.png',
     );
   }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
@@ -1477,7 +1477,7 @@ void main() {
         onDictation: (_) {},
         models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
       ),
-      '../docs/screens/settings.png',
+      'settings.png',
     );
   });
 
@@ -1496,7 +1496,7 @@ void main() {
           onRetry: () {},
           onPairAgain: () {},
         ),
-        '../docs/screens/home-dark.png',
+        'home-dark.png',
       );
     });
 
@@ -1519,7 +1519,7 @@ void main() {
           state,
           'w1:p1',
         ),
-        '../docs/screens/peek-approve-dark.png',
+        'peek-approve-dark.png',
       );
     });
 
@@ -1530,7 +1530,7 @@ void main() {
           pair: (_) async => const PairFailed(PairProblemKind.notACode),
           initial: ConnectState.scan,
         ),
-        '../docs/screens/connect-scan-dark.png',
+        'connect-scan-dark.png',
       );
     }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 
@@ -1554,7 +1554,7 @@ void main() {
           onDictation: (_) {},
           models: ModelShelf(root: () async => Directory.systemTemp, models: voiceModels),
         ),
-        '../docs/screens/settings-dark.png',
+        'settings-dark.png',
       );
     });
   });

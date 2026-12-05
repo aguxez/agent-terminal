@@ -591,7 +591,7 @@ void main() {
         expect(brought.bottom, lessThanOrEqualTo(780 - 28));
         expect(tester.getRect(find.text(canvasHint)).bottom, lessThan(shelf.top));
         expect(tester.takeException(), isNull);
-        await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-line-${width.toInt()}.png'));
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-line-${width.toInt()}.png'));
 
         await tester.pump(const Duration(seconds: 6));
         await tester.pumpAndSettle();
@@ -629,7 +629,7 @@ void main() {
       expect(canvas.bottom, 915);
       expect(tester.getRect(find.text('needs you')).top, greaterThan(line.bottom));
       expect(tester.takeException(), isNull);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-offline.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-offline.png'));
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -707,7 +707,7 @@ void main() {
       expect(screen.sent, isEmpty);
       expect(find.textContaining('// goes with it'), findsNothing);
       expect(tester.takeException(), isNull);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-new-goal.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-new-goal.png'));
     });
 
     testWidgets('joins the notes oldest first, however they stand on the canvas', (tester) async {
@@ -2124,7 +2124,7 @@ void main() {
         await decoded(tester);
 
         expect(tester.takeException(), isNull);
-        await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-edit.png'));
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-note-edit.png'));
       });
 
       testWidgets('one that did not go is sent again without what was taken off', (tester) async {
@@ -2172,7 +2172,7 @@ void main() {
       await decoded(tester);
 
       expect(tester.takeException(), isNull);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-note-media.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-note-media.png'));
     });
   });
 
@@ -2246,7 +2246,7 @@ void main() {
       for (final word in ['done', 'undo', 'clear']) {
         expect(enabled(tester, word), isTrue, reason: word);
       }
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-draw-pad.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-draw-pad.png'));
       await tester.tap(find.text('undo'));
       await tester.pumpAndSettle();
       expect(enabled(tester, 'done'), isTrue);
@@ -2556,7 +2556,7 @@ void main() {
 
     testWidgets('a suggestion files in one tap and the sheet closes', (tester) async {
       final screen = await opened(tester);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-brought.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-brought.png'));
 
       await tester.tap(find.bySemanticsLabel('File it in Reminder email before each booking, goal 23'));
       await tester.pumpAndSettle();
@@ -2739,7 +2739,7 @@ void main() {
       expect(button.height, greaterThanOrEqualTo(44));
       expect(button.left, greaterThanOrEqualTo(parked.right));
       expect(tester.takeException(), isNull);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-shelf-${width.toInt()}.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-shelf-${width.toInt()}.png'));
     });
   }
 
@@ -3928,7 +3928,7 @@ void main() {
       expect(ring(tester), 1);
       expect(tester.getCenter(find.descendant(of: find.byType(HoldRing), matching: find.byType(FadeTransition))), spot);
       expect(voice.started, 0);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-hold-ring.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-hold-ring.png'));
 
       await later(tester, 400);
       expect(voice.started, 1);
@@ -3937,7 +3937,7 @@ void main() {
       expect(_tile(draftNote), findsOneWidget);
       expect(_camera(tester).scale, greaterThan(before.scale), reason: 'the camera comes in');
       expect(find.text('listening · let go to check the words'), findsOneWidget);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-listening.png'));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-listening.png'));
 
       // A finger that wanders now neither pans nor gathers.
       await later(tester, 1000);

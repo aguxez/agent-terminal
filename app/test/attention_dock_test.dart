@@ -380,7 +380,7 @@ void main() {
         expect(words.top, greaterThanOrEqualTo(tester.getRect(find.text('#6 · waiting')).bottom - 0.5));
         expect(tester.takeException(), isNull);
         if (scale == 1) {
-          await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/canvas-task-${width.toInt()}.png'));
+          await expectLater(find.byType(MaterialApp), matchesGoldenFile('canvas-task-${width.toInt()}.png'));
         }
       }
     });
@@ -389,7 +389,7 @@ void main() {
   group('the dock', () {
     testWidgets('draws as screenshots for review', (tester) async {
       Future<void> shot(String name) =>
-          expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/dock-$name.png'));
+          expectLater(find.byType(MaterialApp), matchesGoldenFile('dock-$name.png'));
 
       await _mount(tester, _state());
       await _open(tester);

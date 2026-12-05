@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:redil/design/tokens.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/pairing/pairing_service.dart';
@@ -146,7 +148,7 @@ const _dark = bool.fromEnvironment('WORST_DARK');
 
 Future<void> _shoot(WidgetTester tester, String name) async {
   if (_shots.isEmpty) return;
-  await expectLater(find.byType(MaterialApp), matchesGoldenFile(Uri.file('$_shots/$name.png')));
+  await expectLater(find.byType(MaterialApp), matchesGoldenFile(File('$_shots/$name.png').absolute.uri));
 }
 
 /// [screen] drawn on every worst-case phone; [after] drives it further.

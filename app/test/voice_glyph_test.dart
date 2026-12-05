@@ -535,25 +535,25 @@ void main() {
       ..about = 'w1:p2'
       ..hear(0.75);
 
-    await _shot(tester, _home(_state(), voice: _Voice()), '../docs/screens/home-voice-off.png');
+    await _shot(tester, _home(_state(), voice: _Voice()), 'home-voice-off.png');
     await _shot(
       tester,
       _home(_state(), voice: _Voice(phase: VoicePhase.on)),
-      '../docs/screens/home-voice-on.png',
+      'home-voice-on.png',
     );
 
     final listening = _Voice(phase: VoicePhase.listening)..hear(0.85);
     await _shot(
       tester,
       _home(_state(), voice: listening),
-      '../docs/screens/home-voice-listening.png',
+      'home-voice-listening.png',
     );
 
     final speaking = _Voice(phase: VoicePhase.speaking)..hear(0.6);
     await _shot(
       tester,
       _home(_state(), voice: speaking),
-      '../docs/screens/home-voice-speaking.png',
+      'home-voice-speaking.png',
     );
     // The light starts when `about` names a row, so it is named after Home is up.
     lit.about = null;
@@ -563,11 +563,11 @@ void main() {
     // the light's clock starts on the first frame after it mounts
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/home-voice-lit.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('home-voice-lit.png'));
     await _shot(
       tester,
       _home(_state(connection: Connection.offline), voice: _Voice()),
-      '../docs/screens/home-voice-offline.png',
+      'home-voice-offline.png',
     );
   });
 }

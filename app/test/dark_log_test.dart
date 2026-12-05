@@ -13,12 +13,12 @@ void main() {
 
   testWidgets('zen switches while open, inline code and all', (tester) async {
     final state = zenState(zenTurns(3));
-    await switchesWhileOpen(tester, () => zenScreen(state), darkPath: '../docs/screens/terminal-zen-dark.png');
+    await switchesWhileOpen(tester, () => zenScreen(state), darkPath: 'terminal-zen-dark.png');
   });
 
   testWidgets('a goal switches while open, inline code and all', (tester) async {
     final state = goalState(8);
-    await switchesWhileOpen(tester, () => goalScreen(state), darkPath: '../docs/screens/goal-dark.png');
+    await switchesWhileOpen(tester, () => goalScreen(state), darkPath: 'goal-dark.png');
   });
 
   testWidgets('a switch parses each row shown once again, and a rebuild after it parses nothing', (tester) async {

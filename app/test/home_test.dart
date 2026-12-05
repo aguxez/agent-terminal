@@ -133,7 +133,7 @@ void main() {
     expect(_in('datfit', find.text('resting')), findsOneWidget);
     expect(_in('datfit', find.text('1 agent')), findsOneWidget);
     expect(find.text('2 goals need you'), findsOneWidget);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/home-goals.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('home-goals.png'));
 
     await tester.tap(_square('nails'));
     await tester.tap(find.text('nails'));
@@ -247,7 +247,7 @@ void main() {
   });
 
   testWidgets('dark, switched while open: rows, squares and the foot repaint', (tester) async {
-    await switchesWhileOpen(tester, () => frame(_home(_state(_many()))), darkPath: '../docs/screens/home-goals-dark.png');
+    await switchesWhileOpen(tester, () => frame(_home(_state(_many()))), darkPath: 'home-goals-dark.png');
   });
 
   test('a goal counts once however many rows share its channel', () {

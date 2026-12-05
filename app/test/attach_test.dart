@@ -516,7 +516,7 @@ void main() {
     await _attachVia(tester);
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-attached.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-attached.png'));
   });
 
   testWidgets('terminal with a photo sent and the + out', (tester) async {
@@ -524,7 +524,7 @@ void main() {
     mediaPreviews[_photoId] = MediaPreview(bytes: _png, width: 160, height: 120);
     await tester.pumpWidget(_screen(_state(turns: _turns('[{"id":"$_photoId","kind":"photo"}]'))));
     await _swipe(tester, const Offset(-80, 0));
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-attach.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-attach.png'));
   });
 
   testWidgets('the attach menu has Media and Files and no title, and closes without a choice on scrim, Back, drag or Esc',
@@ -815,7 +815,7 @@ void main() {
     await _filesVia(tester);
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-files.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-files.png'));
   });
 
   testWidgets('terminal with a photo and two files sent, the text under them', (tester) async {
@@ -829,6 +829,6 @@ void main() {
       ),
     )));
     await tester.pumpAndSettle();
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../docs/screens/terminal-files-sent.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('terminal-files-sent.png'));
   });
 }

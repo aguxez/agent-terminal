@@ -423,12 +423,12 @@ void main() {
       await expectLater(find.byType(MaterialApp), matchesGoldenFile(path));
     }
 
-    testWidgets('menu', (tester) => shot(tester, _menu(_state()), '../docs/screens/home-menu.png'));
-    testWidgets('form', (tester) => shot(tester, _menu(_state(), startAt: 2), '../docs/screens/home-new-workspace.png'));
+    testWidgets('menu', (tester) => shot(tester, _menu(_state()), 'home-menu.png'));
+    testWidgets('form', (tester) => shot(tester, _menu(_state(), startAt: 2), 'home-new-workspace.png'));
     testWidgets('refused', (tester) => shot(
           tester,
           _menu(_state(creation: const CreateRefused(reason: 'no folder ~/workspace/nail-development on devbox')), startAt: 2),
-          '../docs/screens/home-new-workspace-failed.png',
+          'home-new-workspace-failed.png',
         ));
   });
 
