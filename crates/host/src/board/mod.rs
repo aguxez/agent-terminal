@@ -28,6 +28,7 @@ pub mod log;
 pub mod notes;
 pub mod receipt;
 pub mod terms;
+pub mod took;
 #[cfg(test)]
 pub mod served;
 pub mod standing;

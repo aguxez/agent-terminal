@@ -23,6 +23,7 @@ use crate::board::{notes, standing};
 use crate::board::client::{Client, Event, Message, TaskThread};
 use crate::board::drivers::{DriverKinds, Drivers};
 use crate::board::{channels, direct, goals, worktree};
+use crate::board::took::{Owed, Step, Subject};
 use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
 use crate::board::workers::{self, Ledger};
@@ -99,6 +100,8 @@ pub struct Glue {
     kept: Mutex<BTreeMap<String, String>>,
     goals: Arc<Mutex<GoalRuns>>,
     canvas: Mutex<canvas::Runs>,
+    /// The notes and notices typed and not yet seen taken.
+    owed: Mutex<Owed>,
     /// The channel's headless worker drivers, when on.
     drivers: Option<Arc<Drivers>>,
     /// Which worker kinds run as headless drivers.
@@ -134,6 +137,7 @@ impl Glue {
             kept: Mutex::new(BTreeMap::new()),
             goals: Arc::default(),
             canvas: Mutex::default(),
+            owed: Mutex::default(),
             drivers: None,
             driver_kinds: DriverKinds::default(),
             driver_retry: DRIVER_RETRY,
@@ -355,6 +359,7 @@ impl Glue {
             self.tell_leads(&host, &mut bell, &terminals).await;
             self.refresh_channels(&host).await;
             self.tend_goals(&host, &mut bell, &terminals).await;
+            due |= self.settle_told(&host, &mut bell, &terminals, unix_now()).await;
             if self.mark_parked(&terminals) {
                 host.publish_board().await;
             }
@@ -1304,6 +1309,7 @@ impl Glue {
             let gave_up = lock(&self.goals).gave_up.contains(&notice.goal);
             if let Some(reason) = direct::unreachable(&notice.goal, finished, lead, gave_up, self.drivers.is_some()) {
                 bell.withdraw(&direct::thread(&notice.id));
+                lock(&self.owed).forget(&direct::thread(&notice.id));
                 host.notice_failed(&notice.id, &reason);
             }
         }
@@ -1314,6 +1320,72 @@ impl Glue {
         }
     }
 
+    /// Look at each line typed and not yet seen taken: record the taken ones,
+    /// and ring again for those whose backoff is over. Whether a note is to be
+    /// typed again.
+    async fn settle_told(&self, host: &Host, bell: &mut Doorbell, terminals: &[Terminal], now: i64) -> bool {
+        let owed = lock(&self.owed).all();
+        let mut notes_due = false;
+        let mut missed = BTreeSet::new();
+        for (key, typed) in owed {
+            if let Subject::Direct(ring) = &typed.subject {
+                let Note::Direct { notice, .. } = &ring.note else { continue };
+                if !host.notices().telling().iter().any(|telling| &telling.id == notice) {
+                    lock(&self.owed).forget(&key);
+                    continue;
+                }
+            }
+            let there = terminals.iter().any(|terminal| terminal.pane == typed.pane && terminal.profile == typed.profile);
+            let step = if there {
+                let took = host.took(&typed.pane, &typed.line).await;
+                lock(&self.owed).step(&key, &took, now.unsigned_abs())
+            } else {
+                // Whoever comes next may be typed to at once.
+                Step::Again
+            };
+            match (step, &typed.subject) {
+                (Step::Told, Subject::Note { .. }) => self.note_told(&key).await,
+                (Step::Told, Subject::Direct(ring)) => {
+                    if let Note::Direct { notice, .. } = &ring.note {
+                        host.notice_told(notice, &typed.pane).await;
+                    }
+                }
+                (Step::Missed(why), subject) => {
+                    let what = match subject {
+                        Subject::Note { goal } => format!("the notes for goal #{goal}"),
+                        Subject::Direct(ring) => {
+                            format!("the notice of a direct message for goal #{}", ring.note.goal().unwrap_or_default())
+                        }
+                    };
+                    missed.insert(format!("board: {} did not take {what}: {why}", typed.profile));
+                }
+                (Step::Again, Subject::Note { .. }) => {
+                    if !there {
+                        lock(&self.owed).forget(&key);
+                    }
+                    notes_due = true;
+                }
+                (Step::Again, Subject::Direct(ring)) => {
+                    if !there {
+                        lock(&self.owed).forget(&key);
+                    }
+                    bell.forget(&typed.profile, ring.note.thread());
+                    if let Some(sentence) = &ring.introduction {
+                        bell.introduce(&typed.profile, sentence);
+                    }
+                    if let Some(ring) = bell.note(ring.note.clone(), terminals) {
+                        self.deliver(host, bell, ring).await;
+                    }
+                }
+                (Step::Wait, _) => {}
+            }
+        }
+        for line in missed {
+            eprintln!("{line}");
+        }
+        notes_due
+    }
+
     /// Type one ring, unless the thread it names has moved on: the task was
     /// claimed meanwhile, or the mention was answered.
     async fn deliver(&self, host: &Host, bell: &mut Doorbell, ring: Ring) {
@@ -1321,16 +1393,29 @@ impl Glue {
             bell.forget(&ring.profile, ring.note.thread());
             return;
         }
+        // A line the lead already has, from a try whose proof came late, is
+        // not typed twice.
+        if let Note::Direct { notice, .. } = &ring.note {
+            if host.holds(&ring.pane, &ring.note.line()).await == Some(true) {
+                lock(&self.owed).forget(ring.note.thread());
+                host.notice_told(notice, &ring.pane).await;
+                return;
+            }
+        }
         let typed = host.ring(&ring.pane, &ring.line).await;
         if let Note::Direct { notice, .. } = &ring.note {
             match &typed {
-                Ok(()) => host.notice_told(notice, &ring.pane).await,
+                Ok(()) => {
+                    let subject = Subject::Direct(Box::new(ring.clone()));
+                    lock(&self.owed).typed(ring.note.thread(), &ring.pane, &ring.profile, &ring.note.line(), subject, unix_now().unsigned_abs());
+                }
                 // A lead that is busy by now hears later, as below. One that
                 // is idle and still did not take the line will not by itself,
                 // and the person is told so.
                 Err(error) if !host.busy(&ring.pane).await => {
                     eprintln!("board: telling {} of a direct message failed: {error:#}", ring.profile);
                     bell.forget(&ring.profile, ring.note.thread());
+                    lock(&self.owed).forget(ring.note.thread());
                     if let Some(sentence) = &ring.introduction {
                         bell.introduce(&ring.profile, sentence);
                     }
@@ -1987,7 +2072,7 @@ pub(crate) mod tests {
     use crate::runtime::{RuntimeAgent, Status};
     use crate::testing::recording_vb;
 
-    fn agent_on(pane: &str, status: Status, episode: u64) -> crate::runtime::RuntimeAgent {
+    pub(crate) fn agent_on(pane: &str, status: Status, episode: u64) -> crate::runtime::RuntimeAgent {
         crate::runtime::RuntimeAgent {
             pane_id: pane.into(),
             kind: Some("hermes".into()),
@@ -3580,7 +3665,7 @@ pub(crate) mod tests {
         (host, runtime)
     }
 
-    fn typed_into(runtime: &crate::runtime::fake::FakeRuntime, into: &str) -> Vec<String> {
+    pub(crate) fn typed_into(runtime: &crate::runtime::fake::FakeRuntime, into: &str) -> Vec<String> {
         runtime
             .calls()
             .into_iter()
@@ -3596,6 +3681,51 @@ pub(crate) mod tests {
         fleet.panes.iter().find(|candidate| candidate.id == pane)?.labels.get(&crate::board::stuck::mark_key("289")).cloned()
     }
 
+    pub(crate) fn you(text: &str) -> at_proto::Turn {
+        at_proto::Turn::You { text: text.into(), at: None, answered: false, queued: false, media: Vec::new() }
+    }
+
+    #[tokio::test]
+    async fn a_notice_the_lead_never_records_stays_owed_and_is_typed_again_after_a_backoff() {
+        use crate::board::took::{BACKOFF, PATIENCE};
+        let (host, runtime) = stuck_team("http://127.0.0.1:9/api/board", Status::Working).await;
+        host.give_transcript("w1:p1", Vec::new());
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        let idle = lead_of_40("w1:p1", Status::Idle);
+        let notice = host.notices().add(direct_draft("redil", "40"));
+        let state = || host.notices().get(&notice.id).map(|notice| notice.state);
+        let start = unix_now();
+        let missed = start + PATIENCE as i64 + 5;
+
+        glue.tell_leads(&host, &mut bell, &idle).await;
+        glue.settle_told(&host, &mut bell, &idle, start).await;
+        glue.settle_told(&host, &mut bell, &idle, missed).await;
+        glue.settle_told(&host, &mut bell, &idle, missed + BACKOFF as i64 - 1).await;
+        assert_eq!((typed_into(&runtime, "w1:p1").len(), state()), (1, Some(NoticeState::Telling)));
+
+        glue.settle_told(&host, &mut bell, &idle, missed + BACKOFF as i64).await;
+        let typed = typed_into(&runtime, "w1:p1");
+        assert_eq!(typed.len(), 2, "{typed:?}");
+        assert_eq!(typed[0], typed[1]);
+
+        host.give_transcript("w1:p1", vec![you(&typed[1])]);
+        glue.settle_told(&host, &mut bell, &idle, unix_now()).await;
+        assert_eq!((typed_into(&runtime, "w1:p1").len(), state()), (2, Some(NoticeState::Told)));
+    }
+
+    #[tokio::test]
+    async fn a_notice_the_lead_already_has_is_told_without_typing_it() {
+        let (host, runtime) = stuck_team("http://127.0.0.1:9/api/board", Status::Working).await;
+        let glue = Glue::new(Client::for_test("http://127.0.0.1:9/api/board", "local:user:ada"), PathBuf::from("vb"), host.directory());
+        let mut bell = Doorbell::new();
+        let notice = host.notices().add(direct_draft("redil", "40"));
+        host.give_transcript("w1:p1", vec![you(&Note::direct(&notice).line())]);
+        glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle)).await;
+        assert_eq!(typed_into(&runtime, "w1:p1"), Vec::<String>::new());
+        assert_eq!(host.notices().get(&notice.id).map(|notice| notice.state), Some(NoticeState::Told));
+    }
+
     fn direct_draft(channel: &str, goal: &str) -> direct::Draft {
         direct::Draft {
             at: 1_796_206_380,
@@ -3609,7 +3739,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn lead_of_40(pane: &str, status: Status) -> Vec<Terminal> {
+    pub(crate) fn lead_of_40(pane: &str, status: Status) -> Vec<Terminal> {
         vec![Terminal { goal: Some("40".into()), kind: Some("hermes".into()), status, ..Terminal::test(pane, "hermes") }]
     }
 
@@ -3629,6 +3759,9 @@ pub(crate) mod tests {
             glue.deliver(&host, &mut bell, ring).await;
         }
         glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle)).await;
+        assert_eq!(host.notices().get(&notice.id).map(|notice| notice.state), Some(NoticeState::Telling), "typed, not yet seen taken");
+        runtime.set_agent(agent_on("w1:p1", Status::Working, 2));
+        glue.settle_told(&host, &mut bell, &lead_of_40("w1:p1", Status::Working), unix_now()).await;
         let typed = typed_into(&runtime, "w1:p1");
         assert_eq!(
             typed,
@@ -3656,8 +3789,10 @@ pub(crate) mod tests {
 
         host.notices().again(&gone.id).expect("it failed");
         glue.tell_leads(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle)).await;
-        assert_eq!(state(&gone.id), Some(NoticeState::Told));
         assert_eq!(typed_into(&runtime, "w1:p1").len(), 1);
+        host.give_transcript("w1:p1", vec![you(&typed_into(&runtime, "w1:p1")[0])]);
+        glue.settle_told(&host, &mut bell, &lead_of_40("w1:p1", Status::Idle), unix_now()).await;
+        assert_eq!(state(&gone.id), Some(NoticeState::Told));
 
         let unstarted = host.notices().add(direct_draft("redil", "41"));
         glue.tell_leads(&host, &mut bell, &[]).await;

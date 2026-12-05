@@ -23,6 +23,7 @@ use crate::state::lock;
 use crate::adapters;
 use crate::attachments;
 use crate::asked::Asked;
+use crate::board::took::{self, Took};
 use crate::board::{channels, client, direct, goals, log, worktree};
 pub use crate::board::drivers::DriverKinds;
 use crate::checkout::Checkouts;
@@ -247,6 +248,10 @@ pub struct Host {
     /// The workers the host ended, per channel, for the log's `ended` lines.
     ended: Arc<crate::board::ended::Ended>,
     notices: Arc<direct::Store>,
+    /// The transcripts a test gives its panes, in place of the harness's own
+    /// files.
+    #[cfg(test)]
+    transcripts: Mutex<std::collections::BTreeMap<String, Vec<Turn>>>,
     /// Each channel's own lead and workers harness and model (decision BO).
     channel_settings: Arc<crate::channel_settings::Store>,
     /// Each goal's grants the guard reads, which the host alone writes.
@@ -342,6 +347,8 @@ impl Host {
             agents: None,
             ended: Arc::new(crate::board::ended::Ended::in_memory()),
             notices: Arc::new(direct::Store::in_memory()),
+            #[cfg(test)]
+            transcripts: Mutex::default(),
             channel_settings: Arc::new(crate::channel_settings::Store::in_memory()),
             grants: Arc::new(crate::board::hardline::Store::none()),
             model_lists: Arc::default(),
@@ -634,6 +641,42 @@ impl Host {
     /// it starts).
     pub(crate) async fn ring(&self, pane: &str, line: &str) -> Result<()> {
         self.send(&PaneId(pane.to_owned()), line, &[], &[]).await
+    }
+
+    /// Whether the agent in `pane` took `line`, typed to it, as one look shows.
+    pub(crate) async fn took(&self, pane: &str, line: &str) -> Took {
+        let held = self.holds(pane, line).await;
+        took::judge(held, self.busy(pane).await)
+    }
+
+    /// Whether the transcript of the agent in `pane` holds `line`; None when
+    /// it cannot be read, or the harness names no conversation to read.
+    pub(crate) async fn holds(&self, pane: &str, line: &str) -> Option<bool> {
+        self.transcript(pane).await.map(|turns| took::holds(&turns, line))
+    }
+
+    #[cfg(not(test))]
+    async fn transcript(&self, pane: &str) -> Option<Vec<Turn>> {
+        let kind = self.live_kind(&PaneId(pane.to_owned())).await.ok()?;
+        let adapter = adapters::for_pane(&kind)?;
+        let screen = self.screen(pane).await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let view = screen.view();
+            let (turns, _) = adapter.turns_with_media(&view)?;
+            (!turns.is_empty() || adapter.session_id(&view).is_some()).then_some(turns)
+        })
+        .await
+        .ok()?
+    }
+
+    #[cfg(test)]
+    async fn transcript(&self, pane: &str) -> Option<Vec<Turn>> {
+        lock(&self.transcripts).get(pane).cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn give_transcript(&self, pane: &str, turns: Vec<Turn>) {
+        lock(&self.transcripts).insert(pane.to_owned(), turns);
     }
 
     /// A message the person typed in the app. It goes to the agent as any

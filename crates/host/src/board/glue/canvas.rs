@@ -14,6 +14,7 @@ use crate::board::as_profile::Vb;
 use crate::board::channels::finished;
 use crate::board::client::TaskThread;
 use crate::board::doorbell::{Doorbell, Note, Terminal};
+use crate::board::took::Subject;
 use crate::board::drivers::{read_only_args, think::Question};
 use crate::board::{goals, notes, standing, workers};
 use crate::runtime::Status;
@@ -196,7 +197,7 @@ impl Glue {
                 owed.entry(goal).or_default().push(note);
             }
             let tasks = self.directory.tasks(&channel);
-            for (goal, handed) in owed {
+            for (goal, mut handed) in owed {
                 let resting = tasks.iter().map(|thread| &thread.message).find(|message| message.id == goal).is_none_or(|root| {
                     standing::parked(root).is_some()
                         || root.labels.contains_key(standing::RESTART_LABEL)
@@ -204,26 +205,44 @@ impl Glue {
                 });
                 // A new lead hears which goal it leads before anything else.
                 let unintroduced = lock(&self.goals).opened.iter().any(|(_, _, note)| note.goal() == Some(goal));
-                if resting || unintroduced {
+                handed.retain(|note| !lock(&self.owed).holds_back(&note.id));
+                if resting || unintroduced || handed.is_empty() {
                     continue;
                 }
                 let Some(lead) = workers::lead_for(&channel, Some(goal), terminals) else { continue };
                 if host.quiet(&lead.pane).await.is_err() {
                     continue;
                 }
-                if let Err(error) = host.ring(&lead.pane, &notes::told_line(goal, &handed)).await {
+                let line = notes::told_line(goal, &handed);
+                // A line the lead already has, typed by an earlier run or with
+                // its label never written, is not typed twice.
+                if host.holds(&lead.pane, &line).await == Some(true) {
+                    for note in handed {
+                        lock(&self.owed).forget(&note.id);
+                        self.note_told(&note.id).await;
+                    }
+                    continue;
+                }
+                if let Err(error) = host.ring(&lead.pane, &line).await {
                     eprintln!("board: telling {} of its notes failed: {error:#}", lead.profile);
                     continue;
                 }
-                let told = BTreeMap::from([(notes::TOLD_LABEL.to_owned(), unix_now().to_string())]);
+                let now = unix_now().unsigned_abs();
+                let mut owed = lock(&self.owed);
                 for note in handed {
-                    if let Err(error) = self.client.label(&note.id, &told).await {
-                        eprintln!("board: keeping that note #{} was told failed: {error:#}", note.id);
-                    }
+                    owed.typed(&note.id, &lead.pane, &lead.profile, &line, Subject::Note { goal: goal.to_owned() }, now);
                 }
-                self.directory.bump();
             }
         }
+    }
+
+    /// Write on note `id` that its goal's lead has it.
+    pub(super) async fn note_told(&self, id: &str) {
+        let told = BTreeMap::from([(notes::TOLD_LABEL.to_owned(), unix_now().to_string())]);
+        if let Err(error) = self.client.label(id, &told).await {
+            eprintln!("board: keeping that note #{id} was told failed: {error:#}");
+        }
+        self.directory.bump();
     }
 
     /// A channel's note threads, each note as its edits left it.
@@ -327,7 +346,8 @@ mod tests {
     use at_harness::models::Model;
     use crate::board::client::Client;
     use crate::board::drivers::DriverKinds;
-    use crate::board::glue::tests::{goal_host, goal_terminals, recording_board};
+    use crate::board::glue::tests::{agent_on, goal_host, goal_terminals, lead_of_40, recording_board, typed_into, you};
+    use crate::board::took::{BACKOFF, PATIENCE};
     use crate::runtime::fake::Call;
     use at_proto::AgentRole;
 
@@ -372,6 +392,72 @@ mod tests {
         assert_eq!(closed, ["t5"]);
         assert!(written.iter().any(|line| line.starts_with("POST /messages/40/labels") && line.contains("goal.restarted")), "{written:?}");
         assert!(written.iter().any(|line| line.contains(r#""unset":["goal.restart"]"#)), "{written:?}");
+    }
+
+    const HANDED: &str = r#"{"threads":[{"message":{"id":"61","channel":"redil","text":"Status","labels":{"note":"1","note.goal":"40"}},"replies":0}]}"#;
+
+    /// Goal 40 with note 61 handed to it, and its lead in `w1:p1`.
+    async fn noted() -> (Arc<Host>, Arc<crate::runtime::fake::FakeRuntime>, Glue, Arc<std::sync::Mutex<Vec<String>>>) {
+        let (url, seen) = recording_board(vec![("GET", "/threads", 200, HANDED), ("*", "", 200, r#"{"ok":true}"#)]).await;
+        let (host, runtime) = goal_host(&url, &[]).await;
+        runtime.set_agent(agent_on("w1:p1", Status::Idle, 1));
+        host.refresh().await.expect("the lead");
+        let glue = Glue::new(Client::for_test(&url, "local:user:ada"), PathBuf::from("true"), host.directory());
+        let goal = r#"{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40"},"task":{"state":"claimed"}},"replies":0}"#;
+        glue.directory.put("redil", vec![serde_json::from_str(goal).expect("a goal")]);
+        (host, runtime, glue, seen)
+    }
+
+    fn told(seen: &std::sync::Mutex<Vec<String>>) -> usize {
+        lock(seen).iter().filter(|line| line.starts_with("POST /messages/61/labels") && line.contains("note.told")).count()
+    }
+
+    #[tokio::test]
+    async fn a_note_the_lead_never_records_stays_owed_and_is_typed_again_only_after_a_backoff() {
+        let (host, runtime, glue, seen) = noted().await;
+        host.give_transcript("w1:p1", Vec::new());
+        let idle = lead_of_40("w1:p1", Status::Idle);
+        let mut bell = Doorbell::new();
+        let missed = unix_now() + PATIENCE as i64 + 5;
+
+        glue.tell_notes(&host, &idle).await;
+        glue.tell_notes(&host, &idle).await;
+        assert!(!glue.settle_told(&host, &mut bell, &idle, missed).await);
+        glue.tell_notes(&host, &idle).await;
+        assert_eq!((typed_into(&runtime, "w1:p1").len(), told(&seen)), (1, 0));
+
+        assert!(glue.settle_told(&host, &mut bell, &idle, missed + BACKOFF as i64).await, "a note is due");
+        glue.tell_notes(&host, &idle).await;
+        let typed = typed_into(&runtime, "w1:p1");
+        assert_eq!((typed.len(), told(&seen)), (2, 0), "{typed:?}");
+
+        host.give_transcript("w1:p1", vec![you(&typed[1])]);
+        glue.settle_told(&host, &mut bell, &idle, unix_now()).await;
+        glue.tell_notes(&host, &idle).await;
+        assert_eq!(typed_into(&runtime, "w1:p1").len(), 2);
+        assert!(told(&seen) >= 1);
+    }
+
+    #[tokio::test]
+    async fn a_note_the_lead_already_has_is_labelled_told_and_not_typed() {
+        let (host, runtime, glue, seen) = noted().await;
+        let line = "board: note #61 was added to your goal #40. Status Read each with: vb read <id>";
+        host.give_transcript("w1:p1", vec![you(line)]);
+        glue.tell_notes(&host, &lead_of_40("w1:p1", Status::Idle)).await;
+        assert_eq!((typed_into(&runtime, "w1:p1").len(), told(&seen)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_lead_whose_transcript_cannot_be_read_takes_a_note_by_starting_a_turn() {
+        let (host, runtime, glue, seen) = noted().await;
+        let mut bell = Doorbell::new();
+        let idle = lead_of_40("w1:p1", Status::Idle);
+        glue.tell_notes(&host, &idle).await;
+        glue.settle_told(&host, &mut bell, &idle, unix_now()).await;
+        assert_eq!(told(&seen), 0, "an emptied composer is no proof");
+        runtime.set_agent(agent_on("w1:p1", Status::Working, 2));
+        glue.settle_told(&host, &mut bell, &lead_of_40("w1:p1", Status::Working), unix_now()).await;
+        assert_eq!((typed_into(&runtime, "w1:p1").len(), told(&seen)), (1, 1));
     }
 
     fn thinker_for(workers: Role) -> Option<Role> {
