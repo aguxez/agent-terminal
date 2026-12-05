@@ -804,7 +804,7 @@ class ConnectionBeat {
 /// CF). Each one's wait is a timer set when a screen first draws it, so the
 /// clock is read once per message, never per frame; it notifies when one
 /// turns slow or stuck, so only the blocks on their way redraw, not the log
-/// (docs/PERFORMANCE.md).
+/// (docs/workloop/PERFORMANCE.md).
 class SlowSends extends ChangeNotifier {
   static const after = Duration(seconds: 2);
   static const stuckAfter = Duration(seconds: 5);

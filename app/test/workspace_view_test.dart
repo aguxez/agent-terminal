@@ -420,7 +420,7 @@ void main() {
       expect(find.text('This workspace is gone.'), findsOneWidget);
     });
 
-    testWidgets('a long history builds no region off the screen (docs/PERFORMANCE.md)', (tester) async {
+    testWidgets('a long history builds no region off the screen (docs/workloop/PERFORMANCE.md)', (tester) async {
       final many = [
         for (var i = 100; i < 600; i++) _goal('$i', 'Open goal $i'),
       ];

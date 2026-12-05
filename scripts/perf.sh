@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Long-conversation benchmark (docs/PERFORMANCE.md): opens a 600-turn zen log and
+# Long-conversation benchmark (docs/workloop/PERFORMANCE.md): opens a 600-turn zen log and
 # a goal of 1,000 messages in a profile build on a device, flings through each
 # and streams output at its end, then prints build and raster times per phase.
 #

@@ -36,7 +36,7 @@ Budgets, in build milliseconds on the emulator, for that run (the medians of 12 
 | fling (every log) | 8 | 25 |
 | stream (every log) | 20 | 45 |
 
-Measured against them on 2 Dec 2026, p90 / p99 of the two runs that followed a first run right after boot: zen open 70 / 70 and 33 / 45, zen fling 2 / 9 and 3 / 8, zen stream 5 / 16 and 2 / 3, goal open 42 / 42 and 36 / 36, goal fling 2 / 7 and 2 / 11, goal stream 18 / 27 and 17 / 37. That first run had goal stream at 28 / 48, over its budgets. Past a budget, find out why before raising it. Raster is not budgeted: the emulator draws in software, and its raster time moves with whatever else the host is doing. The emulator is killed by the worker's memory limit when it runs beside gradle, so `scripts/perf.sh` builds first and the device is started after it, or the run uses a phone.
+Past a budget, find out why before raising it. Raster is not budgeted: the emulator draws in software, and its raster time moves with whatever else the host is doing. The emulator is killed by the worker's memory limit when it runs beside gradle, so `scripts/perf.sh` builds first and the device is started after it, or the run uses a phone.
 
 ## When a change touches a log
 

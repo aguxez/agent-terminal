@@ -1,5 +1,5 @@
 // How the app behaves as a phone app: the system's insets and bars, touch, text
-// fields (docs/UI_AUDIT.md section 3).
+// fields.
 import 'package:redil/app.dart';
 import 'package:redil/design/layout.dart';
 import 'package:redil/design/style.dart';

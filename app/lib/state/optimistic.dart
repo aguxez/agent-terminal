@@ -12,7 +12,7 @@ final Expando<(Object, Object)> _kept = Expando('mutation slices');
 
 /// [compute] of [input], kept per [owner] while [input] is the same object:
 /// a fold over a new server state whose slice did not change hands back the
-/// last result, so the screens see the same object (docs/PERFORMANCE.md rule 3).
+/// last result, so the screens see the same object (docs/workloop/PERFORMANCE.md rule 3).
 O _keep<I extends Object, O extends Object>(Object owner, I input, O Function(I) compute) {
   final kept = _kept[owner];
   if (kept != null && identical(kept.$1, input)) return kept.$2 as O;

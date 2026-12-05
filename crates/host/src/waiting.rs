@@ -1,5 +1,5 @@
 //! Fallback for herdr sessions whose detection manifest predates the Hermes
-//! waiting fix (docs/DECISIONS.md 9).
+//! waiting fix (docs/architecture/DECISIONS.md 9).
 //!
 //! A running herdr server keeps the manifest it started with, so a Hermes pane
 //! waiting on an approval or clarification panel still reports `working`. While

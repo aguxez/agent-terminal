@@ -1,5 +1,5 @@
 /// Long values that never overflow but can be cut without a mark, or lose the
-/// part that tells two apart (docs/UI_AUDIT.md, break-ui).
+/// part that tells two apart.
 library;
 
 import 'package:redil/design/tokens.dart';

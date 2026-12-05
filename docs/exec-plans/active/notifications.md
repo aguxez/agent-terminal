@@ -11,7 +11,7 @@ Final outcome:
 - Task: an agent that waits on you reaches the phone while the app is closed,
   and simple asks can be answered from the notification, lock screen included.
 - Why now: the design is settled (Open Design decision AL, 14 Nov 2026); it
-  replaces `docs/DECISIONS.md` 6 ("No phone notifications in the MVP").
+  replaces `docs/architecture/DECISIONS.md` 6 ("No phone notifications in the MVP").
 - Unblocked 25 Nov: Miguel made the Firebase project `redil-7488e` and the
   APNs keys for `com.redil.mobile` (decision 69; it was
   `dev.aguxez.agentterminal`, then briefly `com.redil.app`). They live in
@@ -108,7 +108,7 @@ with `--dart-define` or `--dart-define-from-file`. Use
 2. Host: proto, device store, notifier, FCM sender. Android app. Ship.
 3. iOS: APNs sender, extension, categories, device test of per-question
    option rows.
-4. Rewrite `docs/DECISIONS.md` 6 in place when the first platform ships.
+4. Rewrite `docs/architecture/DECISIONS.md` 6 in place when the first platform ships.
 
 ## Acceptance
 

@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-15
 
-Status: active (new work starts in core from the phone; session `pi` and the 7461 host stay until the desktop question is answered)
+Status: implementing (new work starts in core from the phone; session `pi` and the 7461 host stay until the desktop question is answered)
 Owner: unassigned
 Final outcome:
 
@@ -78,7 +78,7 @@ Facts about the tools on devbox (2026-11-15):
    - Fallback: a wrapper that turns `at-hermes` screen reads into 7501. It is
      a stopgap and should be dropped once Hermes emits 7501 itself.
    - Done when a scratch `hc` core reports each state for a Hermes run, with a
-     captured transcript in `docs/HARNESSES.md`.
+     captured transcript in `docs/architecture/HARNESSES.md`.
 2. **A runtime boundary in the host.** The next time `crates/host/src/herdr.rs`
    or its callers (`serve.rs`, `fleet.rs`, `mirror.rs`) change for a feature,
    put the calls the host makes behind a `Runtime` trait shaped by what the
@@ -138,7 +138,7 @@ Today `herdr.rs` holds the socket client and herdr's JSON shapes (`Snapshot`,
 
 ### Phase B: Hermes reports OSC 7501
 
-Step 1 above. Done when a capture in `docs/HARNESSES.md` shows each state
+Step 1 above. Done when a capture in `docs/architecture/HARNESSES.md` shows each state
 from a real Hermes run inside a scratch `hc` core, and the TUI host still
 reads Hermes as before.
 
@@ -214,8 +214,8 @@ lets old work finish. Nothing in it kills a running agent.
    change, never an ad-hoc `systemctl`.
 7. **Delete the old path.** After one stable release on core, remove
    `TuiRuntime`, the repaint mirror and the screen-status workarounds for
-   Hermes (decision 9), and update `docs/ARCHITECTURE.md`. Mark the
-   superseded decisions in `docs/DECISIONS.md`.
+   Hermes (decision 9), and update `docs/architecture/ARCHITECTURE.md`. Mark the
+   superseded decisions in `docs/architecture/DECISIONS.md`.
 
 Alternative, not recommended: a composite runtime that shows TUI and core
 panes on the phone together during the drain. It avoids using Moshi for old

@@ -16,7 +16,7 @@ on:
 
 # Every push to main (a merged PR) builds a release APK for arm64-v8a only and
 # publishes it as a prerelease. A pull request builds the same APK without the
-# secrets and publishes nothing. See docs/ARCHITECTURE.md, "Android APK".
+# secrets and publishes nothing. See docs/architecture/ARCHITECTURE.md, "Android APK".
 jobs:
   apk:
     name: Build arm64 APK

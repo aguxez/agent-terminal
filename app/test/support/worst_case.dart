@@ -1,4 +1,4 @@
-/// The worst data a real fleet can send (docs/UI_AUDIT.md, break-ui): long and
+/// The worst data a real fleet can send (break-ui): long and
 /// unbreakable names, scripts without spaces, emoji, huge counts, missing
 /// optional fields. It enters as the host's JSON lines, where the demo data
 /// does, and is read by a phone 320dp wide at twice the text size.

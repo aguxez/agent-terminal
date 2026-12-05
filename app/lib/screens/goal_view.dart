@@ -140,7 +140,7 @@ class GoalScreen extends StatefulWidget {
 }
 
 /// The goal read once per change of the fleet or the log, so typing and the
-/// box's motion never read the log again (docs/PERFORMANCE.md).
+/// box's motion never read the log again (docs/workloop/PERFORMANCE.md).
 final class _Read {
   factory _Read(AppState state, String workspaceId, String goalId) {
     final log = _logOf(state, workspaceId);

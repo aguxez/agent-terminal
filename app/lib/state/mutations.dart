@@ -28,7 +28,7 @@ abstract base class Mutation {
 
   /// [state] with this mutation's effect drawn on it. Returns [state] itself
   /// when it changes nothing there, so an unchanged slice stays the same
-  /// object (docs/PERFORMANCE.md rule 3). Never called for a failed one unless
+  /// object (docs/workloop/PERFORMANCE.md rule 3). Never called for a failed one unless
   /// [appliesWhenFailed].
   AppState apply(AppState state) => state;
 

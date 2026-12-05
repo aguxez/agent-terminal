@@ -14,7 +14,7 @@ Final outcome:
 - Why now: on 12 Nov a test cleanup rewrote `~/.config/osewa/devices` by hand
   as 0664 and osewa refused every device for about 1.5 hours. The option of a
   host-owned `unenroll` command was set aside until this review; the devbox
-  guard (`devbox-remote-infra` PR 54, `docs/osewa.md` "Devices guard") covers
+  guard (`devbox-remote-infra` PR 54, "Devices guard" in its osewa notes) covers
   the file meanwhile.
 - Non-goals: changing osewa itself (vendored from `rjyo/osewa` at v0.1.2);
   the gateway protocol.
@@ -26,7 +26,7 @@ Final outcome:
   token through the running serve's socket), `mirror <pane>` (raw view through
   osewa); since then also `guard` and `agent`.
 - Enrollment: `crates/host/src/pairing.rs` shells out to `osewa enroll`; names
-  are composed in `enroll_name.rs` (`docs/DECISIONS.md` 12).
+  are composed in `enroll_name.rs` (`docs/architecture/DECISIONS.md` 12).
 - osewa offers `enroll` but no remove verb, so cleanup of test enrollments is a
   manual edit (AGENTS.md "Safety on devbox", the `agent-terminal-dev` skill).
 - Every test recipe repeats the same serve flags (ports, mint socket, pair URL,

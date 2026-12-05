@@ -2,7 +2,7 @@
 //! SDK session, each with a timeout, in the user's home. Codex and
 //! Antigravity take seconds to answer, so a list is kept and served from
 //! memory; a stale one is served while a task reads it again, and only the
-//! first read of a harness ever waits (`docs/HARNESSES.md`, Models).
+//! first read of a harness ever waits (`docs/architecture/HARNESSES.md`, Models).
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -186,7 +186,7 @@ Future<void> openInBrowser(Uri url) async {
 }
 
 /// The workspace read once per change of the fleet or the log, so typing and
-/// the box's motion never read the log again (docs/PERFORMANCE.md).
+/// the box's motion never read the log again (docs/workloop/PERFORMANCE.md).
 final class _Read {
   _Read(AppState state, String workspaceId)
       : workspaces = state.workspaces,

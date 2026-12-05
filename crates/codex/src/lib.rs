@@ -183,7 +183,7 @@ impl Adapter for Codex {
 const HOOK_TIMEOUT: u32 = 600;
 
 /// The entry as Codex hashes it: compact JSON with sorted keys (the recipe in
-/// `docs/HARNESSES.md`).
+/// `docs/architecture/HARNESSES.md`).
 fn hook_entry(event: &str, matcher: Option<&str>, command: &str) -> String {
     let matcher = matcher.map(|matcher| format!(",\"matcher\":{}", json_string(matcher))).unwrap_or_default();
     format!(

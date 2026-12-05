@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/long_log.dart';
 import 'support/screen_helpers.dart';
 
-/// The guards of docs/PERFORMANCE.md: what a long log costs must not grow with
+/// The guards of docs/workloop/PERFORMANCE.md: what a long log costs must not grow with
 /// its length, and what does not touch it must not rebuild it. The numbers are
 /// counts of widgets and parses, not times, so they hold on any machine.
 

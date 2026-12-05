@@ -19,6 +19,11 @@ Final outcome:
 - Non-goals: any fix. The ranked list of fixes is the last deliverable and
   comes after the stage table and the baseline numbers.
 
+Also left from the voice conductor (#72–#84): the 30-minute battery
+measurement was never written down, and the link still carries PCM16 rather
+than Opus (Android's encoder is API 29, the app's minSdk 26). Measure both
+before changing the codec.
+
 ## Stages
 
 A failure belongs to the first stage at which the words stop being

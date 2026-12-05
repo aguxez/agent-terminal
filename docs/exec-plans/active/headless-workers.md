@@ -288,8 +288,8 @@ become dead for driver workers are named in the PR.
    that path.
 3. **Codex and Claude bindings.** The same proof per harness.
 
-   Phases 1–3 shipped (#182, #185, #189 with #187); their implementation plans
-   are `docs/exec-plans/completed/headless-workers-phase-{1,2,3}.md`.
+   Phases 1–3 shipped (#182 `b938549`, #185 `d9ae3be`, #189 `d6ea460` with
+   #187 `00856ba`).
 4. **Approvals, handoff, restart.** Questions on the phone from a driver;
    handoff and back; host restart mid-turn. Checked 2026-12-05: approvals not
    started (the registry marks `Asked` as `input-required`, but the host never

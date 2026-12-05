@@ -5,7 +5,7 @@
 //! how a turn is stopped, what its status bar and subagents look like) is the
 //! harness's own screen and keys, and an [`Adapter`] is the one place that
 //! knows them. Adapters are pure: the host reads the pane, hands the adapter a
-//! [`PaneView`], and sends whatever [`KeyAction`]s come back. `docs/HARNESSES.md`
+//! [`PaneView`], and sends whatever [`KeyAction`]s come back. `docs/architecture/HARNESSES.md`
 //! records what each harness draws for every one of these.
 
 use std::time::Duration;
@@ -183,7 +183,7 @@ pub trait Adapter: Sync {
     /// from the hook's stdin (`redil guard`).
     fn hook_call(&self, payload: &str) -> guard::Hook;
     /// How this harness's hook refuses a call, in the form the spike showed it
-    /// honours under every mode (`docs/HARNESSES.md`, Access presets).
+    /// honours under every mode (`docs/architecture/HARNESSES.md`, Access presets).
     fn hook_deny(&self, reason: &str) -> guard::HookAnswer;
     /// How it lets a command the guard cleared go, under the goal's `access`
     /// (None: on no goal). Antigravity wants a `decision` on stdout; Claude

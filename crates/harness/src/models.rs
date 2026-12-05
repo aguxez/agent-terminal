@@ -93,7 +93,7 @@ pub enum ModelsRead {
     /// given each line until it says it is the answer.
     Session { argv: &'static [&'static str], request: &'static str, parse: ParseAnswer },
     /// The harness has no list the host can read; the reason says what it
-    /// offers instead (`docs/HARNESSES.md`).
+    /// offers instead (`docs/architecture/HARNESSES.md`).
     NotListed(&'static str),
 }
 
@@ -101,7 +101,7 @@ pub enum ModelsRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsError {
     /// The harness has no list the host can read; the reason says what it
-    /// offers instead (`docs/HARNESSES.md`).
+    /// offers instead (`docs/architecture/HARNESSES.md`).
     NotListed(&'static str),
     /// Where the list should be, nothing readable was: a missing or corrupt
     /// file, a command that failed or timed out, or an empty list.

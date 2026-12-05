@@ -1,4 +1,4 @@
-/// What is already on screen stays where it is (docs/UI_AUDIT.md section 2).
+/// What is already on screen stays where it is.
 library;
 
 import 'dart:convert';

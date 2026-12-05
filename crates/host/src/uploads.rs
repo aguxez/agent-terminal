@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// A `.part` nobody has written to for this long belongs to a dropped upload.
 const PART_STALE: Duration = Duration::from_secs(10 * 60);
-/// Finished uploads outlive the turns that name them; see `docs/DECISIONS.md` 29.
+/// Finished uploads outlive the turns that name them; see `docs/architecture/DECISIONS.md` 29.
 const UPLOAD_RETAIN: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often stale parts and expired uploads are swept.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -193,7 +193,7 @@ impl Uploads {
 
     /// Sweeps abandoned parts and finished uploads no harness can still be
     /// reading: a part untouched for `PART_STALE`, a whole file past
-    /// `UPLOAD_RETAIN` (see `docs/DECISIONS.md` 29).
+    /// `UPLOAD_RETAIN` (see `docs/architecture/DECISIONS.md` 29).
     pub async fn prune(&self) -> Result<(), String> {
         let dir = &self.inner.dir;
         let mut entries = match tokio::fs::read_dir(dir).await {
