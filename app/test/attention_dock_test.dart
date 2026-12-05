@@ -11,6 +11,7 @@ import 'package:redil/state/attention.dart';
 import 'package:redil/state/canvas_acts.dart';
 import 'package:redil/state/canvas_camera.dart';
 import 'package:redil/state/canvas_model.dart';
+import 'package:redil/state/media.dart';
 import 'package:redil/state/workspace_goals.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -192,7 +193,7 @@ Widget _app(AppState state, _Calls calls, CanvasMemory memory) => MaterialApp(
           onOpenTerminal: (pane) => calls.terminals.add(pane.id),
           onWatch: (_) {},
           onUnwatch: (_) {},
-          onPost: (_, _, {mentions = const [], media = const [], terms, notes = const []}) => true,
+          onPost: (_, _, {mentions = const [], media = const <Attachment>[], terms, notes = const []}) => true,
           onRetryPost: (_) {},
           onDeletePost: (_) {},
           onRetry: () {},

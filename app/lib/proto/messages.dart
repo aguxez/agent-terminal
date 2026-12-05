@@ -1244,7 +1244,9 @@ T _named<T extends Enum>(List<T> values, String raw, String what) => values.firs
       orElse: () => throw FormatException('unknown $what: $raw'),
     );
 
-String _snake(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]!.toLowerCase()}');
+final _capital = RegExp('[A-Z]');
+
+String _snake(String name) => name.replaceAllMapped(_capital, (m) => '_${m[0]!.toLowerCase()}');
 
 /// What done means for a goal (decision BX).
 enum DoneMeans {

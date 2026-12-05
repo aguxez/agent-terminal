@@ -9,6 +9,9 @@ import '../design/tokens.dart';
 import '../state/app_state.dart';
 import 'menu_parts.dart';
 
+final _shellSafe = RegExp(r'^[\w./~@%+=:,-]+$');
+final _trailingSlashes = RegExp(r'/+$');
+
 /// The folder's last part, which is what herdr names a workspace given no label.
 String folderName(String typed) {
   final parts = typed.trim().split('/').where((p) => p.isNotEmpty).toList();
@@ -18,7 +21,7 @@ String folderName(String typed) {
 /// What the form asks the host to run, as typed; shown under the fields.
 String createCommand(String cwd, String label) {
   String quote(String v) =>
-      RegExp(r'^[\w./~@%+=:,-]+$').hasMatch(v) ? v : "'${v.replaceAll("'", r"'\''")}'";
+      _shellSafe.hasMatch(v) ? v : "'${v.replaceAll("'", r"'\''")}'";
   final folder = cwd.trim().isEmpty ? '<folder>' : quote(cwd.trim());
   final name = label.trim().isEmpty ? '' : ' --label ${quote(label.trim())}';
   return 'herdr workspace create --cwd $folder$name --no-focus';
@@ -265,7 +268,7 @@ class _HomeMenuState extends State<HomeMenu> {
   }
 
   static bool _sameFolder(String a, String b) {
-    String norm(String p) => p.trim().replaceFirst(RegExp(r'/+$'), '');
+    String norm(String p) => p.trim().replaceFirst(_trailingSlashes, '');
     return b.isNotEmpty && norm(a) == norm(b);
   }
 }

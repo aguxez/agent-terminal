@@ -42,8 +42,9 @@ pub async fn bind(path: &Path) -> Result<UnixListener> {
             }
             match UnixStream::connect(path).await {
                 Ok(_) => bail!("another redil serve is already serving {}; stop it or pass --a2a-socket", path.display()),
-                // Nobody is listening: the socket file is a leftover.
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
+                // Nobody is listening: the socket file is a leftover. A reset is a listener
+                // that closed while the connect was queued on it.
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::NotFound) => {
                     std::fs::remove_file(path).with_context(|| format!("removing stale {}", path.display()))?;
                 }
                 Err(error) => return Err(error).with_context(|| format!("checking {}", path.display())),

@@ -3,6 +3,9 @@
 //! exit status 0 and no mint or a2a socket left behind. Only a host with a
 //! board serves leads on the a2a socket.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};

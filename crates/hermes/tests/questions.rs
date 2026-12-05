@@ -1,6 +1,9 @@
 //! Reading questions out of captured Hermes screens, classic CLI (`fixtures/`)
 //! and TUI (`fixtures/tui/`), and answering them with each front end's keys.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use at_harness::{Adapter, AnswerError, KeyAction, PaneView};
 use at_hermes::Hermes;
 use at_proto::{Answer, PaneId, QuestionKind, Subagent};

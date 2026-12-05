@@ -1,6 +1,9 @@
 //! What `agy acp` asked its driver leave for, as it really sent it (captured in
 //! the goal #10986 repro, agy 1.5.23), read into the shared request.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::PathBuf;
 
 use at_antigravity::Antigravity;

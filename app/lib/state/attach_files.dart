@@ -65,6 +65,8 @@ Attachment fileAttachment({required String name, required Uint8List bytes, Futur
       file: FileInfo(name: name, bytes: bytes.length),
     );
 
+final _hostExt = RegExp(r'^[a-z0-9]{1,16}$');
+
 /// The extension the host keeps: lowercase `[a-z0-9]`, 1 to 16 characters,
 /// else `bin`, so the upload name always matches what the host accepts; never
 /// `part`, which the host keeps for uploads still arriving.
@@ -72,5 +74,5 @@ String fileExt(String name) {
   final dot = name.lastIndexOf('.');
   if (dot < 0) return 'bin';
   final ext = name.substring(dot + 1).toLowerCase();
-  return ext != 'part' && RegExp(r'^[a-z0-9]{1,16}$').hasMatch(ext) ? ext : 'bin';
+  return ext != 'part' && _hostExt.hasMatch(ext) ? ext : 'bin';
 }

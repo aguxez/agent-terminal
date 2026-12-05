@@ -1,6 +1,9 @@
 //! The launch line per preset (goal #3726): what each preset passes Hermes, and
 //! the home it starts on.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use at_harness::launch::{Body, Guard, Merge};

@@ -25,7 +25,7 @@ Final outcome:
 
 ## Evidence (measured 2026-11-21)
 
-- Claude on core had no identity at all: `crates/host/src/hc.rs` set
+- Claude on core had no identity at all: `crates/host/src/runtime/core/hc.rs` set
   `agent_session: None` for every core pane, so `log_for` fell through to
   `newest_log(dir)` — two Claudes in one folder shared the newest log.
 - Hermes ended its resolution chain with `newest_in(conn, cwd)`: session →

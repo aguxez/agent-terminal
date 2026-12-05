@@ -10,6 +10,9 @@
 //! user approves is on the phone. The property tests move the screens under
 //! a transcript and cut their footer.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::sync::OnceLock;
 
 use at_codex::Codex;

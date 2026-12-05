@@ -3,6 +3,8 @@
 //! `redil-voice` run `smart-turn-v3.2-cpu.onnx` with zero extra native
 //! libraries and zero symbol collisions.
 
+#![allow(unsafe_code)]
+
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr;

@@ -616,8 +616,8 @@ mod tests {
         ])
         .await;
         let (host, _) = goal_host(&url, &[]).await;
-        let added = vec![format!("{}.jpg", sha(b"photo"))];
-        host.uploads.write(&added[0], 0, "cGhvdG8=", true).await.expect("an upload");
+        let added = vec![format!("{}.jpg", sha(b"added photo"))];
+        host.uploads.write(&added[0], 0, "YWRkZWQgcGhvdG8=", true).await.expect("an upload");
         assert_eq!(host.edit_note(&channel(), edit("63", "words and a photo", &[], &added)).await, Ok("63".to_owned()));
         let written = writes(&seen);
         let [upload, reply, words, labels] = written.as_slice() else { panic!("{written:?}") };

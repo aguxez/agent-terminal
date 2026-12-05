@@ -560,6 +560,10 @@ NotificationPlan? planFor(PushNote note, {required bool answerWhileLocked}) => s
       ResolvedNote() || HoldLiftedNote() => null,
     };
 
+final _leadingYour = RegExp(r'^your\s+', caseSensitive: false);
+final _leadingVowel = RegExp('^[aeiou]', caseSensitive: false);
+final _spaces = RegExp(r'\s+');
+
 /// A harness as a title says it: Antigravity's wire name is `agy`, but the
 /// shade reads `antigravity needs you` (R4).
 String _spoken(Harness harness) => harness is AntigravityHarness ? 'antigravity' : harness.name;
@@ -571,17 +575,17 @@ String _titleFor(AskedNote note) {
   final kind = note.question.kind;
   if (kind is! SecretQuestion) return '$harness needs you';
   final need = kind.need.trim();
-  final yours = RegExp(r'^your\s+', caseSensitive: false).firstMatch(need);
+  final yours = _leadingYour.firstMatch(need);
   if (yours == null) return need.isEmpty ? '$harness needs you' : '$harness needs $need';
   // The harness says "your sudo password"; the shade speaks about it: "a sudo password".
   final what = need.substring(yours.end);
   if (what.isEmpty) return '$harness needs you';
-  return '$harness needs ${RegExp('^[aeiou]', caseSensitive: false).hasMatch(what) ? 'an' : 'a'} $what';
+  return '$harness needs ${_leadingVowel.hasMatch(what) ? 'an' : 'a'} $what';
 }
 
 /// Hermes writes the command into its question's text, so the expanded shade
 /// adds the command only when the body does not already show it.
-String _squash(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
+String _squash(String text) => text.replaceAll(_spaces, ' ').trim();
 
 String _bodyFor(Question question) => switch (question.kind) {
       ApproveQuestion() => question.text.isEmpty ? 'Allow this command?' : question.text,

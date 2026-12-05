@@ -79,7 +79,7 @@ Facts about the tools on devbox (2026-11-15):
      a stopgap and should be dropped once Hermes emits 7501 itself.
    - Done when a scratch `hc` core reports each state for a Hermes run, with a
      captured transcript in `docs/architecture/HARNESSES.md`.
-2. **A runtime boundary in the host.** The next time `crates/host/src/herdr.rs`
+2. **A runtime boundary in the host.** The next time `crates/host/src/runtime/tui/herdr.rs`
    or its callers (`serve.rs`, `fleet.rs`, `mirror.rs`) change for a feature,
    put the calls the host makes behind a `Runtime` trait shaped by what the
    host needs (fleet snapshot, events, send/answer with episode guard, start,
@@ -276,7 +276,7 @@ the ghostty submodule; the install script restarts a core, so neither was used.
 - 2026-11-15: drafted from a conversation with Miguel; nothing built.
 - 2026-11-15: added the implementation (phases A–D) and migration plans.
 - 2026-11-15: spike on a scratch core (results above); phase A started.
-- 2026-11-15: phase A done (`Runtime` in `crates/host/src/runtime.rs`, TUI
+- 2026-11-15: phase A done (`Runtime` in `crates/host/src/runtime/mod.rs`, TUI
   behaviour unchanged, 347 workspace tests green). Phase C built:
   `serve --runtime core`, `hc.rs`, derived Hermes status, mirror through
   attach. Checked live against a scratch core (`HC_SESSION=at-spike`, test

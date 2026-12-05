@@ -1,12 +1,17 @@
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
   exclude:
     - build/**
     - android/**
 
 linter:
   rules:
+    avoid_dynamic_calls: true
     # Named parameters cannot start with an underscore, so a private field
     # assigned from a named parameter can never use an initializing formal.
     prefer_initializing_formals: false

@@ -13,9 +13,11 @@ import 'derive.dart';
 import 'since_left.dart';
 import 'workspace_goals.dart';
 
+final _spaces = RegExp(r'\s+');
+
 /// A goal by a name short enough for a button: its first three words.
 String shortGoalName(String title) {
-  final words = title.trim().split(RegExp(r'\s+'));
+  final words = title.trim().split(_spaces);
   return words.take(3).join(' ');
 }
 

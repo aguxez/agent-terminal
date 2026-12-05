@@ -29,7 +29,7 @@ final _pressKeys = {
 bool keyboardMove() => HardwareKeyboard.instance.logicalKeysPressed.any(_pressKeys.contains);
 
 /// The level a Back without a finger uncovered last; counted so each one plays.
-final _uncovered = ValueNotifier<({Route<dynamic> route, int turn})?>(null);
+final _uncovered = ValueNotifier<({Route<Object?> route, int turn})?>(null);
 
 /// A level another can sit on: it comes back in from the left when that one
 /// leaves without a finger.
@@ -81,7 +81,7 @@ class LevelRoute extends PageRoute<void> implements SurfaceSeat {
   /// whole width rather than the entrance's 16px.
   bool _held = false;
   int _grabs = 0;
-  Route<dynamic>? _under;
+  Route<Object?>? _under;
   NavigatorState? _gesture;
 
   static int _turns = 0;
@@ -105,7 +105,7 @@ class LevelRoute extends PageRoute<void> implements SurfaceSeat {
   Duration get reverseTransitionDuration => Duration.zero;
 
   @override
-  void didChangePrevious(Route<dynamic>? previousRoute) {
+  void didChangePrevious(Route<Object?>? previousRoute) {
     _under = previousRoute;
     super.didChangePrevious(previousRoute);
   }

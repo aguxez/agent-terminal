@@ -104,6 +104,7 @@ pub(crate) fn resize_request(grid: Grid) -> String {
     format!("\x1b[8;{};{}t", grid.rows, grid.cols)
 }
 
+#[allow(unsafe_code)]
 pub(crate) fn pty_grid() -> Option<Grid> {
     let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
     // SAFETY: TIOCGWINSZ fills the winsize it is given when fd 1 is a terminal.
@@ -121,6 +122,7 @@ pub(crate) struct RawMode {
     saved: libc::termios,
 }
 
+#[allow(unsafe_code)]
 impl RawMode {
     pub(crate) fn enable() -> Result<Self> {
         let mut saved = std::mem::MaybeUninit::<libc::termios>::uninit();
@@ -143,6 +145,7 @@ impl RawMode {
     }
 }
 
+#[allow(unsafe_code)]
 impl Drop for RawMode {
     fn drop(&mut self) {
         // SAFETY: restoring the termios captured from this terminal.

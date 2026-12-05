@@ -1,6 +1,9 @@
 //! The launch line per preset (goal #3726): what each preset passes `agy`, and
 //! the hook it reads from the project.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::PathBuf;
 
 use at_antigravity::Antigravity;

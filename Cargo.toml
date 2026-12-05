@@ -7,6 +7,13 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
 [workspace.dependencies]
 at-a2a = { path = "crates/a2a" }
 at-proto = { path = "crates/proto" }

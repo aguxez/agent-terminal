@@ -59,7 +59,7 @@ class _GoalBesideState extends State<GoalBeside> with SingleTickerProviderStateM
 
   /// The speed of the swipe that is closing the pane, px/s.
   double? _thrown;
-  ModalRoute<dynamic>? _route;
+  ModalRoute<Object?>? _route;
   final _back = BesideBack();
 
   /// Nothing, while another page covers this one.

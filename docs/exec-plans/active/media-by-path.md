@@ -66,7 +66,7 @@ Final outcome:
 
 ## Steps
 
-1. Baseline: `scripts/send_media_probe.py` on a scratch Hermes profile, a
+1. Baseline: a probe script (`send_media_probe.py`) on a scratch Hermes profile, a
    scratch Claude and a scratch Codex (Miguel's OK first for live Claude/Codex
    runs), 10 sends each of 3 photos plus a long caption; count messages stored
    once with all photos. Keep the numbers for the PR.

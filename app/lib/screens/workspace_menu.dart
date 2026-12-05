@@ -76,10 +76,12 @@ class WorkspaceMenu extends StatefulWidget {
   State<WorkspaceMenu> createState() => _WorkspaceMenuState();
 }
 
+final _shellSafe = RegExp(r'^[\w./~@%+=:,-]+$');
+
 /// The call the New worktree form makes, as typed; shown under the fields.
 String worktreeCommand(Workspace workspace, String branch, String base) {
   String quote(String v) =>
-      RegExp(r'^[\w./~@%+=:,-]+$').hasMatch(v) ? v : "'${v.replaceAll("'", r"'\''")}'";
+      _shellSafe.hasMatch(v) ? v : "'${v.replaceAll("'", r"'\''")}'";
   final cwd = workspace.path == null ? '' : ' --cwd ${quote(shortFolder(workspace.path!))}';
   final b = branch.trim().isEmpty ? '<branch>' : quote(branch.trim());
   final from = base.trim().isEmpty ? '' : ' --base ${quote(base.trim())}';

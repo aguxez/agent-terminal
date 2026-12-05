@@ -1,5 +1,8 @@
 //! `redil agent` end to end: the run loop over a fake ACP agent, driven through its socket.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

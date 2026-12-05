@@ -414,7 +414,7 @@ void main() {
             onOpenAgent: (_) {},
             onWatch: controller.watchChannel,
             onUnwatch: controller.unwatchChannel,
-            onPost: (_, _, {mentions = const [], media = const [], terms, notes = const []}) => true,
+            onPost: (_, _, {mentions = const [], media = const <Attachment>[], terms, notes = const []}) => true,
             onRetryPost: (_) {},
             onDeletePost: (_) {},
             onRetry: () {},

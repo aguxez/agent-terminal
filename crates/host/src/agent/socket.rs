@@ -160,8 +160,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("redil-sock-{}-owner", std::process::id()));
         let first = listen(&path).await.expect("listen");
         let ours = SocketFile::new(&path).expect("socket file");
-        drop(first);
+        // The first listener stays open while the second binds, which pins its inode: ext4
+        // hands a freed one straight to the next file, and the two would stamp alike.
         let second = listen(&path).await.expect("listen again");
+        drop(first);
         drop(ours);
         assert!(std::fs::symlink_metadata(&path).is_ok());
         let theirs = SocketFile::new(&path).expect("socket file");

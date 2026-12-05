@@ -191,8 +191,10 @@ String paneTail(AppState state, Pane pane) {
   return ' › tab ${pane.tab} › $name';
 }
 
+final _homePrefix = RegExp(r'^/home/[^/]+');
+
 /// A folder as the app prints it: `/home/aguxez/workspace` is `~/workspace`.
-String shortFolder(String path) => path.replaceFirst(RegExp(r'^/home/[^/]+'), '~');
+String shortFolder(String path) => path.replaceFirst(_homePrefix, '~');
 
 /// `1 subagent`, `2 subagents`.
 String subagentCount(int count) => count == 1 ? '1 subagent' : '$count subagents';

@@ -1,5 +1,8 @@
 //! Pane → session mapping and transcript loading, against a scratch store.
 
+// Helpers outside `#[test]` fns, which clippy.toml's test allowance does not reach.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use at_harness::PaneView;

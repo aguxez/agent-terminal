@@ -66,6 +66,6 @@ void main() {
   });
 
   test('empty source rows retain a display row', () {
-    expect(wrap('', 4).rows, [[]]);
+    expect(wrap('', 4).rows, [<Object>[]]);
   });
 }

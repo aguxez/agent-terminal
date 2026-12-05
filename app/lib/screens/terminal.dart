@@ -44,6 +44,8 @@ import 'slash_list.dart';
 import 'switcher_layer.dart';
 import 'two_fingers.dart';
 
+final _sentCommand = RegExp(r'^/(\S+)');
+
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
     required this.state,
@@ -738,7 +740,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   void _noteCommand(String text) {
     final used = widget.onCommandUsed;
-    final name = RegExp(r'^/(\S+)').firstMatch(text)?.group(1);
+    final name = _sentCommand.firstMatch(text)?.group(1);
     if (used == null || name == null) return;
     if (widget.commands.any((c) => c.name == name)) used(name);
   }

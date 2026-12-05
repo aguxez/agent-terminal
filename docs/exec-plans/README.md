@@ -10,7 +10,7 @@ A plan that ships, or is dropped, is deleted in the change that ships or drops
 it. Its lasting decisions go to `docs/architecture/DECISIONS.md` first; git
 history keeps the rest.
 
-Every plan has a `Status: <state>` line before its first `##` heading.
+`scripts/check-docs.sh` holds the layout, the `Status:` line and the paths the docs name.
 
 ## Current Plans
 

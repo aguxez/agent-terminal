@@ -57,10 +57,10 @@ Every tap that asks the host for something shows its effect at the tap, never af
 
 ## Code style
 
-- Strict types. Rust: no `unwrap()`/`expect()` outside tests and `main` startup; no `unsafe` outside the FFI module that owns it. Dart: sound null safety, no `dynamic` in app code (decode JSON into typed classes at the boundary), `flutter analyze` clean.
-- Comments only for a non-obvious why. No phase-narrating comments, no TODOs, no commented-out code.
+- Strict types, enforced: `[workspace.lints]` in `Cargo.toml` with `clippy.toml` (unwrap, expect, unsafe; a new `#[allow]` says why), each `analysis_options.yaml` (strict Dart), and `scripts/check-source.sh` (`dynamic`, TODOs, commented-out code and the rest it names).
+- Comments only for a non-obvious why. No phase-narrating comments.
 - Name the data shape first; keep business logic pure and I/O at the edges.
-- `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart.
+- `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart. `.forgejo/workflows/checks.yml` runs them and `scripts/check-docs.sh` on every pull request.
 - A change to what a log's rows go through (`conversation.dart`, the goal and zen logs, the workspace's list, `markdown_view.dart`) follows `docs/workloop/PERFORMANCE.md`: lazy rows, no parsing in `build`, no whole-log rebuilds, and `test/long_log_guard_test.dart` plus `scripts/perf.sh` run before it is called done.
 - Commit early: at least after every verified step, so a cut-off run loses nothing. Keep your notes in `PROGRESS-<wp>.md` in your worktree root (gitignored, scratch).
 

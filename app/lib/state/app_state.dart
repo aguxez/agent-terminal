@@ -32,6 +32,8 @@ enum Connection {
   offline,
 }
 
+final _spaces = RegExp(r'\s+');
+
 sealed class AppEvent {
   const AppEvent();
 }
@@ -155,7 +157,7 @@ final class PendingPrompt extends Mutation {
 
   /// [text] as your messages are compared: the harness keeps its words, not
   /// its spacing.
-  static String squash(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  static String squash(String text) => text.trim().replaceAll(_spaces, ' ');
 
   static bool _sameIds(List<String> ids, List<Media> media) {
     if (ids.length != media.length) return false;
