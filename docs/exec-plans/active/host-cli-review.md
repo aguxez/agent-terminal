@@ -8,7 +8,7 @@ Final outcome:
 
 ## Objective
 
-- Task: review `agent-terminal-host`'s command line, and how it drives osewa,
+- Task: review `redil`'s command line (the host CLI, once `agent-terminal-host`), and how it drives osewa,
   before anything new is added to it. The question is whether the commands are
   the right ones, and whether the CLI is direct or convoluted.
 - Why now: on 12 Nov a test cleanup rewrote `~/.config/osewa/devices` by hand
@@ -22,9 +22,9 @@ Final outcome:
 ## Repo Context
 
 - Commands today (`crates/host/src/main.rs`): `serve` (gateway + pairing, eleven
-  flags including `--device-name-prefix`/`AT_DEVICE_NAME_PREFIX`), `pair` (mint a
+  flags on 13 Nov, 21 by 5 Dec, including `--device-name-prefix`/`AT_DEVICE_NAME_PREFIX`), `pair` (mint a
   token through the running serve's socket), `mirror <pane>` (raw view through
-  osewa).
+  osewa); since then also `guard` and `agent`.
 - Enrollment: `crates/host/src/pairing.rs` shells out to `osewa enroll`; names
   are composed in `enroll_name.rs` (`docs/DECISIONS.md` 12).
 - osewa offers `enroll` but no remove verb, so cleanup of test enrollments is a

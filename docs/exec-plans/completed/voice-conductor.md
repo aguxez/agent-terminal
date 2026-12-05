@@ -1,10 +1,16 @@
 # Voice: talk to the fleet through a conductor on the host
 
-Last verified: 2026-11-16
+Last verified: 2026-12-05
 
-Status: implementing
+Status: shipped (phases 0–3: #72, #73, #74, #79, hardened in #84; deployed as `redil-voice.service`)
 Owner: orchestrator
-Final outcome:
+Final outcome: Miguel runs the fleet by voice from Redil's Home with the
+screen off: `redil-voice` on the host hears him (Parakeet), thinks with Claude
+Code headless over the fleet MCP tools, and answers with Piper. Since then the
+default brain is Sonnet 5.5 at effort low, with smart-turn-v3.2 end-of-turn
+(#259) and Canvas tools (#260). Not done: phase 2's 30-minute battery
+measurement was never written here, and the link still carries PCM16 (open
+question 1). Where speech is lost is `docs/exec-plans/active/voice-loss.md`.
 
 ## Objective
 
@@ -179,7 +185,7 @@ voice session, not a hand-written API loop:
 
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose
-       --include-partial-messages --model opus --effort medium
+       --include-partial-messages --model sonnet --effort low
        --mcp-config <session>/mcp.json --strict-mcp-config --tools ''
        --allowedTools 'mcp__fleet__*' --no-session-persistence
        --settings '{"disableAllHooks":true}' --system-prompt <conductor.md>
@@ -196,8 +202,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   the driver counts messages against results and drops what belongs to a turn
   already cut off. Measured live: a barge-in 0.5 s into a turn, and the next
   answer's first sentence 1.3 s after it.
-- **Model: Sonnet 5.5 medium (Miguel, after the phone trial; it was Opus 5.5
-  medium from the phase 0 eval below).** The model is a flag (`--model
+- **Model: Sonnet 5.5, effort low since #259 (Miguel, after the phone trial;
+  it was Opus 5.5 medium from the phase 0 eval below).** The model is a flag (`--model
   opus` brings Opus back), so changing it needs no build.
 - **Auth:** the Claude Code login on devbox (`claude auth status`:
   `authMethod: claude.ai`, Max plan quota), never a token copied into a

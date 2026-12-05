@@ -1,5 +1,7 @@
 # Headless workers, phase 3: Codex and Claude bindings — implementation plan
 
+Status: shipped (#189 `d6ea460`, governed access #187 `00856ba`); the unticked boxes below are the plan as written, not open work
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `redil agent codex` and `redil agent claude` run their harness headless (Codex `app-server`, Claude `-p` stream-json with the control protocol) behind the same driver core and socket as Hermes, and the host hands a channel's Codex workers to drivers by default, Claude's when asked.
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Rust 2021, tokio, serde/serde_json, clap. No new dependencies.
 
-**Spec:** `docs/exec-plans/active/headless-workers.md` (phase 3; "Measured", "Approvals", "Goal access", "Left to the builder"). Phases 1–2: `headless-workers-phase-1.md`, `headless-workers-phase-2.md`. Driver access for Hermes: #187 (00856ba), whose pieces this plan reuses: `hc::DriverLaunch`, `Drivers::start_governed`, `Host::driver_launch`, `drivers::headless_args`, `AT_GUARD_TASK_FILE`, the host's hard-line hold.
+**Spec:** `docs/exec-plans/active/headless-workers.md` (phase 3; "Measured", "Approvals", "Goal access", "Left to the builder"). Phases 1–2: `docs/exec-plans/completed/headless-workers-phase-1.md`, `docs/exec-plans/completed/headless-workers-phase-2.md`. Driver access for Hermes: #187 (00856ba), whose pieces this plan reuses: `hc::DriverLaunch`, `Drivers::start_governed`, `Host::driver_launch`, `drivers::headless_args`, `AT_GUARD_TASK_FILE`, the host's hard-line hold.
 
 ## Measured for this plan (2026-11-27, this Mac: Codex 0.172.0, Claude Code 2.1.332; devbox has Codex 0.171.0, Claude 2.1.332)
 

@@ -1,5 +1,7 @@
 # Headless workers, phase 1: the driver and the ACP binding — implementation plan
 
+Status: shipped (#182 `b938549`); the unticked boxes below are the plan as written, not open work
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `redil agent hermes|agy` runs a harness headless over ACP, takes messages from the host on a unix socket in A2A shapes, reports status through OSC 7501, and prints a readable transcript to its terminal.

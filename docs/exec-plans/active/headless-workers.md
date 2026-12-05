@@ -1,6 +1,6 @@
 # Headless workers that answer their lead: a driver per worker, A2A shapes, the board as the record
 
-Last verified: 2026-11-27
+Last verified: 2026-12-05
 
 Status: implementing (phases 1–3 merged; Hermes and Codex workers are headless by default, also under a goal's Branch or Full access; Claude and agy wait for phase 4's approvals behind `--driver-kinds`; phase 4 next)
 Owner: orchestrator
@@ -287,8 +287,15 @@ become dead for driver workers are named in the PR.
    lead delegates, the reply lands in its turn, the doorbell is not used on
    that path.
 3. **Codex and Claude bindings.** The same proof per harness.
+
+   Phases 1–3 shipped (#182, #185, #189 with #187); their implementation plans
+   are `docs/exec-plans/completed/headless-workers-phase-{1,2,3}.md`.
 4. **Approvals, handoff, restart.** Questions on the phone from a driver;
-   handoff and back; host restart mid-turn.
+   handoff and back; host restart mid-turn. Checked 2026-12-05: approvals not
+   started (the registry marks `Asked` as `input-required`, but the host never
+   sends `ToDriver::Answer` and driver panes are left out of `blocked_panes`);
+   no handoff; restart half done (`Drivers::adopt` reconnects and settles a
+   held turn, but a driver whose harness exits is not restarted with resume).
 5. **Leads (next plan).** Once workers and `a2a` hold up: the lead becomes a
    driver too. Zen draws from its events instead of the screen (fixes zen's
    parsing), the person's posts reach a lead as messages instead of rings,

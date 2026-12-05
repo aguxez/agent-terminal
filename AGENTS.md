@@ -62,7 +62,7 @@ Every tap that asks the host for something shows its effect at the tap, never af
 - Name the data shape first; keep business logic pure and I/O at the edges.
 - `cargo clippy --all-targets -- -D warnings` and `cargo test` pass for every crate you touch; `flutter analyze` and `flutter test` for Dart.
 - A change to what a log's rows go through (`conversation.dart`, the goal and zen logs, the workspace's list, `markdown_view.dart`) follows `docs/PERFORMANCE.md`: lazy rows, no parsing in `build`, no whole-log rebuilds, and `test/long_log_guard_test.dart` plus `scripts/perf.sh` run before it is called done.
-- Commit early: at least after every verified step, so a cut-off run loses nothing. Keep your notes in `PROGRESS-<wp>.md` in your worktree root (gitignored, scratch): `PROGRESS.md` is tracked and is not a scratch pad.
+- Commit early: at least after every verified step, so a cut-off run loses nothing. Keep your notes in `PROGRESS-<wp>.md` in your worktree root (gitignored, scratch).
 
 ## Safety on devbox
 

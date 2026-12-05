@@ -1,5 +1,7 @@
 # Headless workers, phase 2: the host drives workers, `redil a2a` for leads — implementation plan
 
+Status: shipped (#185 `d9ae3be`); the unticked boxes below are the plan as written, not open work
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** the host starts a channel's Hermes and agy workers as `redil agent` drivers, delivers ready tasks to them over their sockets instead of ringing, settles the board task from the turn's end, and a lead hands work over with `redil a2a send` and gets the reply back in its own turn.

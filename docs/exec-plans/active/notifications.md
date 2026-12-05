@@ -2,7 +2,7 @@
 
 Last verified: 2026-11-26 (real FCM run on an emulator, task #2842)
 
-Status: in progress (blocked on the app name for FCM/APNs)
+Status: implementing (Android over FCM shipped in `29ab3d9`; iOS/APNs not started)
 Owner: unassigned
 Final outcome:
 

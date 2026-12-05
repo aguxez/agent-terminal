@@ -16,8 +16,8 @@ Every plan has a `Status: <state>` line before its first `##` heading.
 - Haptic feedback across the app: `docs/exec-plans/active/haptics.md`
 - Needs-you notifications (Android and iOS): `docs/exec-plans/active/notifications.md`
 - Key tray: how it closes: `docs/exec-plans/active/key-tray-motion.md`
+- Headless workers (phase 4 next): `docs/exec-plans/active/headless-workers.md`
 - Prepare the host for herdr-core: `docs/exec-plans/active/herdr-core.md`
 - One pane, one session (pane identity across harnesses): `docs/exec-plans/active/pane-identity.md`
 - Media by path (send photos as paths, show any image any time): `docs/exec-plans/active/media-by-path.md`
-- Voice: talk to the fleet through a conductor on the host: `docs/exec-plans/active/voice-conductor.md`
 - Voice: where speech is lost between the mic and the turn: `docs/exec-plans/active/voice-loss.md`
