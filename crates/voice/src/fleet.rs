@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use at_proto::{AgentStatus, ChannelId, Harness, Launcher, Pane, PaneId, PaneKind, Question, QuestionKind, Revision, ServerMsg, Workspace, WorkspaceId};
+use at_proto::{AgentStatus, Canvas, ChannelId, Harness, Launcher, Pane, PaneId, PaneKind, Question, QuestionKind, Revision, ServerMsg, TaskState, ThinkKind, ThoughtState, Waits, Workspace, WorkspaceId};
 
 /// Something in the fleet changed in a way the conductor may say out loud.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub struct FleetView {
     workspaces: Vec<Workspace>,
     launchers: Vec<Launcher>,
     questions: BTreeMap<PaneId, Question>,
+    canvases: BTreeMap<ChannelId, Canvas>,
 }
 
 impl FleetView {
@@ -38,6 +39,8 @@ impl FleetView {
                 self.revision = Some(fleet.revision);
                 let live: Vec<PaneId> = self.panes().map(|(_, p)| p.id.clone()).collect();
                 self.questions.retain(|pane, _| live.contains(pane));
+                let live_channels: Vec<ChannelId> = self.channels();
+                self.canvases.retain(|ch, _| live_channels.contains(ch));
                 if first {
                     return Vec::new();
                 }
@@ -86,6 +89,10 @@ impl FleetView {
                 }
                 Vec::new()
             }
+            ServerMsg::Canvas { channel, canvas } => {
+                self.canvases.insert(channel.clone(), canvas.clone());
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -108,6 +115,14 @@ impl FleetView {
 
     pub fn channel_of(&self, id: &WorkspaceId) -> Option<&ChannelId> {
         self.workspace(id)?.channel.as_ref().map(|c| &c.id)
+    }
+
+    pub fn channels(&self) -> Vec<ChannelId> {
+        self.workspaces.iter().filter_map(|w| w.channel.as_ref().map(|c| c.id.clone())).collect()
+    }
+
+    pub fn canvas(&self, channel: &ChannelId) -> Option<&Canvas> {
+        self.canvases.get(channel)
     }
 
     pub fn question(&self, pane: &PaneId) -> Option<&Question> {
@@ -145,6 +160,11 @@ impl FleetView {
                 out.push(']');
             }
             out.push('\n');
+            if let Some(ch) = &ws.channel {
+                if let Some(canvas) = self.canvases.get(&ch.id) {
+                    write_canvas_inline(&mut out, canvas);
+                }
+            }
             for pane in &ws.panes {
                 let _ = write!(out, "  pane {} tab {}: ", pane.id.0, pane.tab);
                 match &pane.kind {
@@ -170,6 +190,81 @@ impl FleetView {
             let _ = writeln!(out, "Agents that can be started: {}.", kinds.join(", "));
         }
         out
+    }
+}
+
+/// Appends a bounded inline Canvas snapshot (open/shelf goals, loose/tray notes,
+/// thoughts) to `FleetView::summary()` so the conductor already has exact ids
+/// and titles without an extra `canvas()` tool round-trip.
+fn write_canvas_inline(out: &mut String, canvas: &Canvas) {
+    const MAX_GOALS: usize = 8;
+    const MAX_NOTES: usize = 12;
+    const MAX_THOUGHTS: usize = 4;
+    for g in canvas.goals.iter().take(MAX_GOALS) {
+        let mut flags = Vec::new();
+        if g.stalled {
+            flags.push("stalled");
+        }
+        if g.parked.is_some() {
+            flags.push("parked");
+        }
+        match g.waits {
+            Some(Waits::Review) => flags.push("waits:review"),
+            Some(Waits::Read) => flags.push("waits:read"),
+            None => {}
+        }
+        if g.fresh {
+            flags.push("fresh");
+        }
+        let flag_str = if flags.is_empty() { String::new() } else { format!(" [{}]", flags.join(", ")) };
+        let state = match g.state {
+            TaskState::Waiting => "waiting",
+            TaskState::Ready => "ready",
+            TaskState::Working => "working",
+            TaskState::Blocked => "blocked",
+            TaskState::Done => "done",
+            TaskState::Failed => "failed",
+            TaskState::Canceled => "canceled",
+        };
+        let _ = writeln!(out, "  goal {} ({state}){flag_str}: {}", g.id.0, agent_text(&clip_line(&g.title, 120)));
+    }
+    if canvas.goals.len() > MAX_GOALS {
+        let _ = writeln!(out, "  (+{} more goals; call canvas() for all)", canvas.goals.len() - MAX_GOALS);
+    }
+    for n in canvas.notes.iter().take(MAX_NOTES) {
+        let place = if let Some(goal) = &n.goal {
+            format!("goal {}", goal.0)
+        } else if n.brought.as_ref().is_some_and(|b| b.waiting) {
+            "tray".to_owned()
+        } else {
+            "loose".to_owned()
+        };
+        let _ = writeln!(out, "  note {} ({place}): {}", n.id, agent_text(&clip_line(&n.text, 120)));
+    }
+    if canvas.notes.len() > MAX_NOTES {
+        let _ = writeln!(out, "  (+{} more notes; call canvas() for all)", canvas.notes.len() - MAX_NOTES);
+    }
+    for th in canvas.thoughts.iter().take(MAX_THOUGHTS) {
+        let kind = match th.kind {
+            ThinkKind::Think => "think",
+            ThinkKind::Sort => "sort",
+        };
+        let state = match &th.state {
+            ThoughtState::Thinking => "thinking",
+            ThoughtState::Answered => "answered",
+            ThoughtState::Failed { .. } => "failed",
+        };
+        let _ = writeln!(out, "  thought {} ({kind}, {state}, notes={:?})", th.id, th.notes);
+    }
+}
+
+fn clip_line(text: &str, limit: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= limit {
+        clean
+    } else {
+        let cut: String = clean.chars().take(limit).collect();
+        format!("{cut}…")
     }
 }
 

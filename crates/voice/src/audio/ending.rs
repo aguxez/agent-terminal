@@ -12,7 +12,7 @@ use crate::conductor::Input;
 use crate::log;
 
 /// How long a sentence left open waits for the rest once Miguel is quiet.
-pub const GRACE: Duration = Duration::from_secs(1);
+pub const GRACE: Duration = Duration::from_millis(700);
 
 /// What the ears pass on, in the order Miguel spoke.
 #[derive(Debug, Clone, PartialEq, Eq)]

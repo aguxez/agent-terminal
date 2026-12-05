@@ -291,8 +291,12 @@ impl Gateway {
         Ok(turns)
     }
 
-    /// The workspace channel's whole canvas, read through one WatchChannel.
+    /// The workspace channel's whole canvas. Uses the live watched copy when
+    /// already cached (0 ms), falling back to a one-shot WatchChannel otherwise.
     pub async fn canvas(&self, channel: &ChannelId) -> Result<Canvas> {
+        if let Some(cached) = lock(&self.shared.view).canvas(channel).cloned() {
+            return Ok(cached);
+        }
         let (_waiter, reply) = Waiter::open(&self.shared.canvases, channel.clone());
         self.write(&ClientMsg::WatchChannel { channel: channel.clone() }).await?;
         let canvas = match timeout(READ_TIMEOUT, reply).await {
@@ -436,6 +440,19 @@ fn link(shared: Arc<Shared>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>
         match timeout(READ_TIMEOUT, ready_rx).await {
             Ok(Ok(())) => {
                 *lock(&shared.closed) = None;
+                // Subscribe to every board channel in the fleet so Canvas state
+                // stays live in FleetView without a per-turn WatchChannel roundtrip.
+                let channels = lock(&shared.view).channels();
+                if !channels.is_empty() {
+                    let mut slot = shared.writer.lock().await;
+                    if let Some(writer) = slot.as_mut() {
+                        for channel in channels {
+                            if let Ok(line) = encode_line(&ClientMsg::WatchChannel { channel }) {
+                                let _ = writer.write_all(line.as_bytes()).await;
+                            }
+                        }
+                    }
+                }
                 Ok(())
             }
             Ok(Err(_)) => {
