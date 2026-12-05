@@ -16,7 +16,6 @@ Every plan has a `Status: <state>` line before its first `##` heading.
 
 - UI follow-ups left by the audits: `docs/exec-plans/active/ui-followups.md`
 - Host CLI review: `docs/exec-plans/active/host-cli-review.md`
-- Haptic feedback across the app: `docs/exec-plans/active/haptics.md`
 - Needs-you notifications (iOS left): `docs/exec-plans/active/notifications.md`
 - Key tray: how it closes: `docs/exec-plans/active/key-tray-motion.md`
 - Headless workers (phase 4 next): `docs/exec-plans/active/headless-workers.md`

@@ -250,6 +250,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   );
   double _trayFrom = 0;
   double _trayDrag = 0;
+  bool _trayArmed = false;
   bool _hinted = false;
 
   /// Decisions X, BA: the background strip starts folded to its counts.
@@ -786,6 +787,20 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     } else {
       _keys.reverse();
     }
+  }
+
+  void _trayDragStart(double moved) {
+    _trayDrag = 0;
+    _trayArmed = false;
+    _trayDragBy(moved);
+  }
+
+  void _trayDragBy(double dy) {
+    _trayDrag += dy;
+    // One tick where letting go, without a flick, would move the tray.
+    final armed = _tray ? _trayDrag >= _swipe : _trayDrag <= -_firm;
+    if (armed && !_trayArmed) unawaited(HapticFeedback.selectionClick());
+    _trayArmed = armed;
   }
 
   void _trayDragEnd(DragEndDetails details) {
@@ -1602,8 +1617,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
                   // the slop, then summed from movement, so a second finger that
                   // takes the drag over adds no distance of its own.
                   onVerticalDragDown: (details) => _trayFrom = details.globalPosition.dy,
-                  onVerticalDragStart: (details) => _trayDrag = details.globalPosition.dy - _trayFrom,
-                  onVerticalDragUpdate: (details) => _trayDrag += details.delta.dy,
+                  onVerticalDragStart: (details) => _trayDragStart(details.globalPosition.dy - _trayFrom),
+                  onVerticalDragUpdate: (details) => _trayDragBy(details.delta.dy),
                   onVerticalDragEnd: _trayDragEnd,
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),

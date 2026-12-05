@@ -5,6 +5,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/pane.dart';
@@ -306,6 +307,10 @@ class _GrabSheetState extends State<_GrabSheet> with SingleTickerProviderStateMi
 
   late final _offset = AnimationController.unbounded(vsync: this);
   double _pulled = 0;
+  bool _armed = false;
+
+  /// Pulled far enough down that letting go dismisses.
+  bool _past() => _offset.value > (context.size?.height ?? widget.room) / 4;
 
   @override
   void dispose() {
@@ -316,16 +321,19 @@ class _GrabSheetState extends State<_GrabSheet> with SingleTickerProviderStateMi
   void _start(DragStartDetails _) {
     _offset.stop();
     _pulled = _offset.value < 0 ? _offset.value * 6 : _offset.value;
+    _armed = _past();
   }
 
   void _update(DragUpdateDetails details) {
     _pulled += details.delta.dy;
     _offset.value = _pulled > 0 ? _pulled : _pulled / 6;
+    final armed = _past();
+    if (armed && !_armed) unawaited(HapticFeedback.selectionClick());
+    _armed = armed;
   }
 
   void _end(DragEndDetails details) {
-    final height = context.size?.height ?? widget.room;
-    if (_offset.value > height / 4 || details.velocity.pixelsPerSecond.dy > _flick) {
+    if (_past() || details.velocity.pixelsPerSecond.dy > _flick) {
       // The route slides out from wherever the finger left the sheet.
       unawaited(Navigator.of(context).maybePop());
     } else {

@@ -5,6 +5,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/motion.dart';
@@ -47,7 +48,14 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
     } else {
       unawaited(_fill.animateTo(1, duration: tTerminate));
     }
-    _held = Timer(still ? tTerminateStill : tTerminate, () => widget.onTerminate?.call());
+    _held = Timer(still ? tTerminateStill : tTerminate, _commit);
+  }
+
+  void _commit() {
+    final terminate = widget.onTerminate;
+    if (terminate == null) return;
+    unawaited(HapticFeedback.mediumImpact());
+    terminate();
   }
 
   void _move(PointerMoveEvent event) {
@@ -69,11 +77,10 @@ class _HoldToTerminateState extends State<HoldToTerminate> with SingleTickerProv
   }
 
   void _press() {
-    final terminate = widget.onTerminate;
-    if (terminate == null) return;
+    if (widget.onTerminate == null) return;
     if (_armed) {
       setState(() => _armed = false);
-      terminate();
+      _commit();
     } else {
       setState(() => _armed = true);
     }

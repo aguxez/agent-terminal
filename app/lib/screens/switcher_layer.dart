@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/focus_ring.dart';
@@ -49,6 +50,8 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
   bool switcherPulling = false;
   double _pullFrom = 0;
   double _pulled = 0;
+  bool _pullOpening = true;
+  bool _pullArmed = false;
   double _dragFrom = 0;
   double _headUp = 0;
 
@@ -66,6 +69,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
   bool _draggingDock = false;
   double _dockDragFrom = 0;
   double _dockDragDx = 0;
+  bool _dockArmed = false;
 
   static const _dockSwipeDistance = 140.0;
   static const _dockSwipeTarget = 44.0;
@@ -132,6 +136,8 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     switcherMotion.stop();
     _pullFrom = switcherMotion.value.clamp(0.0, 1.0);
     _pulled = _pullFrom;
+    _pullOpening = _pullFrom < 0.5;
+    _pullArmed = _pullCounts();
     // The keyboard would cover the sheet.
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => switcherPulling = true);
@@ -141,7 +147,13 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
     final p = _pullFrom + up / _sheetHeight;
     _pulled = p;
     switcherMotion.value = p <= 1 ? math.max(0, p) : 1 + (p - 1) * _elastic;
+    final armed = _pullCounts();
+    if (armed && !_pullArmed) unawaited(HapticFeedback.selectionClick());
+    _pullArmed = armed;
   }
+
+  /// Letting go here, without a flick, would open a shut sheet or shut an open one.
+  bool _pullCounts() => _pullOpening ? _pulled >= _openAt : 1 - _pulled >= _openAt;
 
   void pullEnd(double velocityUp, {required bool opening}) {
     final open = opening
@@ -213,27 +225,33 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
         : _dock.animateBack(0, curve: AtMotion.easeOut));
   }
 
-  void _startDockDrag() {
+  void _startDockDrag(double width) {
     _dock.stop();
     _draggingDock = true;
     _dockDragFrom = _dock.value;
     _dockDragDx = 0;
+    // A pane caught mid-spring may start past the point: nothing was crossed.
+    _dockArmed = _dockOpensAt(width) != switcherOpen;
   }
+
+  /// Whether letting go here, without a flick, leaves the pane open.
+  bool _dockOpensAt(double width) => switcherOpen
+      ? (1 - _dock.value) * width <= _dockSwipeDistance
+      : _dock.value * width > _dockSwipeDistance;
 
   void _updateDockDrag(double dx, double width) {
     if (!_draggingDock) return;
     _dockDragDx += dx;
     _dock.value = _dockDragFrom - _dockDragDx / width;
+    final armed = _dockOpensAt(width) != switcherOpen;
+    if (armed && !_dockArmed) unawaited(HapticFeedback.selectionClick());
+    _dockArmed = armed;
   }
 
   void _endDockDrag(double velocity, double width) {
     if (!_draggingDock) return;
     final flicked = velocity.abs() >= _flick && velocity.sign == _dockDragDx.sign;
-    final open = flicked
-        ? velocity < 0
-        : switcherOpen
-            ? (1 - _dock.value) * width <= _dockSwipeDistance
-            : _dock.value * width > _dockSwipeDistance;
+    final open = flicked ? velocity < 0 : _dockOpensAt(width);
     _settleDockDrag(open, -velocity / width);
   }
 
@@ -395,7 +413,7 @@ mixin PaneSwitcherHost<T extends StatefulWidget> on State<T>, TickerProvider {
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 excludeFromSemantics: true,
-                onHorizontalDragStart: (_) => _startDockDrag(),
+                onHorizontalDragStart: (_) => _startDockDrag(width),
                 onHorizontalDragUpdate: (details) => _updateDockDrag(details.delta.dx, width),
                 onHorizontalDragEnd: (details) => _endDockDrag(details.velocity.pixelsPerSecond.dx, width),
                 onHorizontalDragCancel: () => _settleDockDrag(switcherOpen, 0),

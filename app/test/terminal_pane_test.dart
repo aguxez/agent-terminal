@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/frame.dart';
+import 'support/haptics.dart';
 
 const _welcome =
     r'{"type":"welcome","proto":1,"host":"devbox","session":"pi","mirror_argv":["redil","mirror","{pane}"]}';
@@ -193,6 +194,44 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(panel).dx, seam);
       expect(tester.getRect(find.byType(CustomScrollView)).width, seam);
+    });
+
+    testWidgets('a dock drag ticks where letting go would move it, again only after backing off', (tester) async {
+      final haptics = recordHaptics(tester);
+      await _open(tester, const Size(1203, 752));
+      final panel = find.byType(PaneSwitcher);
+      final seam = tester.getTopLeft(panel).dx;
+      var at = Duration.zero;
+      late TestGesture finger;
+      Future<void> move(double dx) async {
+        at += const Duration(milliseconds: 500);
+        await finger.moveBy(Offset(dx, 0), timeStamp: at);
+        await tester.pump();
+      }
+
+      Future<void> drag(double from, double towards) async {
+        haptics.clear();
+        finger = await tester.startGesture(Offset(from, 350));
+        await move(20 * towards);
+        // The pane's travel from where this drag found it, 140 px to count.
+        await move(130 * towards);
+        expect(haptics, isEmpty);
+        await move(20 * towards);
+        expect(haptics, [tick]);
+        await move(20 * towards);
+        expect(haptics, [tick]);
+        await move(-50 * towards);
+        await move(50 * towards);
+        expect(haptics, [tick, tick]);
+        await finger.up(timeStamp: at + const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        expect(haptics, [tick, tick]);
+      }
+
+      await drag(seam + 10, 1);
+      expect(panel, findsNothing);
+      await drag(1180, -1);
+      expect(tester.getTopLeft(panel).dx, seam);
     });
 
     testWidgets('a short flick opens the dock inside the system Back inset', (tester) async {

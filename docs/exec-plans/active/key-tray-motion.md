@@ -14,7 +14,7 @@ Final outcome:
   conflict and left it out on purpose (Miguel: "except the terminal keys").
   It needs its own look, with video.
 - Non-goals: what the tray holds, the firm swipe that opens it, haptics on
-  arming (that is `haptics.md`).
+  arming (that is decision 99).
 
 ## The conflict
 

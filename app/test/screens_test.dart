@@ -29,6 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/frame.dart';
+import 'support/haptics.dart';
 import 'support/theme_switch.dart';
 
 const _welcome =
@@ -978,6 +979,121 @@ void main() {
     expect(find.text('Switch pane'), findsNothing);
   });
 
+  testWidgets('the pull ticks where letting go would open the switcher, again only after backing off', (tester) async {
+    _phoneSlop(tester);
+    final haptics = recordHaptics(tester);
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
+    var at = const Duration(seconds: 1);
+    final finger = await _swipeUp(tester, up: 60, over: at, lift: false);
+    final height = tester.getSize(find.byType(PaneSwitcher)).height;
+    double shown() => tester.getRect(find.byType(TerminalScreen)).bottom - tester.getRect(find.byType(PaneSwitcher)).top;
+    Future<void> showing(double share) async {
+      at += const Duration(milliseconds: 500);
+      await finger.moveBy(Offset(0, shown() - share * height), timeStamp: at);
+      await tester.pump();
+    }
+
+    await showing(0.37);
+    expect(haptics, isEmpty);
+    await showing(0.43);
+    expect(haptics, [tick]);
+    await showing(0.5);
+    expect(haptics, [tick]);
+    await showing(0.3);
+    await showing(0.45);
+    expect(haptics, [tick, tick]);
+    await finger.up(timeStamp: at + const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsOneWidget);
+    expect(haptics, [tick, tick]);
+  });
+
+  testWidgets('dragging the sheet down by its head ticks where letting go would shut it', (tester) async {
+    _phoneSlop(tester);
+    final haptics = recordHaptics(tester);
+    await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
+    await _swipeUp(tester, up: 500);
+    await tester.pumpAndSettle();
+    haptics.clear();
+    final rest = tester.getRect(find.byType(PaneSwitcher));
+    final finger = await tester.startGesture(tester.getCenter(find.text('Switch pane')), pointer: 47);
+    var at = const Duration(seconds: 1);
+    Future<void> move(double dy) async {
+      at += const Duration(milliseconds: 500);
+      await finger.moveBy(Offset(0, dy), timeStamp: at);
+      await tester.pump();
+    }
+
+    await move(20);
+    Future<void> hidden(double share) =>
+        move(rest.top + share * rest.height - tester.getRect(find.byType(PaneSwitcher)).top);
+
+    await hidden(0.37);
+    expect(haptics, isEmpty);
+    await hidden(0.43);
+    expect(haptics, [tick]);
+    await hidden(0.5);
+    expect(haptics, [tick]);
+    await hidden(0.3);
+    await hidden(0.45);
+    expect(haptics, [tick, tick]);
+    await finger.up(timeStamp: at + const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch pane'), findsNothing);
+    expect(haptics, [tick, tick]);
+  });
+
+  testWidgets('the key tray ticks where letting go would move it, again only after backing off', (tester) async {
+    _phoneSlop(tester);
+    final haptics = recordHaptics(tester);
+    await tester.pumpWidget(frame(_twoViews(_state(), [], initial: TerminalView.raw)));
+    await tester.pumpAndSettle();
+    var at = Duration.zero;
+    late TestGesture finger;
+    Future<void> down() async => finger = await tester.startGesture(tester.getCenter(find.byType(TextField)), pointer: 48);
+    Future<void> move(double dy) async {
+      at += const Duration(milliseconds: 500);
+      await finger.moveBy(Offset(0, dy), timeStamp: at);
+      await tester.pump();
+    }
+    Future<void> lift() async {
+      await finger.up(timeStamp: at + const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+    }
+
+    // Shut: 72 px up from where the finger landed.
+    await down();
+    await move(-20);
+    await move(-45);
+    expect(haptics, isEmpty);
+    await move(-15);
+    expect(haptics, [tick]);
+    await move(-10);
+    expect(haptics, [tick]);
+    await move(30);
+    await move(-30);
+    expect(haptics, [tick, tick]);
+    await lift();
+    expect(find.text('Esc'), findsOneWidget);
+
+    // Open: 24 px down.
+    haptics.clear();
+    await down();
+    await move(12);
+    await move(6);
+    expect(haptics, isEmpty);
+    await move(12);
+    expect(haptics, [tick]);
+    await move(10);
+    expect(haptics, [tick]);
+    await move(-30);
+    await move(30);
+    expect(haptics, [tick, tick]);
+    await lift();
+    expect(find.text('Esc'), findsNothing);
+    expect(haptics, [tick, tick]);
+  });
+
   testWidgets('a second finger on the open sheet\'s head does not throw the sheet', (tester) async {
     _phoneSlop(tester);
     await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
@@ -1077,10 +1193,12 @@ void main() {
 
   testWidgets('a short flick up from the message box opens the switcher', (tester) async {
     _phoneSlop(tester);
+    final haptics = recordHaptics(tester);
     await tester.pumpWidget(frame(_switchable(_state(), (_) {})));
     await _swipeUp(tester, up: 80, over: const Duration(milliseconds: 60));
     await tester.pumpAndSettle();
     expect(find.text('Switch pane'), findsOneWidget);
+    expect(haptics, isEmpty, reason: 'a flick never reaches the point');
   });
 
   testWidgets('two fingers swiped up leave zen alone while the message box shows (decision AR)', (tester) async {

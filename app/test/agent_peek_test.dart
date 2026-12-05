@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/frame.dart';
+import 'support/haptics.dart';
 import 'support/screen_helpers.dart';
 
 const _task = (id: '6', title: 'Run the migration on staging');
@@ -103,6 +104,7 @@ void main() {
   });
 
   testWidgets('terminating takes the whole hold', (tester) async {
+    final haptics = recordHaptics(tester);
     final did = await _open(tester, _agent());
     final button = tester.getCenter(find.byType(HoldToTerminate));
     var gesture = await tester.startGesture(button);
@@ -110,6 +112,7 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(did, isEmpty);
+    expect(haptics, isEmpty, reason: 'an early release commits nothing');
 
     gesture = await tester.startGesture(button);
     await tester.pump();
@@ -118,9 +121,11 @@ void main() {
     expect(fill.clipper!.getClip(const Size(100, 48)).width, closeTo(50, 5));
     await tester.pump(tTerminate ~/ 2);
     expect(did, ['terminate']);
+    expect(haptics, [impact]);
     await gesture.up();
     await tester.pumpAndSettle();
     expect(did, ['terminate']);
+    expect(haptics, [impact]);
   });
 
   testWidgets('a finger that leaves the row lets go', (tester) async {
@@ -144,6 +149,7 @@ void main() {
   });
 
   testWidgets('a keyboard presses twice', (tester) async {
+    final haptics = recordHaptics(tester);
     final did = await _open(tester, _agent());
     final focus = Focus.of(tester.element(find.descendant(of: find.byType(HoldToTerminate), matching: find.byType(Listener)).first));
     focus.requestFocus();
@@ -151,10 +157,12 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(did, isEmpty);
+    expect(haptics, isEmpty);
     expect(find.text(HoldToTerminate.armedLabel), findsWidgets);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(did, ['terminate']);
+    expect(haptics, [impact]);
   });
 
   testWidgets('a wide window docks it, with no grab bar', (tester) async {
@@ -203,5 +211,36 @@ void main() {
     await tester.fling(grab, const Offset(0, 60), 1500);
     await tester.pumpAndSettle();
     expect(_peek, findsNothing);
+  });
+
+  testWidgets('the grab bar ticks where letting go would dismiss, again only after backing off', (tester) async {
+    final haptics = recordHaptics(tester);
+    await _open(tester, _agent());
+    final quarter = tester.getSize(_peek).height / 4;
+    final grab = find.byKey(const ValueKey('grab bar'));
+    final rest = tester.getTopLeft(grab).dy;
+    final finger = await tester.startGesture(tester.getCenter(grab));
+    var at = Duration.zero;
+    Future<void> down(double to) async {
+      at += const Duration(milliseconds: 500);
+      await finger.moveBy(Offset(0, to - (tester.getTopLeft(grab).dy - rest)), timeStamp: at);
+      await tester.pump();
+    }
+
+    await down(30);
+    await down(quarter - 10);
+    expect(haptics, isEmpty);
+    await down(quarter + 10);
+    expect(haptics, [tick]);
+    await down(quarter + 25);
+    expect(haptics, [tick]);
+    await down(quarter - 15);
+    await down(quarter + 15);
+    expect(haptics, [tick, tick]);
+    await down(quarter - 40);
+    await finger.up(timeStamp: at + const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(_peek, findsOneWidget);
+    expect(haptics, [tick, tick]);
   });
 }
