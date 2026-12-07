@@ -892,7 +892,8 @@ pub fn refused_line(log: &str, task: &str, since: u64) -> Option<String> {
 /// the worker's branch holds over the lead's checkout. The whole reply is in its
 /// thread.
 async fn complete(shared: &Shared, profile: &str, lead_cwd: &str, task: &TaskId, answer: &str) -> Result<()> {
-    let commits = match worktree::commits(lead_cwd, &worktree::branch_of(profile)).await {
+    let branch = worktree::branch_for(lead_cwd, profile).await.unwrap_or_else(|_| worktree::branch_of(profile));
+    let commits = match worktree::commits(lead_cwd, &branch).await {
         Ok(commits) => commits,
         Err(error) => {
             eprintln!("board: reading {profile}'s commits for task {} failed: {error:#}", task.0);

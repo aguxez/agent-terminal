@@ -341,7 +341,7 @@ impl Glue {
                         }
                         let terminals = self.terminals(&host, &principal, &mut bell).await.unwrap_or_default();
                         let mut notes = answered_to(self.notes_of(&event, &terminals).await, asked);
-                        notes.extend(self.done_of(&event, &terminals));
+                        notes.extend(self.done_of(&event, &terminals).await);
                         for note in notes {
                             if let Some(ring) = bell.note(note, &terminals) {
                                 self.deliver(&host, &mut bell, ring).await;
@@ -768,11 +768,18 @@ impl Glue {
 
     /// The note a worker's completion rings its lead with: none when the
     /// worker was a driver and a lead's wait already had its reply.
-    fn done_of(&self, event: &Event, terminals: &[Terminal]) -> Option<Note> {
-        let note = done_by_worker(event, terminals)?;
+    async fn done_of(&self, event: &Event, terminals: &[Terminal]) -> Option<Note> {
+        let mut note = done_by_worker(event, terminals)?;
         if let (Some(drivers), Note::Done { id, .. }) = (&self.drivers, &note) {
             if drivers.registry().collected(&at_a2a::TaskId(id.clone())) {
                 return None;
+            }
+        }
+        if let Note::Done { worker, branch, .. } = &mut note {
+            if let Some(cwd) = terminals.iter().find(|t| t.profile == *worker).and_then(|t| t.cwd.as_deref()) {
+                if let Ok(resolved) = worktree::branch_for(cwd, worker).await {
+                    *branch = resolved;
+                }
             }
         }
         Some(note)
@@ -4603,7 +4610,7 @@ pub(crate) mod tests {
             tree.profile, tree.profile
         ))
         .expect("an event");
-        let note = rig.glue.done_of(&completed, &terminals);
+        let note = rig.glue.done_of(&completed, &terminals).await;
         driver.abort();
         rig.cleanup();
         note

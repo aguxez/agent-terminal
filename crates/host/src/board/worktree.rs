@@ -32,6 +32,11 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// keep guessing in.
 const NAMES: usize = 64;
 
+const BOARD_PREFIX: &str = "board/";
+/// Used when the repo already has a branch named `board`, which blocks
+/// `refs/heads/board/*` in git's ref store; flat so no ref can shadow it.
+const FALLBACK_PREFIX: &str = "redil-board-";
+
 static MAKING: tokio::sync::Mutex<Vec<Handed>> = tokio::sync::Mutex::const_new(Vec::new());
 
 /// A worker's name given out in a plain folder, where no branch holds it until
@@ -106,11 +111,12 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
         bail!("{repo} has no folder name to name a worker's tree after")
     };
 
+    let prefix = worker_branch_prefix(repo).await?;
     let mut blocked: Vec<String> = taken.to_vec();
     for _ in 0..NAMES {
         let profile = launch::free_name(kind, blocked.iter().map(String::as_str));
         let path = parent.join(format!("{name}-{profile}"));
-        let branch = branch_of(&profile);
+        let branch = format!("{prefix}{profile}");
         if path.exists() || branch_exists(repo, &branch).await? {
             blocked.push(profile);
             continue;
@@ -139,7 +145,7 @@ pub async fn absorbed(lead_cwd: &str, tree: &str, profile: &str) -> Result<bool>
     if crate::checkout::plain(lead_cwd).await || crate::checkout::plain(tree).await || !clean(tree).await? {
         return Ok(false);
     }
-    let branch = branch_of(profile);
+    let branch = branch_for(lead_cwd, profile).await?;
     let history = git(lead_cwd, &["reflog", "show", "--format=%H", &format!("refs/heads/{branch}")]).await?;
     let (Some(tip), Some(made)) = (history.lines().next(), history.lines().last()) else {
         return Ok(false);
@@ -205,7 +211,7 @@ pub fn trees(porcelain: &str) -> Vec<Tree> {
         .skip(1)
         .filter_map(|entry| {
             let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
-            let profile = field("branch refs/heads/board/")?;
+            let profile = field("branch refs/heads/board/").or_else(|| field("branch refs/heads/redil-board-"))?;
             Some(Tree { path: field("worktree ")?.to_owned(), profile: profile.to_owned(), head: field("HEAD ")?.to_owned() })
         })
         .collect()
@@ -234,7 +240,7 @@ pub enum Verdict {
 /// made, or was merged) or because [`in_main`] finds a squash-merge has all
 /// of it.
 pub async fn verdict(repo: &str, tree: &Tree, grace: Duration) -> Result<Verdict> {
-    let branch = branch_of(&tree.profile);
+    let branch = branch_for(repo, &tree.profile).await?;
     // The reflog entry's own time (`@{<unix>}`), not `%ct`: a branch made
     // just now from an old commit carries that commit's date.
     let history = git(repo, &["reflog", "show", "--date=unix", "--format=%gd", &format!("refs/heads/{branch}")]).await?;
@@ -272,8 +278,9 @@ pub async fn listed(repo: &str) -> Result<(String, Vec<Tree>)> {
 /// Remove a worker's tree and branch. `worktree remove` without `--force`
 /// refuses a tree that changed since [`absorbed`] read it.
 pub async fn remove(lead_cwd: &str, tree: &str, profile: &str) -> Result<()> {
+    let branch = branch_for(lead_cwd, profile).await?;
     git(lead_cwd, &["worktree", "remove", tree]).await?;
-    git(lead_cwd, &["branch", "-D", &branch_of(profile)]).await?;
+    git(lead_cwd, &["branch", "-D", &branch]).await?;
     Ok(())
 }
 
@@ -296,7 +303,32 @@ pub async fn discard(checkout: &str, path: &Path) -> Result<()> {
 }
 
 pub(crate) fn branch_of(profile: &str) -> String {
-    format!("board/{profile}")
+    format!("{BOARD_PREFIX}{profile}")
+}
+
+/// The worker branch for `profile` in `repo`: `board/<profile>` unless a branch
+/// named `board` occupies that ref namespace, in which case `redil-board-<profile>`.
+pub(crate) async fn branch_for(repo: &str, profile: &str) -> Result<String> {
+    if crate::checkout::plain(repo).await {
+        return Ok(branch_of(profile));
+    }
+    let standard = branch_of(profile);
+    if branch_exists(repo, &standard).await? {
+        return Ok(standard);
+    }
+    let fallback = format!("{FALLBACK_PREFIX}{profile}");
+    if branch_exists(repo, &fallback).await? {
+        return Ok(fallback);
+    }
+    Ok(format!("{}{profile}", worker_branch_prefix(repo).await?))
+}
+
+async fn worker_branch_prefix(repo: &str) -> Result<&'static str> {
+    if branch_exists(repo, "board").await? {
+        Ok(FALLBACK_PREFIX)
+    } else {
+        Ok(BOARD_PREFIX)
+    }
 }
 
 async fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
@@ -319,8 +351,9 @@ pub(crate) async fn git(repo: &str, args: &[&str]) -> Result<String> {
     let ran = output(repo, args).await?;
     if !ran.status.success() {
         let said = String::from_utf8_lossy(&ran.stderr);
-        let first = said.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("it failed");
-        bail!("git {} failed: {first}", args.join(" "));
+        let lines: Vec<&str> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        let detail = if lines.is_empty() { "it failed".to_owned() } else { lines.join("; ") };
+        bail!("git {} failed: {detail}", args.join(" "));
     }
     Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
 }
@@ -611,6 +644,53 @@ mod tests {
         .to_owned();
         assert!(command(&lead, &["-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", &first]));
         assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"), "b.txt is only on the branch");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_repo_with_a_board_branch_still_makes_and_retires_worker_trees() {
+        let base = repo("board-branch");
+        let lead = base.join("textstats");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        assert!(command(&lead, &["branch", "board"]));
+
+        let made = make(&lead_cwd, "codex", &[]).await.expect("a worker tree despite a branch named board");
+        assert_eq!(made.profile, "codex");
+        assert_ne!(made.branch, "board/codex");
+        let tree = Path::new(&made.path);
+        assert!(tree.is_dir(), "the tree exists");
+
+        commit(tree, "a.txt", "one\n");
+        let (_, found) = listed(&lead_cwd).await.expect("listed");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].profile, "codex");
+        assert_eq!(verdict(&lead_cwd, &found[0], Duration::ZERO).await.expect("git"), Verdict::Stays("its work is not in main"));
+
+        assert!(!absorbed(&lead_cwd, &made.path, "codex").await.expect("git"));
+        assert!(command(&lead, &["merge", "-q", "--squash", &made.branch]));
+        assert!(command(&lead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "squash"]));
+        assert!(absorbed(&lead_cwd, &made.path, "codex").await.expect("git"));
+        assert_eq!(verdict(&lead_cwd, &found[0], Duration::ZERO).await.expect("git"), Verdict::Remove);
+
+        remove(&lead_cwd, &made.path, "codex").await.expect("removed");
+        assert!(!tree.exists(), "the tree is gone");
+        assert!(!branch_exists(&lead_cwd, &made.branch).await.expect("git"), "the branch is gone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn git_error_keeps_the_fatal_line_after_progress_output() {
+        let base = repo("git-stderr");
+        let lead = base.join("textstats");
+        let lead_cwd = lead.to_string_lossy().into_owned();
+        assert!(command(&lead, &["branch", "board"]));
+
+        let target = base.join("textstats-codex");
+        let error = git(&lead_cwd, &["worktree", "add", "-b", "board/codex", &target.to_string_lossy(), "HEAD"])
+            .await
+            .expect_err("git refuses refs/heads/board/* when refs/heads/board exists")
+            .to_string();
+        assert!(error.contains("fatal:"), "stderr must not stop at 'Preparing worktree': {error}");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
