@@ -1266,9 +1266,11 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
     case RefusedMsg():
       final read = state.settingsRead;
       final push = state.push;
+      final start = state.starting;
       // Only a registration the host could not read says this host has no
       // notifications: a refusal about anything else leaves it in flight.
       final unsupported = push is PushRegistering && pushRefused(msg.reason) is PushUnsupported;
+      final leadUnsupported = start != null && msg.reason.contains('start_lead');
       // The host refuses a stale answer, or a tell it cannot retry, with a bare
       // `Refused`: with one of a kind in flight, this is it, and what it hid
       // shows again.
@@ -1279,6 +1281,8 @@ AppState _reduceMsg(AppState state, ServerMsg msg) {
       return state.copyWith(
         mutations: mutations,
         refused: msg.reason,
+        clearStarting: leadUnsupported,
+        startFailure: leadUnsupported ? StartFailure(kind: start.kind, reason: msg.reason) : null,
         settingsRead: read == null || read.failure != null ? null : SettingsRead(channel: read.channel, failure: msg.reason),
         push: unsupported ? const PushUnsupported() : null,
       );

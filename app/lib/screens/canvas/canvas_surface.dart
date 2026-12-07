@@ -70,6 +70,7 @@ class CanvasSurface extends StatefulWidget {
     required this.onOpenAgent,
     required this.onRetryPost,
     required this.onDeletePost,
+    this.onTwoFingerHold,
     this.lit,
     this.under = 0,
     this.over = 0,
@@ -104,6 +105,10 @@ class CanvasSurface extends StatefulWidget {
   /// A goal that did not go: another try, or off this phone.
   final ValueChanged<PendingPost> onRetryPost;
   final ValueChanged<PendingPost> onDeletePost;
+
+  /// Two fingers rested still on the canvas for 1 s: start a 1-on-1 session
+  /// with the workspace's configured lead.
+  final VoidCallback? onTwoFingerHold;
 
   @override
   State<CanvasSurface> createState() => _CanvasSurfaceState();
@@ -883,6 +888,23 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
 
   void _said(bool kept) => unawaited(_desk.heard(kept: kept));
 
+  void _twoFingerArm(Offset focal) {
+    _provisional = false;
+    unawaited(HapticFeedback.selectionClick());
+    _resting.value = focal;
+  }
+
+  void _twoFingerCancel() {
+    _resting.value = null;
+  }
+
+  void _twoFingerHold(Offset focal) {
+    _resting.value = null;
+    _dismisses();
+    unawaited(HapticFeedback.selectionClick());
+    widget.onTwoFingerHold?.call();
+  }
+
   void _carryTo(Offset at) {
     if (_corner case final corner?) {
       _resting.value = null;
@@ -1536,7 +1558,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                                   ..onDrop = _drop
                                   ..speaks = (() => _desk.canListen)
                                   ..onVoice = _speak
-                                  ..onSaid = _said,
+                                  ..onSaid = _said
+                                  ..canTwoFingerHold = (() => widget.onTwoFingerHold != null && _desk.typing == null)
+                                  ..onTwoFingerArm = _twoFingerArm
+                                  ..onTwoFingerCancel = _twoFingerCancel
+                                  ..onTwoFingerHold = _twoFingerHold,
                               ),
                               TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
                                 TapGestureRecognizer.new,

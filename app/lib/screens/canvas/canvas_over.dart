@@ -30,6 +30,7 @@ class CanvasOver extends StatelessWidget {
     this.top = const [],
     this.said = const [],
     this.shelf,
+    this.onStartLead,
     super.key,
   });
 
@@ -50,6 +51,10 @@ class CanvasOver extends StatelessWidget {
 
   /// The way to the finished goals, in the left corner.
   final Widget? shelf;
+
+  /// Keyboard-accessible equivalent of the 2-finger 1 s hold to open a 1-on-1
+  /// session with the workspace's configured lead.
+  final VoidCallback? onStartLead;
 
   @override
   Widget build(BuildContext context) {
@@ -155,6 +160,19 @@ class CanvasOver extends StatelessWidget {
             ],
           ),
         ),
+        if (onStartLead != null)
+          Positioned(
+            left: AtSpace.space3,
+            top: AtSpace.space3 + AtSizes.hit,
+            child: _Unseen(
+              child: TextKey(
+                'New agent',
+                ink: true,
+                label: 'Start a 1-on-1 session with the configured lead',
+                onTap: onStartLead,
+              ),
+            ),
+          ),
         if (asks) ...[
           Positioned(
             left: AtSpace.space3,

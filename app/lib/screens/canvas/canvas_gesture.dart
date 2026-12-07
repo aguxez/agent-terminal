@@ -26,6 +26,10 @@ const canvasGather = Duration(milliseconds: 1000);
 /// How long a finger rests on open canvas before it is listened to.
 const canvasVoice = Duration(milliseconds: 1000);
 
+/// How long two fingers rest still on the canvas before a 1-on-1 lead session
+/// opens.
+const canvasSessionHold = Duration(milliseconds: 1000);
+
 /// What a finger that lands somewhere may do there: [none] leaves the touch to
 /// what is under it, [canvas] only moves the canvas, [note] lifts a note (which
 /// can also be gathered by resting), [item] lifts any other canvas component to
@@ -33,7 +37,7 @@ const canvasVoice = Duration(milliseconds: 1000);
 /// to but gathers nothing.
 enum CanvasGrab { none, canvas, note, item, ground, open }
 
-enum _Mode { idle, pan, carry, held, gathered, armed, voice }
+enum _Mode { idle, pan, carry, held, gathered, armed, voice, twoIdle, twoArmed, twoHeld }
 
 class CanvasGesture extends OneSequenceGestureRecognizer {
   CanvasGesture({super.debugOwner});
@@ -51,9 +55,23 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   Duration hold = kLongPressTimeout;
   Duration gather = canvasGather;
   Duration voice = canvasVoice;
+  Duration sessionHold = canvasSessionHold;
 
   /// Whether a finger resting on open canvas would be listened to.
   bool Function() speaks = _never;
+
+  /// Whether holding two fingers still on the canvas starts a 1-on-1 session.
+  bool Function() canTwoFingerHold = _never;
+
+  /// Two fingers rested past [hold] at midpoint [focal] without moving.
+  ValueChanged<Offset> onTwoFingerArm = _none;
+
+  /// Two fingers that were armed moved, lifted, or gained a third finger before
+  /// [sessionHold].
+  VoidCallback onTwoFingerCancel = _noop;
+
+  /// Two fingers rested still on the canvas for [sessionHold] at midpoint [focal].
+  ValueChanged<Offset> onTwoFingerHold = _none;
 
   /// A finger rested on open canvas at [at] without moving: it is listened to.
   ValueChanged<Offset> onVoice = _none;
@@ -88,6 +106,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
 
   static bool _no(PointerDownEvent event) => false;
   static bool _never() => false;
+  static void _noop() {}
   static void _unheard(bool kept) {}
   static CanvasGrab _canvas(Offset at) => CanvasGrab.canvas;
   static bool _spendsNothing(Offset at) => false;
@@ -99,6 +118,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   static void _dropped(Offset at, Offset velocity, bool kept) {}
 
   final _fingers = <int, Offset>{};
+  final _twoFrom = <int, Offset>{};
   final _samples = <(Duration, Offset)>[];
   Offset _from = Offset.zero;
   double _span = 0;
@@ -132,6 +152,7 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
       if (_grab == CanvasGrab.none) return;
       startTrackingPointer(event.pointer, event.transform);
       _fingers[event.pointer] = event.localPosition;
+      _twoFrom.clear();
       _claimed = false;
       _mode = _Mode.idle;
       _from = event.localPosition;
@@ -143,14 +164,27 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
       }
     } else {
       startTrackingPointer(event.pointer, event.transform);
+      final wasTwoArmed = _mode == _Mode.twoArmed;
+      final freshTwo = _mode == _Mode.idle && _fingers.length == 1 && canTwoFingerHold();
       _unrest();
       if (_mode == _Mode.voice) {
         onSaid(false);
       } else if (_mode case _Mode.carry || _Mode.held || _Mode.gathered || _Mode.armed) {
         onDrop(_focal, Offset.zero, false);
+      } else if (wasTwoArmed) {
+        onTwoFingerCancel();
       }
       _fingers[event.pointer] = event.localPosition;
-      _mode = _Mode.pan;
+      if (freshTwo) {
+        _twoFrom
+          ..clear()
+          ..addAll(_fingers);
+        _mode = _Mode.twoIdle;
+        _resting = Timer(hold, _twoRest);
+      } else if (_mode != _Mode.twoHeld) {
+        _twoFrom.clear();
+        _mode = _Mode.pan;
+      }
       _anchor(event.timeStamp);
       _claim();
     }
@@ -194,6 +228,23 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
     onGather(_from, true);
   }
 
+  void _twoRest() {
+    _resting = null;
+    if (_mode != _Mode.twoIdle || _fingers.length != 2) return;
+    _mode = _Mode.twoArmed;
+    final remaining = sessionHold > hold ? sessionHold - hold : Duration.zero;
+    _resting = Timer(remaining, _twoFire);
+    onTwoFingerArm(_focal);
+  }
+
+  void _twoFire() {
+    _resting = null;
+    if (_mode != _Mode.twoArmed || _fingers.length != 2) return;
+    _mode = _Mode.twoHeld;
+    _twoFrom.clear();
+    onTwoFingerHold(_focal);
+  }
+
   /// Takes every finger tracked so far, each one's arena being its own.
   void _claim() {
     _claimed = true;
@@ -226,6 +277,16 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
       } else if (_mode == _Mode.voice) {
         // What is being said stays where it was begun.
         return;
+      } else if (_mode case _Mode.twoIdle || _Mode.twoArmed) {
+        final start = _twoFrom[event.pointer];
+        if (start != null && (event.localPosition - start).distance <= canvasSlop) return;
+        final armed = _mode == _Mode.twoArmed;
+        _unrest();
+        _twoFrom.clear();
+        _mode = _Mode.pan;
+        if (armed) onTwoFingerCancel();
+      } else if (_mode == _Mode.twoHeld) {
+        return;
       }
       final focal = _focal;
       _samples.add((event.timeStamp, focal));
@@ -241,13 +302,22 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
       final focal = _focal;
       final kept = event is PointerUpEvent;
       _fingers.remove(event.pointer);
+      _twoFrom.remove(event.pointer);
       stopTrackingPointer(event.pointer);
       if (_fingers.isNotEmpty) {
+        if (_mode case _Mode.twoIdle || _Mode.twoArmed) {
+          final armed = _mode == _Mode.twoArmed;
+          _unrest();
+          _twoFrom.clear();
+          _mode = _Mode.pan;
+          if (armed) onTwoFingerCancel();
+        }
         // The fingers left carry on from where the canvas is.
-        _anchor(event.timeStamp);
+        if (_mode != _Mode.twoHeld) _anchor(event.timeStamp);
         return;
       }
       _unrest();
+      _twoFrom.clear();
       final mode = _mode;
       _mode = _Mode.idle;
       switch (mode) {
@@ -260,6 +330,10 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
           onDrop(focal, Offset.zero, false);
         case _Mode.voice:
           onSaid(kept);
+        case _Mode.twoArmed:
+          onTwoFingerCancel();
+        case _Mode.twoIdle || _Mode.twoHeld:
+          break;
         case _Mode.idle || _Mode.pan:
           if (_claimed) {
             onRelease(focal, kept ? _velocity(event.timeStamp) : Offset.zero, kept);
@@ -287,10 +361,14 @@ class CanvasGesture extends OneSequenceGestureRecognizer {
   @override
   void rejectGesture(int pointer) {
     if (_fingers.remove(pointer) == null) return;
+    _twoFrom.remove(pointer);
     stopTrackingPointer(pointer);
     if (_fingers.isEmpty) {
+      final armed = _mode == _Mode.twoArmed;
       _unrest();
+      _twoFrom.clear();
       _mode = _Mode.idle;
+      if (armed) onTwoFingerCancel();
     }
   }
 

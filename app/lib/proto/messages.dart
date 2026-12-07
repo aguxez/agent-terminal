@@ -2514,6 +2514,11 @@ sealed class ClientMsg {
           workspace: jsonStr(m, 'workspace'),
           kind: jsonStr(m, 'kind'),
         );
+      case 'start_lead':
+        return StartLeadMsg(
+          request: jsonInt(m, 'request'),
+          workspace: jsonStr(m, 'workspace'),
+        );
       case 'stop':
         return StopMsg(jsonStr(m, 'pane'));
       case 'close_workspace':
@@ -3068,6 +3073,19 @@ final class StartMsg extends ClientMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'start', 'request': request, 'workspace': workspace, 'kind': kind};
+}
+
+/// Start a 1-on-1 session in a new tab of [workspace] with its configured lead;
+/// [request] comes back in the host's `started` or `start_failed`.
+final class StartLeadMsg extends ClientMsg {
+  const StartLeadMsg({required this.request, required this.workspace});
+
+  final int request;
+  final String workspace;
+
+  @override
+  Map<String, Object?> toJson() =>
+      {'type': 'start_lead', 'request': request, 'workspace': workspace};
 }
 
 /// Interrupt the agent's running turn with the harness's own interrupt keys.

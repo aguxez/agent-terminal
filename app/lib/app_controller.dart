@@ -481,6 +481,24 @@ final class AppController extends ChangeNotifier {
     return sent;
   }
 
+  /// Asks the host to start a 1-on-1 session in [workspaceId] with the lead
+  /// configured for that workspace. Returns the request id when sent, or null
+  /// when the link cannot carry it or a start is already in flight.
+  int? startLead(String workspaceId) {
+    if (!canStart(_state)) return null;
+    final channel = _state.workspaceById(workspaceId)?.channel?.id;
+    final kind = (channel == null ? null : _state.channelRoles[channel]?.lead.choice.harness) ?? 'lead';
+    final request = ++_startRequest;
+    final sent = _gateway?.send(StartLeadMsg(request: request, workspace: workspaceId)) ?? false;
+    _update(sent
+        ? startRequested(
+            _state,
+            AgentStart(request: request, workspace: workspaceId, kind: kind),
+          )
+        : startFailed(_state, kind, 'the link to ${_state.host} is not open'));
+    return sent ? request : null;
+  }
+
   /// Drops a closed menu's failure and opened pane before the next one opens.
   void clearStartNotes() => _update(startNotesCleared(_state));
 

@@ -2119,19 +2119,59 @@ impl Host {
     /// Start a launcher's agent in a new tab at the workspace's folder; returns its pane.
     async fn start(&self, workspace: &WorkspaceId, kind: &str) -> Result<PaneId, String> {
         let channel = self.channel_of(workspace).await;
-        let path = {
-            let state = self.state.read().await;
-            state
-                .fleet
-                .workspaces
-                .iter()
-                .find(|candidate| &candidate.id == workspace)
-                .map(|found| found.path.clone())
-                .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))?
-        };
+        let path = self.workspace_path(workspace).await?;
         let launcher = launch::find(kind).ok_or_else(|| format!("{kind} is not an agent this host starts"))?;
+        self.start_launched(workspace, path.as_deref(), channel.as_deref(), &launcher, &[]).await
+    }
+
+    /// Start a 1-on-1 session in a new tab at the workspace's folder using the
+    /// lead configured for that workspace's channel (its harness, model and
+    /// effort).
+    async fn start_lead(&self, workspace: &WorkspaceId) -> Result<PaneId, String> {
+        let channel = self.channel_of(workspace).await;
+        let path = self.workspace_path(workspace).await?;
+        let own = match channel.as_deref() {
+            Some(ch) => self.channel_settings().own(ch).map_err(|error| format!("{error:#}"))?,
+            None => crate::channel_settings::Own::default(),
+        };
+        let channel_lead = match channel.as_deref() {
+            Some(ch) => self.channel_lead_kind(ch).await,
+            None => None,
+        };
+        let (role, _) = crate::channel_settings::lead(&own, self.agents_config(), channel_lead.as_deref());
+        let (launcher, env) = match path.as_deref() {
+            Some(tree) => self.ungoverned(&role.harness, role.model.as_ref(), role.effort.as_deref(), tree).await?,
+            None => {
+                let launcher = launch::on_model(&role.harness, role.model.as_ref(), role.effort.as_deref())
+                    .ok_or_else(|| format!("{} is not an agent this host starts", role.harness))?;
+                (launcher, Vec::new())
+            }
+        };
+        self.start_launched(workspace, path.as_deref(), channel.as_deref(), &launcher, &env).await
+    }
+
+    async fn workspace_path(&self, workspace: &WorkspaceId) -> Result<Option<String>, String> {
+        let state = self.state.read().await;
+        state
+            .fleet
+            .workspaces
+            .iter()
+            .find(|candidate| &candidate.id == workspace)
+            .map(|found| found.path.clone())
+            .ok_or_else(|| format!("workspace {} is not in this session", workspace.0))
+    }
+
+    async fn start_launched(
+        &self,
+        workspace: &WorkspaceId,
+        path: Option<&str>,
+        channel: Option<&str>,
+        launcher: &at_proto::Launcher,
+        env: &[(String, String)],
+    ) -> Result<PaneId, String> {
+        let kind = launcher.kind.as_str();
         let launched = self
-            .open_agent(&launcher, &workspace.0, path.as_deref(), channel.as_deref(), None, None, &[], &[])
+            .open_agent(launcher, &workspace.0, path, channel, None, None, &[], env)
             .await?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // The tab stays: herdr may only be slow, and closing it would end an
@@ -2145,7 +2185,7 @@ impl Host {
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a start failed: {error:#}");
         }
-        self.greet(&launched.pane, kind, self.binding_for(&launched.name, channel.as_deref())).await;
+        self.greet(&launched.pane, kind, self.binding_for(&launched.name, channel)).await;
         Ok(PaneId(launched.pane))
     }
 
@@ -4117,6 +4157,14 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         let started_tx = started_tx.clone();
                         tokio::spawn(async move {
                             let result = host.start(&workspace, &kind).await;
+                            let _ = started_tx.send((request, result));
+                        });
+                    }
+                    ClientMsg::StartLead { request, workspace } => {
+                        let host = Arc::clone(&host);
+                        let started_tx = started_tx.clone();
+                        tokio::spawn(async move {
+                            let result = host.start_lead(&workspace).await;
                             let _ = started_tx.send((request, result));
                         });
                     }
@@ -6772,6 +6820,49 @@ mod tests {
         let bare = crate::agents::Role { harness: "hermes".into(), model: None, effort: None };
         host.start_worker("w1:p1", &bare, "redil", &tree("hermes-2"), None).await.expect("the worker starts");
         assert_eq!(args_of(&runtime), ["--tui"], "no config, the argv it always had");
+    }
+
+    #[tokio::test]
+    async fn start_lead_uses_the_channels_configured_lead_or_default() {
+        let started_of = |runtime: &FakeRuntime| {
+            runtime
+                .calls()
+                .into_iter()
+                .find_map(|call| match call {
+                    Call::StartAgent { kind, args, .. } => Some((kind, args)),
+                    _ => None,
+                })
+                .expect("an agent started")
+        };
+
+        // Channel override wins over agents config and default (`fake_workspace`
+        // gives `w1` repo_key `"repo"`, so its channel is `"repo"`).
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let store = Arc::new(crate::channel_settings::Store::in_memory());
+        let role = crate::agents::Role {
+            harness: "codex".into(),
+            model: Some(at_harness::models::Model { provider: None, id: "gpt-6.2-sol".into() }),
+            effort: Some("high".into()),
+        };
+        store.set("repo", at_proto::AgentRole::Lead, Some(role)).expect("set lead");
+        let host = host.with_channel_settings(store);
+        let pane = host.start_lead(&WorkspaceId("w1".into())).await.expect("lead starts");
+        assert_eq!(pane, PaneId("w1:p2".into()));
+        let (kind, args) = started_of(&runtime);
+        assert_eq!(kind, "codex");
+        assert_eq!(args, ["--approve-for-me", "--model", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"high\""]);
+
+        // Without channel override, falls back to default (hermes).
+        let (host, runtime) = host_that_starts_into_w1(true).await;
+        let pane = host.start_lead(&WorkspaceId("w1".into())).await.expect("default lead starts");
+        assert_eq!(pane, PaneId("w1:p2".into()));
+        let (kind, args) = started_of(&runtime);
+        assert_eq!(kind, "hermes");
+        assert_eq!(args, ["--tui"]);
+
+        // Unknown workspace is refused.
+        let err = host.start_lead(&WorkspaceId("w999".into())).await.expect_err("unknown workspace fails");
+        assert!(err.contains("w999"), "{err}");
     }
 
     /// A host ready to start an agent into `w1` (the redil checkout),

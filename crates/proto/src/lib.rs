@@ -1281,6 +1281,10 @@ pub enum ClientMsg {
     Opened { pane: PaneId, completion_seq: u64 },
     /// Start a launcher's agent in a new tab of this workspace. `request` comes back in the answer.
     Start { request: u32, workspace: WorkspaceId, kind: String },
+    /// Start a 1-on-1 session in a new tab of this workspace using the lead
+    /// harness, model and effort configured for it. Answered by `Started` or
+    /// `StartFailed`.
+    StartLead { request: u32, workspace: WorkspaceId },
     /// Interrupt the agent's running turn with the harness's own interrupt keys.
     Stop { pane: PaneId },
     /// Stop an agent for good: herdr closes its pane, and a tab or workspace it empties.

@@ -392,6 +392,7 @@ fn main() -> serde_json::Result<()> {
         },
         ClientMsg::Opened { pane: p(), completion_seq: 12 },
         ClientMsg::Start { request: 1, workspace: WorkspaceId("w1".into()), kind: "hermes".into() },
+        ClientMsg::StartLead { request: 2, workspace: WorkspaceId("w1".into()) },
         ClientMsg::Stop { pane: p() },
         ClientMsg::CloseWorkspace { request: 8, workspace: WorkspaceId("w9".into()) },
         ClientMsg::Terminate { request: 3, pane: PaneId("w1:p4".into()) },

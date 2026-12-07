@@ -519,6 +519,12 @@ class _RedilAppState extends State<RedilApp> {
             onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
             onOpenTerminal: (pane) => _openTerminal(pane, since: isReady(pane)),
             onSettings: () => _openChannelSettings(id),
+            onStartLead: () => _controller.startLead(id),
+            onOpenStarted: (pane) {
+              _controller.takeStartedPane();
+              unawaited(_openStarted(pane));
+            },
+            onClearStartNotes: _controller.clearStartNotes,
             memory: memory,
             shareNotes: _shareNote,
             teach: !_controller.settings.canvasTaught,

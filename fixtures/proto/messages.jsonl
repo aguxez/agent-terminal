@@ -80,6 +80,7 @@
 {"type":"send","pane":"w1:p1","text":"the crash log","media":["efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef.log"],"files":[{"upload":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef.log","name":"crash-2026-11-17.log"}],"request":6}
 {"type":"opened","pane":"w1:p1","completion_seq":12}
 {"type":"start","request":1,"workspace":"w1","kind":"hermes"}
+{"type":"start_lead","request":2,"workspace":"w1"}
 {"type":"stop","pane":"w1:p1"}
 {"type":"close_workspace","request":8,"workspace":"w9"}
 {"type":"terminate","request":3,"pane":"w1:p4"}

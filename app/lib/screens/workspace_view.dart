@@ -54,7 +54,7 @@ import 'conversation.dart';
 import '../design/focus_ring.dart';
 import 'fold_slot.dart';
 import 'insets.dart';
-import 'menu_parts.dart' show BlurIn;
+import 'menu_parts.dart' show BlurIn, MenuNote;
 import 'strip_tile.dart';
 import 'surface.dart';
 
@@ -103,6 +103,9 @@ class WorkspaceScreen extends StatefulWidget {
     this.onRead,
     this.onReadOlder,
     this.onRetryOlder,
+    this.onStartLead,
+    this.onOpenStarted,
+    this.onClearStartNotes,
     super.key,
   });
 
@@ -125,6 +128,16 @@ class WorkspaceScreen extends StatefulWidget {
 
   /// The channel's settings (decision BU).
   final VoidCallback? onSettings;
+
+  /// Starts a 1-on-1 session with the workspace's configured lead; returns the
+  /// request id when sent, or null when it could not go.
+  final int? Function()? onStartLead;
+
+  /// Opens the newly started pane's session once the host answers `started`.
+  final ValueChanged<String>? onOpenStarted;
+
+  /// Clears a start failure shown on the canvas once dismissed.
+  final VoidCallback? onClearStartNotes;
 
   /// Where the canvas was left, kept by the app between visits.
   final CanvasMemory? memory;
@@ -296,6 +309,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   /// The channel whose log is watched.
   String? _watched;
+  int? _leadRequest;
+  bool _leadFailed = false;
 
   /// When the channel was read as this screen opened.
   DateTime? _left;
@@ -391,6 +406,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       });
     }
     final channel = _channel;
+    if (_leadRequest != null) {
+      final pane = widget.state.startedPane;
+      if (pane != null && pane != old.state.startedPane) {
+        _leadRequest = null;
+        _leadFailed = false;
+        _afterFrame(() => widget.onOpenStarted?.call(pane));
+      } else if (widget.state.starting == null && pane == null) {
+        _leadRequest = null;
+        _leadFailed = widget.state.startFailure != null;
+      }
+    }
     if (channel == null || identical(old.state, widget.state)) return;
     final before = {for (final post in old.state.pendingPosts(channel)) post.request};
     for (final post in widget.state.pendingPosts(channel)) {
@@ -920,6 +946,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             onOpenAgent: _openAgent,
             onRetryPost: widget.onRetryPost,
             onDeletePost: widget.onDeletePost,
+            onTwoFingerHold: widget.onStartLead == null ? null : _startLead,
           );
     final body = surface == null
         ? _back(_list(workspace, read))
@@ -1004,6 +1031,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   void _openAgent(Pane pane) {
     _closeDock();
     widget.onOpenAgent(pane);
+  }
+
+  void _startLead() {
+    if (widget.state.connection == Connection.offline) {
+      _desk.say('${widget.state.host} is offline, so nothing can start');
+      return;
+    }
+    if (widget.state.connection != Connection.live) {
+      _desk.say('reconnecting to ${widget.state.host}');
+      return;
+    }
+    if (widget.state.starting != null) return;
+    _closeDock();
+    _closeBrought();
+    final request = widget.onStartLead?.call();
+    if (request != null) {
+      setState(() {
+        _leadRequest = request;
+        _leadFailed = false;
+      });
+    } else if (widget.state.startFailure != null) {
+      setState(() => _leadFailed = true);
+    }
   }
 
   /// A swipe right over [child] is Back (decision CH): it carries the level
@@ -1206,7 +1256,37 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       bottom: bottom,
       top: top,
       shelf: shelf.isEmpty ? null : ShelfButton(shelf: shelf, onTap: () => unawaited(_shelf())),
+      onStartLead: widget.onStartLead == null ? null : _startLead,
       said: [
+        if (widget.state.starting?.workspace == widget.workspaceId)
+          const CanvasCard(
+            key: ValueKey('starting lead'),
+            padding: EdgeInsets.all(AtSpace.space3),
+            child: MenuNote('// starting …', ring: true),
+          ),
+        if (_leadFailed)
+          if (widget.state.startFailure case final failure?)
+            CanvasCard(
+              key: const ValueKey('start lead failed'),
+              padding: const EdgeInsets.all(AtSpace.space3),
+              child: FocusRing(
+                inside: true,
+                onActivate: _dismissLeadFailure,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _dismissLeadFailure,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      MenuNote("// ${failure.kind} didn't start", alert: true),
+                      const SizedBox(height: AtSpace.space2),
+                      CodeTile(failure.reason),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         if (_desk.typing != null)
           if (_desk.leftOut case final note?)
             CanvasCard(
@@ -1219,6 +1299,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
             CanvasCard(key: const ValueKey('left'), padding: const EdgeInsets.all(AtSpace.space3), child: _LeftLine(said)),
       ],
     );
+  }
+
+  void _dismissLeadFailure() {
+    setState(() => _leadFailed = false);
+    widget.onClearStartNotes?.call();
   }
 
   /// The first canvas a writer sees teaches its gestures, once.
