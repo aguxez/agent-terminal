@@ -18,6 +18,7 @@ import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
+import 'ssh/ssh_link.dart';
 import 'state/app_state.dart';
 import 'state/canvas_acts.dart';
 import 'state/channel_reads.dart';
@@ -184,13 +185,16 @@ final class AppController extends ChangeNotifier {
     final pairing = _pairing;
     if (pairing == null) return;
     _teardownLink();
-    final link = native.openLink(LinkOptions(
-      addr: pairing.addr,
-      serverKey: pairing.serverKey,
-      deviceKey: DeviceKey(pkcs8: pairing.deviceKeyPkcs8, publicKey: pairing.devicePublicKey),
-      clientId: pairing.clientId,
-      deviceName: pairing.deviceName,
-    ));
+    final ssh = pairing.ssh;
+    final link = pairing.transport == HostTransport.ssh && ssh != null
+        ? SshLink(options: ssh.toLinkOptions(), native: native)
+        : native.openLink(LinkOptions(
+            addr: pairing.addr,
+            serverKey: pairing.serverKey,
+            deviceKey: DeviceKey(pkcs8: pairing.deviceKeyPkcs8, publicKey: pairing.devicePublicKey),
+            clientId: pairing.clientId,
+            deviceName: pairing.deviceName,
+          ));
     _link = link;
     final asked = _settings.lastSession[pairing.id];
     // Name the host from the pairing until its welcome does, so Home never draws `// ` and `[ ]`.

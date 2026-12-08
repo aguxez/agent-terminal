@@ -20,7 +20,7 @@ const int _maxScrollback = 10000;
 /// The grid behind [RawTerminal]: one libghostty-vt terminal plus a render
 /// state that is read on demand and cached until the next write.
 final class RawTerminalImpl extends ChangeNotifier
-    implements RawTerminal, SnapshotSource {
+    implements WritableRawTerminal, SnapshotSource {
   RawTerminalImpl(this._lib, {required int cols, required int rows})
       : _cols = cols,
         _rows = rows {
@@ -141,6 +141,7 @@ final class RawTerminalImpl extends ChangeNotifier
 
   /// Feeds VT bytes from osewa into the terminal. Callers are on the main
   /// isolate (osewa callbacks are listeners), so no locking is needed.
+  @override
   void write(Uint8List bytes) {
     if (_disposed || bytes.isEmpty) return;
     _ensureWriteCapacity(bytes.length);
@@ -161,6 +162,7 @@ final class RawTerminalImpl extends ChangeNotifier
     _writeCapacity = capacity;
   }
 
+  @override
   void resize(int cols, int rows) {
     if (_disposed || (cols == _cols && rows == _rows)) return;
     _cols = cols;

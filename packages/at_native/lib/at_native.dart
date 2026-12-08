@@ -110,6 +110,14 @@ abstract interface class RawTerminal implements Listenable {
   Uint8List encodeKey(RawKey key, {bool ctrl = false, bool alt = false, bool shift = false});
 }
 
+/// A libghostty-vt terminal that a non-osewa transport (such as SSH) can feed
+/// VT bytes into directly and resize.
+abstract interface class WritableRawTerminal implements RawTerminal {
+  void write(Uint8List bytes);
+  void resize(int cols, int rows);
+  void dispose();
+}
+
 enum RawKey { enter, backspace, tab, escape, up, down, left, right, home, end, pageUp, pageDown, delete }
 
 abstract interface class AtNative {
@@ -118,6 +126,10 @@ abstract interface class AtNative {
 
   DeviceKey generateKey();
   OsewaLink openLink(LinkOptions options);
+
+  /// Creates a standalone libghostty-vt terminal for transports that do not
+  /// run through osewa (e.g. an SSH PTY session).
+  WritableRawTerminal createTerminal({required int cols, required int rows});
 
   /// osewa's build string, e.g. for Settings.
   String buildInfo();

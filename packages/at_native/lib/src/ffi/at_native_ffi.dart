@@ -10,6 +10,7 @@ import 'ghostty_bindings.dart';
 import 'native_library.dart';
 import 'osewa_bindings.dart';
 import 'osewa_link_impl.dart';
+import 'raw_terminal_impl.dart';
 
 /// The FFI implementation over libosewa and libghostty-vt
 /// ([nativeLibraryFile] says where each platform finds them).
@@ -76,6 +77,10 @@ final class AtNativeFfi implements AtNative {
   @override
   OsewaLink openLink(LinkOptions options) =>
       OsewaLinkImpl.open(_osewa, _ghostty, options);
+
+  @override
+  WritableRawTerminal createTerminal({required int cols, required int rows}) =>
+      RawTerminalImpl(_ghostty, cols: cols, rows: rows);
 
   @override
   String buildInfo() => _buildInfo;

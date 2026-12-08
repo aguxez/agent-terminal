@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -47,6 +48,10 @@ final class FakeAtNative implements AtNative {
   @override
   OsewaLink openLink(LinkOptions options) =>
       FakeOsewaLink._(this, connectDelay, _rawText);
+
+  @override
+  WritableRawTerminal createTerminal({required int cols, required int rows}) =>
+      FakeRawTerminal(cols: cols, rows: rows, text: const []);
 
   @override
   Widget terminalView(
@@ -202,30 +207,54 @@ final class FakeRawSession implements RawSession {
   }
 }
 
-final class FakeRawTerminal extends ChangeNotifier implements RawTerminal {
-  FakeRawTerminal({required this.cols, required this.rows, required List<String> text})
-      : _lines = [...text];
+final class FakeRawTerminal extends ChangeNotifier implements WritableRawTerminal {
+  FakeRawTerminal({required this._cols, required this._rows, required List<String> text})
+      : _buffer = StringBuffer(text.join('\n'));
+
+  int _cols;
+  int _rows;
+  bool _disposed = false;
+  final StringBuffer _buffer;
 
   @override
-  final int cols;
+  int get cols => _cols;
 
   @override
-  final int rows;
+  int get rows => _rows;
 
-  final List<String> _lines;
-
-  /// The fake keeps no history; its text is whatever it was built with.
+  /// The fake keeps no history; its text is whatever it was built with or written to.
   @override
   int get scrollbackRows => 0;
 
   @override
-  int get totalRows => rows;
+  int get totalRows => _rows;
 
   @override
   bool get mouseTracking => false;
 
   @override
-  String visibleText() => _lines.join('\n');
+  String visibleText() => _buffer.toString();
+
+  @override
+  void write(Uint8List bytes) {
+    if (_disposed || bytes.isEmpty) return;
+    _buffer.write(utf8.decode(bytes, allowMalformed: true));
+    notifyListeners();
+  }
+
+  @override
+  void resize(int cols, int rows) {
+    if (_disposed || (cols == _cols && rows == _rows)) return;
+    _cols = cols;
+    _rows = rows;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   @override
   Uint8List encodeKey(RawKey key, {bool ctrl = false, bool alt = false, bool shift = false}) {
