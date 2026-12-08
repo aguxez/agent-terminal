@@ -28,7 +28,7 @@ use crate::board::doorbell::{Doorbell, Note, Ring, Terminal};
 use crate::board::leases::{at_seconds, Claimed, Leases, Renew};
 use crate::board::workers::{self, Ledger};
 use crate::runtime::{RuntimeFleet, Status};
-use crate::serve::{Host, WorkerOf};
+use crate::serve::{Host, StartWorkerError, WorkerOf};
 
 /// Nothing on the board says a turn ended, so the fleet is read on this tick as
 /// well as when an event arrives.
@@ -522,7 +522,11 @@ impl Glue {
                 self.directory.forget_blocked(&id);
                 bell.readmit(&id);
             }
-            "task.claimed" | "task.completed" | "task.failed" | "task.canceled" | "task.released" | "task.expired" => {
+            "task.claimed" | "task.completed" | "task.failed" | "task.canceled" => {
+                self.directory.forget_blocked(&id);
+                bell.withdraw_ready(&id);
+            }
+            "task.released" | "task.expired" => {
                 self.directory.forget_blocked(&id);
             }
             _ => {}
@@ -568,8 +572,14 @@ impl Glue {
         for start in planned {
             let Some(lead) = terminals.iter().find(|terminal| terminal.pane == start.lead) else { continue };
             let Some(folder) = lead.cwd.clone() else {
-                eprintln!("board: no worker for task #{}: {} has no folder to branch from", start.task, start.lead);
+                let reason = format!("no worker for task #{}: {} has no folder to branch from", start.task, start.lead);
+                eprintln!("board: {reason}");
                 lock(ledger).record(&start);
+                let client = self.client.clone();
+                let task = start.task.clone();
+                tokio::spawn(async move {
+                    fail_unstarted(&client, &task, &reason).await;
+                });
                 continue;
             };
             let taken = host.taken_names().await;
@@ -628,7 +638,11 @@ impl Glue {
                                 }
                             }
                         }
-                        Err(error) => eprintln!("board: worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel),
+                        Err(error) => {
+                            let reason = format!("worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel);
+                            eprintln!("board: {reason}");
+                            fail_unstarted(&client, &start.task, &reason).await;
+                        }
                     }
                     return;
                 }
@@ -650,16 +664,22 @@ impl Glue {
                             .await
                         {
                             Ok(_) => {}
-                            Err(error) => eprintln!(
+                            Err(StartWorkerError::NotOpened(error)) => {
+                                let reason = format!("worker for task #{} in {} failed: {error}", start.task, start.channel);
+                                eprintln!("board: {reason}");
+                                fail_unstarted(&client, &start.task, &reason).await;
+                            }
+                            Err(StartWorkerError::StillBooting(error)) => eprintln!(
                                 "board: worker for task #{} in {} failed: {error}",
                                 start.task, start.channel
                             ),
                         }
                     }
-                    Err(error) => eprintln!(
-                        "board: worker for task #{} in {} has no worktree: {error:#}",
-                        start.task, start.channel
-                    ),
+                    Err(error) => {
+                        let reason = format!("worker for task #{} in {} has no worktree: {error:#}", start.task, start.channel);
+                        eprintln!("board: {reason}");
+                        fail_unstarted(&client, &start.task, &reason).await;
+                    }
                 }
             });
         }
@@ -1821,6 +1841,15 @@ fn done_by_worker(event: &Event, terminals: &[Terminal]) -> Option<Note> {
         .iter()
         .find(|terminal| &terminal.actor == actor && terminal.parent.as_deref().is_some_and(|parent| !parent.is_empty()))
         .map(|worker| Note::done(id, &worker.channel, &worker.profile, worker.goal.as_deref()))
+}
+
+/// Fail a task that never got a worker, so a waiting lead hears at once
+/// rather than waiting out its timeout. If someone else already claimed it,
+/// `claim_and_fail` is refused harmlessly.
+async fn fail_unstarted(client: &Client, task: &str, reason: &str) {
+    if let Err(error) = client.claim_and_fail(task, reason).await {
+        eprintln!("board: failing unstarted task #{task} failed: {error:#}");
+    }
 }
 
 /// Send ready task `id` to the driver `profile`, as its thread's text.
@@ -4448,6 +4477,50 @@ pub(crate) mod tests {
         until("the second start fails", || !lock(&ledger).knows(CHANNEL, "50")).await;
         assert_eq!(opened_drivers(&rig.runtime), 2, "a later pass starts a driver for the task again");
         rig.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_task_whose_worktree_cannot_be_made_fails_on_the_board() {
+        let (url, recorded) = recording_board(vec![
+            ("GET", "/messages/40", 200, r#"{"message":{"id":"40","channel":"redil","text":"g","labels":{"goal":"40"}},"replies":[]}"#),
+            ("POST", "/tasks/50/claim", 200, r#"{"claim":{"epoch":1,"token":"tok","actor":"local:user:ada","until":"2030-01-01T00:00:00Z"}}"#),
+            ("POST", "/tasks/50/fail", 200, r#"{"ok":true}"#),
+        ])
+        .await;
+        let missing = std::env::temp_dir().join(format!("gd-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        let missing = missing.display().to_string();
+        let mut lead = fake_pane("w1:p1", "w1", Some(&missing));
+        lead.labels.insert(crate::board::PROFILE_LABEL.into(), "hermes-lead".into());
+        lead.labels.insert(crate::board::CHANNEL_LABEL.into(), CHANNEL.into());
+        lead.labels.insert(goals::GOAL_LABEL.into(), "40".into());
+        let fleet = fleet_with(
+            vec![fake_workspace("w1", CHANNEL, Some((&missing, false)))],
+            vec![lead],
+            vec![agent_on("w1:p1", Status::Working, 3)],
+        );
+        let runtime = Arc::new(crate::runtime::fake::FakeRuntime::new(fleet));
+        let host = Arc::new(Host::new(
+            runtime,
+            "at-gd".into(),
+            "devbox".into(),
+            crate::uploads::Uploads::new(std::env::temp_dir().join(format!("gd-missing-up-{}", std::process::id()))),
+            Arc::default(),
+            Some(Client::for_test(&url, PRINCIPAL)),
+        ));
+        host.refresh().await.expect("the fleet");
+        let glue = Glue::new(Client::for_test(&url, PRINCIPAL), PathBuf::from("vb"), host.directory());
+        let terminals = glue.terminals(&host, PRINCIPAL, &mut Doorbell::new()).await.expect("terminals");
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+
+        glue.work(&host, &terminals, vec![ready_in_40("50", Some("claude"))], &ledger).await;
+        until("the board receives claim and fail", || {
+            lock(&recorded).iter().any(|entry| entry.starts_with("POST /tasks/50/fail"))
+        })
+        .await;
+        let calls = lock(&recorded).clone();
+        let fail_call = calls.iter().find(|entry| entry.starts_with("POST /tasks/50/fail")).expect("fail call");
+        assert!(fail_call.contains("has no worktree"), "{fail_call}");
     }
 
     #[tokio::test]

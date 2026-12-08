@@ -650,7 +650,7 @@ impl Drivers {
             _ => TaskState::Submitted,
         };
         let worker = found.claim.as_ref().and_then(|claim| claim.actor.split_once('+')).map(|(_, profile)| profile.to_owned());
-        Ok(TaskView { task: task.clone(), state, worker, reply: found.result })
+        Ok(TaskView { task: task.clone(), state, worker, reply: found.result.or(found.reason) })
     }
 
     /// Fail the task it is busy with, close a driver's pane, remove its
@@ -1837,6 +1837,16 @@ mod tests {
         let drivers = bench.drivers(&board_in_turn("GET /api/board/messages/7", vec![Some(done)]).await);
         let view = drivers.wait(&tid("7"), Duration::MAX).await.expect("read from the board");
         assert_eq!(view.state, TaskState::Completed);
+        bench.cleanup();
+    }
+
+    #[tokio::test]
+    async fn a_board_failed_task_surfaces_its_reason_to_a_waiter() {
+        let bench = Bench::new("failed-reason").await;
+        let failed = r#"{"message":{"id":"7","task":{"state":"failed","reason":"worker has no worktree"}}}"#;
+        let drivers = bench.drivers(&board_in_turn("GET /api/board/messages/7", vec![Some(failed)]).await);
+        let view = drivers.wait(&tid("7"), WAIT).await.expect("read from the board");
+        assert_eq!((view.state, view.reply.as_deref()), (TaskState::Failed, Some("worker has no worktree")));
         bench.cleanup();
     }
 

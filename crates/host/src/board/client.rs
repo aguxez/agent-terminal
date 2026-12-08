@@ -454,6 +454,18 @@ impl Client {
         .await
     }
 
+    /// Claim a task as the person and fail it with `reason` in one go: when
+    /// the host cannot start a worker for it, the waiting lead hears at once
+    /// instead of waiting for its timeout to run out.
+    pub async fn claim_and_fail(&self, task: &str, reason: &str) -> Result<()> {
+        let claimed: Claimed = self.post(&path_of("tasks", task, Some("claim"))?, &json!({})).await?;
+        self.post_ok(
+            &path_of("tasks", task, Some("fail"))?,
+            &json!({ "epoch": claimed.claim.epoch, "token": claimed.claim.token, "reason": reason }),
+        )
+        .await
+    }
+
     /// Cancel a task that has not completed, as the person, who may cancel any
     /// task its profiles made. A finished one is refused (`task_finished`).
     pub async fn cancel(&self, task: &str, reason: &str) -> Result<()> {

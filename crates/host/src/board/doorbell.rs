@@ -466,6 +466,12 @@ impl Doorbell {
         self.waiting.retain(|(note, _)| note.thread() != thread);
     }
 
+    /// Drop any waiting `Note::Ready` for task `id`: once claimed, completed,
+    /// failed or canceled it must never ring a worker or start another one.
+    pub fn withdraw_ready(&mut self, id: &str) {
+        self.waiting.retain(|(note, _)| !matches!(note, Note::Ready { id: ready, .. } if ready == id));
+    }
+
     /// Forget a ring that no longer matters (the task was claimed meanwhile, the
     /// mention answered), so a later note about that thread rings again.
     pub fn forget(&mut self, profile: &str, thread: &str) {
@@ -1085,5 +1091,27 @@ mod tests {
         assert_eq!(mentions("@[]"), Vec::<String>::new());
         assert_eq!(mentions("no one here"), Vec::<String>::new());
         assert_eq!(mentions("@[a] and @[b]"), ["a", "b"]);
+    }
+
+    #[test]
+    fn withdrawing_a_ready_task_drops_it_without_touching_mentions_in_its_thread() {
+        let working = vec![terminal("t1", "codex-2", Status::Working, 1)];
+        let mut bell = Doorbell::new().with_drivers(true);
+        assert_eq!(bell.note(ready("12", None), &working), None);
+        let mentioned = Note::Mention {
+            id: "15".into(),
+            root: "12".into(),
+            channel: "redil".into(),
+            actor: "local:user:ada+codex-2".into(),
+        };
+        assert_eq!(bell.note(mentioned, &working), None);
+        assert_eq!(bell.unserved().len(), 1);
+
+        bell.withdraw_ready("12");
+        assert!(bell.unserved().is_empty(), "the ready task is gone");
+        let idle = vec![terminal("t1", "codex-2", Status::Idle, 2)];
+        let rings = bell.observe(&idle);
+        assert_eq!(rings.len(), 1, "the mention in the same thread still rings");
+        assert!(matches!(rings[0].note, Note::Mention { ref id, .. } if id == "15"));
     }
 }

@@ -279,6 +279,23 @@ pub(crate) struct WorkerOf<'a> {
     pub terms: Option<&'a at_proto::GoalTerms>,
 }
 
+/// Why [`Host::start_worker`] did not finish starting a TUI worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StartWorkerError {
+    /// No terminal pane was opened, so nothing will ever take the task.
+    NotOpened(String),
+    /// The pane opened, but `wait_ready` gave up: it may still finish booting.
+    StillBooting(String),
+}
+
+impl std::fmt::Display for StartWorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotOpened(reason) | Self::StillBooting(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// A goal's lead the host started: its terminal, the profile it writes as,
 /// and the checkout it works in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2203,14 +2220,14 @@ impl Host {
         channel: &str,
         tree: &worktree::Made,
         of: Option<WorkerOf<'_>>,
-    ) -> Result<PaneId, String> {
+    ) -> Result<PaneId, StartWorkerError> {
         let kind = role.harness.as_str();
         let model = role.model.as_ref();
         let effort = role.effort.as_deref();
         let workspace = self
             .workspace_of(lead)
             .await
-            .ok_or_else(|| format!("{lead} is not in this session"))?;
+            .ok_or_else(|| StartWorkerError::NotOpened(format!("{lead} is not in this session")))?;
         let goal = of.map(|of| of.goal);
         let (launcher, env) = match of.and_then(|of| of.terms.map(|terms| (of, terms))) {
             Some((of, terms)) => {
@@ -2221,22 +2238,23 @@ impl Host {
                     branch: tree.branch.clone(),
                     worktree: tree.path.clone().into(),
                 };
-                let governed = self.govern(kind, model, effort, &held, &tree.path).await?;
+                let governed = self.govern(kind, model, effort, &held, &tree.path).await.map_err(StartWorkerError::NotOpened)?;
                 (governed.launcher, governed.env)
             }
-            None => self.ungoverned(kind, model, effort, &tree.path).await?,
+            None => self.ungoverned(kind, model, effort, &tree.path).await.map_err(StartWorkerError::NotOpened)?,
         };
         let labels: Vec<(&str, &str)> = goal.map(|goal| (goals::GOAL_LABEL, goal)).into_iter().collect();
         let launched = self
             .open_agent(&launcher, &workspace, Some(&tree.path), Some(channel), Some(lead), Some(&tree.profile), &labels, &env)
-            .await?;
+            .await
+            .map_err(StartWorkerError::NotOpened)?;
         if let Err(error) = self.wait_ready(&launched.pane, kind).await {
             // A boot the host stopped watching is not a boot that failed: the
             // pane and its tree stay, and the next refresh shows it if it comes.
             if let Err(refresh) = self.refresh().await {
                 eprintln!("refresh after a slow worker start failed: {refresh:#}");
             }
-            return Err(error);
+            return Err(StartWorkerError::StillBooting(error));
         }
         if let Err(error) = self.refresh().await {
             eprintln!("refresh after a worker start failed: {error:#}");
@@ -6648,7 +6666,7 @@ mod tests {
             .start_worker("w1:p1", &crate::agents::Role { harness: "codex".into(), model: None, effort: None }, "redil", &codex_tree(), Some(WorkerOf { goal: "40", task: "42", terms: Some(&terms) }))
             .await
             .expect_err("no unguarded agent");
-        assert!(error.contains("no folder to keep an access preset's files in"), "{error}");
+        assert!(error.to_string().contains("no folder to keep an access preset's files in"), "{error}");
         assert!(started_with(&runtime).is_none() && !runtime.calls().iter().any(|call| matches!(call, Call::CreateTab { .. })), "{:?}", runtime.calls());
     }
 

@@ -111,6 +111,7 @@ pub async fn make(lead_cwd: &str, kind: &str, taken: &[String]) -> Result<Made> 
         bail!("{repo} has no folder name to name a worker's tree after")
     };
 
+    let _ = git(repo, &["worktree", "prune"]).await;
     let prefix = worker_branch_prefix(repo).await?;
     let mut blocked: Vec<String> = taken.to_vec();
     for _ in 0..NAMES {
