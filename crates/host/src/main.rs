@@ -342,7 +342,7 @@ enum RuntimeArg {
 
 #[derive(Debug, Args)]
 struct PairArgs {
-    /// osewa server address to put in the code.
+    /// osewa or SSH server address to put in the code.
     #[arg(long)]
     addr: Option<String>,
     /// Pairing URL to put in the code.
@@ -354,6 +354,18 @@ struct PairArgs {
     /// Local-only token socket of the running serve.
     #[arg(long)]
     mint_socket: Option<PathBuf>,
+    /// Pair over post-quantum SSH instead of osewa.
+    #[arg(long)]
+    ssh: bool,
+    /// SSH port to put in the pairing code (default 22).
+    #[arg(long)]
+    ssh_port: Option<u16>,
+    /// SSH username to put in the pairing code (default $USER).
+    #[arg(long)]
+    ssh_user: Option<String>,
+    /// Path to the SSH host public key to pin (default /etc/ssh/ssh_host_ed25519_key.pub).
+    #[arg(long)]
+    ssh_host_key: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -413,6 +425,10 @@ fn main() -> Result<()> {
                 pair_url: args.pair_url,
                 host: args.host,
                 mint_socket: args.mint_socket,
+                ssh: args.ssh,
+                ssh_port: args.ssh_port,
+                ssh_user: args.ssh_user,
+                ssh_host_key: args.ssh_host_key,
             }))
         }
         Command::Guard(args) => {

@@ -10,6 +10,9 @@ import 'package:at_native/at_native.dart';
 import 'package:http/http.dart' as http;
 
 import '../proto/pair.dart';
+import '../ssh/ssh_key.dart';
+import '../ssh/ssh_key_store.dart';
+import '../ssh/ssh_policy.dart';
 import 'pair_store.dart';
 import 'saved_pairing.dart';
 
@@ -39,15 +42,18 @@ final class PairingService {
     required this.native,
     required this.store,
     required this.deviceName,
+    SshKeyStore? sshKeys,
     http.Client? client,
     DateTime Function()? now,
     this.timeout = const Duration(seconds: 10),
-  })  : _client = client ?? http.Client(),
+  })  : _sshKeys = sshKeys ?? SecureSshKeyStore(),
+        _client = client ?? http.Client(),
         _now = now ?? DateTime.now;
 
   final AtNative native;
   final PairStore store;
   final String deviceName;
+  final SshKeyStore _sshKeys;
   final http.Client _client;
   final DateTime Function() _now;
 
@@ -69,8 +75,15 @@ final class PairingService {
   Future<PairOutcome> pair(PairCode code) async {
     if (code.isExpired(_now())) return const PairFailed(PairProblemKind.expired);
 
-    final key = native.generateKey();
-    final request = PairRequest(token: code.token, deviceName: deviceName, key: key.publicKey);
+    final isSsh = code.transport == PairTransport.ssh;
+    final SshKeyPair? sshKey = isSsh ? await _sshKeys.getOrCreate() : null;
+    final DeviceKey? osewaKey = isSsh ? null : native.generateKey();
+    final request = PairRequest(
+      token: code.token,
+      deviceName: deviceName,
+      key: isSsh ? sshKey!.fingerprint : osewaKey!.publicKey,
+      sshPublicKey: sshKey?.publicKeyOpenSsh,
+    );
     final http.Response response;
     try {
       response = await _client
@@ -101,8 +114,82 @@ final class PairingService {
     return switch (parsed) {
       PairExpired() => const PairFailed(PairProblemKind.expired),
       PairRefused() => PairFailed(PairProblemKind.refused, reason: parsed.reason),
-      Paired() => await _save(code, parsed, key),
+      Paired() => isSsh
+          ? await _saveSsh(code, parsed, sshKey!)
+          : await _save(code, parsed, osewaKey!),
     };
+  }
+
+  /// Saves a manually verified SSH host (after TOFU host-key confirmation).
+  Future<SavedPairing> saveManualSsh({
+    required String sshHost,
+    required int sshPort,
+    required String sshUser,
+    required String session,
+    required int gatewayPort,
+    required String hostKeyFingerprint,
+    String? hostKeyType,
+    SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
+    String? displayHost,
+  }) async {
+    final key = await _sshKeys.getOrCreate();
+    final clientId = await _existingClientId() ?? _newClientId();
+    final pairing = SavedPairing.ssh(
+      host: (displayHost != null && displayHost.trim().isNotEmpty) ? displayHost.trim() : sshHost,
+      ssh: SshConfig(
+        sshHost: sshHost,
+        sshPort: sshPort,
+        sshUser: sshUser,
+        hostKeyFingerprint: hostKeyFingerprint,
+        hostKeyType: hostKeyType,
+        privateKeyPem: key.privateKeyPem,
+        publicKeyOpenSsh: key.publicKeyOpenSsh,
+        kexPolicy: kexPolicy,
+      ),
+      session: session,
+      gatewayPort: gatewayPort,
+      clientId: clientId,
+      deviceName: deviceName,
+      pairedAt: _now(),
+    );
+    await store.write(pairing);
+    return pairing;
+  }
+
+  Future<PairOutcome> _saveSsh(PairCode code, Paired paired, SshKeyPair key) async {
+    final (sshHost, defaultPort) = _splitHostPort(code.addr, fallbackPort: 22);
+    final sshPort = paired.port > 0 ? paired.port : defaultPort;
+    final fingerprint = paired.serverKey.trim().isNotEmpty ? paired.serverKey : code.serverKey;
+    final clientId = await _existingClientId() ?? _newClientId();
+    final pairing = SavedPairing.ssh(
+      host: code.host,
+      ssh: SshConfig(
+        sshHost: sshHost,
+        sshPort: sshPort,
+        sshUser: code.sshUser ?? '',
+        hostKeyFingerprint: fingerprint,
+        hostKeyType: code.sshHostKeyType,
+        privateKeyPem: key.privateKeyPem,
+        publicKeyOpenSsh: key.publicKeyOpenSsh,
+      ),
+      session: code.session,
+      gatewayPort: code.gatewayPort,
+      clientId: clientId,
+      deviceName: deviceName,
+      pairedAt: _now(),
+    );
+    await store.write(pairing);
+    return PairSucceeded(pairing);
+  }
+
+  static (String, int) _splitHostPort(String addr, {required int fallbackPort}) {
+    final colon = addr.lastIndexOf(':');
+    if (colon < 0 || addr.substring(colon + 1).contains(']')) {
+      return (addr, fallbackPort);
+    }
+    final host = addr.substring(0, colon);
+    final port = int.tryParse(addr.substring(colon + 1)) ?? fallbackPort;
+    return (host, port);
   }
 
   Future<PairOutcome> _save(PairCode code, Paired paired, DeviceKey key) async {

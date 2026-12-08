@@ -13,13 +13,22 @@ import 'package:material_ui/material_ui.dart';
 import '../design/style.dart';
 import '../design/tokens.dart';
 import '../pairing/pairing_service.dart';
+import '../ssh/ssh_key_store.dart';
+import '../ssh/ssh_policy.dart';
+import 'connect_ssh.dart';
 
 enum ConnectState { scan, pairing, expired, unreachable, notcode, lost }
+
+enum ConnectTransport { osewa, ssh }
 
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
     required this.pair,
     required this.initial,
+    this.initialTransport = ConnectTransport.osewa,
+    this.sshKeys,
+    this.probeSsh,
+    this.onSaveManualSsh,
     this.lastHost,
     this.lastSession,
     this.fromSettings = false,
@@ -34,6 +43,10 @@ class ConnectScreen extends StatefulWidget {
   /// A pairing link the system handed to the app (the camera opened it); paired at once.
   final String? autoLink;
   final ConnectState initial;
+  final ConnectTransport initialTransport;
+  final SshKeyStore? sshKeys;
+  final SshProbeFn? probeSsh;
+  final SaveManualSshFn? onSaveManualSsh;
   final String? lastHost;
   final String? lastSession;
 
@@ -48,6 +61,8 @@ class ConnectScreen extends StatefulWidget {
 
 class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserver {
   late ConnectState _view = widget.initial;
+  late ConnectTransport _transport = widget.initialTransport;
+  bool _manualSsh = false;
   final _link = TextEditingController();
   bool _busy = false;
   late final _camera = !kIsWeb &&
@@ -96,7 +111,7 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
     _cameraUpdate = _cameraUpdate.then((_) async {
       if (!mounted) return;
       final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (!_front || _view == ConnectState.pairing ||
+      if (!_front || _view == ConnectState.pairing || _manualSsh ||
           (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
         await camera.stop();
       } else if (!camera.value.isRunning && (camera.value.error == null || retry)) {
@@ -187,6 +202,47 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
 
   Widget _content({MobileScannerState? camera}) {
     final cameraOff = _view != ConnectState.pairing && camera?.error != null;
+    if (_manualSsh && widget.sshKeys != null && widget.onSaveManualSsh != null) {
+      return ColoredBox(
+        color: AtColors.bg,
+        child: SafeArea(
+          child: SingleChildScrollView(
+            child: ManualSshPanel(
+              sshKeys: widget.sshKeys!,
+              probe: widget.probeSsh ?? defaultSshProbe,
+              onBackToQr: () {
+                setState(() => _manualSsh = false);
+                _syncCamera();
+              },
+              onSave: ({
+                required String sshHost,
+                required int sshPort,
+                required String sshUser,
+                required String session,
+                required int gatewayPort,
+                required String hostKeyFingerprint,
+                String? hostKeyType,
+                SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
+              }) async {
+                await widget.onSaveManualSsh!(
+                  sshHost: sshHost,
+                  sshPort: sshPort,
+                  sshUser: sshUser,
+                  session: session,
+                  gatewayPort: gatewayPort,
+                  hostKeyFingerprint: hostKeyFingerprint,
+                  hostKeyType: hostKeyType,
+                  kexPolicy: kexPolicy,
+                );
+                if (!mounted) return;
+                final onPaired = widget.onPaired ?? widget.onBack;
+                onPaired?.call();
+              },
+            ),
+          ),
+        ),
+      );
+    }
     return ColoredBox(
       color: AtColors.bg,
       child: SafeArea(
@@ -195,6 +251,33 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _head(cameraOff: cameraOff),
+              if (_view != ConnectState.pairing)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AtSpace.edgeSheet,
+                    0,
+                    AtSpace.edgeSheet,
+                    16,
+                  ),
+                  child: AtSegmented<ConnectTransport>(
+                    options: const [
+                      (
+                        value: ConnectTransport.osewa,
+                        text: 'Osewa',
+                        label: 'Pair with Osewa',
+                        enabled: true,
+                      ),
+                      (
+                        value: ConnectTransport.ssh,
+                        text: 'SSH',
+                        label: 'Pair with SSH',
+                        enabled: true,
+                      ),
+                    ],
+                    value: _transport,
+                    onChanged: (next) => setState(() => _transport = next),
+                  ),
+                ),
               if (cameraOff)
                 const _Note(
                   head: '// camera is off',
@@ -205,6 +288,40 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
               _viewfinder(camera),
               _how(),
               _pasteField(),
+              if (_transport == ConnectTransport.ssh &&
+                  _view != ConnectState.pairing &&
+                  widget.sshKeys != null &&
+                  widget.onSaveManualSsh != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AtSpace.edgeSheet,
+                    0,
+                    AtSpace.edgeSheet,
+                    20,
+                  ),
+                  child: Center(
+                    child: Pressable(
+                      onTap: () {
+                        setState(() => _manualSsh = true);
+                        _syncCamera();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Text(
+                          'Enter SSH details manually',
+                          style: AtText.mono.copyWith(
+                            fontSize: 11.5,
+                            color: AtColors.ink2,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (cameraOff)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -347,7 +464,11 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
                             )
                           else
                             Text(
-                              pairing ? '// pairing' : '// looking for a code',
+                              pairing
+                                  ? '// pairing'
+                                  : _transport == ConnectTransport.ssh
+                                      ? '// looking for an SSH code'
+                                      : '// looking for a code',
                               textAlign: TextAlign.center,
                               style: AtText.label.copyWith(
                                 color: pairing ? AtColors.ink : AtColors.mu,
@@ -396,57 +517,62 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
     (false, false),
   ];
 
-  Widget _how() => Padding(
-    padding: const EdgeInsets.fromLTRB(
-      AtSpace.edgeSheet,
-      24,
-      AtSpace.edgeSheet,
-      8,
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Lbl('// on your machine'),
-        const SizedBox(height: 8),
-        Text(
-          'Run it in the herdr session you want.',
-          style: AtText.small.copyWith(color: AtColors.ink2),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: AtColors.tile,
-            border: Border.all(color: AtColors.line),
+  Widget _how() {
+    final command = _transport == ConnectTransport.ssh ? 'redil pair --ssh' : 'redil pair';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AtSpace.edgeSheet,
+        24,
+        AtSpace.edgeSheet,
+        8,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Lbl('// on your machine'),
+          const SizedBox(height: 8),
+          Text(
+            _transport == ConnectTransport.ssh
+                ? "Pins the host key and enrolls this phone's Ed25519 key over mlkem768x25519."
+                : 'Run it in the herdr session you want.',
+            style: AtText.small.copyWith(color: AtColors.ink2),
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: AtColors.tile,
+              border: Border.all(color: AtColors.line),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Text(command, style: AtText.mono),
                   ),
-                  child: Text('redil pair', style: AtText.mono),
                 ),
-              ),
-              Pressable(
-                onTap: () => Clipboard.setData(
-                  const ClipboardData(text: 'redil pair'),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+                Pressable(
+                  onTap: () => Clipboard.setData(
+                    ClipboardData(text: command),
                   ),
-                  child: Lbl('copy', color: AtColors.ink),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Lbl('copy', color: AtColors.ink),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   Widget _pasteField() => Padding(
     padding: const EdgeInsets.fromLTRB(

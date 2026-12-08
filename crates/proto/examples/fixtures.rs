@@ -494,9 +494,9 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::Think { request: 47, channel: ChannelId("nails".into()), kind: ThinkKind::Sort, notes: vec!["61".into(), "62".into()] },
     ];
     for m in &client { print!("{}", encode_line(m)?); }
-    let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT };
+    let code = PairCode { v: 1, host: "devbox".into(), addr: "100.89.161.105:7322".into(), server_key: "k4qDUOVAGX3xoOykwJQ2+Jc+kOuvNuCK+obw4QIrpMA=".into(), session: "pi".into(), token: "t0k3n".into(), expires: 1_762_880_120, pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(), gateway_port: GATEWAY_PORT, transport: None, ssh_user: None, ssh_host_key_type: None };
     print!("{}", encode_line(&code)?);
-    print!("{}", encode_line(&PairRequest { token: "t0k3n".into(), device_name: "Pixel".into(), key: "AAAA".into() })?);
+    print!("{}", encode_line(&PairRequest { token: "t0k3n".into(), device_name: "Pixel".into(), key: "AAAA".into(), ssh_public_key: None })?);
     for r in [PairResponse::Paired { server_key: "k4q...".into(), port: 7322 }, PairResponse::Expired, PairResponse::Refused { reason: "used".into() }] {
         print!("{}", encode_line(&r)?);
     }

@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../design/pane.dart';
@@ -16,6 +17,9 @@ import '../notify/actions.dart';
 import '../notify/permission.dart';
 import '../pairing/saved_pairing.dart';
 import '../proto/messages.dart';
+import '../ssh/ssh_key.dart';
+import '../ssh/ssh_key_store.dart';
+import '../ssh/ssh_policy.dart';
 import '../state/app_state.dart';
 import '../state/settings.dart';
 import '../voice/model_shelf.dart';
@@ -44,6 +48,7 @@ class SettingsScreen extends StatefulWidget {
     this.onCaptureArmed,
     this.onCaptureRaw,
     this.onCaptureUpload,
+    this.sshKeys,
     super.key,
   });
 
@@ -79,11 +84,73 @@ class SettingsScreen extends StatefulWidget {
   final ValueChanged<bool>? onCaptureRaw;
   final VoidCallback? onCaptureUpload;
 
+  /// Device Ed25519 SSH keypair store; shown under `// ssh key` for SSH hosts.
+  final SshKeyStore? sshKeys;
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  SshKeyPair? _sshKey;
+  bool _copiedSshKey = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.pairing?.transport == HostTransport.ssh && widget.sshKeys != null) {
+      unawaited(_loadSshKey());
+    }
+  }
+
+  @override
+  void didUpdateWidget(SettingsScreen old) {
+    super.didUpdateWidget(old);
+    if (widget.pairing?.transport == HostTransport.ssh &&
+        widget.sshKeys != null &&
+        _sshKey == null) {
+      unawaited(_loadSshKey());
+    }
+  }
+
+  Future<void> _loadSshKey() async {
+    final keys = widget.sshKeys;
+    if (keys == null) return;
+    final pair = await keys.getOrCreate();
+    if (mounted) setState(() => _sshKey = pair);
+  }
+
+  Future<void> _copySshKey() async {
+    final pub = _sshKey?.publicKeyOpenSsh;
+    if (pub == null) return;
+    await Clipboard.setData(ClipboardData(text: pub));
+    if (!mounted) return;
+    setState(() => _copiedSshKey = true);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copiedSshKey = false);
+    });
+  }
+
+  Future<void> _confirmRotateSshKey() async {
+    final keys = widget.sshKeys;
+    if (keys == null) return;
+    final rotate = await atSheet<bool>(
+      context: context,
+      backgroundColor: const Color(0x00000000),
+      barrierColor: AtColors.scrim,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(context),
+      builder: (sheet) => _RotateKeySheet(
+        onCancel: () => Navigator.of(sheet).pop(false),
+        onConfirm: () => Navigator.of(sheet).pop(true),
+      ),
+    );
+    if (rotate == true && mounted) {
+      final fresh = await keys.rotate();
+      if (mounted) setState(() => _sshKey = fresh);
+    }
+  }
+
   /// A sheet like every other one: it slides, the scrim and a drag down cancel.
   Future<void> _confirmForget(String host) async {
     final forget = await atSheet<bool>(
@@ -184,6 +251,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 8),
+                                  if (pairing.transport == HostTransport.ssh && pairing.ssh != null) ...[
+                                    Text(
+                                      'SSH · ${pairing.ssh!.sshUser}@${pairing.ssh!.sshHost}:${pairing.ssh!.sshPort}\n'
+                                      '${pairing.ssh!.kexPolicy == SshKexPolicy.postQuantumOnly ? 'mlkem768x25519' : 'x25519'} · '
+                                      '${_shortFingerprint(pairing.ssh!.hostKeyFingerprint)}',
+                                      style: AtText.mono.copyWith(fontSize: 11.5, color: AtColors.ink2),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
                                   Lbl(_pairedWhen(pairing.pairedAt)),
                                 ],
                               ),
@@ -204,6 +280,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ],
                         ],
                       ),
+                      if (pairing?.transport == HostTransport.ssh && widget.sshKeys != null)
+                        _section(
+                          label: '// ssh key',
+                          children: [
+                            _row(
+                              name: 'Device key · Ed25519',
+                              help: _sshKey?.fingerprint ?? 'Loading…',
+                              control: _RowAction(
+                                label: _copiedSshKey ? 'Copied' : 'Copy pubkey',
+                                onTap: _sshKey == null ? null : _copySshKey,
+                              ),
+                            ),
+                            _row(
+                              name: 'Rotate key',
+                              help: "Replaces this phone's keypair.",
+                              control: _RowAction(
+                                label: 'Rotate',
+                                onTap: _confirmRotateSshKey,
+                              ),
+                            ),
+                          ],
+                        ),
                       _section(
                         label: '// display',
                         children: [
@@ -769,6 +867,72 @@ class _ForgetSheet extends StatelessWidget {
                 const SizedBox(width: AtSpace.space2),
                 Expanded(
                   child: AtButton(label: 'Forget', look: ButtonLook.ink, onPressed: onConfirm),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+}
+
+String _shortFingerprint(String fingerprint) {
+  if (fingerprint.length <= 22) return fingerprint;
+  return '${fingerprint.substring(0, 14)}…${fingerprint.substring(fingerprint.length - 4)}';
+}
+
+class _RowAction extends StatelessWidget {
+  const _RowAction({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Pressable(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            border: Border.all(color: AtColors.line),
+          ),
+          child: Text(
+            label,
+            style: AtText.mono.copyWith(
+              color: onTap == null ? AtColors.dim : AtColors.ink,
+            ),
+          ),
+        ),
+      );
+}
+
+class _RotateKeySheet extends StatelessWidget {
+  const _RotateKeySheet({required this.onCancel, required this.onConfirm});
+
+  final VoidCallback onCancel;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) => SheetSurface(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Rotate SSH key?', style: AtText.display),
+            const SizedBox(height: 12),
+            Text(
+              'Re-run redil pair --ssh or add the new public key to ~/.ssh/authorized_keys before reconnecting.',
+              style: AtText.bodySoft,
+            ),
+            const SizedBox(height: AtSpace.space5),
+            Row(
+              children: [
+                Expanded(
+                  child: AtButton(label: 'Cancel', look: ButtonLook.ghost, onPressed: onCancel),
+                ),
+                const SizedBox(width: AtSpace.space2),
+                Expanded(
+                  child: AtButton(label: 'Rotate', look: ButtonLook.ink, onPressed: onConfirm),
                 ),
               ],
             ),

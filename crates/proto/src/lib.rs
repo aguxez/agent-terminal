@@ -1586,15 +1586,23 @@ pub struct SessionSummary {
     pub blocked: u32,
 }
 
+/// Transport carried by a pairing code (`osewa` when omitted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairTransport {
+    Osewa,
+    Ssh,
+}
+
 /// What the QR code carries, JSON inside base64url in `redil://pair?d=`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairCode {
     pub v: u16,
     /// Display name of the host ("devbox").
     pub host: String,
-    /// osewa server address, `ip:port`.
+    /// osewa server address (`ip:port`) or SSH server address (`host:port`).
     pub addr: String,
-    /// osewa server key (base64), pinned from the QR code.
+    /// osewa server key (base64) or pinned SSH host-key SHA-256 fingerprint.
     pub server_key: String,
     /// herdr session name.
     pub session: String,
@@ -1604,6 +1612,15 @@ pub struct PairCode {
     /// HTTPS URL the phone posts `PairRequest` to.
     pub pair_url: String,
     pub gateway_port: u16,
+    /// Absent for legacy osewa codes; `ssh` for post-quantum SSH pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<PairTransport>,
+    /// SSH login username when `transport` is `ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_user: Option<String>,
+    /// Pinned SSH host-key algorithm (e.g. `ssh-ed25519`) when `transport` is `ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_key_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1612,6 +1629,10 @@ pub struct PairRequest {
     pub device_name: String,
     /// The phone's Ed25519 public key, base64 of the raw 32 bytes (osewa_public_key).
     pub key: String,
+    /// Single-line OpenSSH public key (`ssh-ed25519 ...`) enrolled into
+    /// `~/.ssh/authorized_keys` when redeeming an SSH pairing token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_public_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

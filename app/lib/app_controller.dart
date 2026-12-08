@@ -18,7 +18,9 @@ import 'pairing/pair_store.dart';
 import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
+import 'ssh/ssh_key_store.dart';
 import 'ssh/ssh_link.dart';
+import 'ssh/ssh_policy.dart';
 import 'state/app_state.dart';
 import 'state/canvas_acts.dart';
 import 'state/channel_reads.dart';
@@ -47,13 +49,11 @@ final class AppController extends ChangeNotifier {
     this.pushTokens = const NoPushTokens(),
     this.notificationKeys,
     this.previewCache,
-  }) : _pairingService = PairingService(
-          native: native,
-          store: pairStore,
-          deviceName: deviceName,
-        );
+    SshKeyStore? sshKeyStore,
+  }) : sshKeys = sshKeyStore ?? SecureSshKeyStore();
 
   final AtNative native;
+  final SshKeyStore sshKeys;
 
   /// Where previews the host sent are kept between runs; null keeps none.
   final PreviewCache? previewCache;
@@ -94,7 +94,12 @@ final class AppController extends ChangeNotifier {
   /// The phone's notification key; null leaves pushes unregistered.
   final NotificationKeyStore? notificationKeys;
 
-  final PairingService _pairingService;
+  late final PairingService _pairingService = PairingService(
+    native: native,
+    store: pairStore,
+    deviceName: deviceName,
+    sshKeys: sshKeys,
+  );
 
   AppState _state = const AppState();
   /// The host's state with this phone's pending mutations drawn on it.
@@ -1480,6 +1485,42 @@ final class AppController extends ChangeNotifier {
         _resetHost();
       }
       return outcome;
+    } finally {
+      _changingHost = false;
+    }
+  }
+
+  /// Saves a manually verified SSH host and activates it as the current host.
+  Future<SavedPairing?> pairManualSsh({
+    required String sshHost,
+    required int sshPort,
+    required String sshUser,
+    required String session,
+    required int gatewayPort,
+    required String hostKeyFingerprint,
+    String? hostKeyType,
+    SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
+    String? displayHost,
+  }) async {
+    if (_changingHost) return null;
+    _changingHost = true;
+    try {
+      final pairing = await _pairingService.saveManualSsh(
+        sshHost: sshHost,
+        sshPort: sshPort,
+        sshUser: sshUser,
+        session: session,
+        gatewayPort: gatewayPort,
+        hostKeyFingerprint: hostKeyFingerprint,
+        hostKeyType: hostKeyType,
+        kexPolicy: kexPolicy,
+        displayHost: displayHost,
+      );
+      _hosts = [pairing, ..._hosts.where((host) => host.id != pairing.id)];
+      _settings = _settings.withLastSession(pairing.id, null);
+      unawaited(settingsStore.write(_settings));
+      _resetHost();
+      return pairing;
     } finally {
       _changingHost = false;
     }

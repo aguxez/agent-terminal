@@ -10,17 +10,18 @@
 //! number of handlers, so a phone that walks away mid-request costs one slot
 //! for ten seconds instead of one forever.
 
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_proto::{PairRequest, PairResponse};
-use base64::engine::general_purpose::STANDARD;
+use at_proto::{PairRequest, PairResponse, PairTransport};
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::process::Command;
@@ -52,17 +53,49 @@ pub struct MintReply {
     pub addr: String,
     /// Empty until osewa has a key: the first `osewa enroll` creates one and
     /// the phone takes the key from that answer, not from the code.
+    /// For SSH pairing, this holds the host's pinned `SHA256:...` fingerprint.
     pub server_key: String,
     pub token: String,
     pub expires: i64,
     pub pair_url: String,
     pub gateway_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<PairTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_key_type: Option<String>,
 }
 
 impl MintReply {
     pub fn into_pair_code(self, v: u16) -> at_proto::PairCode {
-        let Self { host, session, addr, server_key, token, expires, pair_url, gateway_port } = self;
-        at_proto::PairCode { v, host, addr, server_key, session, token, expires, pair_url, gateway_port }
+        let Self {
+            host,
+            session,
+            addr,
+            server_key,
+            token,
+            expires,
+            pair_url,
+            gateway_port,
+            transport,
+            ssh_user,
+            ssh_host_key_type,
+        } = self;
+        at_proto::PairCode {
+            v,
+            host,
+            addr,
+            server_key,
+            session,
+            token,
+            expires,
+            pair_url,
+            gateway_port,
+            transport,
+            ssh_user,
+            ssh_host_key_type,
+        }
     }
 }
 
@@ -85,10 +118,17 @@ pub struct HostIdentity {
     pub device_prefix: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+enum GrantKind {
+    Osewa,
+    Ssh { port: u16, host_key_fingerprint: String },
+}
+
 #[derive(Debug)]
 struct Grant {
     token: String,
     expires: i64,
+    kind: GrantKind,
     /// One request at a time may hold a token; the rest see it as unknown.
     in_flight: bool,
 }
@@ -151,6 +191,7 @@ enum Claim<'a> {
 pub struct HeldToken<'a> {
     pairing: &'a Pairing,
     token: String,
+    kind: GrantKind,
     paired: bool,
 }
 
@@ -191,11 +232,19 @@ impl Pairing {
     }
 
     pub fn mint(&self) -> Result<(String, i64)> {
+        self.mint_kind(GrantKind::Osewa)
+    }
+
+    pub fn mint_ssh(&self, port: u16, host_key_fingerprint: String) -> Result<(String, i64)> {
+        self.mint_kind(GrantKind::Ssh { port, host_key_fingerprint })
+    }
+
+    fn mint_kind(&self, kind: GrantKind) -> Result<(String, i64)> {
         let token = random_token()?;
         let expires = now_secs() + TOKEN_TTL_SECS;
         let mut grants = self.grants.lock().map_err(|_| anyhow!("token store poisoned"))?;
         grants.retain(|grant| grant.expires > now_secs());
-        grants.push(Grant { token: token.clone(), expires, in_flight: false });
+        grants.push(Grant { token: token.clone(), expires, kind, in_flight: false });
         Ok((token, expires))
     }
 
@@ -219,7 +268,8 @@ impl Pairing {
             return Claim::Unavailable;
         }
         grants[index].in_flight = true;
-        Claim::Granted(HeldToken { pairing: self, token: token.to_owned(), paired: false })
+        let kind = grants[index].kind.clone();
+        Claim::Granted(HeldToken { pairing: self, token: token.to_owned(), kind, paired: false })
     }
 
     fn release(&self, token: &str) {
@@ -360,6 +410,45 @@ impl Pairing {
         self.note_enrolled_key(&enrolled.server_key);
         warn_about_lost_devices(devices, &taken, &request.key);
         Ok(PairResponse::Paired { server_key: enrolled.server_key, port: enrolled.port })
+    }
+
+    /// Enrol the phone's Ed25519 SSH public key into `~/.ssh/authorized_keys`
+    /// without touching any other device's line.
+    pub async fn enroll_ssh(
+        &self,
+        request: &PairRequest,
+        host_key_fingerprint: &str,
+        ssh_port: u16,
+    ) -> Result<PairResponse> {
+        let authorized_keys = ssh_authorized_keys_path()?;
+        self.enroll_ssh_into(request, host_key_fingerprint, ssh_port, &authorized_keys).await
+    }
+
+    async fn enroll_ssh_into(
+        &self,
+        request: &PairRequest,
+        host_key_fingerprint: &str,
+        ssh_port: u16,
+        authorized_keys: &Path,
+    ) -> Result<PairResponse> {
+        let raw_key = request
+            .ssh_public_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("missing ssh_public_key for SSH pairing"))?;
+        let (key_type, key_b64, key_blob) = validate_ssh_ed25519_public_key(raw_key)?;
+        let _one_at_a_time = self.enrollments.lock().await;
+        let tag = ssh_enrollment_tag(
+            &request.device_name,
+            &key_blob,
+            self.identity.device_prefix.as_deref(),
+        );
+        let entry = format!("{key_type} {key_b64} {tag}");
+        write_authorized_key(authorized_keys, &key_b64, &tag, &entry)?;
+        eprintln!("enrolled {tag} in {}", authorized_keys.display());
+        Ok(PairResponse::Paired {
+            server_key: host_key_fingerprint.to_owned(),
+            port: ssh_port,
+        })
     }
 }
 
@@ -681,19 +770,27 @@ fn spawn_mint_loop(listener: UnixListener, pairing: Arc<Pairing>) {
     });
 }
 
-#[derive(Debug, Deserialize)]
-struct MintRequest {
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct MintRequest {
     #[serde(default)]
-    op: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<PairTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_key: Option<PathBuf>,
 }
 
 async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let request = lines.next_line().await?.unwrap_or_default();
-    let op = serde_json::from_str::<MintRequest>(request.trim()).map(|request| request.op).unwrap_or_default();
+    let mint_req = serde_json::from_str::<MintRequest>(request.trim()).unwrap_or_default();
     let identity = pairing.identity();
-    if op == "who" {
+    if mint_req.op == "who" {
         let answer = serde_json::json!({ "host": identity.host, "session": identity.session });
         let mut line = serde_json::to_string(&answer)?;
         line.push('\n');
@@ -701,16 +798,46 @@ async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
         write.flush().await?;
         return Ok(());
     }
-    let (token, expires) = pairing.mint()?;
-    let reply = MintReply {
-        host: identity.host.clone(),
-        session: identity.session.clone(),
-        addr: identity.addr.clone(),
-        server_key: pairing.current_server_key().unwrap_or_default(),
-        token,
-        expires,
-        pair_url: identity.pair_url.clone(),
-        gateway_port: identity.gateway_port,
+    let reply = if mint_req.transport == Some(PairTransport::Ssh) {
+        let ssh_port = mint_req.ssh_port.unwrap_or(22);
+        let ssh_user = mint_req
+            .ssh_user
+            .or_else(|| std::env::var("USER").ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("cannot determine SSH user; pass --ssh-user"))?;
+        let host_key_path = mint_req
+            .ssh_host_key
+            .unwrap_or_else(|| PathBuf::from("/etc/ssh/ssh_host_ed25519_key.pub"));
+        let (key_type, fingerprint) = read_ssh_host_key_fingerprint(&host_key_path)?;
+        let (token, expires) = pairing.mint_ssh(ssh_port, fingerprint.clone())?;
+        MintReply {
+            host: identity.host.clone(),
+            session: identity.session.clone(),
+            addr: replace_addr_port(&identity.addr, ssh_port),
+            server_key: fingerprint,
+            token,
+            expires,
+            pair_url: identity.pair_url.clone(),
+            gateway_port: identity.gateway_port,
+            transport: Some(PairTransport::Ssh),
+            ssh_user: Some(ssh_user),
+            ssh_host_key_type: Some(key_type),
+        }
+    } else {
+        let (token, expires) = pairing.mint()?;
+        MintReply {
+            host: identity.host.clone(),
+            session: identity.session.clone(),
+            addr: identity.addr.clone(),
+            server_key: pairing.current_server_key().unwrap_or_default(),
+            token,
+            expires,
+            pair_url: identity.pair_url.clone(),
+            gateway_port: identity.gateway_port,
+            transport: None,
+            ssh_user: None,
+            ssh_host_key_type: None,
+        }
     };
     let mut line = serde_json::to_string(&reply)?;
     line.push('\n');
@@ -721,11 +848,18 @@ async fn handle_mint(stream: UnixStream, pairing: &Pairing) -> Result<()> {
 
 /// Ask a running `serve` for a token.
 pub async fn mint_from(socket: &Path) -> Result<MintReply> {
+    mint_request_from(socket, &MintRequest { op: "token".into(), ..MintRequest::default() }).await
+}
+
+/// Ask a running `serve` for a token with explicit transport options (e.g. SSH).
+pub async fn mint_request_from(socket: &Path, request: &MintRequest) -> Result<MintReply> {
     let stream = UnixStream::connect(socket)
         .await
         .with_context(|| format!("no running redil serve at {}", socket.display()))?;
     let (read, mut write) = stream.into_split();
-    write.write_all(b"{\"op\":\"token\"}\n").await?;
+    let mut body = serde_json::to_string(request)?;
+    body.push('\n');
+    write.write_all(body.as_bytes()).await?;
     write.flush().await?;
     let mut line = String::new();
     BufReader::new(read).read_line(&mut line).await?;
@@ -805,9 +939,17 @@ async fn answer_pair(pairing: &Pairing, request: &PairRequest) -> PairResponse {
             return PairResponse::Refused { reason: "unknown or already used token".into() }
         }
     };
-    let response = match pairing.enroll(request).await {
-        Ok(response) => response,
-        Err(error) => PairResponse::Refused { reason: format!("{error:#}") },
+    let response = match &held.kind {
+        GrantKind::Osewa => match pairing.enroll(request).await {
+            Ok(response) => response,
+            Err(error) => PairResponse::Refused { reason: format!("{error:#}") },
+        },
+        GrantKind::Ssh { port, host_key_fingerprint } => {
+            match pairing.enroll_ssh(request, host_key_fingerprint, *port).await {
+                Ok(response) => response,
+                Err(error) => PairResponse::Refused { reason: format!("{error:#}") },
+            }
+        }
     };
     if matches!(response, PairResponse::Paired { .. }) {
         held.commit();
@@ -954,10 +1096,123 @@ async fn drain(stream: &mut TcpStream) {
     .await;
 }
 
+fn replace_addr_port(addr: &str, port: u16) -> String {
+    if let Some(colon) = addr.rfind(':') {
+        if !addr[colon + 1..].contains(']') {
+            return format!("{}:{port}", &addr[..colon]);
+        }
+    }
+    format!("{addr}:{port}")
+}
+
+fn read_ssh_host_key_fingerprint(path: &Path) -> Result<(String, String)> {
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("reading SSH host public key {}", path.display()))?;
+    let line = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .ok_or_else(|| anyhow!("{} contains no public key", path.display()))?;
+    let mut parts = line.split_whitespace();
+    let key_type = parts
+        .next()
+        .ok_or_else(|| anyhow!("missing key type in {}", path.display()))?;
+    let b64 = parts
+        .next()
+        .ok_or_else(|| anyhow!("missing key data in {}", path.display()))?;
+    let blob = STANDARD
+        .decode(b64)
+        .with_context(|| format!("decoding base64 key in {}", path.display()))?;
+    let digest = Sha256::digest(&blob);
+    let fingerprint = format!("SHA256:{}", STANDARD_NO_PAD.encode(digest));
+    Ok((key_type.to_owned(), fingerprint))
+}
+
+/// Validates a single-line `ssh-ed25519 <base64>[ <comment>]` public key so an
+/// untrusted caller cannot inject newlines or `authorized_keys` options.
+fn validate_ssh_ed25519_public_key(raw: &str) -> Result<(String, String, Vec<u8>)> {
+    if raw.contains('\n') || raw.contains('\r') || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        bail!("SSH public key contains control characters");
+    }
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        bail!("SSH public key must be 'ssh-ed25519 <base64> [comment]'");
+    }
+    if parts[0] != "ssh-ed25519" {
+        bail!("only ssh-ed25519 keys are accepted for SSH pairing");
+    }
+    let blob = STANDARD
+        .decode(parts[1])
+        .context("decoding SSH public key base64")?;
+    // OpenSSH wire format: u32(11) || "ssh-ed25519" || u32(32) || 32-byte key = 51 bytes.
+    const PREFIX: &[u8] = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20";
+    if blob.len() != 51 || !blob.starts_with(PREFIX) {
+        bail!("SSH public key is not a valid Ed25519 wire blob");
+    }
+    Ok((parts[0].to_owned(), parts[1].to_owned(), blob))
+}
+
+fn ssh_enrollment_tag(device_name: &str, key_blob: &[u8], prefix: Option<&str>) -> String {
+    let clean: String = device_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(32)
+        .collect();
+    let label = if clean.is_empty() { "phone" } else { &clean };
+    let digest = Sha256::digest(key_blob);
+    let short_hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let pref = prefix.unwrap_or("");
+    format!("redil:{pref}{label}-{short_hex}")
+}
+
+fn ssh_authorized_keys_path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
+    Ok(PathBuf::from(home).join(".ssh").join("authorized_keys"))
+}
+
+fn write_authorized_key(path: &Path, key_b64: &str, tag: &str, entry: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("authorized_keys has no parent folder"))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("creating {}", parent.display()))?;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("chmod 700 {}", parent.display()))?;
+
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+
+    let mut kept: Vec<&str> = existing
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            if trimmed.ends_with(&format!(" {tag}")) {
+                return false;
+            }
+            let mut parts = trimmed.split_whitespace();
+            !(parts.next() == Some("ssh-ed25519") && parts.next() == Some(key_b64))
+        })
+        .collect();
+    kept.push(entry);
+    let mut output = kept.join("\n");
+    output.push('\n');
+
+    let tmp = parent.join(format!(".authorized_keys.redil.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, output.as_bytes())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("chmod 600 {}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn identity(dir: &Path) -> HostIdentity {
         HostIdentity {
@@ -1025,7 +1280,63 @@ printf '{"name":"%s","key":"%s"}\n' "$name" "$key" >> @devices@
     }
 
     fn request(token: &str, label: &str, key: &str) -> PairRequest {
-        PairRequest { token: token.into(), device_name: label.into(), key: key.into() }
+        PairRequest { token: token.into(), device_name: label.into(), key: key.into(), ssh_public_key: None }
+    }
+
+    #[tokio::test]
+    async fn ssh_enrollment_preserves_other_keys_replaces_same_device_and_rejects_injection() {
+        let dir = scratch("ssh-enroll");
+        let auth_keys = dir.join(".ssh").join("authorized_keys");
+        std::fs::create_dir_all(auth_keys.parent().expect("parent")).expect("mkdir");
+        let existing_other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOtherUserKey00000000000000000000000000 other@laptop\n";
+        std::fs::write(&auth_keys, existing_other).expect("seed");
+
+        let mut blob = Vec::from(&b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"[..]);
+        blob.extend_from_slice(&[7_u8; 32]);
+        let phone_pub = format!("ssh-ed25519 {} redil", STANDARD.encode(&blob));
+
+        let pairing = pairing_in(&dir);
+        let req = PairRequest {
+            token: "tok".into(),
+            device_name: "Android phone".into(),
+            key: MIGUEL.into(),
+            ssh_public_key: Some(phone_pub.clone()),
+        };
+        let first = pairing
+            .enroll_ssh_into(&req, "SHA256:hostfp", 22, &auth_keys)
+            .await
+            .expect("first ssh enroll");
+        assert_eq!(first, PairResponse::Paired { server_key: "SHA256:hostfp".into(), port: 22 });
+
+        // Re-enrolling the same key replaces its own line rather than duplicating it.
+        let second = pairing
+            .enroll_ssh_into(&req, "SHA256:hostfp", 22, &auth_keys)
+            .await
+            .expect("second ssh enroll");
+        assert_eq!(second, PairResponse::Paired { server_key: "SHA256:hostfp".into(), port: 22 });
+
+        let text = std::fs::read_to_string(&auth_keys).expect("read");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "existing key + one redil entry: {lines:?}");
+        assert_eq!(lines[0], existing_other.trim());
+        assert!(lines[1].starts_with("ssh-ed25519 "));
+        assert!(lines[1].contains(" redil:Androidphone-"));
+
+        let mode = std::fs::metadata(&auth_keys).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Reject newline/options injection.
+        let bad = PairRequest {
+            ssh_public_key: Some(format!("command=\"id\" {phone_pub}")),
+            ..req.clone()
+        };
+        assert!(pairing.enroll_ssh_into(&bad, "SHA256:hostfp", 22, &auth_keys).await.is_err());
+
+        let multiline = PairRequest {
+            ssh_public_key: Some(format!("{phone_pub}\nssh-ed25519 AAAA")),
+            ..req
+        };
+        assert!(pairing.enroll_ssh_into(&multiline, "SHA256:hostfp", 22, &auth_keys).await.is_err());
     }
 
     fn devices_lines(path: &Path) -> Vec<crate::enroll_name::DeviceLine> {

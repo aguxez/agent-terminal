@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use at_proto::{PairCode, PAIR_SCHEME};
+use at_proto::{PairCode, PairTransport, PAIR_SCHEME};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use qrcode::render::unicode;
 use qrcode::QrCode;
 
-use crate::pairing::{self, MintReply};
+use crate::pairing::{self, MintReply, MintRequest};
 
 #[derive(Debug, Clone)]
 pub struct PairOptions {
@@ -19,6 +19,11 @@ pub struct PairOptions {
     pub pair_url: Option<String>,
     pub host: Option<String>,
     pub mint_socket: Option<PathBuf>,
+    /// Mint a post-quantum SSH pairing code instead of osewa.
+    pub ssh: bool,
+    pub ssh_port: Option<u16>,
+    pub ssh_user: Option<String>,
+    pub ssh_host_key: Option<PathBuf>,
 }
 
 /// The link a phone opens: `redil://pair?d=<base64url(JSON PairCode)>`.
@@ -37,8 +42,22 @@ pub async fn run(options: PairOptions) -> Result<()> {
         Some(path) => path,
         None => pairing::mint_socket_path()?,
     };
-    let reply: MintReply = pairing::mint_from(&socket).await?;
-    let key_missing = reply.server_key.trim().is_empty();
+    let reply: MintReply = if options.ssh {
+        pairing::mint_request_from(
+            &socket,
+            &MintRequest {
+                op: "token".into(),
+                transport: Some(PairTransport::Ssh),
+                ssh_port: options.ssh_port,
+                ssh_user: options.ssh_user,
+                ssh_host_key: options.ssh_host_key,
+            },
+        )
+        .await?
+    } else {
+        pairing::mint_from(&socket).await?
+    };
+    let key_missing = !options.ssh && reply.server_key.trim().is_empty();
     let mut code = reply.into_pair_code(at_proto::PROTO_VERSION);
     if let Some(addr) = options.addr {
         code.addr = addr;
@@ -52,15 +71,29 @@ pub async fn run(options: PairOptions) -> Result<()> {
     let link = link_for(&code)?;
     println!("{}", qr_text(&link)?);
     println!("{link}");
-    println!(
-        "host {} · session {} · osewa {} · gateway {} · pair {} · expires in {}s",
-        code.host,
-        code.session,
-        code.addr,
-        code.gateway_port,
-        code.pair_url,
-        code.expires - now_secs()
-    );
+    if code.transport == Some(PairTransport::Ssh) {
+        println!(
+            "host {} · session {} · ssh {}@{} · host-key {} · gateway {} · pair {} · expires in {}s",
+            code.host,
+            code.session,
+            code.ssh_user.as_deref().unwrap_or("?"),
+            code.addr,
+            code.server_key,
+            code.gateway_port,
+            code.pair_url,
+            code.expires - now_secs()
+        );
+    } else {
+        println!(
+            "host {} · session {} · osewa {} · gateway {} · pair {} · expires in {}s",
+            code.host,
+            code.session,
+            code.addr,
+            code.gateway_port,
+            code.pair_url,
+            code.expires - now_secs()
+        );
+    }
     if key_missing {
         println!(
             "no osewa server key yet: this link still pairs, and the phone keeps the key osewa reports when it enrolls"
@@ -91,6 +124,9 @@ mod tests {
             expires: 1_700_000_000,
             pair_url: "https://devbox.tail5b0feb.ts.net:8455/pair".into(),
             gateway_port: 7461,
+            transport: None,
+            ssh_user: None,
+            ssh_host_key_type: None,
         }
     }
 

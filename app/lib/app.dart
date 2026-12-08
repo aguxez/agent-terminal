@@ -29,6 +29,7 @@ import 'pairing/pairing_service.dart';
 import 'pairing/saved_pairing.dart';
 import 'proto/messages.dart';
 import 'screen_awake.dart';
+import 'ssh/ssh_policy.dart';
 import 'screens/agent_peek.dart';
 import 'screens/agent_peek_of.dart';
 import 'screens/canvas/canvas_desk.dart' show CanvasAsks;
@@ -221,6 +222,32 @@ class _RedilAppState extends State<RedilApp> {
     return outcome;
   }
 
+  Future<void> _saveManualSsh({
+    required String sshHost,
+    required int sshPort,
+    required String sshUser,
+    required String session,
+    required int gatewayPort,
+    required String hostKeyFingerprint,
+    String? hostKeyType,
+    SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
+  }) async {
+    final pairing = await _controller.pairManualSsh(
+      sshHost: sshHost,
+      sshPort: sshPort,
+      sshUser: sshUser,
+      session: session,
+      gatewayPort: gatewayPort,
+      hostKeyFingerprint: hostKeyFingerprint,
+      hostKeyType: hostKeyType,
+      kexPolicy: kexPolicy,
+    );
+    if (pairing != null) {
+      await _inbox.forgetHost(pairing.host);
+      await _notifications.request();
+    }
+  }
+
   /// A tapped notification opens what it is about, whether the app was running
   /// or the tap launched it: a goal's question on that goal with the question
   /// docked (decision CK), an agent's own on Home with its peek.
@@ -286,6 +313,8 @@ class _RedilAppState extends State<RedilApp> {
         key: ValueKey(link),
         pair: _pair,
         initial: ConnectState.scan,
+        sshKeys: _controller.sshKeys,
+        onSaveManualSsh: _saveManualSsh,
         autoLink: link,
         onBack: () => _navigator.currentState?.maybePop(),
         onPaired: _returnHome,
@@ -348,6 +377,8 @@ class _RedilAppState extends State<RedilApp> {
                     key: ValueKey(_incomingLink),
                     pair: _pair,
                     initial: ConnectState.scan,
+                    sshKeys: _controller.sshKeys,
+                    onSaveManualSsh: _saveManualSsh,
                     autoLink: _incomingLink,
                   )
                 : _settingsOpen
@@ -372,6 +403,11 @@ class _RedilAppState extends State<RedilApp> {
                           ConnectScreen(
                             pair: _pair,
                             initial: ConnectState.lost,
+                            initialTransport: _controller.pairing?.transport == HostTransport.ssh
+                                ? ConnectTransport.ssh
+                                : ConnectTransport.osewa,
+                            sshKeys: _controller.sshKeys,
+                            onSaveManualSsh: _saveManualSsh,
                             lastHost: _controller.pairing?.host,
                             lastSession: _controller.pairing?.session,
                             onBack: () => _navigator.currentState?.maybePop(),
@@ -394,6 +430,7 @@ class _RedilAppState extends State<RedilApp> {
         connection: _controller.state.connection,
         settings: _controller.settings,
         buildInfo: widget.native.buildInfo(),
+        sshKeys: _controller.sshKeys,
         onBack: onBack,
         onPairAgain: () {
           setState(() => _settingsOpen = false);
@@ -401,6 +438,11 @@ class _RedilAppState extends State<RedilApp> {
             ConnectScreen(
               pair: _pair,
               initial: ConnectState.lost,
+              initialTransport: _controller.pairing?.transport == HostTransport.ssh
+                  ? ConnectTransport.ssh
+                  : ConnectTransport.osewa,
+              sshKeys: _controller.sshKeys,
+              onSaveManualSsh: _saveManualSsh,
               fromSettings: true,
               lastHost: _controller.pairing?.host,
               lastSession: _controller.pairing?.session,
@@ -995,6 +1037,8 @@ class _RedilAppState extends State<RedilApp> {
     _push(ConnectScreen(
       pair: _pair,
       initial: ConnectState.scan,
+      sshKeys: _controller.sshKeys,
+      onSaveManualSsh: _saveManualSsh,
       onBack: () => _navigator.currentState?.maybePop(),
       onPaired: _returnHome,
     ));

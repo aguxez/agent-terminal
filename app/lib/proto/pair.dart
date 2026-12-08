@@ -8,6 +8,17 @@ import 'json.dart';
 const pairScheme = 'redil';
 const pairHost = 'pair';
 
+/// Transport carried by a pairing code (`osewa` when omitted).
+enum PairTransport {
+  osewa,
+  ssh;
+
+  static PairTransport fromName(String? value) => switch (value) {
+        'ssh' => PairTransport.ssh,
+        _ => PairTransport.osewa,
+      };
+}
+
 /// What the QR code carries: base64url JSON inside `redil://pair?d=`.
 final class PairCode {
   const PairCode({
@@ -20,6 +31,9 @@ final class PairCode {
     required this.expires,
     required this.pairUrl,
     required this.gatewayPort,
+    this.transport = PairTransport.osewa,
+    this.sshUser,
+    this.sshHostKeyType,
   });
 
   factory PairCode.fromJson(Map<String, Object?> m) => PairCode(
@@ -32,6 +46,9 @@ final class PairCode {
         expires: jsonInt(m, 'expires'),
         pairUrl: jsonStr(m, 'pair_url'),
         gatewayPort: jsonInt(m, 'gateway_port'),
+        transport: PairTransport.fromName(m['transport'] as String?),
+        sshUser: m['ssh_user'] as String?,
+        sshHostKeyType: m['ssh_host_key_type'] as String?,
       );
 
   final int v;
@@ -39,10 +56,10 @@ final class PairCode {
   /// Display name of the host ("devbox").
   final String host;
 
-  /// osewa server address, `ip:port`.
+  /// osewa server address (`ip:port`) or SSH server address (`host:port`).
   final String addr;
 
-  /// osewa server key (base64), pinned from the QR code.
+  /// osewa server key (base64) or pinned SSH host-key SHA-256 fingerprint.
   final String serverKey;
 
   /// herdr session name.
@@ -55,6 +72,9 @@ final class PairCode {
   /// HTTPS URL the phone posts [PairRequest] to.
   final String pairUrl;
   final int gatewayPort;
+  final PairTransport transport;
+  final String? sshUser;
+  final String? sshHostKeyType;
 
   bool isExpired(DateTime now) =>
       !now.toUtc().isBefore(DateTime.fromMillisecondsSinceEpoch(expires * 1000, isUtc: true));
@@ -69,11 +89,19 @@ final class PairCode {
         'expires': expires,
         'pair_url': pairUrl,
         'gateway_port': gatewayPort,
+        if (transport == PairTransport.ssh) 'transport': transport.name,
+        if (sshUser != null) 'ssh_user': sshUser,
+        if (sshHostKeyType != null) 'ssh_host_key_type': sshHostKeyType,
       };
 }
 
 final class PairRequest {
-  const PairRequest({required this.token, required this.deviceName, required this.key});
+  const PairRequest({
+    required this.token,
+    required this.deviceName,
+    required this.key,
+    this.sshPublicKey,
+  });
 
   final String token;
   final String deviceName;
@@ -81,13 +109,22 @@ final class PairRequest {
   /// Base64 of the raw 32 bytes of the phone's Ed25519 public key.
   final String key;
 
+  /// OpenSSH public key line (`ssh-ed25519 ...`) when pairing an SSH code.
+  final String? sshPublicKey;
+
   factory PairRequest.fromJson(Map<String, Object?> m) => PairRequest(
         token: jsonStr(m, 'token'),
         deviceName: jsonStr(m, 'device_name'),
         key: jsonStr(m, 'key'),
+        sshPublicKey: m['ssh_public_key'] as String?,
       );
 
-  Map<String, Object?> toJson() => {'token': token, 'device_name': deviceName, 'key': key};
+  Map<String, Object?> toJson() => {
+        'token': token,
+        'device_name': deviceName,
+        'key': key,
+        if (sshPublicKey != null) 'ssh_public_key': sshPublicKey,
+      };
 }
 
 sealed class PairResponse {
