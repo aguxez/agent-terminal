@@ -16,7 +16,7 @@ use crate::board::client::TaskThread;
 use crate::board::doorbell::{Doorbell, Note, Terminal};
 use crate::board::took::Subject;
 use crate::board::drivers::{read_only_args, think::Question};
-use crate::board::{goals, notes, standing, workers};
+use crate::board::{goals, links, notes, standing, workers};
 use crate::runtime::Status;
 use crate::serve::Host;
 
@@ -241,6 +241,70 @@ impl Glue {
         let told = BTreeMap::from([(notes::TOLD_LABEL.to_owned(), unix_now().to_string())]);
         if let Err(error) = self.client.label(id, &told).await {
             eprintln!("board: keeping that note #{id} was told failed: {error:#}");
+        }
+        self.directory.bump();
+    }
+
+    /// Type to each idle lead the linked open goals it has not heard of yet.
+    pub(super) async fn tell_links(&self, host: &Host, terminals: &[Terminal]) {
+        for channel in host.served_channels().await {
+            let tasks = self.directory.tasks(&channel);
+            let roots: BTreeMap<&str, &crate::board::client::Message> =
+                tasks.iter().map(|thread| (thread.message.id.as_str(), &thread.message)).collect();
+            for (goal, mut others) in links::untold(&tasks) {
+                let unintroduced = lock(&self.goals).opened.iter().any(|(_, _, note)| note.goal() == Some(goal.as_str()));
+                others.retain(|other| !lock(&self.owed).holds_back(&links::owed_key(&goal, other)));
+                if unintroduced || others.is_empty() {
+                    continue;
+                }
+                let Some(lead) = workers::lead_for(&channel, Some(&goal), terminals) else { continue };
+                if host.quiet(&lead.pane).await.is_err() {
+                    continue;
+                }
+                let described: Vec<(String, String, Option<String>)> = others
+                    .iter()
+                    .map(|other| {
+                        let title = roots
+                            .get(other.as_str())
+                            .map(|msg| msg.text.lines().next().unwrap_or_default().trim().to_owned())
+                            .unwrap_or_default();
+                        let other_lead = workers::lead_for(&channel, Some(other), terminals).map(|term| term.profile.clone());
+                        (other.clone(), title, other_lead)
+                    })
+                    .collect();
+                let line = links::told_line(&goal, &described);
+                if host.holds(&lead.pane, &line).await == Some(true) {
+                    for other in others {
+                        lock(&self.owed).forget(&links::owed_key(&goal, &other));
+                        self.link_told(&goal, &other).await;
+                    }
+                    continue;
+                }
+                if let Err(error) = host.ring(&lead.pane, &line).await {
+                    eprintln!("board: telling {} of linked goals failed: {error:#}", lead.profile);
+                    continue;
+                }
+                let now = unix_now().unsigned_abs();
+                let mut owed = lock(&self.owed);
+                for other in others {
+                    owed.typed(
+                        &links::owed_key(&goal, &other),
+                        &lead.pane,
+                        &lead.profile,
+                        &line,
+                        Subject::Link { goal: goal.clone(), other },
+                        now,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Write on `goal` that its lead has been told of its link with `other`.
+    pub(super) async fn link_told(&self, goal: &str, other: &str) {
+        let told = BTreeMap::from([(links::told_label(other), unix_now().to_string())]);
+        if let Err(error) = self.client.label(goal, &told).await {
+            eprintln!("board: keeping that link #{goal}<->#{other} was told failed: {error:#}");
         }
         self.directory.bump();
     }

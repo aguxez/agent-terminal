@@ -198,7 +198,7 @@ pub fn summarize(events: &[Logged], since: u64) -> Summary {
                     (Op::Cancel, Some(lead)) => lead.cancels += 1,
                     (Op::Get, _) => summary.gets += 1,
                     (Op::Wait, _) => summary.waits += 1,
-                    (Op::Send | Op::Cancel, None) => {}
+                    (Op::Send | Op::Cancel, None) | (Op::Goals | Op::Link | Op::Unlink, _) => {}
                 }
             }
             Event::LeadReply { op: Op::Send, from: Some(from), task: None, error: Some(_), .. } => {

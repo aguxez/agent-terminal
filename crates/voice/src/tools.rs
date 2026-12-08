@@ -1909,6 +1909,7 @@ mod tests {
                                 pr: None,
                                 moved_at: 1,
                                 moves: vec![],
+                                links: vec![],
                             }],
                             notes: vec![CanvasNote {
                                 id: "n1".into(),

@@ -161,6 +161,9 @@ final class _Asks implements CanvasAsks {
   void goalAct(String goal, GoalAct act) {}
 
   @override
+  void linkGoals(String a, String b, {bool unlink = false}) {}
+
+  @override
   void dismissRefusal(int request) {}
 }
 

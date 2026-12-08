@@ -142,6 +142,34 @@ enum A2aOp {
         #[arg(long = "as", value_name = "PROFILE")]
         from: Option<String>,
     },
+    /// List open goals in this channel to find related work.
+    Goals {
+        /// Filter goals by id, title, or lead profile.
+        #[arg(long)]
+        query: Option<String>,
+        /// The lead asking. Env: BOARD_PROFILE.
+        #[arg(long = "as", value_name = "PROFILE")]
+        from: Option<String>,
+    },
+    /// Link this lead's goal with another open goal in the same channel.
+    Link {
+        /// The other goal's id.
+        goal: String,
+        /// Optional note explaining why the goals are linked.
+        #[arg(long)]
+        reason: Option<String>,
+        /// The lead linking its goal. Env: BOARD_PROFILE.
+        #[arg(long = "as", value_name = "PROFILE")]
+        from: Option<String>,
+    },
+    /// Remove the link between this lead's goal and another goal.
+    Unlink {
+        /// The other goal's id.
+        goal: String,
+        /// The lead unlinking its goal. Env: BOARD_PROFILE.
+        #[arg(long = "as", value_name = "PROFILE")]
+        from: Option<String>,
+    },
 }
 
 impl A2aOp {
@@ -158,6 +186,9 @@ impl A2aOp {
             A2aOp::Get { task } => LeadRequest::Get { task: TaskId(task) },
             A2aOp::Wait { task, timeout } => LeadRequest::Wait { task: TaskId(task), timeout_s: timeout },
             A2aOp::Cancel { task, from: given } => LeadRequest::Cancel { from: from(given)?, task: TaskId(task) },
+            A2aOp::Goals { query, from: given } => LeadRequest::Goals { from: from(given)?, query },
+            A2aOp::Link { goal, reason, from: given } => LeadRequest::Link { from: from(given)?, goal: TaskId(goal), reason },
+            A2aOp::Unlink { goal, from: given } => LeadRequest::Unlink { from: from(given)?, goal: TaskId(goal) },
         })
     }
 }
@@ -514,6 +545,14 @@ fn main() -> Result<()> {
                 }
                 LeadReply::Created { task } => {
                     println!("task {} submitted", task.0);
+                    Ok(())
+                }
+                LeadReply::Goals { goals } => {
+                    println!("{}", lead::render_goals(&goals));
+                    Ok(())
+                }
+                LeadReply::Linked { goal, linked } => {
+                    println!("{}", lead::render_linked(&goal, &linked));
                     Ok(())
                 }
                 LeadReply::Error { reason } => {

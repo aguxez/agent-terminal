@@ -1044,6 +1044,14 @@ final class AppController extends ChangeNotifier {
     return true;
   }
 
+  /// Links or unlinks two goals in [channel]. False when there is no host to
+  /// ever send it to, or when [a] and [b] are the same goal.
+  bool linkGoals(String channel, String a, String b, {bool unlink = false}) {
+    if (_gateway == null || a == b) return false;
+    _ask(GoalLinking(id: ++_mutationId, channel: channel, a: a, b: b, unlink: unlink));
+    return true;
+  }
+
   /// Asks a headless agent to think [notes] through, or to sort them. Returns
   /// the name the canvas knows the thought by until the host's own.
   String? think(String channel, ThinkKind kind, List<String> notes) {

@@ -13,6 +13,7 @@ import '../../proto/messages.dart';
 import '../../state/canvas_aside.dart';
 import '../../state/canvas_camera.dart';
 import '../../state/canvas_layout.dart';
+import '../../state/canvas_model.dart';
 import '../../state/media.dart';
 import '../../state/sketch.dart';
 import '../../voice/voice_input.dart';
@@ -42,6 +43,7 @@ abstract interface class CanvasAsks {
   String? retryThought(String thought, ThinkKind kind, List<String> notes);
   void replyThought(String thought, String text);
   void goalAct(String goal, GoalAct act);
+  void linkGoals(String a, String b, {bool unlink = false});
   void dismissRefusal(int request);
 }
 
@@ -169,6 +171,7 @@ class CanvasDesk extends ChangeNotifier {
   List<FocusNode> get _keys => [attachFocus, drawFocus, carriedFocus, removeFocus];
 
   final _gathered = <String>{};
+  final _selectedGoals = <String>{};
   Typing? _typing;
 
   /// Picked for the note being typed, to go with it, and what it had and still
@@ -202,6 +205,7 @@ class CanvasDesk extends ChangeNotifier {
   bool _disposed = false;
 
   Set<String> get gathered => _gathered;
+  Set<String> get selectedGoals => _selectedGoals;
   Typing? get typing => _typing;
 
   /// What the typed note carries now; the same list until that changes.
@@ -268,9 +272,56 @@ class CanvasDesk extends ChangeNotifier {
     if (!_gathered.remove(id)) {
       if (!(aside.card(id)?.gatherable ?? false)) return;
       commit();
+      _selectedGoals.clear();
       _gathered.add(id);
     }
     notifyListeners();
+  }
+
+  /// Selects or deselects a goal on the canvas for manual linking.
+  void toggleGoal(String id) {
+    if (asks() == null) return;
+    if (!_selectedGoals.remove(id)) {
+      commit();
+      _gathered.clear();
+      _selectedGoals.add(id);
+    }
+    notifyListeners();
+  }
+
+  /// Drops selected goals that are no longer on the canvas.
+  void pruneGoals(Set<String> openIds) {
+    _selectedGoals.removeWhere((id) => !openIds.contains(id));
+  }
+
+  void clearGoals() {
+    if (_selectedGoals.isEmpty) return;
+    _selectedGoals.clear();
+    notifyListeners();
+  }
+
+  /// Links all selected goals pairwise, or unlinks them if every pair is
+  /// already linked.
+  void linkSelected(CanvasModel model) {
+    final ask = asks();
+    final ids = [for (final goal in model.goals) if (_selectedGoals.contains(goal.id)) goal.id];
+    if (ask == null || ids.length < 2) return;
+    final pairs = <(String, String)>[
+      for (var i = 0; i < ids.length; i++)
+        for (var j = i + 1; j < ids.length; j++) (ids[i], ids[j]),
+    ];
+    final allLinked = pairs.every((pair) => model.areLinked(pair.$1, pair.$2));
+    for (final (a, b) in pairs) {
+      if (allLinked || !model.areLinked(a, b)) {
+        ask.linkGoals(a, b, unlink: allLinked);
+      }
+    }
+    _selectedGoals.clear();
+    say(
+      allLinked
+          ? (ids.length == 2 ? 'unlinked #${ids[0]} and #${ids[1]}' : 'unlinked ${ids.length} goals')
+          : (ids.length == 2 ? 'linked #${ids[0]} and #${ids[1]}' : 'linked ${ids.length} goals'),
+    );
   }
 
   /// A tap on a note picks it up or puts it down, and a tap on the only one
@@ -292,7 +343,10 @@ class CanvasDesk extends ChangeNotifier {
 
   void gather(Iterable<String> ids) {
     final taken = [for (final id in ids) if (aside.card(id)?.gatherable ?? false) id];
-    if (taken.isNotEmpty) commit();
+    if (taken.isNotEmpty) {
+      commit();
+      _selectedGoals.clear();
+    }
     _gathered.addAll(taken);
     notifyListeners();
   }
@@ -333,8 +387,9 @@ class CanvasDesk extends ChangeNotifier {
   }
 
   void clear() {
-    if (_gathered.isEmpty) return;
+    if (_gathered.isEmpty && _selectedGoals.isEmpty) return;
     _gathered.clear();
+    _selectedGoals.clear();
     notifyListeners();
   }
 

@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/style.dart';
 import '../../design/tokens.dart';
 import '../../state/canvas_acts.dart';
+import '../../state/canvas_model.dart';
 import '../composer.dart';
 import '../../design/focus_ring.dart';
 import 'canvas_desk.dart';
@@ -123,6 +124,76 @@ class CanvasFoot extends StatelessWidget {
           ),
           second: AtButton(label: 'Make a goal', small: true, onPressed: desk.makeGoal),
         ),
+      ],
+    );
+    return still
+        ? bar
+        : TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: AtMotion.tFade,
+            curve: AtMotion.easeOut,
+            builder: (context, in_, child) => Opacity(opacity: in_, child: child),
+            child: bar,
+          );
+  }
+}
+
+/// What sits under the canvas while one or more goals are selected: count,
+/// clear, and the Link/Unlink button once at least two goals are picked.
+class GoalSelectFoot extends StatelessWidget {
+  const GoalSelectFoot({required this.desk, required this.model, super.key});
+
+  final CanvasDesk desk;
+  final CanvasModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final ids = [for (final goal in model.goals) if (desk.selectedGoals.contains(goal.id)) goal.id];
+    final count = ids.length;
+    final still = MediaQuery.disableAnimationsOf(context);
+    var allLinked = count >= 2;
+    if (allLinked) {
+      for (var i = 0; i < ids.length && allLinked; i++) {
+        for (var j = i + 1; j < ids.length; j++) {
+          if (!model.areLinked(ids[i], ids[j])) {
+            allLinked = false;
+            break;
+          }
+        }
+      }
+    }
+    final label = count == 1 ? '1 goal selected' : '$count goals selected';
+    final bar = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AtText.ui),
+            ),
+            TextKey('clear', onTap: desk.clearGoals, ink: true, padding: 6),
+          ],
+        ),
+        const SizedBox(height: AtSpace.space2),
+        if (count < 2)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AtSpace.space1),
+            child: Text(
+              'select another goal to link',
+              style: AtText.mono.copyWith(color: AtColors.mu),
+            ),
+          )
+        else
+          AtButton(
+            label: allLinked ? 'Unlink goals' : 'Link goals',
+            look: allLinked ? ButtonLook.ghost : ButtonLook.primary,
+            small: true,
+            onPressed: () => desk.linkSelected(model),
+          ),
       ],
     );
     return still

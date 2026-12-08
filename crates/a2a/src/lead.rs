@@ -24,6 +24,39 @@ pub enum LeadRequest {
         from: String,
         task: TaskId,
     },
+    /// List open goals in the lead's channel so it can find related work.
+    Goals {
+        from: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// Link the lead's own goal with another open goal in the same channel.
+    Link {
+        from: String,
+        goal: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Remove the link between the lead's own goal and `goal`.
+    Unlink {
+        from: String,
+        goal: TaskId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalInfo {
+    pub id: TaskId,
+    pub title: String,
+    pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<TaskId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +76,8 @@ pub enum LeadReply {
     /// lead whose host stops before that answer still has the task's id.
     Created { task: TaskId },
     Task(TaskView),
+    Goals { goals: Vec<GoalInfo> },
+    Linked { goal: TaskId, linked: Vec<TaskId> },
     Error { reason: String },
 }
 
@@ -103,5 +138,58 @@ mod tests {
         let line = encode(&msg).unwrap();
         assert!(line.contains("\"type\":\"error\""));
         assert_eq!(decode::<LeadReply>(&line).unwrap(), msg);
+    }
+
+    #[test]
+    fn goals_and_link_requests_round_trip() {
+        let goals = LeadRequest::Goals {
+            from: "lead-1".into(),
+            query: Some("canvas".into()),
+        };
+        let line = encode(&goals).unwrap();
+        assert!(line.contains("\"op\":\"goals\""));
+        assert!(line.contains("\"query\":\"canvas\""));
+        assert_eq!(decode::<LeadRequest>(&line).unwrap(), goals);
+
+        let link = LeadRequest::Link {
+            from: "lead-1".into(),
+            goal: TaskId("42".into()),
+            reason: Some("both edit canvas".into()),
+        };
+        let line = encode(&link).unwrap();
+        assert!(line.contains("\"op\":\"link\""));
+        assert_eq!(decode::<LeadRequest>(&line).unwrap(), link);
+
+        let unlink = LeadRequest::Unlink {
+            from: "lead-1".into(),
+            goal: TaskId("42".into()),
+        };
+        let line = encode(&unlink).unwrap();
+        assert!(line.contains("\"op\":\"unlink\""));
+        assert_eq!(decode::<LeadRequest>(&line).unwrap(), unlink);
+
+        let reply = LeadReply::Goals {
+            goals: vec![crate::GoalInfo {
+                id: TaskId("42".into()),
+                title: "Link goals".into(),
+                state: TaskState::Working,
+                lead: Some("lead-2".into()),
+                folder: Some("/src/repo-goal-42".into()),
+                linked: vec![TaskId("10".into())],
+                mine: false,
+            }],
+        };
+        let line = encode(&reply).unwrap();
+        assert!(line.contains("\"type\":\"goals\""));
+        assert!(!line.contains("\"mine\""));
+        assert_eq!(decode::<LeadReply>(&line).unwrap(), reply);
+
+        let linked = LeadReply::Linked {
+            goal: TaskId("10".into()),
+            linked: vec![TaskId("42".into())],
+        };
+        let line = encode(&linked).unwrap();
+        assert!(line.contains("\"type\":\"linked\""));
+        assert_eq!(decode::<LeadReply>(&line).unwrap(), linked);
     }
 }

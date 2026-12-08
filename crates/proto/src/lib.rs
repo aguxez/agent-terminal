@@ -615,6 +615,9 @@ pub struct GoalStanding {
     /// ones after the time the person last had the goal open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<Move>,
+    /// Other goals linked to this one, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<TaskId>,
 }
 
 /// What a finished goal still asks of the person, from what it was sent to end in.
@@ -1355,6 +1358,16 @@ pub enum ClientMsg {
     },
     /// Do something to a goal. Answered by `CanvasActed` or `CanvasActFailed`.
     GoalAct { request: u32, channel: ChannelId, goal: TaskId, act: GoalAct },
+    /// Link or unlink two goals in `channel`. Answered by `CanvasActed` or
+    /// `CanvasActFailed`.
+    LinkGoals {
+        request: u32,
+        channel: ChannelId,
+        a: TaskId,
+        b: TaskId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unlink: bool,
+    },
     /// Keep a note in the workspace; `media`/`files` as in `Send`. With
     /// `brought` it waits in the tray. Answered by `CanvasActed` with the
     /// note's id, or `CanvasActFailed`.

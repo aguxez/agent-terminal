@@ -27,6 +27,9 @@ pub enum Op {
     Get,
     Wait,
     Cancel,
+    Goals,
+    Link,
+    Unlink,
 }
 
 impl Op {
@@ -36,6 +39,9 @@ impl Op {
             Self::Get => "get",
             Self::Wait => "wait",
             Self::Cancel => "cancel",
+            Self::Goals => "goals",
+            Self::Link => "link",
+            Self::Unlink => "unlink",
         }
     }
 }
@@ -129,6 +135,9 @@ impl Asked {
             LeadRequest::Get { task } => Self { task: Some(task.clone()), ..bare(Op::Get) },
             LeadRequest::Wait { task, timeout_s } => Self { task: Some(task.clone()), wait_s: Some(*timeout_s), ..bare(Op::Wait) },
             LeadRequest::Cancel { from, task } => Self { from: Some(from.clone()), task: Some(task.clone()), ..bare(Op::Cancel) },
+            LeadRequest::Goals { from, .. } => Self { from: Some(from.clone()), ..bare(Op::Goals) },
+            LeadRequest::Link { from, goal, .. } => Self { from: Some(from.clone()), task: Some(goal.clone()), ..bare(Op::Link) },
+            LeadRequest::Unlink { from, goal } => Self { from: Some(from.clone()), task: Some(goal.clone()), ..bare(Op::Unlink) },
         }
     }
 
@@ -148,6 +157,8 @@ impl Asked {
                 worker = view.worker.clone();
             }
             Ok(LeadReply::Created { task: created }) => task = Some(created.clone()),
+            Ok(LeadReply::Goals { .. }) => {}
+            Ok(LeadReply::Linked { goal, .. }) => task = Some(goal.clone()),
             Ok(LeadReply::Error { reason }) => error = Some(reason.clone()),
             Err(why) => error = Some(why.to_owned()),
         }

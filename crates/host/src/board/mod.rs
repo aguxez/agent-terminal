@@ -24,6 +24,7 @@ pub mod glue;
 pub mod goals;
 pub mod hardline;
 pub mod leases;
+pub mod links;
 pub mod log;
 pub mod notes;
 pub mod receipt;
@@ -157,7 +158,10 @@ impl LeadCli {
     /// drivers: it hands them work through `redil a2a`, not the board's ring.
     pub fn hand_work(&self) -> String {
         let a2a = self.a2a();
-        format!("Hand work to a worker with `{a2a} send new \"<what to do>\" --wait 540`; it returns the worker's reply, or a task id for `{a2a} wait <id>`.")
+        format!(
+            "Hand work to a worker with `{a2a} send new \"<what to do>\" --wait 540`; it returns the worker's reply, or a task id for `{a2a} wait <id>`. \
+             Find related goals in this channel with `{a2a} goals` and link with `{a2a} link <goal-id>` so linked leads coordinate."
+        )
     }
 }
 
@@ -218,7 +222,8 @@ mod tests {
             lead_introduction("hermes-2", url, Some("/src/a"), Some(&cli)),
             "You are board profile hermes-2. Work in /src/a. Pass --url http://127.0.0.1:4100/api/board --as hermes-2 to every vb command. \
              Hand work to a worker with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock send new \"<what to do>\" --wait 540`; \
-             it returns the worker's reply, or a task id for `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock wait <id>`."
+             it returns the worker's reply, or a task id for `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock wait <id>`. \
+             Find related goals in this channel with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock goals` and link with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock link <goal-id>` so linked leads coordinate."
         );
         let spaced = LeadCli { exe: "/home/o'neil/my bin/redil".into(), socket: None };
         assert_eq!(spaced.a2a(), "'/home/o'\\''neil/my bin/redil' a2a");

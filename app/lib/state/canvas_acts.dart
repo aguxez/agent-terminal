@@ -533,6 +533,7 @@ final class GoalActing extends CanvasMutation {
         pr: now.pr,
         movedAt: now.movedAt,
         moves: now.moves,
+        links: now.links,
       );
 
   @override
@@ -584,6 +585,105 @@ final class GoalActing extends CanvasMutation {
           : _once
               ? null
               : copy(sent: false, delivery: Delivery.unconfirmed);
+}
+
+/// Linking or unlinking two goals on a workspace canvas (goal #15707).
+/// Draws the link change at the tap and settles once the host's canvas shows it.
+final class GoalLinking extends CanvasMutation {
+  GoalLinking({
+    required super.id,
+    required super.channel,
+    required this.a,
+    required this.b,
+    this.unlink = false,
+    super.sent,
+    super.done,
+    super.resultId,
+    super.delivery,
+    super.reason,
+  });
+
+  final String a;
+  final String b;
+  final bool unlink;
+
+  @override
+  GoalLinking copy({bool? sent, bool? done, String? resultId, Delivery? delivery, String? reason}) => GoalLinking(
+        id: id,
+        channel: channel,
+        a: a,
+        b: b,
+        unlink: unlink,
+        sent: sent ?? this.sent,
+        done: done ?? this.done,
+        resultId: resultId ?? this.resultId,
+        delivery: delivery ?? this.delivery,
+        reason: reason ?? this.reason,
+      );
+
+  @override
+  ClientMsg message() => LinkGoalsMsg(request: id, channel: channel, a: a, b: b, unlink: unlink);
+
+  GoalStanding _withLink(GoalStanding now, String other) {
+    final next = unlink
+        ? [for (final id in now.links) if (id != other) id]
+        : now.links.contains(other)
+            ? now.links
+            : [...now.links, other];
+    if (listEquals(next, now.links)) return now;
+    return GoalStanding(
+      id: now.id,
+      title: now.title,
+      state: now.state,
+      at: now.at,
+      stalled: now.stalled,
+      parked: now.parked,
+      waits: now.waits,
+      reviewed: now.reviewed,
+      fresh: now.fresh,
+      finishedAt: now.finishedAt,
+      result: now.result,
+      pr: now.pr,
+      movedAt: now.movedAt,
+      moves: now.moves,
+      links: next,
+    );
+  }
+
+  @override
+  WorkspaceCanvas draw(WorkspaceCanvas canvas) {
+    var changed = false;
+    final next = [
+      for (final goal in canvas.goals)
+        if (goal.id == a)
+          () {
+            final updated = _withLink(goal, b);
+            if (!identical(updated, goal)) changed = true;
+            return updated;
+          }()
+        else if (goal.id == b)
+          () {
+            final updated = _withLink(goal, a);
+            if (!identical(updated, goal)) changed = true;
+            return updated;
+          }()
+        else
+          goal,
+    ];
+    return changed ? _with(canvas, goals: next) : canvas;
+  }
+
+  @override
+  bool settledBy(AppState server) {
+    final canvas = server.canvases[channel];
+    if (canvas == null) return false;
+    final sa = canvas.goals.where((each) => each.id == a).firstOrNull;
+    final sb = canvas.goals.where((each) => each.id == b).firstOrNull;
+    if (sa == null || sb == null) return done;
+    return unlink
+        ? !sa.links.contains(b) && !sb.links.contains(a)
+        : sa.links.contains(b) && sb.links.contains(a);
+  }
 }
 
 /// A headless agent asked to think notes through, or to sort them.
@@ -732,6 +832,8 @@ typedef CanvasRefusal = ({int request, String line, String reason});
 
 String? _refused(CanvasMutation mutation) => switch (mutation) {
       GoalActing(:final goal, :final act) => actRefusal(goal, act),
+      GoalLinking(:final a, :final b, :final unlink) =>
+        unlink ? "// #$a and #$b weren't unlinked" : "// #$a and #$b weren't linked",
       NoteActing(:final notes, :final act) => switch (act) {
           FileNotes() => "// #${notes.first} wasn't filed",
           DiscardNotes() => "// #${notes.first} wasn't discarded",

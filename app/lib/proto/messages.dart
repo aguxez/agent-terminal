@@ -1987,6 +1987,7 @@ final class GoalStanding {
     this.pr,
     required this.movedAt,
     this.moves = const [],
+    this.links = const [],
   });
 
   factory GoalStanding.fromJson(Map<String, Object?> m) => GoalStanding(
@@ -2004,6 +2005,7 @@ final class GoalStanding {
         pr: jsonOptMap(m, 'pr') == null ? null : PullRequest.fromJson(jsonMap(m, 'pr')),
         movedAt: jsonInt(m, 'moved_at'),
         moves: jsonOptObjectList(m, 'moves').map(Move.fromJson).toList(growable: false),
+        links: jsonOptStrList(m, 'links'),
       );
 
   final String id;
@@ -2033,6 +2035,9 @@ final class GoalStanding {
   /// What happened in it, oldest first, the newest few.
   final List<Move> moves;
 
+  /// Other goals linked to this one, oldest first.
+  final List<String> links;
+
   Map<String, Object?> toJson() => {
         'id': id,
         'title': title,
@@ -2048,6 +2053,7 @@ final class GoalStanding {
         if (pr case final pr?) 'pr': pr.toJson(),
         'moved_at': movedAt,
         if (moves.isNotEmpty) 'moves': [for (final m in moves) m.toJson()],
+        if (links.isNotEmpty) 'links': links,
       };
 }
 
@@ -2570,6 +2576,14 @@ sealed class ClientMsg {
           goal: jsonStr(m, 'goal'),
           act: GoalAct.fromJson(jsonStr(m, 'act')),
         );
+      case 'link_goals':
+        return LinkGoalsMsg(
+          request: jsonInt(m, 'request'),
+          channel: jsonStr(m, 'channel'),
+          a: jsonStr(m, 'a'),
+          b: jsonStr(m, 'b'),
+          unlink: m['unlink'] == true,
+        );
       case 'add_note':
         return AddNoteMsg(
           request: jsonInt(m, 'request'),
@@ -2865,6 +2879,34 @@ final class GoalActMsg extends ClientMsg {
   @override
   Map<String, Object?> toJson() =>
       {'type': 'goal_act', 'request': request, 'channel': channel, 'goal': goal, 'act': act.json};
+}
+
+/// Link or unlink two goals in [channel]. Answered by [CanvasActedMsg] or
+/// [CanvasActFailedMsg].
+final class LinkGoalsMsg extends ClientMsg {
+  const LinkGoalsMsg({
+    required this.request,
+    required this.channel,
+    required this.a,
+    required this.b,
+    this.unlink = false,
+  });
+
+  final int request;
+  final String channel;
+  final String a;
+  final String b;
+  final bool unlink;
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': 'link_goals',
+        'request': request,
+        'channel': channel,
+        'a': a,
+        'b': b,
+        if (unlink) 'unlink': true,
+      };
 }
 
 /// Keep a note in the workspace; with [brought] it waits in the tray.

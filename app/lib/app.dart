@@ -1190,5 +1190,8 @@ final class _ChannelAsks implements CanvasAsks {
   void goalAct(String goal, GoalAct act) => controller.goalAct(channel, goal, act);
 
   @override
+  void linkGoals(String a, String b, {bool unlink = false}) => controller.linkGoals(channel, a, b, unlink: unlink);
+
+  @override
   void dismissRefusal(int request) => controller.dismissRefusal(request);
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use at_a2a::{LeadReply, LeadRequest, TaskId, TaskState, TaskView};
+use at_a2a::{GoalInfo, LeadReply, LeadRequest, TaskId, TaskState, TaskView};
 use socket2::SockRef;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -17,9 +17,10 @@ use tokio::sync::{mpsc, watch};
 
 use crate::a2a_events::{state_word, Asked, Sink};
 use crate::board::as_profile::Via;
+use crate::board::channels::finished;
 use crate::board::doorbell::Terminal;
 use crate::board::drivers::{Drivers, LONGEST_WAIT};
-use crate::board::{glue, workers};
+use crate::board::{glue, goals, links, workers};
 use crate::serve::Host;
 
 /// `$XDG_RUNTIME_DIR/redil/a2a.sock`.
@@ -173,7 +174,11 @@ async fn answer(
 ) -> Result<Option<LeadReply>> {
     let mut known = match &req {
         LeadRequest::Get { task } | LeadRequest::Wait { task, .. } => Some(task.clone()),
-        LeadRequest::Send { .. } | LeadRequest::Cancel { .. } => None,
+        LeadRequest::Send { .. }
+        | LeadRequest::Cancel { .. }
+        | LeadRequest::Goals { .. }
+        | LeadRequest::Link { .. }
+        | LeadRequest::Unlink { .. } => None,
     };
     let (created, mut creations) = mpsc::unbounded_channel();
     let handling = handle_reporting(drivers, host, req, Some(&created));
@@ -245,6 +250,9 @@ async fn handle_reporting(drivers: &Drivers, host: &Host, req: LeadRequest, crea
         LeadRequest::Get { task } => drivers.wait(&task, Duration::ZERO).await.map(LeadReply::Task),
         LeadRequest::Wait { task, timeout_s } => drivers.wait(&task, within(timeout_s)).await.map(LeadReply::Task),
         LeadRequest::Cancel { from, task } => cancel(drivers, host, &from, &task).await,
+        LeadRequest::Goals { from, query } => list_goals(drivers, host, &from, query.as_deref()).await,
+        LeadRequest::Link { from, goal, reason } => link_goal(drivers, host, &from, &goal, reason.as_deref(), false).await,
+        LeadRequest::Unlink { from, goal } => link_goal(drivers, host, &from, &goal, None, true).await,
     };
     answered.unwrap_or_else(|error| LeadReply::Error { reason: format!("{error:#}") })
 }
@@ -295,6 +303,90 @@ fn may_cancel(lead: &Terminal, message: &crate::board::client::Message) -> bool 
     let made = message.task.as_ref().and_then(|task| task.by.as_deref()) == Some(lead.actor.as_str()) || message.actor() == Some(lead.actor.as_str());
     let goal = message.labels.get(crate::board::goals::GOAL_LABEL).map(String::as_str);
     made || (message.channel == lead.channel && goal == lead.goal.as_deref())
+}
+
+fn a2a_state(board_state: &str) -> TaskState {
+    match board_state {
+        "working" | "claimed" => TaskState::Working,
+        "blocked" => TaskState::InputRequired,
+        "completed" => TaskState::Completed,
+        "failed" => TaskState::Failed,
+        "canceled" => TaskState::Canceled,
+        _ => TaskState::Submitted,
+    }
+}
+
+async fn list_goals(drivers: &Drivers, host: &Host, from: &str, query: Option<&str>) -> Result<LeadReply> {
+    let fleet = host.runtime_fleet().await?;
+    let client = drivers.client();
+    let terminals = glue::bound(&fleet, client.url(), client.principal());
+    let Some(lead) = terminals.iter().find(|terminal| terminal.profile == from && workers::is_lead(terminal)) else {
+        return Ok(LeadReply::Error { reason: format!("{from} is not a lead here") });
+    };
+    let tasks = client.task_threads("all", Some(&lead.channel)).await?;
+    let by_goal = links::links_by_goal(&tasks);
+    let needle = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
+    let pane_folders: std::collections::BTreeMap<&str, &str> =
+        fleet.panes.iter().filter_map(|pane| pane.cwd.as_deref().map(|cwd| (pane.id.as_str(), cwd))).collect();
+    let mut out: Vec<GoalInfo> = tasks
+        .iter()
+        .map(|thread| &thread.message)
+        .filter(|message| goals::is_goal(message))
+        .filter_map(|root| {
+            let task = root.task.as_ref()?;
+            if finished(&task.state) {
+                return None;
+            }
+            let title = root.text.lines().next().unwrap_or_default().trim().to_owned();
+            let goal_lead = workers::lead_for(&lead.channel, Some(&root.id), &terminals);
+            let lead_profile = goal_lead.map(|term| term.profile.clone());
+            let folder = goal_lead.and_then(|term| pane_folders.get(term.pane.as_str()).copied()).map(str::to_owned);
+            if let Some(needle) = &needle {
+                let matches = root.id.to_ascii_lowercase().contains(needle)
+                    || title.to_ascii_lowercase().contains(needle)
+                    || lead_profile.as_deref().is_some_and(|p| p.to_ascii_lowercase().contains(needle));
+                if !matches {
+                    return None;
+                }
+            }
+            let linked = by_goal.get(&root.id).cloned().unwrap_or_default().into_iter().map(TaskId).collect();
+            Some(GoalInfo {
+                id: TaskId(root.id.clone()),
+                title,
+                state: a2a_state(&task.state),
+                lead: lead_profile,
+                folder,
+                linked,
+                mine: lead.goal.as_deref() == Some(root.id.as_str()),
+            })
+        })
+        .collect();
+    out.sort_by(|left, right| goals::id_rank(&left.id.0).cmp(&goals::id_rank(&right.id.0)));
+    Ok(LeadReply::Goals { goals: out })
+}
+
+async fn link_goal(drivers: &Drivers, host: &Host, from: &str, target: &TaskId, reason: Option<&str>, unlink: bool) -> Result<LeadReply> {
+    let Some(lead) = lead_named(drivers, host, from).await? else {
+        return Ok(LeadReply::Error { reason: format!("{from} is not a lead here") });
+    };
+    let Some(my_goal) = lead.goal.as_deref() else {
+        return Ok(LeadReply::Error { reason: format!("{from} does not lead a goal") });
+    };
+    let channel = at_proto::ChannelId(lead.channel.clone());
+    let mine = at_proto::TaskId(my_goal.to_owned());
+    let other = at_proto::TaskId(target.0.clone());
+    match host.link_goals(&channel, &mine, &other, unlink, Some(my_goal)).await {
+        Ok(linked) => {
+            if !unlink {
+                if let Some(why) = reason.map(str::trim).filter(|why| !why.is_empty()) {
+                    let note = format!("Linked with goal #{} ({why}).", target.0);
+                    let _ = drivers.vb().reply(from, &TaskId(my_goal.to_owned()), &note).await;
+                }
+            }
+            Ok(LeadReply::Linked { goal: TaskId(my_goal.to_owned()), linked: linked.into_iter().map(|id| TaskId(id.0)).collect() })
+        }
+        Err(reason) => Ok(LeadReply::Error { reason }),
+    }
 }
 
 fn submitted(task: TaskId) -> TaskView {
@@ -363,6 +455,48 @@ pub fn render(view: &TaskView) -> String {
         out.push_str(reply.trim_end_matches('\n'));
     }
     out
+}
+
+/// One line per open goal in the lead's channel.
+pub fn render_goals(goals: &[GoalInfo]) -> String {
+    if goals.is_empty() {
+        return "no open goals".to_owned();
+    }
+    goals
+        .iter()
+        .map(|goal| {
+            let mut line = format!("#{} {}", goal.id.0, state_word(goal.state));
+            if goal.mine {
+                line.push_str(" (mine)");
+            }
+            if let Some(lead) = &goal.lead {
+                line.push_str(&format!(" lead={lead}"));
+            }
+            if !goal.linked.is_empty() {
+                let ids: Vec<&str> = goal.linked.iter().map(|id| id.0.as_str()).collect();
+                line.push_str(&format!(" linked={}", ids.join(",")));
+            }
+            if !goal.title.is_empty() {
+                line.push_str("  ");
+                line.push_str(&goal.title);
+            }
+            if let Some(folder) = &goal.folder {
+                line.push_str(&format!("  [{folder}]"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `goal <id> linked: ...`
+pub fn render_linked(goal: &TaskId, linked: &[TaskId]) -> String {
+    if linked.is_empty() {
+        format!("goal #{} has no links", goal.0)
+    } else {
+        let ids: Vec<String> = linked.iter().map(|id| format!("#{}", id.0)).collect();
+        format!("goal #{} linked with {}", goal.0, ids.join(", "))
+    }
 }
 
 /// Removes the socket this host bound, if it is still a socket.

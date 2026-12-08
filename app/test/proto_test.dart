@@ -35,7 +35,7 @@ void main() {
       'goal_closed', 'close_goal_failed', 'channel_settings', 'channel_settings_set', 'set_channel_settings_failed', 'models',
       'close_goal', 'read_channel_settings', 'set_channel_settings', 'read_models',
       'lead_notice', 'tell_lead',
-      'canvas', 'canvas_acted', 'canvas_act_failed', 'goal_act', 'add_note', 'edit_note', 'note_act', 'think',
+      'canvas', 'canvas_acted', 'canvas_act_failed', 'goal_act', 'link_goals', 'add_note', 'edit_note', 'note_act', 'think',
       1, 'paired', 'expired',
     ]) {
       expect(types, contains(expected), reason: 'fixture set is missing $expected');

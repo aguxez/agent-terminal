@@ -32,6 +32,7 @@ import 'canvas_hold_ring.dart';
 import 'canvas_note.dart';
 import 'canvas_sheets.dart' show showGoalTasksSheet;
 import 'canvas_world.dart';
+import 'goal_links_painter.dart';
 import 'goal_region.dart';
 
 /// How far past the surface's edges things are already built, in screen px.
@@ -173,6 +174,7 @@ final class _CarriedPile extends _Carried {
 
 class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateMixin {
   late final _settle = AnimationController.unbounded(vsync: this, value: 1);
+  late final _linkPhase = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
   late final AppLifecycleListener _lifecycle;
 
   CanvasLayout _layout = const CanvasLayout();
@@ -284,6 +286,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       _heights.clear();
       _stale = true;
     }
+    _syncLinkMotion();
   }
 
   @override
@@ -294,7 +297,20 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
       widget.desk.addListener(_deskChanged);
       widget.desk.dropAt = _dropAt;
     }
-    if (!identical(old.model, widget.model) || !identical(old.aside, widget.aside)) _stale = true;
+    if (!identical(old.model, widget.model) || !identical(old.aside, widget.aside)) {
+      _stale = true;
+      _desk.pruneGoals({for (final goal in widget.model.goals) goal.id});
+      _syncLinkMotion();
+    }
+  }
+
+  void _syncLinkMotion() {
+    final active = widget.model.links.isNotEmpty && !_still;
+    if (active) {
+      if (!_linkPhase.isAnimating) unawaited(_linkPhase.repeat());
+    } else if (_linkPhase.isAnimating) {
+      _linkPhase.stop();
+    }
   }
 
   @override
@@ -308,6 +324,7 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     _lifecycle.dispose();
     _tapLapse?.cancel();
     _settle.dispose();
+    _linkPhase.dispose();
     _carry.dispose();
     _marquee.dispose();
     _resting.dispose();
@@ -1010,6 +1027,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
         });
         _carry.value = Offset.zero;
         if (!kept || rect == null) return;
+        if (by == Offset.zero && _desk.asks() != null && widget.model.goal(id) != null) {
+          unawaited(HapticFeedback.selectionClick());
+          _desk.toggleGoal(id);
+          return;
+        }
         final moved = <String, Offset>{
           for (final MapEntry(key: other, value: otherRect) in _layout.regions.entries)
             if (other != id && !_desk.places.containsKey(goalPlace(_names[other] ?? other)))
@@ -1030,6 +1052,11 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
         });
         _carry.value = Offset.zero;
         if (!kept || rect == null) return;
+        if (by == Offset.zero && _desk.asks() != null && widget.model.goal(id) != null) {
+          unawaited(HapticFeedback.selectionClick());
+          _desk.toggleGoal(id);
+          return;
+        }
         final moved = <String, Offset>{
           for (final MapEntry(key: other, value: otherRect) in _layout.agents.entries)
             if (other != id && !_desk.places.containsKey(agentPlace(other))) agentPlace(other): otherRect.topLeft,
@@ -1088,10 +1115,28 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     // It only closed what was open.
     if (_dismisses() || _wasTyping) return;
     final at = _world(details.localPosition);
+    if (_desk.selectedGoals.isNotEmpty) {
+      final goal = _regionAt(at);
+      if (goal != null && widget.model.goal(goal) != null) {
+        unawaited(HapticFeedback.selectionClick());
+        _desk.toggleGoal(goal);
+      } else if (_bare(at)) {
+        _desk.clearGoals();
+      }
+      return;
+    }
     if (_controller.handover.value.isFar) {
       final goal = _regionAt(at);
       if (goal != null) _controller.zoomInto(goal, still: _still);
       return;
+    }
+    if (!_fromEdge && _desk.asks() != null && _noteAt(at) == null && _agentAt(at) == null && _thoughtAt(at) == null) {
+      final goal = _regionAt(at);
+      if (goal != null && widget.model.goal(goal) != null) {
+        unawaited(HapticFeedback.selectionClick());
+        _desk.toggleGoal(goal);
+        return;
+      }
     }
     if (_fromEdge || !_bare(at) || _noteAt(at) != null) return;
     final first = _firstTap;
@@ -1114,11 +1159,26 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
   }
 
   void _head(String goal) {
+    if (_desk.selectedGoals.isNotEmpty && widget.model.goal(goal) != null) {
+      unawaited(HapticFeedback.selectionClick());
+      _desk.toggleGoal(goal);
+      return;
+    }
     if (_controller.handover.value.isFar) {
       _controller.zoomInto(goal, still: _still);
     } else {
       widget.onOpenGoal(goal);
     }
+  }
+
+  Rect? _liveGoalRect(String id) {
+    final rect = _layout.regions[id];
+    if (rect == null) return null;
+    final from = _from[_goalKey(id)];
+    final rest = from == null ? rect.topLeft : Offset.lerp(from, rect.topLeft, _settle.value)!;
+    final carried = _carried;
+    final at = carried is _CarriedGoal && carried.id == id ? rest + _carry.value : rest;
+    return at & rect.size;
   }
 
   void _task(String goalId, CanvasTask task) {
@@ -1575,6 +1635,26 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                                 RepaintBoundary(
                                   child: CustomPaint(painter: CanvasGrid(_controller.camera, AtColors.line)),
                                 ),
+                                if (widget.model.links.isNotEmpty)
+                                  RepaintBoundary(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: GoalLinksPainter(
+                                          links: widget.model.links,
+                                          rectOf: _liveGoalRect,
+                                          stateOf: (id) => widget.model.goal(id)?.state,
+                                          camera: _controller.camera,
+                                          settle: _settle,
+                                          carry: _carry,
+                                          phase: _linkPhase,
+                                          handover: _controller.handover,
+                                          lens: _controller.lens,
+                                          color: AtColors.acc,
+                                          still: _still,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 CanvasWorld(
                                   camera: _controller.camera,
                                   settle: _settle,
@@ -1627,14 +1707,20 @@ class _Outlined extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([desk.over, desk.flashed]),
-        builder: (context, child) => DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: desk.over.value == goal || desk.flashed.value == goal
-              ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5))
-              : const BoxDecoration(),
-          child: child,
-        ),
+        listenable: Listenable.merge([desk, desk.over, desk.flashed]),
+        builder: (context, child) {
+          final selected = desk.selectedGoals.contains(goal);
+          final highlighted = desk.over.value == goal || desk.flashed.value == goal;
+          return DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: selected
+                ? BoxDecoration(border: Border.all(color: AtColors.acc, width: 2))
+                : highlighted
+                    ? BoxDecoration(border: Border.all(color: AtColors.ink, width: 1.5))
+                    : const BoxDecoration(),
+            child: child,
+          );
+        },
         child: child,
       );
 }

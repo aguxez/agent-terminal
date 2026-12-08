@@ -365,6 +365,7 @@ impl Glue {
             }
             if std::mem::take(&mut due) {
                 self.tell_notes(&host, &terminals).await;
+                self.tell_links(&host, &terminals).await;
                 self.think_pass(&host).await;
             }
             self.lead_goals(&host, &terminals).await;
@@ -1372,6 +1373,7 @@ impl Glue {
             };
             match (step, &typed.subject) {
                 (Step::Told, Subject::Note { .. }) => self.note_told(&key).await,
+                (Step::Told, Subject::Link { goal, other }) => self.link_told(goal, other).await,
                 (Step::Told, Subject::Direct(ring)) => {
                     if let Note::Direct { notice, .. } = &ring.note {
                         host.notice_told(notice, &typed.pane).await;
@@ -1380,13 +1382,14 @@ impl Glue {
                 (Step::Missed(why), subject) => {
                     let what = match subject {
                         Subject::Note { goal } => format!("the notes for goal #{goal}"),
+                        Subject::Link { goal, .. } => format!("the linked goals for goal #{goal}"),
                         Subject::Direct(ring) => {
                             format!("the notice of a direct message for goal #{}", ring.note.goal().unwrap_or_default())
                         }
                     };
                     missed.insert(format!("board: {} did not take {what}: {why}", typed.profile));
                 }
-                (Step::Again, Subject::Note { .. }) => {
+                (Step::Again, Subject::Note { .. } | Subject::Link { .. }) => {
                     if !there {
                         lock(&self.owed).forget(&key);
                     }

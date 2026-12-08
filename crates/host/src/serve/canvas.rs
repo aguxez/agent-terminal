@@ -12,7 +12,7 @@ use crate::attachments;
 use crate::board::client::{self, Attachment, Detail, Message, TaskThread};
 use crate::board::glue::unix_now;
 use crate::board::standing::{self, Change};
-use crate::board::{channels, goals, notes, workers};
+use crate::board::{channels, goals, links, notes, workers};
 
 /// A channel's note and thought threads, as the board lists them now.
 struct Asides {
@@ -176,6 +176,48 @@ impl Host {
         Ok(())
     }
 
+    pub(crate) async fn link_goals(
+        &self,
+        channel: &ChannelId,
+        a: &TaskId,
+        b: &TaskId,
+        unlink: bool,
+        already_told: Option<&str>,
+    ) -> Result<Vec<TaskId>, String> {
+        let board = self.served_board()?;
+        let root_a = self.goal_in(board, channel, &a.0).await?;
+        let root_b = self.goal_in(board, channel, &b.0).await?;
+        links::validate(&root_a, &root_b, unlink)?;
+        let now = unix_now().to_string();
+        for (root, other) in [(&root_a, &root_b.id), (&root_b, &root_a.id)] {
+            let link_key = links::link_label(other);
+            let told_key = links::told_label(other);
+            if unlink {
+                let unset: Vec<&str> = [link_key.as_str(), told_key.as_str()]
+                    .into_iter()
+                    .filter(|key| root.labels.contains_key(*key))
+                    .collect();
+                if !unset.is_empty() {
+                    board.unlabel(&root.id, &unset).await.map_err(|error| format!("writing on #{} failed: {error}", root.id))?;
+                }
+            } else {
+                let mut set = BTreeMap::from([(link_key, now.clone())]);
+                let skip_tell = already_told == Some(root.id.as_str());
+                if skip_tell {
+                    set.insert(told_key.clone(), now.clone());
+                }
+                board.label(&root.id, &set).await.map_err(|error| format!("writing on #{} failed: {error}", root.id))?;
+                if !skip_tell && root.labels.contains_key(&told_key) {
+                    board.unlabel(&root.id, &[told_key.as_str()]).await.map_err(|error| format!("writing on #{} failed: {error}", root.id))?;
+                }
+            }
+        }
+        self.changed(board, &channel.0).await;
+        let tasks = self.directory.tasks(&channel.0);
+        let linked = links::links_by_goal(&tasks).remove(&a.0).unwrap_or_default().into_iter().map(TaskId).collect();
+        Ok(linked)
+    }
+
     pub(crate) async fn untell(&self, board: &client::Client, channel: &str, goal: &str) -> Result<(), String> {
         let notes = board.labelled_threads(channel, notes::NOTE_LABEL).await.map_err(unanswered)?;
         let told = notes.iter().map(|thread| &thread.message).filter(|note| {
@@ -183,6 +225,13 @@ impl Host {
         });
         for note in told {
             board.unlabel(&note.id, &[notes::TOLD_LABEL]).await.map_err(|error| format!("writing on #{} failed: {error}", note.id))?;
+        }
+        if let Ok(detail) = board.thread(goal).await {
+            let keys = links::told_labels(&detail.message);
+            if !keys.is_empty() {
+                let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                board.unlabel(goal, &refs).await.map_err(|error| format!("writing on #{goal} failed: {error}"))?;
+            }
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use crate::board::channels::{finished, History};
 use crate::board::client::{Message, TaskThread};
 use crate::board::leases::at_seconds;
 use crate::board::log::{self, Faces, GoalFacts};
-use crate::board::{goals, receipt, summary, terms};
+use crate::board::{goals, links, receipt, summary, terms};
 
 /// On a goal's root, the unix second the person parked it.
 pub const PARKED_LABEL: &str = "goal.parked";
@@ -106,7 +106,15 @@ pub fn standings(tasks: &[TaskThread], facts: &Facts) -> Vec<GoalStanding> {
         .iter()
         .filter(|thread| goals::is_goal(&thread.message) && thread.message.task.is_some())
         .partition(|thread| !finished(state_of(&thread.message)));
-    let read = |root: &&TaskThread| standing(root, members.get(&root.message.id).map_or(&[], Vec::as_slice), facts);
+    let by_goal = links::links_by_goal(tasks);
+    let read = |root: &&TaskThread| {
+        standing(
+            root,
+            members.get(&root.message.id).map_or(&[], Vec::as_slice),
+            by_goal.get(&root.message.id).map_or(&[], Vec::as_slice),
+            facts,
+        )
+    };
     let mut over: Vec<GoalStanding> = over.iter().map(read).collect();
     over.retain(|goal| goal.waits.is_some() || goal.fresh || goal.finished_at.is_some_and(|at| facts.now - at <= SHELVED_FOR));
     over.sort_by_key(|goal| std::cmp::Reverse((goal.waits.is_some(), goal.finished_at)));
@@ -117,7 +125,7 @@ pub fn standings(tasks: &[TaskThread], facts: &Facts) -> Vec<GoalStanding> {
     all
 }
 
-fn standing(thread: &TaskThread, members: &[&TaskThread], facts: &Facts) -> GoalStanding {
+fn standing(thread: &TaskThread, members: &[&TaskThread], linked: &[String], facts: &Facts) -> GoalStanding {
     let root = &thread.message;
     let id = root.id.as_str();
     let open = !finished(state_of(root));
@@ -150,6 +158,7 @@ fn standing(thread: &TaskThread, members: &[&TaskThread], facts: &Facts) -> Goal
         pr,
         moved_at,
         moves,
+        links: linked.iter().cloned().map(TaskId).collect(),
     }
 }
 

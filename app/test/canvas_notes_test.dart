@@ -221,6 +221,11 @@ final class _Asks implements CanvasAsks {
   @override
   void goalAct(String goal, GoalAct act) => goals.add((goal: goal, act: act));
 
+  final linked = <({String a, String b, bool unlink})>[];
+
+  @override
+  void linkGoals(String a, String b, {bool unlink = false}) => linked.add((a: a, b: b, unlink: unlink));
+
   final dismissed = <int>[];
 
   @override

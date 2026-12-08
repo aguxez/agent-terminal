@@ -9,7 +9,7 @@ fn pane(id: &str, kind: PaneKind) -> Pane {
 }
 
 fn standing(id: &str, title: &str, state: TaskState, at: i64) -> GoalStanding {
-    GoalStanding { id: TaskId(id.into()), title: title.into(), state, at, stalled: false, parked: None, waits: None, reviewed: None, fresh: false, finished_at: None, result: None, pr: None, moved_at: at + 100, moves: Vec::new() }
+    GoalStanding { id: TaskId(id.into()), title: title.into(), state, at, stalled: false, parked: None, waits: None, reviewed: None, fresh: false, finished_at: None, result: None, pr: None, moved_at: at + 100, moves: Vec::new(), links: Vec::new() }
 }
 
 fn canvas() -> Canvas {
@@ -19,7 +19,7 @@ fn canvas() -> Canvas {
     let thought = |id: &str, kind, state| Thought { id: id.into(), at: 600, kind, notes: vec!["61".into()], state, by: None, said: Vec::new(), bundles: Vec::new() };
     Canvas {
         goals: vec![
-            GoalStanding { stalled: true, moves: vec![Move { at: 150, what: Moved::Started, task: Some(TaskId("99".into())) }, Move { at: 170, what: Moved::Asked, task: Some(TaskId("98".into())) }, Move { at: 180, what: Moved::Failed, task: Some(TaskId("97".into())) }, Move { at: 200, what: Moved::Done, task: Some(TaskId("96".into())) }], ..standing("21", "Add Spanish to the booking page", TaskState::Working, 100) },
+            GoalStanding { stalled: true, moves: vec![Move { at: 150, what: Moved::Started, task: Some(TaskId("99".into())) }, Move { at: 170, what: Moved::Asked, task: Some(TaskId("98".into())) }, Move { at: 180, what: Moved::Failed, task: Some(TaskId("97".into())) }, Move { at: 200, what: Moved::Done, task: Some(TaskId("96".into())) }], links: vec![TaskId("45".into())], ..standing("21", "Add Spanish to the booking page", TaskState::Working, 100) },
             GoalStanding { waits: Some(Waits::Review), finished_at: Some(300), result: Some("PR #61 open for your review".into()), pr: Some(PullRequest { number: 61, url: "https://forge.example/a/b/pulls/61".into(), state: PullState::Open }), moves: vec![Move { at: 300, what: Moved::Finished, task: None }], ..standing("50", "Add a no-show counter", TaskState::Done, 90) },
             GoalStanding { waits: Some(Waits::Read), finished_at: Some(310), ..standing("53", "Translate the reminder email", TaskState::Done, 91) },
             GoalStanding { fresh: true, finished_at: Some(250), ..standing("48", "Fix the double booking", TaskState::Done, 80) },
@@ -485,6 +485,8 @@ fn main() -> serde_json::Result<()> {
         ClientMsg::UnregisterPush { request: 15, key: "AAAA".into() },
         ClientMsg::GoalAct { request: 41, channel: ChannelId("nails".into()), goal: TaskId("21".into()), act: GoalAct::Nudge },
         ClientMsg::GoalAct { request: 42, channel: ChannelId("nails".into()), goal: TaskId("48".into()), act: GoalAct::PutAway },
+        ClientMsg::LinkGoals { request: 50, channel: ChannelId("nails".into()), a: TaskId("21".into()), b: TaskId("45".into()), unlink: false },
+        ClientMsg::LinkGoals { request: 51, channel: ChannelId("nails".into()), a: TaskId("21".into()), b: TaskId("45".into()), unlink: true },
         ClientMsg::AddNote { request: 43, channel: ChannelId("nails".into()), text: "Dark mode for the staff view".into(), media: Vec::new(), files: Vec::new(), brought: None },
         ClientMsg::AddNote { request: 44, channel: ChannelId("nails".into()), text: "FAIL reminders.test.ts".into(), media: Vec::new(), files: Vec::new(), brought: Some(BroughtIn { kind: BroughtKind::Text, from: Some("Termux".into()) }) },
         ClientMsg::EditNote { request: 48, channel: ChannelId("nails".into()), note: "61".into(), text: "Price list as a PDF?".into(), keep: vec!["a".repeat(64)], media: vec![format!("{}.pdf", "b".repeat(64))], files: vec![SentFile { upload: format!("{}.pdf", "b".repeat(64)), name: "prices.pdf".into() }] },

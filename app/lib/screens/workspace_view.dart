@@ -1146,7 +1146,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   Widget? _foot(_Read read, Attention attention, {required bool listed}) {
     // A note being typed has the keyboard.
     final acts = _desk.typing == null && widget.asks != null;
-    if (!listed && !(acts && _desk.gathered.isNotEmpty)) return null;
+    if (!listed && !(acts && (_desk.gathered.isNotEmpty || _desk.selectedGoals.isNotEmpty))) return null;
     return Container(
       decoration: BoxDecoration(border: Border(top: BorderSide(color: AtColors.line))),
       padding: EdgeInsets.only(bottom: bottomGap(context)),
@@ -1165,7 +1165,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                       refusals: widget.state.canvasRefusals(_channel!),
                       onSettings: widget.onVoiceSettings,
                     )
-                  : CanvasFoot(desk: _desk, onAddToGoal: () => unawaited(_addToGoal())),
+                  : _desk.selectedGoals.isNotEmpty
+                      ? GoalSelectFoot(desk: _desk, model: read.canvas)
+                      : CanvasFoot(desk: _desk, onAddToGoal: () => unawaited(_addToGoal())),
             ),
         ],
       ),

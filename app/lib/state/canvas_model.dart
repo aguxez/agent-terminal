@@ -266,6 +266,9 @@ final class CanvasGoal {
 
   /// The panes drawn as tiles in this region.
   Iterable<Pane> get agents => [?lead, for (final task in tasks) ?task.agent];
+
+  /// Other goals linked to this one, oldest first.
+  List<String> get links => standing?.links ?? const [];
 }
 
 /// How an act the host did not take reads (BR's refusal; Open Design
@@ -338,6 +341,27 @@ final class CanvasModel {
   final List<Ask> asks;
 
   CanvasGoal? goal(String id) => goals.where((goal) => goal.id == id).firstOrNull;
+
+  /// Undirected pairs `(a, b)` of goals currently on the canvas that are
+  /// linked, each pair listed once with `a` appearing before `b` in [goals].
+  List<({String a, String b})> get links {
+    final order = {for (final (i, goal) in goals.indexed) goal.id: i};
+    final seen = <(String, String)>{};
+    final out = <({String a, String b})>[];
+    for (final goal in goals) {
+      final i = order[goal.id]!;
+      for (final other in goal.links) {
+        final j = order[other];
+        if (j == null || j == i) continue;
+        final pair = i < j ? (goal.id, other) : (other, goal.id);
+        if (seen.add(pair)) out.add((a: pair.$1, b: pair.$2));
+      }
+    }
+    return out;
+  }
+
+  bool areLinked(String a, String b) =>
+      (goal(a)?.links.contains(b) ?? false) || (goal(b)?.links.contains(a) ?? false);
 }
 
 CanvasModel canvasModel(AppState state, String workspaceId, WorkspaceModel workspace) {

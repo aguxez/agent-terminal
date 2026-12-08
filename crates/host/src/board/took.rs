@@ -55,6 +55,8 @@ pub fn holds(turns: &[Turn], line: &str) -> bool {
 pub enum Subject {
     /// A note handed to a goal.
     Note { goal: String },
+    /// A linked-goal notice for `goal` naming `other`.
+    Link { goal: String, other: String },
     /// A notice of a direct message, with the ring that types it.
     Direct(Box<Ring>),
 }

@@ -4069,6 +4069,10 @@ pub(crate) async fn handle_client(stream: TcpStream, sessions: Arc<Sessions>) ->
                         let done = host.goal_act(&channel, &goal, act).await.map(|()| None);
                         write_message(&mut write, &canvas_answer(request, done)).await?;
                     }
+                    ClientMsg::LinkGoals { request, channel, a, b, unlink } => {
+                        let done = host.link_goals(&channel, &a, &b, unlink, None).await.map(|_| None);
+                        write_message(&mut write, &canvas_answer(request, done)).await?;
+                    }
                     ClientMsg::AddNote { request, channel, text, media, files, brought } => {
                         let done = host.add_note(&channel, &text, &media, &files, brought.as_ref()).await.map(Some);
                         write_message(&mut write, &canvas_answer(request, done)).await?;
