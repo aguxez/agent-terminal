@@ -143,6 +143,14 @@ def evaluate_predictions(
                 handoff_latencies_ms.append(delta_frames * FRAME_MS)
 
         # 3a. Barge-in abort speed (from barge-in start to <CANCEL> + audio silence).
+        # Real Mimi encodes silence as non-zero RVQ codes, so treat a frame as silent
+        # when all codebooks are 0 (stub codec) or when semantic codebook 0 matches
+        # the episode's silent leading frame with no spoken text token.
+        silence_code0 = (
+            int(sample.agent_audio_codes[0, 0])
+            if sample.agent_audio_codes.size > 0
+            else 0
+        )
         _, _, _, cancel_matches = _match_events(
             meta.expected_cancel_frames,
             pred_cancels,
@@ -151,9 +159,16 @@ def evaluate_predictions(
         for idx, (_, cancel_frame) in enumerate(cancel_matches):
             if idx < len(meta.barge_in_start_frames):
                 barge_start = meta.barge_in_start_frames[idx]
-                # Measure until agent audio goes silent after cancel_frame.
                 silent_frame = cancel_frame
-                while silent_frame < pred_audio.shape[1] and np.any(pred_audio[:, silent_frame] != 0):
+                while silent_frame < pred_audio.shape[1]:
+                    all_zero = not np.any(pred_audio[:, silent_frame] != 0)
+                    mimi_silent = (
+                        int(pred_audio[0, silent_frame]) == silence_code0
+                        and int(pred_text[silent_frame])
+                        in (tokens.pad_id, tokens.epad_id, tokens.cancel_id)
+                    )
+                    if all_zero or mimi_silent:
+                        break
                     silent_frame += 1
                 abort_latencies_ms.append(max(0, silent_frame - barge_start) * FRAME_MS)
 

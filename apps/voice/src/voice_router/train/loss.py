@@ -131,12 +131,22 @@ def compute_masked_loss_torch(
     system_event_mask: Any,
     audio_logits: Any | None = None,
     agent_audio_codes: Any | None = None,
+    text_valid_mask: Any | None = None,
+    audio_valid_mask: Any | None = None,
     cfg: LossConfig = LossConfig(),
     tokens: ControlTokens = DEFAULT_TOKENS,
 ) -> tuple[Any, dict[str, float]]:
-    """PyTorch masked loss mirroring `compute_masked_loss_numpy` for GPU LoRA runs."""
+    """PyTorch masked loss mirroring `compute_masked_loss_numpy` for GPU LoRA runs.
+
+    Handles Moshi `LMOutput` conventions: `[B, 1, T, V]` text logits and `NaN`
+    values at invalid delayed positions guarded by `text_valid_mask`/`audio_valid_mask`.
+    """
     import torch
     import torch.nn.functional as F
+
+    if text_logits.ndim == 4 and text_logits.shape[1] == 1:
+        text_logits = text_logits.squeeze(1)
+    safe_text_logits = torch.nan_to_num(text_logits, nan=0.0)
 
     weights_np = build_text_token_weights(
         agent_text_tokens.detach().cpu().numpy(),
@@ -144,21 +154,32 @@ def compute_masked_loss_torch(
         cfg=cfg,
         tokens=tokens,
     )
-    weights = torch.from_numpy(weights_np).to(device=text_logits.device, dtype=text_logits.dtype)
+    weights = torch.from_numpy(weights_np).to(
+        device=safe_text_logits.device, dtype=safe_text_logits.dtype
+    )
+    if text_valid_mask is not None:
+        t_mask = text_valid_mask.squeeze(1) if text_valid_mask.ndim == 3 else text_valid_mask
+        weights = weights * t_mask.to(device=weights.device, dtype=weights.dtype)
 
     nll = F.cross_entropy(
-        text_logits.reshape(-1, text_logits.shape[-1]),
+        safe_text_logits.reshape(-1, safe_text_logits.shape[-1]),
         agent_text_tokens.reshape(-1).long(),
         reduction="none",
     ).reshape_as(weights)
     text_loss = (nll * weights).sum() / weights.sum().clamp_min(1e-8)
 
     if audio_logits is not None and agent_audio_codes is not None:
-        audio_loss = F.cross_entropy(
-            audio_logits.reshape(-1, audio_logits.shape[-1]),
+        safe_audio_logits = torch.nan_to_num(audio_logits, nan=0.0)
+        a_nll = F.cross_entropy(
+            safe_audio_logits.reshape(-1, safe_audio_logits.shape[-1]),
             agent_audio_codes.reshape(-1).long(),
-            reduction="mean",
-        )
+            reduction="none",
+        ).reshape_as(agent_audio_codes)
+        if audio_valid_mask is not None:
+            a_mask = audio_valid_mask.to(device=a_nll.device, dtype=a_nll.dtype)
+            audio_loss = (a_nll * a_mask).sum() / a_mask.sum().clamp_min(1e-8)
+        else:
+            audio_loss = a_nll.mean()
     else:
         audio_loss = text_loss.new_zeros(())
 

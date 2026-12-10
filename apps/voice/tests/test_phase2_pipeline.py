@@ -13,16 +13,24 @@ from voice_router.data.encode_mimi import StubMimiCodec, encode_directory
 from voice_router.data.synthesize import build_episode, generate_dataset
 from voice_router.data.tokenizer import HashWordTokenizer, create_tokenizer
 from voice_router.data.tts import PlaceholderSynthesizer, resample_linear
+from voice_router.eval.metrics import EpisodePrediction, evaluate_predictions
 from voice_router.eval.run_eval import main as run_eval_main
 from voice_router.runtime.session import (
     OracleStepModel,
     VoiceRouterSession,
     extract_narrated_results,
 )
-from voice_router.schema import DEFAULT_TOKENS, SAMPLE_RATE_HZ, ScenarioKind, load_shard
+from voice_router.schema import (
+    DEFAULT_TOKENS,
+    SAMPLE_RATE_HZ,
+    EpisodeMetadata,
+    ScenarioKind,
+    TrackSample,
+    load_shard,
+)
 from voice_router.train.dataset import ReplayMixingDataset
 from voice_router.train.train_lora import compute_lr, load_train_config, run_dry_run
-from voice_router.train.vocab import required_text_vocab_size
+from voice_router.train.vocab import required_text_embedding_size, required_text_vocab_size
 
 
 class TestPhase2Pipeline(unittest.TestCase):
@@ -37,6 +45,7 @@ class TestPhase2Pipeline(unittest.TestCase):
         decoded = tok.decode([DEFAULT_TOKENS.pad_id, *ids, DEFAULT_TOKENS.epad_id])
         self.assertEqual(decoded, text)
         self.assertEqual(required_text_vocab_size(DEFAULT_TOKENS), 32_004)
+        self.assertEqual(required_text_embedding_size(DEFAULT_TOKENS), 32_005)
         self.assertIsInstance(create_tokenizer("hash"), HashWordTokenizer)
 
     def test_resample_linear_and_placeholder_synthesizer(self) -> None:
@@ -66,6 +75,8 @@ class TestPhase2Pipeline(unittest.TestCase):
         self.assertEqual(cfg.save_every_steps, 200)
         self.assertEqual(cfg.eval_every_steps, 100)
         self.assertEqual(cfg.event_injection_mode, "inline_force_decode")
+        self.assertIsInstance(cfg.target_modules, str)
+        self.assertIn("in_projs", cfg.target_modules)
 
         with tempfile.TemporaryDirectory() as tmp:
             raw_dir = Path(tmp) / "raw"
@@ -158,6 +169,40 @@ class TestPhase2Pipeline(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 run_eval_main(["--shards", str(shard_dir), "--mode", "checkpoint"])
+
+    def test_barge_in_abort_detects_nonzero_mimi_silence_code(self) -> None:
+        num_frames = 30
+        silence_code = 777
+        speech_code = 123
+        agent_audio = np.full((8, num_frames), silence_code, dtype=np.int32)
+        agent_audio[:, 5:14] = speech_code
+        user_audio = np.full((8, num_frames), silence_code, dtype=np.int32)
+        text = np.full(num_frames, DEFAULT_TOKENS.pad_id, dtype=np.int32)
+        text[12] = DEFAULT_TOKENS.cancel_id
+        mask = np.zeros(num_frames, dtype=np.bool_)
+
+        meta = EpisodeMetadata(
+            episode_id="mimi_abort",
+            scenario=ScenarioKind.BARGE_IN_ABORT.value,
+            num_frames=num_frames,
+            barge_in_start_frames=[10],
+            expected_cancel_frames=[12],
+        )
+        sample = TrackSample(
+            user_audio_codes=user_audio,
+            agent_audio_codes=agent_audio,
+            agent_text_tokens=text,
+            system_event_mask=mask,
+            metadata=meta,
+        )
+        pred = EpisodePrediction(
+            episode_id="mimi_abort",
+            pred_text_tokens=text.copy(),
+            pred_audio_codes=agent_audio.copy(),
+        )
+        report = evaluate_predictions([sample], [pred])
+        # Agent audio returns to Mimi silence_code at frame 14 -> (14 - 10) * 80 ms = 320 ms.
+        self.assertAlmostEqual(report.barge_in_abort_p50_ms, 320.0)
 
 
 if __name__ == "__main__":

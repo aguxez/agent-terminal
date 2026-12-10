@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,8 +21,13 @@ from voice_router.schema import DEFAULT_TOKENS, ControlTokens, InjectionMode
 from voice_router.train.dataset import ReplayMixingDataset
 from voice_router.train.loss import LossConfig, compute_masked_loss_numpy, compute_masked_loss_torch
 from voice_router.train.vocab import (
+    BaseVocabSizes,
     extend_text_vocab_for_control_tokens,
     save_control_token_weights,
+)
+
+MOSHI_DEFAULT_TARGET_MODULES = (
+    r".*(self_attn\.(in_projs|out_projs)\.0|gating\.(linear_in|linear_out))$"
 )
 
 
@@ -34,17 +40,7 @@ class TrainConfig:
     lora_rank: int = 16
     lora_alpha: int = 32
     lora_dropout: float = 0.05
-    target_modules: list[str] = field(
-        default_factory=lambda: [
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "gate_proj",
-            "up_proj",
-            "down_proj",
-        ]
-    )
+    target_modules: str | list[str] = MOSHI_DEFAULT_TARGET_MODULES
     gradient_checkpointing: bool = True
     micro_batch_size: int = 2
     gradient_accumulation_steps: int = 8
@@ -138,6 +134,11 @@ def load_train_config(path: Path) -> TrainConfig:
     tr = raw.get("training", {})
     ls = raw.get("loss", {})
 
+    raw_targets = lora.get("target_modules", MOSHI_DEFAULT_TARGET_MODULES)
+    target_modules: str | list[str] = (
+        str(raw_targets) if isinstance(raw_targets, str) else list(raw_targets)
+    )
+
     return TrainConfig(
         checkpoint=str(model.get("checkpoint", TrainConfig.checkpoint)),
         freeze_mimi=bool(model.get("freeze_mimi", True)),
@@ -148,7 +149,7 @@ def load_train_config(path: Path) -> TrainConfig:
         lora_rank=int(lora.get("rank", 16)),
         lora_alpha=int(lora.get("alpha", 32)),
         lora_dropout=float(lora.get("dropout", 0.05)),
-        target_modules=list(lora.get("target_modules", TrainConfig().target_modules)),
+        target_modules=target_modules,
         gradient_checkpointing=bool(tr.get("gradient_checkpointing", True)),
         micro_batch_size=int(tr.get("micro_batch_size", 2)),
         gradient_accumulation_steps=int(tr.get("gradient_accumulation_steps", 8)),
@@ -264,13 +265,15 @@ def _evaluate_val_loss_torch(
             agent_codes = torch.from_numpy(batch.agent_audio_codes).to(device)
             codes = torch.cat([text_tgt.unsqueeze(1), agent_codes, user_codes], dim=1)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device == "cuda")):
-                out = lm.forward_codes(codes)
+                out = lm(codes)
                 _, metrics = compute_masked_loss_torch(
                     text_logits=out.text_logits,
                     agent_text_tokens=text_tgt,
                     system_event_mask=event_mask,
                     audio_logits=getattr(out, "logits", None),
                     agent_audio_codes=agent_codes,
+                    text_valid_mask=getattr(out, "text_mask", None),
+                    audio_valid_mask=getattr(out, "mask", None),
                     cfg=cfg.loss,
                     tokens=tokens,
                 )
@@ -281,7 +284,7 @@ def _evaluate_val_loss_torch(
 
 def _save_checkpoint(
     lm: Any,
-    base_vocab_sizes: tuple[int, int],
+    base_vocab_sizes: BaseVocabSizes,
     cfg: TrainConfig,
     ckpt_dir: Path,
     tokens: ControlTokens,
@@ -301,6 +304,7 @@ def run_gpu_training(
     tokens: ControlTokens = DEFAULT_TOKENS,
 ) -> None:
     """Attach LoRA to Moshi's Temporal Transformer and run BF16 training."""
+    os.environ.setdefault("NO_TORCH_COMPILE", "1")
     try:
         import torch
         from huggingface_hub import hf_hub_download
@@ -320,7 +324,7 @@ def run_gpu_training(
     for param in lm.parameters():
         param.requires_grad_(False)
 
-    base_vocab_size = extend_text_vocab_for_control_tokens(lm, tokens=tokens, trainable=True)
+    base_vocab_sizes = extend_text_vocab_for_control_tokens(lm, tokens=tokens, trainable=True)
 
     if cfg.gradient_checkpointing and hasattr(lm.transformer, "gradient_checkpointing_enable"):
         lm.transformer.gradient_checkpointing_enable()
@@ -374,13 +378,15 @@ def run_gpu_training(
             # Moshi LM expects concatenated [text, agent_audio, user_audio] codes [B, 1+2K, T].
             codes = torch.cat([text_tgt.unsqueeze(1), agent_codes, user_codes], dim=1)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device == "cuda")):
-                out = lm.forward_codes(codes)
+                out = lm(codes)
                 loss, metrics = compute_masked_loss_torch(
                     text_logits=out.text_logits,
                     agent_text_tokens=text_tgt,
                     system_event_mask=event_mask,
                     audio_logits=getattr(out, "logits", None),
                     agent_audio_codes=agent_codes,
+                    text_valid_mask=getattr(out, "text_mask", None),
+                    audio_valid_mask=getattr(out, "mask", None),
                     cfg=cfg.loss,
                     tokens=tokens,
                 )
@@ -404,9 +410,9 @@ def run_gpu_training(
 
         if cfg.save_every_steps > 0 and step % cfg.save_every_steps == 0 and step < cfg.max_steps:
             step_dir = out_dir / f"step-{step:04d}"
-            _save_checkpoint(lm, base_vocab_size, cfg, step_dir, tokens)
+            _save_checkpoint(lm, base_vocab_sizes, cfg, step_dir, tokens)
 
-    _save_checkpoint(lm, base_vocab_size, cfg, out_dir, tokens)
+    _save_checkpoint(lm, base_vocab_sizes, cfg, out_dir, tokens)
     print(f"Saved Temporal Transformer LoRA adapter + control tokens to {out_dir}")
 
 

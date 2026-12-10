@@ -172,12 +172,25 @@ class EdgeTtsSynthesizer:
     async def _fetch_edge_bytes(self, text: str, voice: str) -> bytes:
         import edge_tts
 
-        communicate = edge_tts.Communicate(text=text, voice=voice)
-        chunks: list[bytes] = []
-        async for chunk in communicate.stream():
-            if chunk.get("type") == "audio":
-                chunks.append(bytes(chunk["data"]))
-        return b"".join(chunks)
+        fallback_voices = [voice, "en-US-AndrewNeural", "en-US-JennyNeural"]
+        last_exc: Exception | None = None
+        for attempt in range(5):
+            candidate = fallback_voices[attempt % len(fallback_voices)]
+            try:
+                if attempt > 0:
+                    await asyncio.sleep(min(6.0, 0.8 * (2 ** (attempt - 1))))
+                communicate = edge_tts.Communicate(text=text, voice=candidate)
+                chunks: list[bytes] = []
+                async for chunk in communicate.stream():
+                    if chunk.get("type") == "audio":
+                        chunks.append(bytes(chunk["data"]))
+                if chunks:
+                    # Gentle pacing avoids Edge TTS rate-limit close code 1006 bursts.
+                    await asyncio.sleep(0.15)
+                    return b"".join(chunks)
+            except Exception as exc:
+                last_exc = exc
+        raise RuntimeError(f"Edge TTS failed for {text!r} after retries") from last_exc
 
     def synthesize(
         self,

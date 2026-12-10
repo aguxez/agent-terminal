@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -87,6 +88,7 @@ class MoshiCheckpointModel:
         device: str | None = None,
         tokens: ControlTokens = DEFAULT_TOKENS,
     ) -> None:
+        os.environ.setdefault("NO_TORCH_COMPILE", "1")
         try:
             import torch
             from huggingface_hub import hf_hub_download
@@ -133,11 +135,16 @@ class MoshiCheckpointModel:
             with torch.amp.autocast(
                 "cuda", dtype=torch.bfloat16, enabled=(self.device == "cuda")
             ):
-                out = self.lm.forward_codes(codes)
-            pred_text = out.text_logits.argmax(dim=-1)[0].cpu().numpy().astype(np.int32)
+                out = self.lm(codes)
+            text_logits = out.text_logits
+            if text_logits.ndim == 4 and text_logits.shape[1] == 1:
+                text_logits = text_logits.squeeze(1)
+            safe_tl = torch.nan_to_num(text_logits, nan=-1e9)
+            pred_text = safe_tl.argmax(dim=-1)[0].cpu().numpy().astype(np.int32)
             audio_logits = getattr(out, "logits", None)
             if audio_logits is not None:
-                pred_audio = audio_logits.argmax(dim=-1)[0].cpu().numpy().astype(np.int32)
+                safe_al = torch.nan_to_num(audio_logits, nan=-1e9)
+                pred_audio = safe_al.argmax(dim=-1)[0].cpu().numpy().astype(np.int32)
             else:
                 pred_audio = np.zeros_like(sample.agent_audio_codes)
 

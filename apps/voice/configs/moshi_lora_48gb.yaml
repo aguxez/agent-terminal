@@ -12,14 +12,8 @@ lora:
   rank: 16
   alpha: 32
   dropout: 0.05
-  target_modules:
-    - q_proj
-    - k_proj
-    - v_proj
-    - o_proj
-    - gate_proj
-    - up_proj
-    - down_proj
+  # Matches Moshi StreamingTransformer Linear leaves: self_attn.{in_projs,out_projs}.0 and gating.{linear_in,linear_out}.
+  target_modules: ".*(self_attn\\.(in_projs|out_projs)\\.0|gating\\.(linear_in|linear_out))$"
 
 training:
   precision: bf16
