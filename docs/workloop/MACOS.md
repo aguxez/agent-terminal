@@ -5,9 +5,9 @@ down through the tablet and phone layouts as the window narrows (`minSize`
 `360 × 600`). On the Mac, with Xcode, Flutter, Rust and zig 0.17 on PATH (the
 script fetches the zig 0.15.2 the app's libghostty-vt needs into `target/zig/`):
 
-    scripts/build-macos.sh        # builds the dylibs into target/macos/, then bundles redil.app
+    scripts/build-macos.sh        # builds the dylibs into target/macos/, then bundles Redil.app
     scripts/build-macos.sh run    # builds missing dylibs into target/macos/, then flutter run
-    scripts/build-macos.sh dmg    # the release redil.app in target/redil.dmg, to drag to Applications
+    scripts/build-macos.sh dmg    # the release Redil.app in target/Redil.dmg, to drag to Applications
 
 Set `AT_REBUILD_NATIVE=1` to force rebuilding `libosewa.dylib`,
 `libghostty-vt.dylib` and `libat_bridge.dylib`. Release `.app` builds bundle

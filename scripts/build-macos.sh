@@ -106,7 +106,7 @@ sign() {
 	fi
 }
 
-bundle="$root/app/build/macos/Build/Products/Release/redil.app"
+bundle="$root/app/build/macos/Build/Products/Release/Redil.app"
 release() {
 	(cd "$root/app" && flutter build macos --release --dart-define=AT_NATIVE_DIR="$out" "$@")
 	mkdir -p "$bundle/Contents/Frameworks"
@@ -125,7 +125,7 @@ case $mode in
 		;;
 	dmg)
 		release "${@:2}"
-		dmg="$root/target/redil.dmg"
+		dmg="$root/target/Redil.dmg"
 		stage=$(mktemp -d)
 		trap 'rm -rf "$stage"' EXIT
 		cp -R "$bundle" "$stage/"
