@@ -8,18 +8,23 @@ Lightweight full-duplex speech front-end and intent router built around **Kyutai
 - `src/voice_router/schema.py`: 12.5 Hz frame-aligned 4-track schema, single-token control vocabulary (`<HANDOFF>`, `<CANCEL>`, `<RESULT_START>`, `<RESULT_END>`), and `.npz`/`.safetensors` shard I/O.
 - `src/voice_router/data/`:
   - `synthesize.py`: 4-track synthetic dev-routing episode generator (commands, thinking-out-loud, mid-sentence aborts, hard negatives, mid-clause `<RESULT>`, queued back-to-back results, replay mix).
+  - `tokenizer.py`: Pluggable `TextTokenizer` (`hash` fallback for CPU smoke; `spm` for Moshi's 32k SentencePiece model).
+  - `tts.py`: Pluggable `SpeechSynthesizer` (`placeholder` formants for CPU smoke; cached `edge-tts` neural voices for GPU runs).
   - `augment.py`: Audio augmentations (room reverb, mic noise, gain jitter, light acoustic echo bleed) applied before Mimi encoding.
   - `encode_mimi.py`: Frozen Mimi encoder (uses real `moshi` Mimi when installed, deterministic stub codec for CPU smoke tests).
   - `validate.py`: Frame-alignment validator and ASCII timeline visualizer.
 - `src/voice_router/train/`:
   - `loss.py`: Masked cross-entropy (zero loss on `user_audio_codes` and injected `<RESULT>` spans) with control-token upweighting.
+  - `vocab.py`: Control-token vocabulary extension for Moshi's `text_emb` and `text_linear` (freezes base 32k rows, persists `control_tokens.pt`).
   - `injection.py`: `SystemEventInjector` interface (`InlineForceDecodeInjector` default; `ResidualStreamInjector` extension point).
-  - `dataset.py`: Shard loader with configurable general-conversation replay mix (default 25%).
-  - `train_lora.py`: Temporal Transformer BF16 LoRA trainer (Mimi + Depth Transformer frozen) with gradient checkpointing and dry-run mode.
+  - `dataset.py`: Shard loader with deterministic `train`/`val` split and configurable general-conversation replay mix (default 25%).
+  - `train_lora.py`: Temporal Transformer BF16 LoRA trainer (Mimi + Depth Transformer frozen) with warmup/cosine LR schedule, periodic validation & checkpointing, gradient checkpointing, and dry-run mode.
+- `src/voice_router/runtime/`:
+  - `session.py`: 12.5 Hz frame-synchronous `VoiceRouterSession` coupling `FrameStepModel` (`MoshiCheckpointModel` or `OracleStepModel`), `SystemEventInjector`, and async orchestrator.
 - `src/voice_router/eval/`:
   - `metrics.py`: Handoff P/R/F1, handoff latency p50/p95, barge-in abort speed & false-barge-in rate, `<RESULT>` WER & clause-boundary integrity, and voice regression comparison.
   - `mock_orchestrator.py`: Speech-normalizing async orchestrator mock with result queuing/coalescing.
-  - `run_eval.py`: Offline evaluation CLI.
+  - `run_eval.py`: Offline evaluation CLI (`oracle`, `runtime-smoke`, and `checkpoint` modes with optional `--out` JSON report).
 - `colab_train.ipynb`: Thin Google Colab Pro (A100) notebook wrapper invoking the same CLI scripts.
 
 ## Quickstart (Local CPU Smoke Test)
@@ -44,10 +49,10 @@ PYTHONPATH=src python3 -m voice_router.eval.run_eval --shards /tmp/vr-shards --m
 
 ```bash
 pip install -e ".[train,tts]"
-python -m voice_router.data.synthesize --out ./work/raw --episodes 1000 --tts edge
+python -m voice_router.data.synthesize --out ./work/raw --episodes 1000 --tts edge --tts-cache ./work/tts-cache --tokenizer spm
 python -m voice_router.data.encode_mimi --in ./work/raw --out ./work/shards --codec mimi --device cuda
 python -m voice_router.train.train_lora --shards ./work/shards --config configs/moshi_lora_48gb.yaml --out ./work/ckpt
-python -m voice_router.eval.run_eval --shards ./work/shards --mode checkpoint --checkpoint ./work/ckpt
+python -m voice_router.eval.run_eval --shards ./work/shards --mode checkpoint --checkpoint ./work/ckpt --tokenizer spm --out ./work/eval.json
 ```
 
 ## Google Colab (Pro / Pro+ A100)

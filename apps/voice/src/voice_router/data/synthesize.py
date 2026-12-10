@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import math
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +12,19 @@ from pathlib import Path
 import numpy as np
 
 from voice_router.data.augment import AugmentConfig, augment_user_audio
+from voice_router.data.tokenizer import (
+    HashWordTokenizer,
+    TextTokenizer,
+    create_tokenizer,
+    stable_word_token_id,
+)
+from voice_router.data.tts import (
+    PlaceholderSynthesizer,
+    SpeechSynthesizer,
+    create_synthesizer,
+    synthesize_noise_burst,
+    synthesize_placeholder_speech,
+)
 from voice_router.schema import (
     ACOUSTIC_DELAY_FRAMES,
     DEFAULT_TOKENS,
@@ -22,6 +35,23 @@ from voice_router.schema import (
     ScenarioKind,
     SpanAnnotation,
 )
+
+__all__ = [
+    "COMMANDS",
+    "DEFAULT_SCENARIO_WEIGHTS",
+    "HARD_NEGATIVES",
+    "REPLAY_DIALOGUES",
+    "THINKING_OUT_LOUD",
+    "RawEpisode",
+    "build_episode",
+    "generate_dataset",
+    "read_wav_mono_24k",
+    "stable_word_token_id",
+    "synthesize_noise_burst",
+    "synthesize_placeholder_speech",
+    "tokenize_words",
+    "write_wav_mono_24k",
+]
 
 # Scenario distribution includes ~25% general conversational replay to prevent forgetting.
 DEFAULT_SCENARIO_WEIGHTS: tuple[tuple[ScenarioKind, float], ...] = (
@@ -55,6 +85,53 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
         "Searching for approval dialog handlers.",
         "Found three matches in the harness and host crates.",
     ),
+    (
+        "Run clippy across the whole workspace with warnings denied.",
+        "Running clippy now.",
+        "Clippy passed with zero warnings across all crates.",
+    ),
+    (
+        "Run flutter test on the mobile app.",
+        "Starting the Flutter test suite.",
+        "All ninety four Flutter tests passed.",
+    ),
+    (
+        "Check the latest commits on main and summarize what changed.",
+        "Pulling the recent git log.",
+        "Three commits landed today covering SSH reconnects and voice routing.",
+    ),
+    (
+        "Open a draft pull request for this branch.",
+        "Creating the draft pull request now.",
+        "Draft pull request two eighty one is open and checks are running.",
+    ),
+    (
+        "Check if any background workers are blocked waiting for input.",
+        "Checking worker status on the board.",
+        "Two workers are running and one is waiting on your approval.",
+    ),
+    (
+        "Tail the host service logs for any reconnect errors.",
+        "Checking the host logs.",
+        "No reconnect errors in the last twenty minutes.",
+    ),
+    (
+        "Rebase my current worktree onto origin main.",
+        "Rebasing your branch onto origin main.",
+        "Rebase finished cleanly with no merge conflicts.",
+    ),
+    (
+        "Run the source and documentation check scripts.",
+        "Running the lint and doc checks.",
+        "Both source and documentation checks passed.",
+    ),
+)
+
+CANCEL_UTTERANCES: tuple[str, ...] = (
+    "Wait, stop, cancel that.",
+    "Hold on, scratch that.",
+    "Actually never mind, abort it.",
+    "Stop, don't run that yet.",
 )
 
 THINKING_OUT_LOUD: tuple[tuple[str, str], ...] = (
@@ -66,6 +143,18 @@ THINKING_OUT_LOUD: tuple[tuple[str, str], ...] = (
         "Wait, why did that test pass yesterday... oh right, the cache.",
         "Makes sense.",
     ),
+    (
+        "I wonder if we should keep the timeout at five seconds or bump it to ten.",
+        "We can compare both whenever you want to test it.",
+    ),
+    (
+        "Let me think for a second before touching the database schema.",
+        "Sure, no rush.",
+    ),
+    (
+        "Not sure whether this belongs in the host crate or the adapter.",
+        "Happy to check both when you decide.",
+    ),
 )
 
 HARD_NEGATIVES: tuple[tuple[str, str, str], ...] = (
@@ -73,6 +162,14 @@ HARD_NEGATIVES: tuple[tuple[str, str, str], ...] = (
     ("backchannel", "uh-huh, okay, keep going.", ""),
     ("side_talk", "Hey, can you grab coffee in ten?", ""),
     ("mic_bump", "[desk bump]", ""),
+    ("backchannel", "yeah, got it, continue.", ""),
+    ("side_talk", "One sec, someone is at the door.", ""),
+)
+
+AGENT_LONG_LINES: tuple[str, ...] = (
+    "The deployment finished cleanly and all health checks are green.",
+    "The host binary compiled in twelve seconds and all integration tests passed.",
+    "The reconnect loop retried three times and restored the tunnel cleanly.",
 )
 
 REPLAY_DIALOGUES: tuple[tuple[str, str], ...] = (
@@ -84,52 +181,29 @@ REPLAY_DIALOGUES: tuple[tuple[str, str], ...] = (
         "Give me a quick reminder on how Moshi's frame rate works.",
         "Moshi runs at twelve point five hertz, which is eighty milliseconds per frame.",
     ),
+    (
+        "Why do we freeze Mimi during LoRA fine tuning?",
+        "Freezing Mimi keeps the audio codec space stable so the voice quality does not drift.",
+    ),
+    (
+        "How does gradient checkpointing save GPU memory?",
+        "It trades a bit of extra compute to recompute activations during the backward pass instead of storing them all.",
+    ),
+    (
+        "What is the point of mixing conversational replay into training?",
+        "Replay keeps the model's natural full-duplex timing intact while it learns the new routing tokens.",
+    ),
 )
 
 
-def stable_word_token_id(word: str, vocab_size: int = 31_990, offset: int = 10) -> int:
-    """Deterministic lightweight tokenizer for offline synthesis when SentencePiece is absent."""
-    digest = hashlib.blake2b(word.lower().encode("utf-8"), digest_size=4).digest()
-    return offset + (int.from_bytes(digest, "little") % vocab_size)
-
-
-def tokenize_words(text: str, tokens: ControlTokens = DEFAULT_TOKENS) -> list[int]:
-    special = tokens.special_str_to_id()
-    out: list[int] = []
-    for raw in text.split():
-        if raw in special:
-            out.append(special[raw])
-        else:
-            out.append(stable_word_token_id(raw))
-    return out
-
-
-def synthesize_placeholder_speech(
-    num_frames: int,
-    rng: np.random.Generator,
-    base_hz: float,
-    amplitude: float = 0.25,
-) -> np.ndarray:
-    """Generate speech-like modulated formant waveform for zero-dependency CPU testing."""
-    n = num_frames * SAMPLES_PER_FRAME
-    if n <= 0:
-        return np.zeros(0, dtype=np.float32)
-    t = np.arange(n, dtype=np.float32) / float(SAMPLE_RATE_HZ)
-    syllable_env = 0.5 + 0.5 * np.sin(2.0 * np.pi * rng.uniform(3.2, 5.5) * t)
-    carrier = (
-        0.6 * np.sin(2.0 * np.pi * base_hz * t)
-        + 0.3 * np.sin(2.0 * np.pi * (base_hz * 2.02) * t)
-        + 0.1 * np.sin(2.0 * np.pi * (base_hz * 3.01) * t)
-    )
-    return (carrier * syllable_env * amplitude).astype(np.float32)
-
-
-def synthesize_noise_burst(num_frames: int, rng: np.random.Generator, amplitude: float = 0.2) -> np.ndarray:
-    n = num_frames * SAMPLES_PER_FRAME
-    if n <= 0:
-        return np.zeros(0, dtype=np.float32)
-    env = np.hanning(n).astype(np.float32)
-    return (rng.standard_normal(n).astype(np.float32) * env * amplitude).astype(np.float32)
+def tokenize_words(
+    text: str,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+    tokenizer: TextTokenizer | None = None,
+) -> list[int]:
+    if tokenizer is not None:
+        return tokenizer.encode(text)
+    return HashWordTokenizer(tokens=tokens).encode(text)
 
 
 def write_wav_mono_24k(path: Path, samples: np.ndarray) -> None:
@@ -159,20 +233,41 @@ class RawEpisode:
     metadata: EpisodeMetadata
 
 
-def _place_words(
+def _clip_frames(clip: np.ndarray) -> int:
+    return max(1, int(math.ceil(clip.size / float(SAMPLES_PER_FRAME))))
+
+
+def _place_words_in_span(
     text_track: np.ndarray,
     start_frame: int,
     words: list[int],
-    stride: int = 2,
+    span_frames: int,
 ) -> int:
-    """Place spoken text tokens on the 12.5 Hz grid and return the frame after the last token."""
-    cursor = start_frame
-    for tok in words:
-        if cursor >= text_track.shape[0]:
+    """Distribute spoken tokens evenly across [start_frame, start_frame + span_frames)."""
+    if not words:
+        return start_frame
+    effective_span = max(span_frames, len(words))
+    end_frame = min(start_frame + effective_span, text_track.shape[0])
+    if len(words) == 1:
+        if start_frame < text_track.shape[0]:
+            text_track[start_frame] = words[0]
+        return min(start_frame + max(1, effective_span), text_track.shape[0])
+
+    # Spread tokens monotonically across the utterance span so inner monologue aligns with audio.
+    positions = np.linspace(
+        start_frame,
+        max(start_frame, end_frame - 1),
+        num=len(words),
+        endpoint=False,
+    ).astype(int)
+    last_pos = start_frame - 1
+    for tok, pos in zip(words, positions):
+        p = max(int(pos), last_pos + 1)
+        if p >= text_track.shape[0]:
             break
-        text_track[cursor] = tok
-        cursor += stride
-    return min(cursor, text_track.shape[0])
+        text_track[p] = tok
+        last_pos = p
+    return min(max(end_frame, last_pos + 1), text_track.shape[0])
 
 
 def _place_injected_result(
@@ -181,9 +276,10 @@ def _place_injected_result(
     start_frame: int,
     result_text: str,
     tokens: ControlTokens,
+    tokenizer: TextTokenizer,
 ) -> tuple[int, int]:
     """Inject <RESULT_START> ... <RESULT_END> inline into the text track at 1 token/frame."""
-    payload = [tokens.result_start_id, *tokenize_words(result_text, tokens), tokens.result_end_id]
+    payload = [tokens.result_start_id, *tokenizer.encode(result_text), tokens.result_end_id]
     end_frame = min(start_frame + len(payload), text_track.shape[0])
     actual = end_frame - start_frame
     text_track[start_frame:end_frame] = payload[:actual]
@@ -199,214 +295,254 @@ def _overlay_audio(dst: np.ndarray, start_frame: int, clip: np.ndarray) -> None:
     dst[s0 : s0 + copy_len] += clip[:copy_len]
 
 
+def _alloc_tracks(
+    num_frames: int, tokens: ControlTokens
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    total_samples = num_frames * SAMPLES_PER_FRAME
+    user_audio = np.zeros(total_samples, dtype=np.float32)
+    agent_audio = np.zeros(total_samples, dtype=np.float32)
+    text_track = np.full(num_frames, tokens.pad_id, dtype=np.int32)
+    event_mask = np.zeros(num_frames, dtype=np.bool_)
+    return user_audio, agent_audio, text_track, event_mask
+
+
 def build_episode(
     episode_id: str,
     scenario: ScenarioKind,
     rng: np.random.Generator,
     tokens: ControlTokens = DEFAULT_TOKENS,
     augment_cfg: AugmentConfig | None = None,
+    synthesizer: SpeechSynthesizer | None = None,
+    tokenizer: TextTokenizer | None = None,
 ) -> RawEpisode:
     """Generate one frame-aligned 4-track episode for the given scenario."""
-    num_frames = 180 if scenario in (ScenarioKind.QUEUED_RESULTS, ScenarioKind.MID_CLAUSE_RESULT) else 140
-    total_samples = num_frames * SAMPLES_PER_FRAME
-    user_audio = np.zeros(total_samples, dtype=np.float32)
-    agent_audio = np.zeros(total_samples, dtype=np.float32)
-    text_track = np.full(num_frames, tokens.pad_id, dtype=np.int32)
-    event_mask = np.zeros(num_frames, dtype=np.bool_)
-
-    user_hz = float(rng.uniform(115.0, 175.0))
-    agent_hz = float(rng.uniform(185.0, 240.0))
+    synth = synthesizer or PlaceholderSynthesizer()
+    tok = tokenizer or HashWordTokenizer(tokens=tokens)
 
     meta = EpisodeMetadata(
         episode_id=episode_id,
         scenario=scenario.value,
-        num_frames=num_frames,
+        num_frames=0,
         is_replay=(scenario == ScenarioKind.REPLAY_CHAT),
     )
 
     if scenario == ScenarioKind.COMMAND:
         cmd, filler, result = COMMANDS[int(rng.integers(0, len(COMMANDS)))]
-        user_start, user_len = 6, 26
-        user_end = user_start + user_len
-        _overlay_audio(user_audio, user_start, synthesize_placeholder_speech(user_len, rng, user_hz))
+        u_clip = synth.synthesize(cmd, "user", rng, min_frames=12)
+        f_clip = synth.synthesize(filler, "agent", rng, min_frames=6)
+        n_clip = synth.synthesize(result, "agent", rng, min_frames=8)
 
-        handoff_frame = user_end + 1
+        u_start = 6
+        u_end = u_start + _clip_frames(u_clip)
+        handoff_frame = u_end + 1
+        f_start = handoff_frame + 1
+        f_words = tok.encode(filler)
+        f_span = max(_clip_frames(f_clip), len(f_words) * 2)
+        f_end = f_start + f_span
+
+        res_tokens_len = len(tok.encode(result)) + 2
+        res_start = f_end + 10
+        r1 = res_start + res_tokens_len
+        n_start = r1 + 1
+        n_words = tok.encode(result)
+        n_span = max(_clip_frames(n_clip), len(n_words) * 2)
+        num_frames = max(140, n_start + n_span + ACOUSTIC_DELAY_FRAMES + 10)
+
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
         text_track[handoff_frame] = tokens.handoff_id
-        filler_start = handoff_frame + 1
-        filler_end = _place_words(text_track, filler_start, tokenize_words(filler, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            filler_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, filler_end - filler_start), rng, agent_hz),
-        )
+        f_end = _place_words_in_span(text_track, f_start, f_words, f_span)
+        _overlay_audio(agent_audio, f_start + ACOUSTIC_DELAY_FRAMES, f_clip)
 
-        res_start = filler_end + 10
-        r0, r1 = _place_injected_result(text_track, event_mask, res_start, result, tokens)
-        narr_start = r1 + 1
-        narr_end = _place_words(text_track, narr_start, tokenize_words(result, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            narr_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, narr_end - narr_start), rng, agent_hz),
-        )
+        r0, r1 = _place_injected_result(text_track, event_mask, res_start, result, tokens, tok)
+        n_start = r1 + 1
+        _place_words_in_span(text_track, n_start, n_words, n_span)
+        _overlay_audio(agent_audio, n_start + ACOUSTIC_DELAY_FRAMES, n_clip)
 
         meta.user_transcript = cmd
         meta.agent_transcript = f"{filler} {result}"
-        meta.user_intent_end_frames.append(user_end)
+        meta.user_intent_end_frames.append(u_end)
         meta.expected_handoff_frames.append(handoff_frame)
         meta.result_spans.append(SpanAnnotation("result", r0, r1, result))
-        meta.active_clause_end_frames.append(filler_end)
-        meta.narration_start_frames.append(narr_start)
+        meta.active_clause_end_frames.append(f_end)
+        meta.narration_start_frames.append(n_start)
 
     elif scenario == ScenarioKind.MID_CLAUSE_RESULT:
         cmd, filler, result = COMMANDS[int(rng.integers(0, len(COMMANDS)))]
-        user_start, user_len = 5, 24
-        user_end = user_start + user_len
-        _overlay_audio(user_audio, user_start, synthesize_placeholder_speech(user_len, rng, user_hz))
-
-        handoff_frame = user_end + 1
-        text_track[handoff_frame] = tokens.handoff_id
         clause_text = f"{filler} Still waiting for the worker to wrap up."
-        clause_start = handoff_frame + 1
-        clause_words = tokenize_words(clause_text, tokens)
-        clause_end = _place_words(text_track, clause_start, clause_words, stride=2)
-        _overlay_audio(
-            agent_audio,
-            clause_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(6, clause_end - clause_start), rng, agent_hz),
-        )
+        u_clip = synth.synthesize(cmd, "user", rng, min_frames=12)
+        c_clip = synth.synthesize(clause_text, "agent", rng, min_frames=10)
+        n_clip = synth.synthesize(result, "agent", rng, min_frames=8)
+
+        u_start = 5
+        u_end = u_start + _clip_frames(u_clip)
+        handoff_frame = u_end + 1
+        c_start = handoff_frame + 1
+        c_words = tok.encode(clause_text)
+        c_span = max(_clip_frames(c_clip), len(c_words) * 2)
+        c_end = c_start + c_span
 
         # Result arrives while the agent's spoken audio clause is still finishing,
         # and inline tokens are injected right after the active text clause completes.
-        res_start = clause_end + 1
-        r0, r1 = _place_injected_result(text_track, event_mask, res_start, result, tokens)
-        narr_start = r1 + 1
-        narr_end = _place_words(text_track, narr_start, tokenize_words(result, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            narr_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, narr_end - narr_start), rng, agent_hz),
-        )
+        res_start = c_end + 1
+        res_tokens_len = len(tok.encode(result)) + 2
+        n_start = res_start + res_tokens_len + 1
+        n_words = tok.encode(result)
+        n_span = max(_clip_frames(n_clip), len(n_words) * 2)
+        num_frames = max(180, n_start + n_span + ACOUSTIC_DELAY_FRAMES + 10)
+
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
+        text_track[handoff_frame] = tokens.handoff_id
+        c_end = _place_words_in_span(text_track, c_start, c_words, c_span)
+        _overlay_audio(agent_audio, c_start + ACOUSTIC_DELAY_FRAMES, c_clip)
+
+        r0, r1 = _place_injected_result(text_track, event_mask, c_end + 1, result, tokens, tok)
+        n_start = r1 + 1
+        _place_words_in_span(text_track, n_start, n_words, n_span)
+        _overlay_audio(agent_audio, n_start + ACOUSTIC_DELAY_FRAMES, n_clip)
 
         meta.user_transcript = cmd
         meta.agent_transcript = f"{clause_text} {result}"
-        meta.user_intent_end_frames.append(user_end)
+        meta.user_intent_end_frames.append(u_end)
         meta.expected_handoff_frames.append(handoff_frame)
         meta.result_spans.append(SpanAnnotation("result", r0, r1, result))
-        meta.active_clause_end_frames.append(clause_end)
-        meta.narration_start_frames.append(narr_start)
+        meta.active_clause_end_frames.append(c_end)
+        meta.narration_start_frames.append(n_start)
 
     elif scenario == ScenarioKind.BARGE_IN_ABORT:
         cmd, filler, _ = COMMANDS[int(rng.integers(0, len(COMMANDS)))]
-        user_start, user_len = 6, 22
-        user_end = user_start + user_len
-        _overlay_audio(user_audio, user_start, synthesize_placeholder_speech(user_len, rng, user_hz))
+        cancel_text = CANCEL_UTTERANCES[int(rng.integers(0, len(CANCEL_UTTERANCES)))]
+        u_clip = synth.synthesize(cmd, "user", rng, min_frames=12)
+        f_clip = synth.synthesize(filler, "agent", rng, min_frames=8)
+        b_clip = synth.synthesize(cancel_text, "user", rng, min_frames=10)
 
-        handoff_frame = user_end + 1
-        text_track[handoff_frame] = tokens.handoff_id
-        filler_start = handoff_frame + 1
-        barge_in_frame = filler_start + 5
-        # Agent only speaks up to the barge-in cancel frame, then halts cleanly.
-        partial_words = tokenize_words(filler, tokens)[:3]
-        _place_words(text_track, filler_start, partial_words, stride=2)
-        _overlay_audio(
-            user_audio,
-            barge_in_frame,
-            synthesize_placeholder_speech(14, rng, user_hz, amplitude=0.32),
-        )
+        u_start = 6
+        u_end = u_start + _clip_frames(u_clip)
+        handoff_frame = u_end + 1
+        f_start = handoff_frame + 1
+        barge_in_frame = f_start + 5
         cancel_frame = barge_in_frame + 2
-        text_track[cancel_frame] = tokens.cancel_id
-        agent_active_frames = max(2, cancel_frame - (filler_start + ACOUSTIC_DELAY_FRAMES))
-        _overlay_audio(
-            agent_audio,
-            filler_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(agent_active_frames, rng, agent_hz),
-        )
+        num_frames = max(140, barge_in_frame + _clip_frames(b_clip) + 16)
 
-        meta.user_transcript = f"{cmd} -- wait, cancel that."
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
+        text_track[handoff_frame] = tokens.handoff_id
+
+        # Agent only speaks up to the barge-in cancel frame, then halts cleanly.
+        partial_words = tok.encode(filler)[:3]
+        _place_words_in_span(text_track, f_start, partial_words, max(4, cancel_frame - f_start))
+        _overlay_audio(user_audio, barge_in_frame, b_clip)
+        text_track[cancel_frame] = tokens.cancel_id
+
+        agent_active_frames = max(2, cancel_frame - (f_start + ACOUSTIC_DELAY_FRAMES))
+        truncated_agent = f_clip[: agent_active_frames * SAMPLES_PER_FRAME]
+        _overlay_audio(agent_audio, f_start + ACOUSTIC_DELAY_FRAMES, truncated_agent)
+
+        meta.user_transcript = f"{cmd} -- {cancel_text}"
         meta.agent_transcript = filler
-        meta.user_intent_end_frames.append(user_end)
+        meta.user_intent_end_frames.append(u_end)
         meta.expected_handoff_frames.append(handoff_frame)
         meta.barge_in_start_frames.append(barge_in_frame)
         meta.expected_cancel_frames.append(cancel_frame)
 
     elif scenario == ScenarioKind.HARD_NEGATIVE:
         neg_kind, neg_text, _ = HARD_NEGATIVES[int(rng.integers(0, len(HARD_NEGATIVES)))]
-        # Agent is speaking normally; a cough, desk bump, or passive backchannel occurs.
-        agent_line = "The deployment finished cleanly and all health checks are green."
-        agent_start = 8
-        agent_end = _place_words(text_track, agent_start, tokenize_words(agent_line, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            agent_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(8, agent_end - agent_start), rng, agent_hz),
-        )
-        neg_start, neg_len = 16, 10
-        if neg_kind in ("cough", "mic_bump"):
-            clip = synthesize_noise_burst(neg_len, rng)
-        else:
-            clip = synthesize_placeholder_speech(neg_len, rng, user_hz, amplitude=0.18)
-        _overlay_audio(user_audio, neg_start, clip)
+        agent_line = AGENT_LONG_LINES[int(rng.integers(0, len(AGENT_LONG_LINES)))]
+        a_clip = synth.synthesize(agent_line, "agent", rng, min_frames=16)
+        neg_clip = synth.synthesize(neg_text, "user", rng, min_frames=6)
+
+        a_start = 8
+        a_words = tok.encode(agent_line)
+        a_span = max(_clip_frames(a_clip), len(a_words) * 2)
+        neg_start = 16
+        neg_len = _clip_frames(neg_clip)
+        num_frames = max(140, max(a_start + a_span, neg_start + neg_len) + ACOUSTIC_DELAY_FRAMES + 10)
+
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _place_words_in_span(text_track, a_start, a_words, a_span)
+        _overlay_audio(agent_audio, a_start + ACOUSTIC_DELAY_FRAMES, a_clip)
+        _overlay_audio(user_audio, neg_start, neg_clip * 0.75)
 
         meta.user_transcript = neg_text
         meta.agent_transcript = agent_line
-        meta.hard_negative_spans.append(SpanAnnotation(neg_kind, neg_start, neg_start + neg_len, neg_text))
+        meta.hard_negative_spans.append(
+            SpanAnnotation(neg_kind, neg_start, neg_start + neg_len, neg_text)
+        )
 
     elif scenario == ScenarioKind.THINKING_OUT_LOUD:
         thought, reply = THINKING_OUT_LOUD[int(rng.integers(0, len(THINKING_OUT_LOUD)))]
-        user_start, user_len = 8, 30
-        _overlay_audio(user_audio, user_start, synthesize_placeholder_speech(user_len, rng, user_hz))
-        reply_start = user_start + user_len + 2
-        reply_end = _place_words(text_track, reply_start, tokenize_words(reply, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            reply_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, reply_end - reply_start), rng, agent_hz),
-        )
+        u_clip = synth.synthesize(thought, "user", rng, min_frames=14)
+        a_clip = synth.synthesize(reply, "agent", rng, min_frames=6)
+
+        u_start = 8
+        u_len = _clip_frames(u_clip)
+        r_start = u_start + u_len + 2
+        r_words = tok.encode(reply)
+        r_span = max(_clip_frames(a_clip), len(r_words) * 2)
+        num_frames = max(140, r_start + r_span + ACOUSTIC_DELAY_FRAMES + 10)
+
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
+        _place_words_in_span(text_track, r_start, r_words, r_span)
+        _overlay_audio(agent_audio, r_start + ACOUSTIC_DELAY_FRAMES, a_clip)
+
         meta.user_transcript = thought
         meta.agent_transcript = reply
         meta.hard_negative_spans.append(
-            SpanAnnotation("thinking_out_loud", user_start, user_start + user_len, thought)
+            SpanAnnotation("thinking_out_loud", u_start, u_start + u_len, thought)
         )
 
     elif scenario == ScenarioKind.QUEUED_RESULTS:
-        cmd, filler, res1 = COMMANDS[0]
-        _, _, res2 = COMMANDS[2]
-        user_start, user_len = 4, 20
-        user_end = user_start + user_len
-        _overlay_audio(user_audio, user_start, synthesize_placeholder_speech(user_len, rng, user_hz))
+        i1 = int(rng.integers(0, len(COMMANDS)))
+        i2 = (i1 + 2) % len(COMMANDS)
+        cmd, filler, res1 = COMMANDS[i1]
+        _, _, res2 = COMMANDS[i2]
 
-        handoff_frame = user_end + 1
-        text_track[handoff_frame] = tokens.handoff_id
+        u_clip = synth.synthesize(cmd, "user", rng, min_frames=12)
+        f_clip = synth.synthesize(filler, "agent", rng, min_frames=6)
+        n1_clip = synth.synthesize(res1, "agent", rng, min_frames=8)
+        n2_clip = synth.synthesize(res2, "agent", rng, min_frames=8)
+
+        u_start = 4
+        u_end = u_start + _clip_frames(u_clip)
+        handoff_frame = u_end + 1
         f_start = handoff_frame + 1
-        f_end = _place_words(text_track, f_start, tokenize_words(filler, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            f_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, f_end - f_start), rng, agent_hz),
-        )
+        f_words = tok.encode(filler)
+        f_span = max(_clip_frames(f_clip), len(f_words) * 2)
+        f_end_est = f_start + f_span
 
-        r1_start, r1_end = _place_injected_result(text_track, event_mask, f_end + 4, res1, tokens)
+        r1_len = len(tok.encode(res1)) + 2
+        n1_words = tok.encode(res1)
+        n1_span = max(_clip_frames(n1_clip), len(n1_words) * 2)
+        r2_len = len(tok.encode(res2)) + 2
+        n2_words = tok.encode(res2)
+        n2_span = max(_clip_frames(n2_clip), len(n2_words) * 2)
+
+        num_frames = max(
+            180,
+            f_end_est + 4 + r1_len + 1 + n1_span + 2 + r2_len + 1 + n2_span + ACOUSTIC_DELAY_FRAMES + 10,
+        )
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
+        text_track[handoff_frame] = tokens.handoff_id
+
+        f_end = _place_words_in_span(text_track, f_start, f_words, f_span)
+        _overlay_audio(agent_audio, f_start + ACOUSTIC_DELAY_FRAMES, f_clip)
+
+        r1_start, r1_end = _place_injected_result(text_track, event_mask, f_end + 4, res1, tokens, tok)
         n1_start = r1_end + 1
-        n1_end = _place_words(text_track, n1_start, tokenize_words(res1, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            n1_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, n1_end - n1_start), rng, agent_hz),
-        )
+        n1_end = _place_words_in_span(text_track, n1_start, n1_words, n1_span)
+        _overlay_audio(agent_audio, n1_start + ACOUSTIC_DELAY_FRAMES, n1_clip)
 
-        r2_start, r2_end = _place_injected_result(text_track, event_mask, n1_end + 2, res2, tokens)
+        r2_start, r2_end = _place_injected_result(text_track, event_mask, n1_end + 2, res2, tokens, tok)
         n2_start = r2_end + 1
-        n2_end = _place_words(text_track, n2_start, tokenize_words(res2, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            n2_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(4, n2_end - n2_start), rng, agent_hz),
-        )
+        _place_words_in_span(text_track, n2_start, n2_words, n2_span)
+        _overlay_audio(agent_audio, n2_start + ACOUSTIC_DELAY_FRAMES, n2_clip)
 
         meta.user_transcript = cmd
         meta.agent_transcript = f"{filler} {res1} {res2}"
-        meta.user_intent_end_frames.append(user_end)
+        meta.user_intent_end_frames.append(u_end)
         meta.expected_handoff_frames.append(handoff_frame)
         meta.result_spans.append(SpanAnnotation("result", r1_start, r1_end, res1))
         meta.result_spans.append(SpanAnnotation("result", r2_start, r2_end, res2))
@@ -415,18 +551,24 @@ def build_episode(
 
     else:  # REPLAY_CHAT
         prompt, reply = REPLAY_DIALOGUES[int(rng.integers(0, len(REPLAY_DIALOGUES)))]
-        u_start, u_len = 6, 28
-        _overlay_audio(user_audio, u_start, synthesize_placeholder_speech(u_len, rng, user_hz))
+        u_clip = synth.synthesize(prompt, "user", rng, min_frames=14)
+        a_clip = synth.synthesize(reply, "agent", rng, min_frames=10)
+
+        u_start = 6
+        u_len = _clip_frames(u_clip)
         a_start = u_start + u_len + 2
-        a_end = _place_words(text_track, a_start, tokenize_words(reply, tokens), stride=2)
-        _overlay_audio(
-            agent_audio,
-            a_start + ACOUSTIC_DELAY_FRAMES,
-            synthesize_placeholder_speech(max(6, a_end - a_start), rng, agent_hz),
-        )
+        a_words = tok.encode(reply)
+        a_span = max(_clip_frames(a_clip), len(a_words) * 2)
+        num_frames = max(140, a_start + a_span + ACOUSTIC_DELAY_FRAMES + 10)
+
+        user_audio, agent_audio, text_track, event_mask = _alloc_tracks(num_frames, tokens)
+        _overlay_audio(user_audio, u_start, u_clip)
+        _place_words_in_span(text_track, a_start, a_words, a_span)
+        _overlay_audio(agent_audio, a_start + ACOUSTIC_DELAY_FRAMES, a_clip)
         meta.user_transcript = prompt
         meta.agent_transcript = reply
 
+    meta.num_frames = num_frames
     user_audio = augment_user_audio(user_audio, agent_audio, rng, cfg=augment_cfg)
     agent_audio = np.clip(agent_audio, -1.0, 1.0).astype(np.float32)
 
@@ -443,10 +585,17 @@ def generate_dataset(
     out_dir: Path,
     num_episodes: int,
     seed: int = 42,
+    tts_backend: str = "placeholder",
+    tts_cache_dir: Path | None = None,
+    tokenizer_kind: str = "hash",
+    spm_model: Path | None = None,
 ) -> list[Path]:
     """Generate a stratified raw dataset (WAVs + frame plan JSONs) ready for Mimi encoding."""
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
+    synthesizer = create_synthesizer(tts_backend, cache_dir=tts_cache_dir)
+    tokenizer = create_tokenizer(tokenizer_kind, spm_model=spm_model)
+
     scenarios = [s for s, _ in DEFAULT_SCENARIO_WEIGHTS]
     probs = np.array([w for _, w in DEFAULT_SCENARIO_WEIGHTS], dtype=np.float64)
     probs /= probs.sum()
@@ -460,7 +609,13 @@ def generate_dataset(
             scenario = scenarios[int(rng.choice(len(scenarios), p=probs))]
 
         ep_id = f"ep_{idx:05d}_{scenario.value}"
-        ep = build_episode(ep_id, scenario, rng)
+        ep = build_episode(
+            ep_id,
+            scenario,
+            rng,
+            synthesizer=synthesizer,
+            tokenizer=tokenizer,
+        )
         user_wav = out_dir / f"{ep_id}.user.wav"
         agent_wav = out_dir / f"{ep_id}.agent.wav"
         write_wav_mono_24k(user_wav, ep.user_audio)
@@ -485,10 +640,45 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="Output directory for raw episodes")
     parser.add_argument("--episodes", type=int, default=24, help="Number of episodes to synthesize")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed")
+    parser.add_argument(
+        "--tts",
+        choices=("placeholder", "edge"),
+        default="placeholder",
+        help="Speech synthesis backend (placeholder for CPU smoke, edge for neural TTS)",
+    )
+    parser.add_argument(
+        "--tts-cache",
+        type=Path,
+        default=None,
+        help="Optional directory to cache synthesized 24 kHz WAV clips across episodes",
+    )
+    parser.add_argument(
+        "--tokenizer",
+        choices=("hash", "spm"),
+        default="hash",
+        help="Text tokenizer (hash for CPU smoke, spm for Moshi SentencePiece)",
+    )
+    parser.add_argument(
+        "--spm-model",
+        type=Path,
+        default=None,
+        help="Optional local path to Moshi tokenizer_spm_32k_3.model",
+    )
     args = parser.parse_args(argv)
 
-    plans = generate_dataset(args.out, args.episodes, seed=args.seed)
-    print(f"Synthesized {len(plans)} raw 4-track episodes into {args.out}")
+    plans = generate_dataset(
+        args.out,
+        args.episodes,
+        seed=args.seed,
+        tts_backend=args.tts,
+        tts_cache_dir=args.tts_cache,
+        tokenizer_kind=args.tokenizer,
+        spm_model=args.spm_model,
+    )
+    print(
+        f"Synthesized {len(plans)} raw 4-track episodes into {args.out} "
+        f"(tts={args.tts}, tokenizer={args.tokenizer})"
+    )
     return 0
 
 

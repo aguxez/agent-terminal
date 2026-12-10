@@ -1,4 +1,4 @@
-"""Offline evaluation CLI supporting oracle smoke tests and checkpoint runs."""
+"""Offline evaluation CLI supporting oracle smoke tests, streaming runtime, and checkpoints."""
 
 from __future__ import annotations
 
@@ -6,8 +6,14 @@ import argparse
 import json
 from pathlib import Path
 
+from voice_router.data.tokenizer import create_tokenizer
 from voice_router.eval.metrics import EpisodePrediction, evaluate_predictions
 from voice_router.eval.mock_orchestrator import MockAsyncOrchestrator
+from voice_router.runtime.session import (
+    MoshiCheckpointModel,
+    OracleStepModel,
+    VoiceRouterSession,
+)
 from voice_router.schema import DEFAULT_TOKENS, InjectionMode, TrackSample, list_shards, load_shard
 from voice_router.train.injection import create_injector
 
@@ -55,11 +61,51 @@ def run_mock_orchestrator_smoke() -> dict[str, int]:
     }
 
 
+def run_streaming_runtime_smoke(samples: list[TrackSample]) -> dict[str, int]:
+    """Exercise VoiceRouterSession end-to-end across loaded shards using OracleStepModel."""
+    total_handoffs = 0
+    total_cancels = 0
+    total_injected_tokens = 0
+    for sample in samples:
+        session = VoiceRouterSession(model=OracleStepModel(sample))
+        trace = session.run_stream(
+            sample.user_audio_codes,
+            default_command=sample.metadata.user_transcript or "Run check",
+            default_result=(
+                sample.metadata.result_spans[0].text
+                if sample.metadata.result_spans
+                else "Checks passed cleanly."
+            ),
+            result_delay_frames=6,
+        )
+        total_handoffs += len(trace.handoff_frames)
+        total_cancels += len(trace.cancel_frames)
+        total_injected_tokens += len(trace.injected_frames)
+    return {
+        "episodes": len(samples),
+        "handoffs": total_handoffs,
+        "cancels": total_cancels,
+        "injected_tokens": total_injected_tokens,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run offline voice-router evaluation.")
     parser.add_argument("--shards", type=Path, required=True)
-    parser.add_argument("--mode", choices=("oracle", "checkpoint"), default="oracle")
+    parser.add_argument(
+        "--mode",
+        choices=("oracle", "checkpoint", "runtime-smoke"),
+        default="oracle",
+    )
     parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument(
+        "--tokenizer",
+        choices=("hash", "spm"),
+        default="hash",
+        help="Tokenizer used to decode narrated <RESULT> spans in checkpoint mode",
+    )
+    parser.add_argument("--spm-model", type=Path, default=None)
+    parser.add_argument("--out", type=Path, default=None, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
     shard_paths = list_shards(args.shards)
@@ -69,20 +115,38 @@ def main(argv: list[str] | None = None) -> int:
     samples = [load_shard(p) for p in shard_paths]
 
     if args.mode == "checkpoint":
-        raise RuntimeError(
-            "Checkpoint inference requires a GPU environment with `pip install -e '.[train]'` "
-            "and a saved LoRA adapter directory."
-        )
+        if args.checkpoint is None:
+            raise ValueError("--checkpoint <dir> is required when --mode checkpoint")
+        tok = create_tokenizer(args.tokenizer, spm_model=args.spm_model)
+        model = MoshiCheckpointModel(args.checkpoint)
+        predictions = [model.predict_episode(s, tokenizer=tok) for s in samples]
+        report = evaluate_predictions(samples, predictions)
+        output: dict[str, object] = {
+            "mode": "checkpoint",
+            "checkpoint": str(args.checkpoint),
+            "eval_report": report.to_dict(),
+        }
+    elif args.mode == "runtime-smoke":
+        output = {
+            "mode": "runtime-smoke",
+            "runtime_smoke": run_streaming_runtime_smoke(samples),
+            "mock_orchestrator_smoke": run_mock_orchestrator_smoke(),
+        }
+    else:
+        predictions = build_oracle_predictions(samples)
+        report = evaluate_predictions(samples, predictions)
+        output = {
+            "mode": "oracle",
+            "eval_report": report.to_dict(),
+            "mock_orchestrator_smoke": run_mock_orchestrator_smoke(),
+            "runtime_smoke": run_streaming_runtime_smoke(samples[: min(len(samples), 8)]),
+        }
 
-    predictions = build_oracle_predictions(samples)
-    report = evaluate_predictions(samples, predictions)
-    orch_smoke = run_mock_orchestrator_smoke()
-
-    output = {
-        "eval_report": report.to_dict(),
-        "mock_orchestrator_smoke": orch_smoke,
-    }
-    print(json.dumps(output, indent=2))
+    rendered = json.dumps(output, indent=2)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
     return 0
 
 

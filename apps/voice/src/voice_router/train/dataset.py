@@ -1,13 +1,16 @@
-"""Shard dataset loader with anti-forgetting general-conversation replay mixing."""
+"""Shard dataset loader with deterministic train/val split and replay mixing."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
 from voice_router.schema import TrackSample, list_shards, load_shard
+
+SplitKind = Literal["all", "train", "val"]
 
 
 @dataclass
@@ -22,6 +25,18 @@ class Batch:
     is_replay: list[bool]
 
 
+def _partition_paths(paths: list[Path], split: SplitKind, val_ratio: float) -> list[Path]:
+    if split == "all" or not paths or val_ratio <= 0.0:
+        return list(paths)
+    if len(paths) == 1:
+        return list(paths)
+    val_count = max(1, int(round(len(paths) * val_ratio)))
+    val_count = min(val_count, len(paths) - 1)
+    if split == "val":
+        return list(paths[-val_count:])
+    return list(paths[:-val_count])
+
+
 class ReplayMixingDataset:
     """Mixes synthetic routing shards with general-conversation replay shards."""
 
@@ -30,23 +45,35 @@ class ReplayMixingDataset:
         shard_dir: Path,
         replay_ratio: float = 0.25,
         max_frames: int = 750,
+        split: SplitKind = "all",
+        val_ratio: float = 0.1,
     ) -> None:
         if not 0.0 <= replay_ratio < 1.0:
             raise ValueError(f"replay_ratio must be in [0, 1), got {replay_ratio}")
+        if not 0.0 <= val_ratio < 0.5:
+            raise ValueError(f"val_ratio must be in [0, 0.5), got {val_ratio}")
         self.max_frames = max_frames
         self.replay_ratio = replay_ratio
+        self.split = split
 
-        self.routing_paths: list[Path] = []
-        self.replay_paths: list[Path] = []
+        all_routing: list[Path] = []
+        all_replay: list[Path] = []
         for path in list_shards(shard_dir):
             sample = load_shard(path)
             if sample.metadata.is_replay:
-                self.replay_paths.append(path)
+                all_replay.append(path)
             else:
-                self.routing_paths.append(path)
+                all_routing.append(path)
+
+        self.routing_paths = _partition_paths(all_routing, split, val_ratio)
+        self.replay_paths = _partition_paths(all_replay, split, val_ratio)
 
         if not self.routing_paths and not self.replay_paths:
-            raise ValueError(f"No shards found in {shard_dir}")
+            raise ValueError(f"No shards found in {shard_dir} for split={split!r}")
+
+    @property
+    def all_paths(self) -> list[Path]:
+        return [*self.routing_paths, *self.replay_paths]
 
     def sample_batch(self, batch_size: int, rng: np.random.Generator) -> Batch:
         chosen: list[TrackSample] = []
@@ -58,6 +85,15 @@ class ReplayMixingDataset:
             path = pool[int(rng.integers(0, len(pool)))]
             chosen.append(load_shard(path))
         return collate_samples(chosen, max_frames=self.max_frames)
+
+    def iter_batches(self, batch_size: int) -> list[Batch]:
+        """Deterministic single pass over all shards in this split (for validation)."""
+        paths = self.all_paths
+        batches: list[Batch] = []
+        for i in range(0, len(paths), batch_size):
+            chunk = [load_shard(p) for p in paths[i : i + batch_size]]
+            batches.append(collate_samples(chunk, max_frames=self.max_frames))
+        return batches
 
 
 def collate_samples(samples: list[TrackSample], max_frames: int = 750) -> Batch:

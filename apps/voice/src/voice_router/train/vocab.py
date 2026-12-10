@@ -1,0 +1,192 @@
+"""Control-token vocabulary extension for Moshi's text embedding and LM head.
+
+Moshi's base SentencePiece vocabulary has `text_card = 32_000` (with
+`text_emb` sized to `text_card + 1` for `initial_token_id` and `text_linear`
+sized to `text_card`), whereas our 4 single-token control markers occupy
+32_000..32_003. This module resizes `lm.text_emb` and `lm.text_linear`
+independently, keeps the base rows frozen via gradient masking, and saves/loads
+only the newly added rows alongside the PEFT LoRA adapter.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from voice_router.schema import DEFAULT_TOKENS, ControlTokens
+
+CONTROL_WEIGHTS_FILENAME = "control_tokens.pt"
+
+
+def required_text_vocab_size(tokens: ControlTokens = DEFAULT_TOKENS) -> int:
+    """Minimum text vocabulary size needed to index all control tokens."""
+    return max(tokens.special_str_to_id().values()) + 1
+
+
+def _row_grad_mask(base_rows: int) -> Any:
+    def _hook(grad: Any) -> Any:
+        if grad is None:
+            return None
+        masked = grad.clone()
+        masked[:base_rows] = 0
+        return masked
+
+    return _hook
+
+
+def _build_resized_embedding(old_emb: Any, new_rows: int) -> Any:
+    """Create a resized embedding preserving ScaledEmbedding when present."""
+    import torch
+
+    dim = int(old_emb.embedding_dim)
+    device = old_emb.weight.device
+    dtype = old_emb.weight.dtype
+    cls = old_emb.__class__
+
+    if cls is not torch.nn.Embedding and hasattr(old_emb, "zero_idx"):
+        try:
+            return cls(
+                new_rows,
+                dim,
+                zero_idx=old_emb.zero_idx,
+                device=device,
+                dtype=dtype,
+            )
+        except TypeError:
+            pass
+    return torch.nn.Embedding(new_rows, dim, device=device, dtype=dtype)
+
+
+def extend_text_vocab_for_control_tokens(
+    lm: Any,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+    trainable: bool = True,
+) -> tuple[int, int]:
+    """Resize `lm.text_emb` and `lm.text_linear` independently if needed.
+
+    Returns `(old_emb_rows, old_lin_rows)` before extension so only the newly
+    added rows are persisted in `control_tokens.pt`.
+    """
+    import torch
+
+    needed = required_text_vocab_size(tokens)
+    old_emb = lm.text_emb
+    old_emb_rows = int(old_emb.num_embeddings)
+    old_lin_rows = (
+        int(lm.text_linear.out_features)
+        if hasattr(lm, "text_linear") and isinstance(lm.text_linear, torch.nn.Linear)
+        else old_emb_rows
+    )
+
+    if old_emb_rows < needed:
+        extra = needed - old_emb_rows
+        dim = int(old_emb.embedding_dim)
+        device = old_emb.weight.device
+        dtype = old_emb.weight.dtype
+        new_emb = _build_resized_embedding(old_emb, needed)
+        with torch.no_grad():
+            new_emb.weight[:old_emb_rows].copy_(old_emb.weight)
+            mean_emb = old_emb.weight.mean(dim=0, keepdim=True)
+            noise = torch.randn((extra, dim), device=device, dtype=dtype) * 0.01
+            new_emb.weight[old_emb_rows:].copy_(mean_emb + noise)
+        new_emb.weight.requires_grad_(trainable)
+        if trainable:
+            new_emb.weight.register_hook(_row_grad_mask(old_emb_rows))
+        lm.text_emb = new_emb
+
+    if (
+        hasattr(lm, "text_linear")
+        and isinstance(lm.text_linear, torch.nn.Linear)
+        and old_lin_rows < needed
+    ):
+        old_lin = lm.text_linear
+        extra = needed - old_lin_rows
+        in_features = int(old_lin.in_features)
+        has_bias = old_lin.bias is not None
+        device = old_lin.weight.device
+        dtype = old_lin.weight.dtype
+        new_lin = torch.nn.Linear(
+            in_features, needed, bias=has_bias, device=device, dtype=dtype
+        )
+        with torch.no_grad():
+            new_lin.weight[:old_lin_rows].copy_(old_lin.weight)
+            mean_w = old_lin.weight.mean(dim=0, keepdim=True)
+            new_lin.weight[old_lin_rows:].copy_(
+                mean_w + torch.randn((extra, in_features), device=device, dtype=dtype) * 0.01
+            )
+            if has_bias and old_lin.bias is not None and new_lin.bias is not None:
+                new_lin.bias[:old_lin_rows].copy_(old_lin.bias)
+                new_lin.bias[old_lin_rows:].zero_()
+        new_lin.weight.requires_grad_(trainable)
+        if trainable:
+            new_lin.weight.register_hook(_row_grad_mask(old_lin_rows))
+            if has_bias and new_lin.bias is not None:
+                new_lin.bias.requires_grad_(True)
+                new_lin.bias.register_hook(_row_grad_mask(old_lin_rows))
+        lm.text_linear = new_lin
+
+    if hasattr(lm, "text_card"):
+        lm.text_card = max(int(lm.text_card), needed)
+
+    return old_emb_rows, old_lin_rows
+
+
+def save_control_token_weights(
+    lm: Any,
+    base_vocab_sizes: tuple[int, int],
+    out_dir: Path,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+) -> Path:
+    """Persist only the newly added control-token embedding/head rows."""
+    import torch
+
+    base_emb_rows, base_lin_rows = base_vocab_sizes
+    payload: dict[str, Any] = {
+        "base_emb_rows": base_emb_rows,
+        "base_lin_rows": base_lin_rows,
+        "vocab_size": required_text_vocab_size(tokens),
+        "text_emb_rows": lm.text_emb.weight.detach()[base_emb_rows:].cpu(),
+    }
+    if hasattr(lm, "text_linear") and lm.text_linear is not None:
+        payload["text_linear_rows"] = lm.text_linear.weight.detach()[base_lin_rows:].cpu()
+        if lm.text_linear.bias is not None:
+            payload["text_linear_bias"] = lm.text_linear.bias.detach()[base_lin_rows:].cpu()
+    out_path = out_dir / CONTROL_WEIGHTS_FILENAME
+    torch.save(payload, out_path)
+    return out_path
+
+
+def load_control_token_weights(
+    lm: Any,
+    ckpt_dir: Path,
+    tokens: ControlTokens = DEFAULT_TOKENS,
+) -> bool:
+    """Restore saved control-token rows into an extended Moshi LM."""
+    import torch
+
+    weights_path = ckpt_dir / CONTROL_WEIGHTS_FILENAME
+    if not weights_path.exists():
+        return False
+    base_emb_rows, base_lin_rows = extend_text_vocab_for_control_tokens(
+        lm, tokens=tokens, trainable=False
+    )
+    payload = torch.load(
+        weights_path, map_location=lm.text_emb.weight.device, weights_only=True
+    )
+    with torch.no_grad():
+        emb_rows = payload["text_emb_rows"].to(dtype=lm.text_emb.weight.dtype)
+        if emb_rows.shape[0] > 0:
+            lm.text_emb.weight[base_emb_rows : base_emb_rows + emb_rows.shape[0]].copy_(emb_rows)
+        if "text_linear_rows" in payload and hasattr(lm, "text_linear"):
+            lin_rows = payload["text_linear_rows"].to(dtype=lm.text_linear.weight.dtype)
+            if lin_rows.shape[0] > 0:
+                lm.text_linear.weight[base_lin_rows : base_lin_rows + lin_rows.shape[0]].copy_(
+                    lin_rows
+                )
+            if "text_linear_bias" in payload and lm.text_linear.bias is not None:
+                bias_rows = payload["text_linear_bias"].to(dtype=lm.text_linear.bias.dtype)
+                if bias_rows.shape[0] > 0:
+                    lm.text_linear.bias[base_lin_rows : base_lin_rows + bias_rows.shape[0]].copy_(
+                        bias_rows
+                    )
+    return True
