@@ -2,11 +2,16 @@
 /// or a test, then hands it to the app.
 library;
 
+import 'dart:io';
+
 import 'package:at_native/at_native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'app.dart';
+import 'diag/desk_diag.dart';
+import 'diag/diag_file.dart';
 import 'native/fake_at_native.dart';
 import 'notify/fcm.dart';
 import 'notify/key.dart';
@@ -32,6 +37,8 @@ Future<void> main() async {
           forwardTarget: _fakeHost.isEmpty ? null : (_fakeHost, _fakePort),
         )
       : AtNative.load();
+  final diag = Platform.isMacOS || Platform.isLinux ? await _deskDiag() : null;
+  if (diag != null) _logErrors(diag);
   runApp(RedilApp(
     native: native,
     pairStore: SecurePairStore(),
@@ -40,5 +47,32 @@ Future<void> main() async {
     notificationKeys: SecureNotificationKeyStore(),
     pushTokens: desktop ? const LinkPushTokens() : fcm ?? const NoPushTokens(),
     pushNotes: fcm?.notes ?? const Stream.empty(),
+    diag: diag,
   ));
+}
+
+/// A release build shows no error from build or layout, and one can leave part
+/// of the window undrawn until a resize; the log keeps each with its stack.
+void _logErrors(DeskDiag diag) {
+  final shown = FlutterError.onError;
+  FlutterError.onError = (details) {
+    diag.note('ERROR ${details.library ?? ''} ${details.context?.toDescription() ?? ''}: '
+        '${details.exceptionAsString()}\n${details.stack ?? ''}');
+    shown?.call(details);
+  };
+  final uncaught = PlatformDispatcher.instance.onError;
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    diag.note('ERROR uncaught: $error\n$stack');
+    return uncaught?.call(error, stack) ?? false;
+  };
+}
+
+Future<DeskDiag?> _deskDiag() async {
+  try {
+    final dir = await getApplicationSupportDirectory();
+    return DeskDiag(DiagFile(File('${dir.path}/diag/desk-diag.log')));
+  } on FileSystemException catch (error) {
+    debugPrint('desk diag: $error');
+    return null;
+  }
 }

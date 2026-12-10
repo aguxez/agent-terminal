@@ -154,6 +154,13 @@ final class FakeGateway {
     });
   }
 
+  /// Writes [line] to every live connection, unasked, as the host does when its state changes.
+  void push(String line) {
+    for (final s in _sockets) {
+      s.write('$line\n');
+    }
+  }
+
   /// Drops every live connection, as an osewa forward going away does.
   Future<void> dropConnections() async {
     for (final s in [..._sockets]) {

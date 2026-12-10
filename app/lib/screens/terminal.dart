@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/style.dart';
 import '../design/layout.dart';
 import '../design/pane.dart';
+import '../diag/desk_diag.dart';
 import '../design/tokens.dart';
 import '../native/phone_sized_session.dart';
 import '../proto/messages.dart';
@@ -48,6 +49,7 @@ final _sentCommand = RegExp(r'^/(\S+)');
 
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
+    this.diag,
     required this.state,
     required this.paneId,
     required this.native,
@@ -92,6 +94,7 @@ class TerminalScreen extends StatefulWidget {
 
   final AppState state;
   final String paneId;
+  final DeskDiag? diag;
   final AtNative native;
 
   /// The raw view's text size for a pane, kept by the app while it runs
@@ -357,9 +360,23 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   @override
   bool get switcherCanPull => _dictation.idle;
 
+  /// Turns and prompts the zen log held when it was last built.
+  var _builtRows = (turns: 0, pending: 0);
+
+  TerminalDrawn _drawn() => (
+        pane: widget.paneId,
+        view: _view.name,
+        turns: _builtRows.turns,
+        pending: _builtRows.pending,
+        scroll: log.hasClients && log.position.hasContentDimensions
+            ? '${log.position.pixels.round()}/${log.position.maxScrollExtent.round()} follow=$follow'
+            : 'unscrolled',
+      );
+
   @override
   void initState() {
     super.initState();
+    widget.diag?.terminal = _drawn;
     _view = widget.initialView;
     _rawLifecycle = AppLifecycleListener(
       onPause: () {
@@ -473,6 +490,8 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   @override
   void dispose() {
+    // Another terminal may have taken its place already.
+    if (widget.diag?.terminal == _drawn) widget.diag?.terminal = null;
     _composer.dispose();
     _composerFocus.dispose();
     _rawInput.dispose();
@@ -1102,6 +1121,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
         ),
       );
     }
+    _builtRows = (turns: turns.length, pending: pending.length);
     final notices = _directNotices(turns, pending);
     final lastAgent = turns.lastIndexWhere((t) => t is AgentTurn);
     final rows = (_since ? catchUpRows(turns, now: DateTime.now()) : null) ??

@@ -25,3 +25,26 @@ it. Add `AT_NOTARY_PROFILE`, a profile saved once with
 To pair, run `redil pair` (or `redil pair --ssh`) on the host and open or paste
 the link it prints on the Mac (the QR code needs a camera): `open 'redil://pair?…'`.
 Camera and photo gallery are phone-only.
+
+## Diagnostic log
+
+Temporary, for the desk holding back new content until a resize or a dialog
+(board task 16451). The macOS and Linux builds write it as they run; there is
+nothing to turn on. On the Mac:
+
+    ~/Library/Application Support/com.redil.mobile/diag/desk-diag.log
+    ~/Library/Application Support/com.redil.mobile/diag/desk-diag.log.1   # the megabyte before
+
+When it happens again, leave the window alone for five seconds, note the time,
+then do what brings the content in. Send both files and the time. They hold
+message kinds, ids, counts and window sizes, never message text.
+
+An `ERROR` line is an error the release build swallowed, with its stack: one
+from build or layout can leave part of the window undrawn while hover and the
+cursor still draw, so look for one just before the time first.
+
+A `STALL` line names the missing step: `no frame built`, or `built, not
+rasterized`. `frames ... again` says how long it lasted and what came last. No
+`STALL` around the time means frames were built and rasterized, so look at the
+`host` lines (did the change arrive?) or, if it did, at the screen
+presentation.

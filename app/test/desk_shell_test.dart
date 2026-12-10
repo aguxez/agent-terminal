@@ -7,6 +7,8 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show TextField;
 import 'package:redil/app.dart';
+import 'package:redil/diag/desk_diag.dart';
+import 'package:redil/diag/diag_file.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/pairing/pair_store.dart';
 import 'package:redil/proto/messages.dart';
@@ -126,7 +128,7 @@ final class _Desk {
   Iterable<String> get unwatched => gateway.received.whereType<Unwatch>().map((msg) => msg.pane);
 }
 
-Future<_Desk> _start(WidgetTester tester, {Size size = const Size(1440, 900), String? fleet}) async {
+Future<_Desk> _start(WidgetTester tester, {Size size = const Size(1440, 900), String? fleet, DeskDiag Function()? diag}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -144,6 +146,7 @@ Future<_Desk> _start(WidgetTester tester, {Size size = const Size(1440, 900), St
     pairStore: MemoryPairStore(pairing(gateway.port)),
     settingsStore: settings,
     screenLight: TestLight(),
+    diag: diag?.call(),
   ));
   for (var i = 0; i < 100 && find.text('nails').evaluate().isEmpty && find.text('ni').evaluate().isEmpty; i++) {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -164,6 +167,16 @@ void _noCamera(WidgetTester tester) {
   for (final events in ['event', 'deviceOrientation']) {
     messenger.setMockStreamHandler(EventChannel('$name/$events'), MockStreamHandler.inline(onListen: (_, _) {}));
   }
+}
+
+final class _Lines implements DiagSink {
+  final all = <String>[];
+
+  @override
+  void add(String line) => all.add(line);
+
+  @override
+  Future<void> close() async {}
 }
 
 Finder _goalRow(String workspace, String goal) => find.byKey(Key('desk-goal-$workspace-$goal'));
@@ -363,5 +376,47 @@ void main() {
     await _start(tester, fleet: _fleet(const []));
     expect(find.text('// nothing to show yet'), findsOneWidget);
     expect(find.byType(WorkspaceScreen), findsNothing);
+  });
+
+  testWidgets('what the host says unasked is drawn with nothing else happening', (tester) async {
+    final lines = _Lines();
+    late final DeskDiag diag;
+    final desk = await _start(tester, diag: () => diag = DeskDiag(lines, now: tester.binding.clock.now));
+    await desk.tap(_goalRow('w1', '23'));
+    expect(desk.goal, '23');
+
+    /// Real time for the socket, then single frames: no tap, key or resize.
+    Future<void> arrive(String line) async {
+      desk.gateway.push(line);
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    await arrive('{"type":"channel","channel":"nails","from":0,"start":true,"entries":['
+        '{"kind":"goal","id":"23","by":{"kind":"you"},"at":1795340000,"text":"Reminder email","state":"working",'
+        '"lead":{"kind":"agent","pane":"w1:p1","profile":"hermes"},"tasks":0},'
+        '{"kind":"message","id":"40",'
+        '"by":{"kind":"agent","pane":"w1:p1","profile":"hermes"},"at":1795341000,'
+        '"text":"The mail went out.","thread":"23"}]}');
+    expect(find.textContaining('The mail went out.', findRichText: true), findsWidgets);
+
+    await arrive('{"type":"canvas","channel":"nails","canvas":{"notes":'
+        '[{"id":"90","by":{"kind":"you"},"at":1795341100,"text":"Waitlist by text"}]}}');
+    expect(find.textContaining('Waitlist by text', findRichText: true), findsWidgets);
+  
+    await desk.key(LogicalKeyboardKey.keyT, character: 't');
+    await arrive('{"type":"turns","pane":"w1:p1","from":0,"turns":[{"kind":"agent","text":"Said.","complete":true}]}');
+    final log = lines.all.join('\n');
+    expect(log, contains('host canvas nails notes=1'));
+    expect(log, contains('host turns pane=w1:p1 from=0 n=1'));
+    expect(log, isNot(contains('STALL')), reason: 'every frame was pumped');
+
+    // What a stall would report about the terminal in the pane.
+    final drawn = diag.terminal!();
+    expect((drawn.pane, drawn.view, drawn.turns, drawn.pending), ('w1:p1', 'zen', 1, 0));
+    expect(diag.inState!(drawn.pane), (turns: 1, pending: 0));
+    await diag.close();
   });
 }

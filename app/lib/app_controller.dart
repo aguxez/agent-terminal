@@ -39,6 +39,7 @@ final class AppController extends ChangeNotifier {
     required this.pairStore,
     required this.settingsStore,
     this.deviceName = 'Phone',
+    this.onReceived,
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
     this.sshKeepAlive = sshKeepAliveInterval,
@@ -62,6 +63,9 @@ final class AppController extends ChangeNotifier {
   /// Where previews the host sent are kept between runs; null keeps none.
   final PreviewCache? previewCache;
   final String deviceName;
+
+  /// Told of each message from the host, before it is applied.
+  final ValueChanged<ServerMsg>? onReceived;
   final PairStore pairStore;
   final SettingsStore settingsStore;
 
@@ -325,6 +329,7 @@ final class AppController extends ChangeNotifier {
   }
 
   void _onServerMsg(ServerMsg msg) {
+    onReceived?.call(msg);
     // The resume Watches went out with Hello: their clock starts now.
     if (msg is Welcome) {
       _askedAgain(_watched);

@@ -14,6 +14,8 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_controller.dart';
 import 'design/layout.dart';
+import 'diag/desk_diag.dart';
+import 'diag/frame_watch.dart';
 import 'design/pane.dart';
 import 'design/style.dart';
 import 'design/theme.dart';
@@ -80,8 +82,12 @@ class RedilApp extends StatefulWidget {
     this.pushTokens = const NoPushTokens(),
     this.pushNotes = const Stream.empty(),
     this.poster,
+    this.diag,
     super.key,
   });
+
+  /// Records whether changes get drawn, on a desktop.
+  final DeskDiag? diag;
 
   final AtNative native;
   final PairStore pairStore;
@@ -112,6 +118,7 @@ class _RedilAppState extends State<RedilApp> {
     pairStore: widget.pairStore,
     settingsStore: widget.settingsStore,
     deviceName: widget.deviceName,
+    onReceived: (msg) => widget.diag?.changed('host ${describeMessage(msg)}'),
     voiceEngine: Platform.isAndroid
         ? (connect, device) => VoiceEngine(
               connect: connect,
@@ -201,6 +208,10 @@ class _RedilAppState extends State<RedilApp> {
   @override
   void initState() {
     super.initState();
+    widget.diag?.inState = (pane) => (
+          turns: _controller.state.turns[pane]?.length ?? 0,
+          pending: _controller.state.pending[pane]?.length ?? 0,
+        );
     _controller.addListener(_onChange);
     _pages.front.addListener(_syncAwake);
     _controller.boot();
@@ -361,7 +372,20 @@ class _RedilAppState extends State<RedilApp> {
     final of = (_controller.pairing?.id, _controller.state.session);
     if (_deskOf != null && _deskOf != of) _desk.reset();
     _deskOf = of;
+    _logMutations();
     if (mounted) setState(() {});
+  }
+
+  Mutations _logged = Mutations.empty;
+
+  void _logMutations() {
+    final diag = widget.diag;
+    if (diag == null) return;
+    final state = _controller.state;
+    for (final line in mutationLines(_logged, state)) {
+      diag.changed(line);
+    }
+    _logged = state.mutations;
   }
 
   void _syncAwake() =>
@@ -390,6 +414,7 @@ class _RedilAppState extends State<RedilApp> {
 
   @override
   Widget build(BuildContext context) {
+    widget.diag?.appBuilt();
     final state = _controller.state;
     return AtTheme(
       choice: _controller.settings.theme,
@@ -401,7 +426,7 @@ class _RedilAppState extends State<RedilApp> {
       themeAnimationStyle: AnimationStyle.noAnimation,
       scrollBehavior: const AtScrollBehavior(),
       navigatorKey: _navigator,
-      navigatorObservers: [_pages],
+      navigatorObservers: [_pages, ?widget.diag],
       builder: (context, child) => AtDeskScope(
         active: _isDesk(MediaQuery.sizeOf(context)),
         child: child!,
@@ -1241,6 +1266,7 @@ class _RedilAppState extends State<RedilApp> {
   }) {
     final agent = _controller.state.paneById(paneId)?.agent;
     return TerminalScreen(
+      diag: widget.diag,
       state: _controller.state,
       paneId: paneId,
       native: widget.native,
