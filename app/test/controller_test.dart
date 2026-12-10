@@ -160,6 +160,42 @@ void main() {
     });
   });
 
+  test('what the phone watches updates again after the link drops and returns', () async {
+    final (controller, gw, native) = await _live();
+    controller
+      ..watch('w1:p1')
+      ..watchChannel('nails');
+    gw.turnsFor = (_) => _turns;
+    await _until(() => gw.received.whereType<WatchChannel>().isNotEmpty);
+    final link = native.link!..emit(LinkState.reconnecting);
+    gw.away = true;
+    await gw.dropConnections();
+    await _until(() => controller.state.connection != Connection.live);
+    final watched = gw.received.whereType<WatchChannel>().length;
+    gw.away = false;
+    link.emit(LinkState.connected);
+    await _until(() => controller.state.connection == Connection.live && _synced(controller));
+    expect(gw.received.whereType<WatchChannel>().length, greaterThan(watched));
+    await _close(controller, gw, native);
+  });
+
+  test('a link closed for good is opened again, and what it watched resumes', () async {
+    final (controller, gw, native) = await _live();
+    gw.turnsFor = (_) => _turns;
+    controller
+      ..watch('w1:p1')
+      ..watchChannel('nails');
+    await _until(() => _synced(controller) && gw.received.whereType<WatchChannel>().isNotEmpty);
+    final dead = native.link!..emit(LinkState.closed);
+    await gw.dropConnections();
+    await _until(
+      () => !identical(native.link, dead) && gw.received.whereType<WatchChannel>().length > 1,
+      ms: 8000,
+    );
+    await _until(() => controller.state.connection == Connection.live && _synced(controller));
+    await _close(controller, gw, native);
+  });
+
   test('Retry wakes a link that is not connected, and leaves a connected one', () async {
     final (controller, gw, native) = await _live();
     final link = native.link!;

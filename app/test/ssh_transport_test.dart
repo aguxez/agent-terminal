@@ -15,7 +15,10 @@ import 'package:redil/ssh/ssh_key.dart';
 import 'package:redil/ssh/ssh_link.dart';
 import 'package:redil/ssh/ssh_policy.dart';
 import 'package:redil/state/app_state.dart';
+import 'package:redil/proto/messages.dart';
 import 'package:redil/state/settings.dart';
+
+import 'support/fake_gateway.dart';
 
 void main() {
   group('ssh_key', () {
@@ -475,9 +478,167 @@ void main() {
         expect(controller.state.session, 'pi');
         expect(native.osewaOpenCount, 0);
       });
+
+      // A laptop asleep, a changed Wi-Fi or a NAT that forgot the flow: the
+      // connection carries nothing either way and neither end is told.
+      test('a silently dead SSH connection is dropped, redialled and watched again', () async {
+        final gateway = await FakeGateway.start();
+        addTearDown(gateway.stop);
+        var posted = 'before the drop';
+        gateway.channelFor = (watch) => [
+              jsonEncode({
+                'type': 'channel',
+                'channel': watch.channel,
+                'from': 0,
+                'entries': [
+                  {
+                    'kind': 'message',
+                    'id': '2',
+                    'by': {'kind': 'you'},
+                    'at': 1795340000,
+                    'text': posted,
+                  },
+                ],
+              }),
+            ];
+        final network = await _Network.start(pqSshd.port);
+        addTearDown(network.stop);
+
+        final controller = AppController(
+          native: FakeAtNative(),
+          pairStore: MemoryPairStore(SavedPairing.ssh(
+            host: 'ssh-box',
+            ssh: SshConfig(
+              sshHost: '127.0.0.1',
+              sshPort: network.port,
+              sshUser: Platform.environment['USER'] ?? 'root',
+              hostKeyFingerprint: pqSshd.hostFingerprint,
+              hostKeyType: 'ssh-ed25519',
+              privateKeyPem: clientKey.privateKeyPem,
+              publicKeyOpenSsh: clientKey.publicKeyOpenSsh,
+            ),
+            session: 'pi',
+            gatewayPort: gateway.port,
+            clientId: 'cid-ssh',
+            deviceName: 'Desk',
+            pairedAt: DateTime.utc(2026, 12, 8),
+          )),
+          settingsStore: MemorySettingsStore(),
+          sshKeepAlive: const Duration(milliseconds: 500),
+        );
+        addTearDown(controller.dispose);
+        String? latest() => switch (controller.state.channels['nails']?.held.lastOrNull) {
+              ChannelMessage(:final text) => text,
+              _ => null,
+            };
+
+        await controller.boot();
+        await _waitUntil(() => controller.state.connection == Connection.live);
+        controller.watchChannel('nails');
+        await _waitUntil(() => controller.state.channels['nails'] != null);
+
+        // A link that answers is left alone.
+        await Future<void>.delayed(const Duration(milliseconds: 1600));
+        expect(gateway.connections, 1);
+
+        final seen = <Connection>{};
+        controller.addListener(() => seen.add(controller.state.connection));
+        expect(latest(), 'before the drop');
+        posted = 'after the drop';
+        network.goDead();
+
+        await _waitUntil(() => latest() == 'after the drop');
+        expect(seen, contains(Connection.reconnecting), reason: 'the line says it dropped');
+        await _waitUntil(() => controller.state.connection == Connection.live);
+        expect(gateway.received.whereType<WatchChannel>(), hasLength(2));
+      });
+
+      test('a dead SSH connection is left behind the app, and found once it is back', () async {
+        final network = await _Network.start(pqSshd.port);
+        addTearDown(network.stop);
+        final link = SshLink(
+          options: SshLinkOptions(
+            sshHost: '127.0.0.1',
+            sshPort: network.port,
+            sshUser: Platform.environment['USER'] ?? 'root',
+            privateKeyPem: clientKey.privateKeyPem,
+            hostKeyFingerprint: pqSshd.hostFingerprint,
+            hostKeyType: 'ssh-ed25519',
+            keepAliveInterval: const Duration(milliseconds: 500),
+          ),
+          native: FakeAtNative(),
+        );
+        addTearDown(link.close);
+        await _waitUntil(() => link.state == LinkState.connected);
+
+        link.setBackgrounded(true);
+        network.goDead();
+        await Future<void>.delayed(const Duration(milliseconds: 1600));
+        expect(link.state, LinkState.connected);
+
+        final changes = <LinkState>[];
+        final sub = link.states.listen(changes.add);
+        addTearDown(sub.cancel);
+        link.setBackgrounded(false);
+        await _waitUntil(() => changes.contains(LinkState.connected));
+        expect(changes.first, LinkState.reconnecting);
+      });
     },
     skip: _canRunLocalSshd() ? false : 'local /usr/sbin/sshd or ssh-keygen unavailable',
   );
+}
+
+/// A network path that can die without either end hearing of it.
+final class _Network {
+  _Network._(this._server, this._to) {
+    _server.listen(_carry);
+  }
+
+  static Future<_Network> start(int to) async =>
+      _Network._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), to);
+
+  final ServerSocket _server;
+  final int _to;
+  final _sockets = <Socket>[];
+  final _carrying = <List<bool>>[];
+
+  int get port => _server.port;
+
+  Future<void> _carry(Socket near) async {
+    final alive = [true];
+    _carrying.add(alive);
+    final far = await Socket.connect('127.0.0.1', _to);
+    _sockets..add(near)..add(far);
+    void pipe(Socket from, Socket to) {
+      unawaited(to.done.then((_) {}, onError: (Object _) {}));
+      from.listen(
+        (bytes) {
+          if (alive.first) to.add(bytes);
+        },
+        onDone: () {
+          if (alive.first) to.destroy();
+        },
+        onError: (Object _) {},
+      );
+    }
+
+    pipe(near, far);
+    pipe(far, near);
+  }
+
+  /// What is connected now carries nothing more; new connections work.
+  void goDead() {
+    for (final alive in _carrying) {
+      alive.first = false;
+    }
+  }
+
+  Future<void> stop() async {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    await _server.close();
+  }
 }
 
 bool _canRunLocalSshd() =>

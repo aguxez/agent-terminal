@@ -75,11 +75,16 @@ final class FakeAtNative implements AtNative {
 
   /// What a forward does without osewa: listen on loopback and pipe to the
   /// target, which is what `osewa_link_forward` hands the app on a real phone.
-  Future<int> _proxy(String host, int port) async {
+  Future<int> _proxy(FakeOsewaLink link, String host, int port) async {
     final (targetHost, targetPort) = forwardTarget ?? (host, port);
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     _proxies[host] = server;
     server.listen((client) async {
+      // A closed link's forward still accepts, and hangs up with nothing behind it.
+      if (link.state == LinkState.closed) {
+        client.destroy();
+        return;
+      }
       Socket? target;
       try {
         target = await Socket.connect(
@@ -142,7 +147,7 @@ final class FakeOsewaLink implements OsewaLink {
   LinkState get state => _state;
 
   @override
-  Future<int> forward(String host, int port) => _native._proxy(host, port);
+  Future<int> forward(String host, int port) => _native._proxy(this, host, port);
 
   @override
   Future<RawSession> openSession({

@@ -41,6 +41,7 @@ final class AppController extends ChangeNotifier {
     this.deviceName = 'Phone',
     this.syncPatience = const Duration(seconds: 6),
     this.uploadPatience = const Duration(seconds: 30),
+    this.sshKeepAlive = sshKeepAliveInterval,
     this.answerPatience = const Duration(seconds: 10),
     this.actPatience = const Duration(minutes: 2),
     this.postPatience = const Duration(seconds: 60),
@@ -54,6 +55,9 @@ final class AppController extends ChangeNotifier {
 
   final AtNative native;
   final SshKeyStore sshKeys;
+
+  /// How often an SSH link asks the host whether it is still there.
+  final Duration sshKeepAlive;
 
   /// Where previews the host sent are kept between runs; null keeps none.
   final PreviewCache? previewCache;
@@ -193,8 +197,8 @@ final class AppController extends ChangeNotifier {
     if (pairing == null) return;
     _teardownLink();
     final ssh = pairing.ssh;
-    final link = pairing.transport == HostTransport.ssh && ssh != null
-        ? SshLink(options: ssh.toLinkOptions(), native: native)
+    OsewaLink open() => pairing.transport == HostTransport.ssh && ssh != null
+        ? SshLink(options: ssh.toLinkOptions(keepAliveInterval: sshKeepAlive), native: native)
         : native.openLink(LinkOptions(
             addr: pairing.addr,
             serverKey: pairing.serverKey,
@@ -202,24 +206,29 @@ final class AppController extends ChangeNotifier {
             clientId: pairing.clientId,
             deviceName: pairing.deviceName,
           ));
-    _link = link;
+    late OsewaLink link;
+    void follow(OsewaLink next) {
+      link = _link = next;
+      var linkState = next.state;
+      _linkStates = next.states.listen((state) {
+        final was = linkState;
+        linkState = state;
+        // A forwarded connection dies with the osewa connection, so redial once
+        // it is back. osewa repeats `connected` on carrier changes; only the
+        // transition counts, or every repeat would cut a working gateway.
+        if (state == LinkState.connected && was != LinkState.connected) {
+          _gateway?.retryNow();
+        }
+      });
+    }
+
+    follow(open());
     final asked = _settings.lastSession[pairing.id];
     // Name the host from the pairing until its welcome does, so Home never draws `// ` and `[ ]`.
     _state = _state.copyWith(
       host: _state.host.isEmpty ? pairing.host : null,
       session: _state.session.isEmpty ? asked ?? pairing.session : null,
     );
-    var linkState = link.state;
-    _linkStates = link.states.listen((next) {
-      final was = linkState;
-      linkState = next;
-      // A forwarded connection dies with the osewa connection, so redial once
-      // it is back. osewa repeats `connected` on carrier changes; only the
-      // transition counts, or every repeat would cut a working gateway.
-      if (next == LinkState.connected && was != LinkState.connected) {
-        _gateway?.retryNow();
-      }
-    });
     // The forward's port outlives osewa reconnects; one per link is enough.
     Future<int>? port;
     // A cached forward may be what the host never answers on. A forward cannot
@@ -232,6 +241,14 @@ final class AppController extends ChangeNotifier {
         port = null;
       },
       connect: () async {
+        // osewa closes a link for good on a refused handshake: it dials nothing
+        // more, so only a new one gets through. The backoff paces these.
+        if (link.state == LinkState.closed) {
+          unawaited(_linkStates?.cancel());
+          link.close();
+          follow(open());
+          port = null;
+        }
         final local = port ??= link.forward('localhost', pairing.gatewayPort);
         try {
           return await SocketChannel.connect('127.0.0.1', await local);

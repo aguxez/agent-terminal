@@ -29,6 +29,9 @@ const sshReconnectBackoff = [
   Duration(seconds: 30),
 ];
 
+/// How often a connected link asks the host to answer, and how long it waits.
+const sshKeepAliveInterval = Duration(seconds: 15);
+
 final class SshLinkOptions {
   const SshLinkOptions({
     required this.sshHost,
@@ -39,9 +42,7 @@ final class SshLinkOptions {
     this.hostKeyType,
     this.kexPolicy = SshKexPolicy.postQuantumOnly,
     this.connectTimeout = const Duration(seconds: 10),
-    // dartssh2 never drops a link over a late or missing keepalive reply, so a
-    // longer interval would not spare a backgrounded one; 15 s keeps NAT open.
-    this.keepAliveInterval = const Duration(seconds: 15),
+    this.keepAliveInterval = sshKeepAliveInterval,
     this.backoff = sshReconnectBackoff,
     this.aggressiveBackoff = sshAggressiveBackoff,
   });
@@ -60,6 +61,8 @@ final class SshLinkOptions {
   final String? hostKeyType;
   final SshKexPolicy kexPolicy;
   final Duration connectTimeout;
+
+  /// Also how long a reply may take before the connection counts as dead.
   final Duration keepAliveInterval;
   final List<Duration> backoff;
   final List<Duration> aggressiveBackoff;
@@ -85,7 +88,13 @@ final class SshLink implements OsewaLink {
   LinkState _state = LinkState.connecting;
   SSHClient? _client;
   Completer<SSHClient>? _ready = Completer<SSHClient>();
+  SSHSocket? _socket;
   Timer? _retryTimer;
+  Timer? _probeTimer;
+  bool _probing = false;
+  // Bumped on every trip to the background or back: a wait that spans one says
+  // nothing, since the system may have held the app and not the network.
+  int _wakes = 0;
   int _failures = 0;
   int _generation = 0;
   bool _connecting = false;
@@ -121,6 +130,7 @@ final class SshLink implements OsewaLink {
     _connecting = true;
     _setState(_failures == 0 ? LinkState.connecting : LinkState.reconnecting);
     SSHClient? client;
+    SSHSocket? dialled;
     try {
       final socket = await SSHSocket.connect(
         options.sshHost,
@@ -131,12 +141,15 @@ final class SshLink implements OsewaLink {
         await socket.close();
         return;
       }
+      dialled = socket;
       client = SSHClient(
         socket,
         username: options.sshUser,
         identities: _identities,
         algorithms: sshAlgorithmsFor(options.kexPolicy),
-        keepAliveInterval: options.keepAliveInterval,
+        // dartssh2 never drops a link over a missing reply, and one missing
+        // reply stops its keepalives: [_probe] asks instead.
+        keepAliveInterval: null,
         onVerifyHostKey: (type, fingerprint) {
           final verdict = verifyPinnedHostKey(
             pinnedFingerprint: options.hostKeyFingerprint,
@@ -163,6 +176,7 @@ final class SshLink implements OsewaLink {
 
     _connecting = false;
     _client = client;
+    _socket = dialled;
     _failures = 0;
     _setState(LinkState.connected);
     final ready = _ready;
@@ -171,21 +185,45 @@ final class SshLink implements OsewaLink {
     }
 
     final active = client;
-    unawaited(active.done.then((_) {
-      if (_closed || generation != _generation) return;
-      if (identical(_client, active)) {
-        _client = null;
-        _ready = Completer<SSHClient>();
-      }
-      _scheduleReconnect();
-    }, onError: (Object _) {
-      if (_closed || generation != _generation) return;
-      if (identical(_client, active)) {
-        _client = null;
-        _ready = Completer<SSHClient>();
-      }
-      _scheduleReconnect();
-    }));
+    _probeTimer?.cancel();
+    _probing = false;
+    _probeTimer = Timer.periodic(options.keepAliveInterval, (_) => unawaited(_probe(active)));
+    unawaited(active.done.then((_) => _lost(active), onError: (Object _) => _lost(active)));
+  }
+
+  /// A connection can die with neither end told (sleep, a new network, a NAT
+  /// that forgot it), and then reads as open for as long as TCP retries.
+  Future<void> _probe(SSHClient client) async {
+    if (_probing || !identical(_client, client)) return;
+    _probing = true;
+    final wakes = _wakes;
+    try {
+      await client.ping().timeout(options.keepAliveInterval);
+    } on TimeoutException {
+      if (!_backgrounded && wakes == _wakes) _lost(client);
+    } on Object {
+      // A closed client is [done]'s to report.
+    }
+    if (identical(_client, client)) _probing = false;
+  }
+
+  void _lost(SSHClient client) {
+    if (_closed || !identical(_client, client)) return;
+    final socket = _socket;
+    _forget();
+    client.close();
+    // A close waits on a peer that may never answer.
+    socket?.destroy();
+    _scheduleReconnect();
+  }
+
+  void _forget() {
+    _probeTimer?.cancel();
+    _probeTimer = null;
+    _probing = false;
+    _client = null;
+    _socket = null;
+    if (_ready?.isCompleted ?? true) _ready = Completer<SSHClient>();
   }
 
   void _scheduleReconnect() {
@@ -210,10 +248,14 @@ final class SshLink implements OsewaLink {
   /// healthy client down.
   void setBackgrounded(bool value) {
     if (_closed) return;
+    if (_backgrounded != value) _wakes += 1;
     _backgrounded = value;
     final client = _client;
     final connected = client != null && !client.isClosed;
-    if (!value && connected) return;
+    if (!value && connected) {
+      unawaited(_probe(client));
+      return;
+    }
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!value) {
@@ -266,8 +308,7 @@ final class SshLink implements OsewaLink {
     _retryTimer?.cancel();
     _retryTimer = null;
     final old = _client;
-    _client = null;
-    if (_ready?.isCompleted ?? true) _ready = Completer<SSHClient>();
+    _forget();
     old?.close();
     _failures = 0;
     unawaited(_connectLoop());
@@ -294,8 +335,11 @@ final class SshLink implements OsewaLink {
       session.close();
     }
     _sessions.clear();
+    _probeTimer?.cancel();
+    _probeTimer = null;
     _client?.close();
     _client = null;
+    _socket = null;
     _setState(LinkState.closed);
     if (!_states.isClosed) _states.close();
   }

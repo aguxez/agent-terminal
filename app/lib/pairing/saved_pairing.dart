@@ -52,7 +52,8 @@ final class SshConfig {
   final String publicKeyOpenSsh;
   final SshKexPolicy kexPolicy;
 
-  SshLinkOptions toLinkOptions() => SshLinkOptions(
+  SshLinkOptions toLinkOptions({Duration keepAliveInterval = sshKeepAliveInterval}) => SshLinkOptions(
+        keepAliveInterval: keepAliveInterval,
         sshHost: sshHost,
         sshPort: sshPort,
         sshUser: sshUser,
