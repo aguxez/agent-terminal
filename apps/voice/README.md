@@ -20,11 +20,12 @@ Lightweight full-duplex speech front-end and intent router built around **Kyutai
   - `dataset.py`: Shard loader with deterministic `train`/`val` split and configurable general-conversation replay mix (default 25%).
   - `train_lora.py`: Temporal Transformer BF16 LoRA trainer (Mimi + Depth Transformer frozen) with warmup/cosine LR schedule, periodic validation & checkpointing, gradient checkpointing, and dry-run mode.
 - `src/voice_router/runtime/`:
-  - `session.py`: 12.5 Hz frame-synchronous `VoiceRouterSession` coupling `FrameStepModel` (`MoshiCheckpointModel` or `OracleStepModel`), `SystemEventInjector`, and async orchestrator.
+  - `session.py`: 12.5 Hz frame-synchronous `VoiceRouterSession` coupling `FrameStepModel` (`MoshiCheckpointModel` with `LMGen` autoregressive stepping or `OracleStepModel`), `SystemEventInjector`, and async orchestrator.
+  - `demo.py`: Playable 24 kHz stereo WAV (Left = user mic, Right = agent voice) + JSON event-timeline exporter (`stub` or frozen `mimi` decoder).
 - `src/voice_router/eval/`:
-  - `metrics.py`: Handoff P/R/F1, handoff latency p50/p95, barge-in abort speed & false-barge-in rate, `<RESULT>` WER & clause-boundary integrity, and voice regression comparison.
+  - `metrics.py`: Handoff P/R/F1, cancel P/R/F1, handoff latency p50/p95, barge-in abort speed & false-barge-in rate, `<RESULT>` WER & clause-boundary integrity, per-scenario breakdowns, failure-case diagnostics, and voice regression comparison.
   - `mock_orchestrator.py`: Speech-normalizing async orchestrator mock with result queuing/coalescing.
-  - `run_eval.py`: Offline evaluation CLI (`oracle`, `runtime-smoke`, and `checkpoint` modes with optional `--out` JSON report).
+  - `run_eval.py`: Offline evaluation CLI (`oracle`, `runtime-smoke`, and `checkpoint` modes with `--split all|train|val`, `--summary`, and `--out` JSON report).
 - `colab_train.ipynb`: Thin Google Colab Pro (A100) notebook wrapper invoking the same CLI scripts.
 
 ## Quickstart (Local CPU Smoke Test)
@@ -52,7 +53,8 @@ pip install -e ".[train,tts]"
 python -m voice_router.data.synthesize --out ./work/raw --episodes 1000 --tts edge --tts-cache ./work/tts-cache --tokenizer spm
 python -m voice_router.data.encode_mimi --in ./work/raw --out ./work/shards --codec mimi --device cuda
 python -m voice_router.train.train_lora --shards ./work/shards --config configs/moshi_lora_48gb.yaml --out ./work/ckpt
-python -m voice_router.eval.run_eval --shards ./work/shards --mode checkpoint --checkpoint ./work/ckpt --tokenizer spm --out ./work/eval.json
+python -m voice_router.eval.run_eval --shards ./work/shards --mode checkpoint --checkpoint ./work/ckpt --tokenizer spm --split val --summary --out ./work/eval.json
+python -m voice_router.runtime.demo --shards ./work/shards --out ./work/demo --mode checkpoint --checkpoint ./work/ckpt --codec mimi --tokenizer spm --limit 3
 ```
 
 ## Google Colab (Pro / Pro+ A100)

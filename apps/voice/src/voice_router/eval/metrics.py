@@ -1,4 +1,4 @@
-"""Offline evaluation metrics covering all 5 voice-router quality criteria."""
+"""Offline evaluation metrics covering all 5 voice-router quality criteria and diagnostics."""
 
 from __future__ import annotations
 
@@ -23,6 +23,31 @@ class EpisodePrediction:
 
 
 @dataclass
+class ScenarioBreakdown:
+    """Per-scenario counts and error summary for targeted training iteration."""
+
+    episodes: int = 0
+    handoff_tp: int = 0
+    handoff_fp: int = 0
+    handoff_fn: int = 0
+    cancel_tp: int = 0
+    cancel_fp: int = 0
+    cancel_fn: int = 0
+    false_barge_ins: int = 0
+    mean_result_wer: float | None = None
+
+
+@dataclass
+class FailureCase:
+    """Single actionable error surfaced during evaluation."""
+
+    episode_id: str
+    scenario: str
+    kind: str
+    detail: str
+
+
+@dataclass
 class EvalReport:
     episodes_evaluated: int
     handoff_precision: float
@@ -36,6 +61,11 @@ class EvalReport:
     result_wer: float
     clause_integrity_rate: float
     voice_utmos_delta: float | None = None
+    cancel_precision: float = 1.0
+    cancel_recall: float = 1.0
+    cancel_f1: float = 1.0
+    per_scenario: dict[str, ScenarioBreakdown] = field(default_factory=dict)
+    failure_cases: list[FailureCase] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -94,16 +124,27 @@ def _percentile(values: list[float], pct: float) -> float:
     return float(np.percentile(np.asarray(values, dtype=np.float64), pct))
 
 
+def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
+    if tp == 0 and fp == 0 and fn == 0:
+        return 1.0, 1.0, 1.0
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    f1 = 2 * precision * recall / max(precision + recall, 1e-8)
+    return precision, recall, f1
+
+
 def evaluate_predictions(
     samples: list[TrackSample],
     predictions: list[EpisodePrediction],
     tokens: ControlTokens = DEFAULT_TOKENS,
     match_tolerance_frames: int = 4,
+    max_failure_cases: int = 20,
 ) -> EvalReport:
-    """Compute all 5 evaluation metric groups across a dataset split."""
+    """Compute all 5 evaluation metric groups plus per-scenario breakdown and failures."""
     pred_by_id = {p.episode_id: p for p in predictions}
 
     tp_h = fp_h = fn_h = 0
+    tp_c = fp_c = fn_c = 0
     handoff_latencies_ms: list[float] = []
     abort_latencies_ms: list[float] = []
 
@@ -115,6 +156,13 @@ def evaluate_predictions(
     clause_passed = 0
 
     utmos_deltas: list[float] = []
+    per_scenario: dict[str, ScenarioBreakdown] = {}
+    scenario_wers: dict[str, list[float]] = {}
+    failure_cases: list[FailureCase] = []
+
+    def _record_failure(ep_id: str, scenario: str, kind: str, detail: str) -> None:
+        if len(failure_cases) < max_failure_cases:
+            failure_cases.append(FailureCase(ep_id, scenario, kind, detail))
 
     for sample in samples:
         pred = pred_by_id.get(sample.metadata.episode_id)
@@ -122,6 +170,10 @@ def evaluate_predictions(
             continue
 
         meta = sample.metadata
+        sc = meta.scenario
+        bucket = per_scenario.setdefault(sc, ScenarioBreakdown())
+        bucket.episodes += 1
+
         pred_text = pred.pred_text_tokens
         pred_audio = pred.pred_audio_codes
 
@@ -137,6 +189,23 @@ def evaluate_predictions(
         tp_h += tp
         fp_h += fp
         fn_h += fn
+        bucket.handoff_tp += tp
+        bucket.handoff_fp += fp
+        bucket.handoff_fn += fn
+        if fp > 0:
+            _record_failure(
+                meta.episode_id,
+                sc,
+                "fp_handoff",
+                f"expected={meta.expected_handoff_frames}, predicted={pred_handoffs}",
+            )
+        if fn > 0:
+            _record_failure(
+                meta.episode_id,
+                sc,
+                "fn_handoff",
+                f"expected={meta.expected_handoff_frames}, predicted={pred_handoffs}",
+            )
         for idx, (_, pred_frame) in enumerate(matched):
             if idx < len(meta.user_intent_end_frames):
                 delta_frames = max(0, pred_frame - meta.user_intent_end_frames[idx])
@@ -151,11 +220,31 @@ def evaluate_predictions(
             if sample.agent_audio_codes.size > 0
             else 0
         )
-        _, _, _, cancel_matches = _match_events(
+        c_tp, c_fp, c_fn, cancel_matches = _match_events(
             meta.expected_cancel_frames,
             pred_cancels,
             tolerance_frames=match_tolerance_frames,
         )
+        tp_c += c_tp
+        fp_c += c_fp
+        fn_c += c_fn
+        bucket.cancel_tp += c_tp
+        bucket.cancel_fp += c_fp
+        bucket.cancel_fn += c_fn
+        if c_fp > 0:
+            _record_failure(
+                meta.episode_id,
+                sc,
+                "fp_cancel",
+                f"expected={meta.expected_cancel_frames}, predicted={pred_cancels}",
+            )
+        if c_fn > 0:
+            _record_failure(
+                meta.episode_id,
+                sc,
+                "fn_cancel",
+                f"expected={meta.expected_cancel_frames}, predicted={pred_cancels}",
+            )
         for idx, (_, cancel_frame) in enumerate(cancel_matches):
             if idx < len(meta.barge_in_start_frames):
                 barge_start = meta.barge_in_start_frames[idx]
@@ -178,11 +267,21 @@ def evaluate_predictions(
             triggered = any(span.start_frame <= c <= span.end_frame + 4 for c in pred_cancels)
             if triggered:
                 hard_neg_false_cancels += 1
+                bucket.false_barge_ins += 1
 
         # 4. Result narration WER and clause-boundary integrity.
         for idx, span in enumerate(meta.result_spans):
             if idx < len(pred.narrated_results):
-                result_wers.append(word_error_rate(span.text, pred.narrated_results[idx]))
+                wer = word_error_rate(span.text, pred.narrated_results[idx])
+                result_wers.append(wer)
+                scenario_wers.setdefault(sc, []).append(wer)
+                if wer > 0.25:
+                    _record_failure(
+                        meta.episode_id,
+                        sc,
+                        "high_wer",
+                        f"wer={wer:.2f} ref={span.text!r} hyp={pred.narrated_results[idx]!r}",
+                    )
 
             clause_checks += 1
             clause_end = (
@@ -210,9 +309,12 @@ def evaluate_predictions(
         if pred.utmos_score is not None and pred.base_utmos_score is not None:
             utmos_deltas.append(pred.utmos_score - pred.base_utmos_score)
 
-    precision = tp_h / max(tp_h + fp_h, 1)
-    recall = tp_h / max(tp_h + fn_h, 1)
-    f1 = 2 * precision * recall / max(precision + recall, 1e-8)
+    for sc, wers in scenario_wers.items():
+        if wers and sc in per_scenario:
+            per_scenario[sc].mean_result_wer = float(np.mean(wers))
+
+    precision, recall, f1 = _prf(tp_h, fp_h, fn_h)
+    c_prec, c_rec, c_f1 = _prf(tp_c, fp_c, fn_c)
 
     return EvalReport(
         episodes_evaluated=len(samples),
@@ -227,4 +329,46 @@ def evaluate_predictions(
         result_wer=float(np.mean(result_wers)) if result_wers else 0.0,
         clause_integrity_rate=clause_passed / max(clause_checks, 1),
         voice_utmos_delta=float(np.mean(utmos_deltas)) if utmos_deltas else None,
+        cancel_precision=c_prec,
+        cancel_recall=c_rec,
+        cancel_f1=c_f1,
+        per_scenario=per_scenario,
+        failure_cases=failure_cases,
     )
+
+
+def format_eval_summary(report: EvalReport) -> str:
+    """Render a compact Markdown summary table for quick iteration review."""
+    lines = [
+        f"Evaluated {report.episodes_evaluated} episodes",
+        (
+            f"Handoff P/R/F1: {report.handoff_precision:.3f} / {report.handoff_recall:.3f} / "
+            f"{report.handoff_f1:.3f} (p50={report.handoff_latency_p50_ms:.0f}ms, "
+            f"p95={report.handoff_latency_p95_ms:.0f}ms)"
+        ),
+        (
+            f"Cancel  P/R/F1: {report.cancel_precision:.3f} / {report.cancel_recall:.3f} / "
+            f"{report.cancel_f1:.3f} (abort p50={report.barge_in_abort_p50_ms:.0f}ms, "
+            f"false_barge_in={report.false_barge_in_rate:.3f})"
+        ),
+        (
+            f"Result WER: {report.result_wer:.3f} | "
+            f"Clause integrity: {report.clause_integrity_rate:.3f}"
+        ),
+        "",
+        "| Scenario | Eps | H-TP | H-FP | H-FN | C-TP | C-FP | C-FN | FalseBarge | WER |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for sc in sorted(report.per_scenario):
+        b = report.per_scenario[sc]
+        wer_str = f"{b.mean_result_wer:.3f}" if b.mean_result_wer is not None else "-"
+        lines.append(
+            f"| {sc} | {b.episodes} | {b.handoff_tp} | {b.handoff_fp} | {b.handoff_fn} | "
+            f"{b.cancel_tp} | {b.cancel_fp} | {b.cancel_fn} | {b.false_barge_ins} | {wer_str} |"
+        )
+    if report.failure_cases:
+        lines.append("")
+        lines.append(f"Top failure cases ({len(report.failure_cases)}):")
+        for fc in report.failure_cases[:10]:
+            lines.append(f"- [{fc.kind}] {fc.episode_id} ({fc.scenario}): {fc.detail}")
+    return "\n".join(lines)

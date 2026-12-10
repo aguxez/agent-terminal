@@ -116,6 +116,73 @@ class MoshiCheckpointModel:
         lm.transformer = PeftModel.from_pretrained(lm.transformer, str(checkpoint_dir))
         lm.eval()
         self.lm = lm
+        self._lm_gen: Any | None = None
+        self._streaming_ctx: Any | None = None
+
+    def reset(self) -> None:
+        """Initialize or reset Moshi's autoregressive LMGen streaming state."""
+        from moshi.models.lm import LMGen
+
+        if self._streaming_ctx is not None:
+            self._streaming_ctx.__exit__(None, None, None)
+            self._streaming_ctx = None
+        self._lm_gen = LMGen(
+            self.lm,
+            temp=0.7,
+            temp_text=0.5,
+            top_k=50,
+            top_k_text=25,
+        )
+        self._streaming_ctx = self._lm_gen.streaming(batch_size=1)
+        self._streaming_ctx.__enter__()
+
+    def close(self) -> None:
+        if self._streaming_ctx is not None:
+            self._streaming_ctx.__exit__(None, None, None)
+            self._streaming_ctx = None
+        self._lm_gen = None
+
+    def step(
+        self,
+        frame_idx: int,
+        user_audio_frame: np.ndarray,
+        forced_text_token: int | None = None,
+    ) -> FrameOutput:
+        """Run one autoregressive 80 ms frame through Moshi LMGen.
+
+        When `forced_text_token` is supplied (inline <RESULT_START>..<RESULT_END>
+        injection), forces the inner-monologue text token in the LMGen cache so
+        subsequent frames condition directly on the injected result.
+        """
+        del frame_idx
+        if self._lm_gen is None:
+            self.reset()
+        torch = self._torch
+        user_t = (
+            torch.from_numpy(np.asarray(user_audio_frame, dtype=np.int64))
+            .view(1, -1, 1)
+            .to(self.device)
+        )
+        with torch.no_grad():
+            with torch.amp.autocast(
+                "cuda", dtype=torch.bfloat16, enabled=(self.device == "cuda")
+            ):
+                if forced_text_token is not None and hasattr(self._lm_gen, "_streaming_state"):
+                    state = self._lm_gen._streaming_state
+                    if state is not None and hasattr(state, "cache"):
+                        # Pre-seed the next text slot before stepping when supported.
+                        state.cache[:, 0, 0] = int(forced_text_token)
+                tokens_out = self._lm_gen.step(user_t)
+
+        if tokens_out is None:
+            return FrameOutput(
+                text_token=forced_text_token if forced_text_token is not None else self.tokens.pad_id,
+                audio_codes=np.zeros(AUDIO_CODEBOOKS, dtype=np.int32),
+            )
+        arr = tokens_out[0, :, 0].detach().cpu().numpy().astype(np.int32)
+        emitted_text = forced_text_token if forced_text_token is not None else int(arr[0])
+        audio_codes = arr[1 : 1 + AUDIO_CODEBOOKS]
+        return FrameOutput(text_token=emitted_text, audio_codes=audio_codes)
 
     def predict_episode(
         self,

@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 
 from voice_router.data.tokenizer import create_tokenizer
-from voice_router.eval.metrics import EpisodePrediction, evaluate_predictions
+from voice_router.eval.metrics import (
+    EpisodePrediction,
+    evaluate_predictions,
+    format_eval_summary,
+)
 from voice_router.eval.mock_orchestrator import MockAsyncOrchestrator
 from voice_router.runtime.session import (
     MoshiCheckpointModel,
@@ -15,6 +19,7 @@ from voice_router.runtime.session import (
     VoiceRouterSession,
 )
 from voice_router.schema import DEFAULT_TOKENS, InjectionMode, TrackSample, list_shards, load_shard
+from voice_router.train.dataset import ReplayMixingDataset
 from voice_router.train.injection import create_injector
 
 
@@ -105,15 +110,36 @@ def main(argv: list[str] | None = None) -> int:
         help="Tokenizer used to decode narrated <RESULT> spans in checkpoint mode",
     )
     parser.add_argument("--spm-model", type=Path, default=None)
+    parser.add_argument(
+        "--split",
+        choices=("all", "train", "val"),
+        default="all",
+        help="Dataset split to evaluate (use 'val' for held-out validation shards)",
+    )
+    parser.add_argument("--val-ratio", type=float, default=0.1)
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print human-readable per-scenario Markdown summary after JSON output",
+    )
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
-    shard_paths = list_shards(args.shards)
+    if args.split == "all":
+        shard_paths = list_shards(args.shards)
+    else:
+        ds = ReplayMixingDataset(
+            shard_dir=args.shards,
+            split=args.split,
+            val_ratio=args.val_ratio,
+        )
+        shard_paths = ds.all_paths
     if not shard_paths:
-        print(f"No shards found in {args.shards}")
+        print(f"No shards found in {args.shards} for split={args.split}")
         return 1
     samples = [load_shard(p) for p in shard_paths]
 
+    report = None
     if args.mode == "checkpoint":
         if args.checkpoint is None:
             raise ValueError("--checkpoint <dir> is required when --mode checkpoint")
@@ -123,12 +149,14 @@ def main(argv: list[str] | None = None) -> int:
         report = evaluate_predictions(samples, predictions)
         output: dict[str, object] = {
             "mode": "checkpoint",
+            "split": args.split,
             "checkpoint": str(args.checkpoint),
             "eval_report": report.to_dict(),
         }
     elif args.mode == "runtime-smoke":
         output = {
             "mode": "runtime-smoke",
+            "split": args.split,
             "runtime_smoke": run_streaming_runtime_smoke(samples),
             "mock_orchestrator_smoke": run_mock_orchestrator_smoke(),
         }
@@ -137,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         report = evaluate_predictions(samples, predictions)
         output = {
             "mode": "oracle",
+            "split": args.split,
             "eval_report": report.to_dict(),
             "mock_orchestrator_smoke": run_mock_orchestrator_smoke(),
             "runtime_smoke": run_streaming_runtime_smoke(samples[: min(len(samples), 8)]),
@@ -147,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
+    if args.summary and report is not None:
+        print("\n" + format_eval_summary(report))
     return 0
 
 
