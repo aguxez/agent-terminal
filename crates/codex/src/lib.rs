@@ -90,6 +90,14 @@ impl Adapter for Codex {
         "/clear"
     }
 
+    fn skills_dir(&self) -> &'static str {
+        ".codex/skills"
+    }
+
+    fn skill_ref(&self, name: &str) -> String {
+        format!("${name}")
+    }
+
     fn models_read(&self) -> at_harness::models::ModelsRead {
         models::READ
     }

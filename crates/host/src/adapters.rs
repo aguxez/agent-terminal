@@ -126,4 +126,19 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn every_adapter_declares_its_skills_dir_and_ref() {
+        let skills: Vec<(&str, &str, String)> =
+            ALL.iter().map(|adapter| (adapter.agent(), adapter.skills_dir(), adapter.skill_ref("redil-lead"))).collect();
+        assert_eq!(
+            skills,
+            vec![
+                ("hermes", ".hermes/skills", "redil-lead".to_owned()),
+                ("claude", ".claude/skills", "redil-lead".to_owned()),
+                ("codex", ".codex/skills", "$redil-lead".to_owned()),
+                ("agy", ".agents/skills", "redil-lead".to_owned()),
+            ]
+        );
+    }
 }

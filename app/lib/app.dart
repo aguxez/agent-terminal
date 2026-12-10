@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:app_links/app_links.dart';
 import 'package:at_native/at_native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -36,6 +37,8 @@ import 'screens/canvas/canvas_desk.dart' show CanvasAsks;
 import 'screens/canvas/goal_beside.dart';
 import 'screens/conversation.dart' show SlowSends;
 import 'screens/connect.dart';
+import 'screens/desktop/desk_model.dart';
+import 'screens/desktop/desk_shell.dart';
 import 'screens/goal_menu.dart';
 import 'screens/goal_view.dart';
 import 'screens/home.dart';
@@ -142,6 +145,25 @@ class _RedilAppState extends State<RedilApp> {
   /// and pane, since pane ids repeat across herdr sessions.
   final _rawZooms = <String, TerminalZoom>{};
   bool _settingsOpen = false;
+
+  /// What the desk has open (decision CQ), kept while the window is narrower.
+  final _desk = DeskController();
+
+  /// The host and session [_desk] holds things of; pane ids repeat across them.
+  (String?, String)? _deskOf;
+
+  /// The panes of the terminal routes on the stack, and the one the desk's
+  /// pane shows: a pane stops streaming when neither has it.
+  final _routeWatches = <String>[];
+  String? _deskWatch;
+
+  bool _isDesk(Size size) => _controller.ready && _controller.isPaired && atIsDesktop(size.width, size.height);
+
+  bool get _onDesk {
+    final context = _navigator.currentContext;
+    return context != null && _isDesk(MediaQuery.sizeOf(context));
+  }
+
   final _appLinks = AppLinks();
   StreamSubscription<Uri>? _links;
   String? _incomingLink;
@@ -189,7 +211,13 @@ class _RedilAppState extends State<RedilApp> {
     unawaited(_models.load());
     // uriLinkStream also replays the link that launched the app.
     _links = _appLinks.uriLinkStream.listen(_onLink);
-    _lifecycle = AppLifecycleListener(onResume: _resumed);
+    // A desktop window out of sight keeps its network, so it keeps redialling.
+    _lifecycle = AppLifecycleListener(
+      onResume: _resumed,
+      onHide: Platform.isAndroid || Platform.isIOS ? _controller.backgrounded : null,
+      // Split screen can show the app again without focusing it.
+      onShow: Platform.isAndroid || Platform.isIOS ? _controller.shown : null,
+    );
     // Subscribed before the plugin is initialised: the launch tap is one of its
     // first events, and it is the one that opened this window.
     _taps = _poster.taps.listen(_openNotified);
@@ -201,9 +229,13 @@ class _RedilAppState extends State<RedilApp> {
   /// The channels exist and the OS's answer is known before any note arrives.
   /// Nothing here asks for permission: the OS asks after a pairing.
   Future<void> _startNotifications() async {
-    await _poster.init();
-    await _poster.ensureChannels();
-    await _notifications.refresh();
+    try {
+      await _poster.init();
+      await _poster.ensureChannels();
+      await _notifications.refresh();
+    } on Object catch (error) {
+      debugPrint('notify: shade did not start: $error');
+    }
   }
 
   void _resumed() {
@@ -324,6 +356,9 @@ class _RedilAppState extends State<RedilApp> {
 
   void _onChange() {
     _syncAwake();
+    final of = (_controller.pairing?.id, _controller.state.session);
+    if (_deskOf != null && _deskOf != of) _desk.reset();
+    _deskOf = of;
     if (mounted) setState(() {});
   }
 
@@ -337,6 +372,7 @@ class _RedilAppState extends State<RedilApp> {
     _pushes?.cancel();
     _shares?.close();
     _shareNote.dispose();
+    _desk.dispose();
     _notifications.removeListener(_onChange);
     _notifications.dispose();
     _lifecycle.dispose();
@@ -363,6 +399,10 @@ class _RedilAppState extends State<RedilApp> {
       scrollBehavior: const AtScrollBehavior(),
       navigatorKey: _navigator,
       navigatorObservers: [_pages],
+      builder: (context, child) => AtDeskScope(
+        active: _isDesk(MediaQuery.sizeOf(context)),
+        child: child!,
+      ),
       home: Builder(
         builder: (context) => Material(
           color: AtColors.bg,
@@ -381,6 +421,8 @@ class _RedilAppState extends State<RedilApp> {
                     onSaveManualSsh: _saveManualSsh,
                     autoLink: _incomingLink,
                   )
+                : _isDesk(MediaQuery.sizeOf(context))
+                ? _deskShell()
                 : _settingsOpen
                 ? _settingsScreen(onBack: () => setState(() => _settingsOpen = false))
                 : LevelUnder(
@@ -398,23 +440,7 @@ class _RedilAppState extends State<RedilApp> {
                       voice: _controller.voice,
                       onSettings: () => setState(() => _settingsOpen = true),
                       onRetry: _controller.retry,
-                      onPairAgain: () {
-                        _push(
-                          ConnectScreen(
-                            pair: _pair,
-                            initial: ConnectState.lost,
-                            initialTransport: _controller.pairing?.transport == HostTransport.ssh
-                                ? ConnectTransport.ssh
-                                : ConnectTransport.osewa,
-                            sshKeys: _controller.sshKeys,
-                            onSaveManualSsh: _saveManualSsh,
-                            lastHost: _controller.pairing?.host,
-                            lastSession: _controller.pairing?.session,
-                            onBack: () => _navigator.currentState?.maybePop(),
-                            onPaired: _returnHome,
-                          ),
-                        );
-                      },
+                      onPairAgain: () => _push(_pairAgainScreen(onBack: () => _navigator.currentState?.maybePop())),
                     ),
                   ),
           ),
@@ -423,6 +449,76 @@ class _RedilAppState extends State<RedilApp> {
       ),
     );
   }
+
+  Widget _pairAgainScreen({required VoidCallback onBack, bool lost = true, bool fromSettings = false}) => ConnectScreen(
+        pair: _pair,
+        initial: lost ? ConnectState.lost : ConnectState.scan,
+        initialTransport: _controller.pairing?.transport == HostTransport.ssh ? ConnectTransport.ssh : ConnectTransport.osewa,
+        sshKeys: _controller.sshKeys,
+        onSaveManualSsh: _saveManualSsh,
+        fromSettings: fromSettings,
+        lastHost: _controller.pairing?.host,
+        lastSession: _controller.pairing?.session,
+        onBack: onBack,
+        onPaired: _returnHome,
+      );
+
+  /// Home, from 1024 x 600 (decision CQ).
+  Widget _deskShell() => DeskShell(
+        key: ValueKey(_controller.pairing?.id),
+        state: _controller.state,
+        controller: _desk,
+        railMode: _controller.settings.deskRail,
+        paneWidth: _controller.settings.deskPaneWidth,
+        lastWorkspaceId: _controller.settings.deskWorkspace,
+        canvas: (_, id) => _workspaceScreen(id, onBack: _desk.escape, showBack: false),
+        pane: (_, open) => _deskPane(open),
+        onRailMode: (mode) => unawaited(_controller.setDeskRail(mode)),
+        onPaneWidth: (width) => unawaited(_controller.setDeskPaneWidth(width)),
+        onWorkspaceSelected: (id) => unawaited(_controller.setDeskWorkspace(id)),
+        onOpenTerminal: (pane, {required pointer}) {
+          // Read before opening clears it, so it starts at what you missed.
+          final since = isReady(pane);
+          _controller.noteOpened(pane);
+          _desk.open(DeskTerminalPane(paneId: pane.id, since: since), pointer: pointer);
+        },
+        onPairAgain: () => _desk.open(const DeskConnectPane(lost: true), pointer: true),
+      );
+
+  /// A screen's own way back, in the pane. Escape steps out of full width
+  /// first; the Back button closes. Neither moves.
+  void _deskBack() =>
+      HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.escape) ? _desk.escape() : _desk.close();
+
+  Widget _deskPane(DeskPane open) => switch (open) {
+        DeskGoalPane(:final workspaceId, :final goalId, :final askedTask) => KeyedSubtree(
+            key: ValueKey('goal $workspaceId $goalId $askedTask'),
+            child: _goalScreen(workspaceId, goalId, asked: askedTask, onBack: _deskBack),
+          ),
+        DeskTerminalPane(:final paneId, :final since, :final startedIn) => _Watching(
+            paneId: paneId,
+            onWatch: (id) {
+              _deskWatch = id;
+              _controller.watch(id);
+            },
+            onUnwatch: (id) {
+              if (_deskWatch == id) _deskWatch = null;
+              if (!_routeWatches.contains(id)) _controller.unwatch(id);
+            },
+            child: KeyedSubtree(
+              key: ValueKey('terminal $paneId'),
+              child: _terminalScreen(
+                paneId,
+                initialView: _viewFor(_controller.state.paneById(paneId)),
+                since: since,
+                startedIn: startedIn,
+                onBack: _deskBack,
+              ),
+            ),
+          ),
+        DeskSettingsPane() => _settingsScreen(onBack: _desk.close),
+        DeskConnectPane(:final lost) => _pairAgainScreen(onBack: _desk.close, lost: lost),
+      };
 
   /// Shown in place of Home, or [pushed] over a terminal (its voice note links here).
   Widget _settingsScreen({required VoidCallback onBack, bool pushed = false}) => SettingsScreen(
@@ -433,26 +529,16 @@ class _RedilAppState extends State<RedilApp> {
         sshKeys: _controller.sshKeys,
         onBack: onBack,
         onPairAgain: () {
+          if (_onDesk) {
+            _desk.open(const DeskConnectPane(lost: true), pointer: true);
+            return;
+          }
           setState(() => _settingsOpen = false);
-          _push(
-            ConnectScreen(
-              pair: _pair,
-              initial: ConnectState.lost,
-              initialTransport: _controller.pairing?.transport == HostTransport.ssh
-                  ? ConnectTransport.ssh
-                  : ConnectTransport.osewa,
-              sshKeys: _controller.sshKeys,
-              onSaveManualSsh: _saveManualSsh,
-              fromSettings: true,
-              lastHost: _controller.pairing?.host,
-              lastSession: _controller.pairing?.session,
-              onBack: () => _navigator.currentState?.maybePop(),
-              onPaired: _returnHome,
-            ),
-          );
+          _push(_pairAgainScreen(onBack: () => _navigator.currentState?.maybePop(), fromSettings: true));
         },
         onForget: () async {
           setState(() => _settingsOpen = false);
+          _desk.close();
           if (pushed) _navigator.currentState?.popUntil((route) => route.isFirst);
           final leaving = _controller.pairing?.host;
           if (leaving != null) await _inbox.forgetHost(leaving);
@@ -477,15 +563,22 @@ class _RedilAppState extends State<RedilApp> {
         notification: _notifications,
       );
 
-  void _openSettingsOver() => _push(
-        ListenableBuilder(
-          listenable: _controller,
-          builder: (_, _) => _settingsScreen(
-            onBack: () => _navigator.currentState?.pop(),
-            pushed: true,
-          ),
+  void _openSettingsOver() {
+    if (_onDesk) {
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+      _desk.open(const DeskSettingsPane(), pointer: !keyboardMove());
+      return;
+    }
+    _push(
+      ListenableBuilder(
+        listenable: _controller,
+        builder: (_, _) => _settingsScreen(
+          onBack: () => _navigator.currentState?.pop(),
+          pushed: true,
         ),
-      );
+      ),
+    );
+  }
 
   Route<void> _push(Widget screen, {bool replace = false, String? name}) {
     final still = MediaQuery.disableAnimationsOf(_navigator.currentContext!);
@@ -532,10 +625,11 @@ class _RedilAppState extends State<RedilApp> {
   /// that sends a new one. [under] puts it there with a goal about to cover it.
   void _openWorkspace(Workspace workspace, {bool under = false}) {
     final id = workspace.id;
-    ChannelPlace place(String channel) =>
-        (host: _controller.state.host, session: _controller.state.session, channel: channel);
-    final memory = _canvases.putIfAbsent(
-        '${_controller.state.host}/${_controller.state.session}/$id', CanvasMemory.new);
+    if (_onDesk) {
+      _desk.select(id);
+      unawaited(_controller.setDeskWorkspace(id));
+      return;
+    }
     void closeBeside() => _beside.value = null;
     final screen = ListenableBuilder(
       listenable: Listenable.merge([_controller, _beside]),
@@ -550,43 +644,10 @@ class _RedilAppState extends State<RedilApp> {
                   key: ValueKey('goal ${beside.goal} ${beside.asked}'),
                   child: _goalScreen(id, beside.goal, asked: beside.asked, onBack: closeBeside),
                 ),
-          canvas: WorkspaceScreen(
-            state: _controller.state,
-            workspaceId: id,
+          canvas: _workspaceScreen(
+            id,
             // Home, whether or not a goal is open beside the canvas.
             onBack: () => beside == null ? _navigator.currentState?.maybePop() : _navigator.currentState?.pop(),
-            onOpenGoal: (goal) => _openGoal(id, goal),
-            onDecide: _controller.decide,
-            onCorrect: (channel, goal, text) => _controller.post(channel, text, thread: goal),
-            onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
-            onOpenTerminal: (pane) => _openTerminal(pane, since: isReady(pane)),
-            onSettings: () => _openChannelSettings(id),
-            onStartLead: () => _controller.startLead(id),
-            onOpenStarted: (pane) {
-              _controller.takeStartedPane();
-              unawaited(_openStarted(pane));
-            },
-            onClearStartNotes: _controller.clearStartNotes,
-            memory: memory,
-            shareNotes: _shareNote,
-            teach: !_controller.settings.canvasTaught,
-            onTaught: () => unawaited(_controller.setCanvasTaught()),
-            onWatch: _controller.watchChannel,
-            onUnwatch: _controller.unwatchChannel,
-            asks: (channel) => _ChannelAsks(_controller, channel),
-            onPost: (channel, text, {mentions = const [], terms, notes = const []}) =>
-                _controller.post(channel, text, mentions: mentions, terms: terms, notes: notes),
-            onRetryPost: _controller.retryPost,
-            onDeletePost: _controller.deletePost,
-            onRetry: _controller.retry,
-            terms: (channel) => _controller.settings.goalTerms[channel],
-            onTerms: (channel, choice) => unawaited(_controller.setGoalTerms(channel, choice)),
-            voice: _controller.settings.dictation ? _voice : null,
-            onVoiceSettings: _openSettingsOver,
-            readAt: (channel, goal) => _controller.channelReadAt(place(channel), thread: goal),
-            onRead: (channel, at) => unawaited(_controller.markChannelRead(place(channel), at: at)),
-            onReadOlder: _controller.readOlder,
-            onRetryOlder: _controller.retryOlder,
           ),
         );
       },
@@ -603,6 +664,51 @@ class _RedilAppState extends State<RedilApp> {
       _workspaceRoutes.remove(id);
       if (_beside.value?.workspace == id) _beside.value = null;
     }));
+  }
+
+  Widget _workspaceScreen(String id, {required VoidCallback onBack, bool showBack = true}) {
+    ChannelPlace place(String channel) =>
+        (host: _controller.state.host, session: _controller.state.session, channel: channel);
+    final memory = _canvases.putIfAbsent(
+        '${_controller.state.host}/${_controller.state.session}/$id', CanvasMemory.new);
+    return WorkspaceScreen(
+      state: _controller.state,
+      workspaceId: id,
+      onBack: onBack,
+      showBack: showBack,
+      onOpenGoal: (goal) => _openGoal(id, goal),
+      onDecide: _controller.decide,
+      onCorrect: (channel, goal, text) => _controller.post(channel, text, thread: goal),
+      onOpenAgent: (pane) => unawaited(_openPeek(id, pane)),
+      onOpenTerminal: (pane) => _openTerminal(pane, since: isReady(pane)),
+      onSettings: () => _openChannelSettings(id),
+      onStartLead: () => _controller.startLead(id),
+      onOpenStarted: (pane) {
+        _controller.takeStartedPane();
+        unawaited(_openStarted(pane));
+      },
+      onClearStartNotes: _controller.clearStartNotes,
+      memory: memory,
+      shareNotes: _shareNote,
+      teach: !_controller.settings.canvasTaught,
+      onTaught: () => unawaited(_controller.setCanvasTaught()),
+      onWatch: _controller.watchChannel,
+      onUnwatch: _controller.unwatchChannel,
+      asks: (channel) => _ChannelAsks(_controller, channel),
+      onPost: (channel, text, {mentions = const [], terms, notes = const []}) =>
+          _controller.post(channel, text, mentions: mentions, terms: terms, notes: notes),
+      onRetryPost: _controller.retryPost,
+      onDeletePost: _controller.deletePost,
+      onRetry: _controller.retry,
+      terms: (channel) => _controller.settings.goalTerms[channel],
+      onTerms: (channel, choice) => unawaited(_controller.setGoalTerms(channel, choice)),
+      voice: _controller.settings.dictation ? _voice : null,
+      onVoiceSettings: _openSettingsOver,
+      readAt: (channel, goal) => _controller.channelReadAt(place(channel), thread: goal),
+      onRead: (channel, at) => unawaited(_controller.markChannelRead(place(channel), at: at)),
+      onReadOlder: _controller.readOlder,
+      onRetryOlder: _controller.retryOlder,
+    );
   }
 
   /// Something was just shared in: its tray is on this workspace's canvas.
@@ -653,6 +759,12 @@ class _RedilAppState extends State<RedilApp> {
     final navigator = _navigator.currentState;
     final workspace = _controller.state.workspaceById(workspaceId);
     if (navigator == null || workspace == null) return;
+    if (_onDesk) {
+      navigator.popUntil((route) => route.isFirst);
+      _desk.open(DeskGoalPane(workspaceId: workspaceId, goalId: goal, askedTask: asked), pointer: !keyboardMove());
+      unawaited(_controller.setDeskWorkspace(workspaceId));
+      return;
+    }
     // A goal is a level above any terminal: Back from it leads to its
     // workspace, never to an agent's screen.
     navigator.popUntil((route) => route.settings.name != terminalRoute);
@@ -822,7 +934,7 @@ class _RedilAppState extends State<RedilApp> {
     _controller.setOpenPane(null);
     // Terminated from over its own terminal: there is nothing left to show.
     if (from == pane.id && _controller.state.termination?.pane == pane.id && _controller.state.paneById(pane.id) == null) {
-      _navigator.currentState?.pop();
+      _onDesk ? _desk.close() : _navigator.currentState?.pop();
     }
     if (_controller.state.termination is! TerminateSent) _controller.clearTermination();
     return here;
@@ -973,6 +1085,7 @@ class _RedilAppState extends State<RedilApp> {
 
   void _returnHome() {
     setState(() => _settingsOpen = false);
+    if (_desk.pane case DeskSettingsPane() || DeskConnectPane()) _desk.close();
     _navigator.currentState?.popUntil((route) => route.isFirst);
   }
 
@@ -1083,62 +1196,26 @@ class _RedilAppState extends State<RedilApp> {
     );
   }
 
+  TerminalView _viewFor(Pane? pane) => pane?.agent == null ? TerminalView.raw : _controller.settings.terminalView;
+
   void _openTerminal(Pane pane, {required bool since, bool replace = false, String? startedIn}) {
-    final agent = pane.agent;
-    final view = agent == null
-        ? TerminalView.raw
-        : _controller.settings.terminalView;
+    if (_onDesk) {
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+      _desk.open(DeskTerminalPane(paneId: pane.id, since: since, startedIn: startedIn), pointer: !keyboardMove());
+      return;
+    }
+    final view = _viewFor(pane);
+    _routeWatches.add(pane.id);
     _controller.watch(pane.id);
     final route = _push(
       ListenableBuilder(
         listenable: _controller,
-        builder: (_, _) => TerminalScreen(
-          state: _controller.state,
-          paneId: pane.id,
-          native: widget.native,
+        builder: (_, _) => _terminalScreen(
+          pane.id,
           initialView: view,
-          switcherActive: _controller.settings.switcherActive,
-          onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
-          sinceLeft: since,
-          hasRawPath: _controller.hasRawPath,
-          openRaw: _controller.openRaw,
-          zoomFor: (id) => _rawZooms.putIfAbsent('${_controller.state.session}/$id', TerminalZoom.new),
-          onSend: (text) => _controller.sendPrompt(pane.id, text),
-          onSendMedia: (text, media) => _controller.sendMedia(pane.id, text, media),
-          onResend: (prompt) => _controller.resendPrompt(pane.id, prompt),
-          onDelete: _controller.deletePrompt,
-          onAnswer: (answer) => _controller.answer(pane.id, answer),
-          onStop: () => _controller.stop(pane.id),
-          onBack: () => _navigator.currentState?.maybePop(),
-          onRetry: _controller.retry,
-          commands: agent == null
-              ? const []
-              : _controller.state.commands[agent.harness.name] ?? const [],
-          recentCommands: agent == null
-              ? const []
-              : _controller.settings.recentCommands[agent.harness.name] ?? const [],
-          onCommandUsed: (name) {
-            if (agent != null) unawaited(_controller.usedCommand(agent.harness.name, name));
-          },
-          onSwitch: (next) {
-            // The copy the switcher handed over, before noteOpened marks it seen.
-            final since = isReady(next);
-            _controller.noteOpened(next);
-            _openTerminal(next, since: since, replace: true);
-          },
-          onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: pane.id),
-          onAgentPeek: (held) async {
-            final workspace = _controller.state.workspaceOf(held.id);
-            return workspace != null && await _openPeek(workspace.id, held, from: pane.id);
-          },
-          onOpenGoal: (goal) {
-            final workspace = _controller.state.workspaceOf(pane.id);
-            if (workspace != null) _openGoal(workspace.id, goal);
-          },
-          onTellLead: _controller.tellLead,
+          since: since,
           startedIn: startedIn,
-          voice: _controller.settings.dictation ? _voice : null,
-          onVoiceSettings: _openSettingsOver,
+          onBack: () => _navigator.currentState?.maybePop(),
         ),
       ),
       replace: replace,
@@ -1146,8 +1223,108 @@ class _RedilAppState extends State<RedilApp> {
     );
     // However the terminal goes (Back, another pane in its place, the way to
     // its goal), the host stops streaming it.
-    unawaited(route.popped.then((_) => _controller.unwatch(pane.id)));
+    unawaited(route.popped.then((_) {
+      _routeWatches.remove(pane.id);
+      if (_deskWatch != pane.id) _controller.unwatch(pane.id);
+    }));
   }
+
+  Widget _terminalScreen(
+    String paneId, {
+    required TerminalView initialView,
+    required bool since,
+    required VoidCallback onBack,
+    String? startedIn,
+  }) {
+    final agent = _controller.state.paneById(paneId)?.agent;
+    return TerminalScreen(
+      state: _controller.state,
+      paneId: paneId,
+      native: widget.native,
+      initialView: initialView,
+      switcherActive: _controller.settings.switcherActive,
+      onSwitcherActive: (on) => _controller.setSwitcherActive(on: on),
+      sinceLeft: since,
+      hasRawPath: _controller.hasRawPath,
+      openRaw: _controller.openRaw,
+      zoomFor: (id) => _rawZooms.putIfAbsent('${_controller.state.session}/$id', TerminalZoom.new),
+      onSend: (text) => _controller.sendPrompt(paneId, text),
+      onSendMedia: (text, media) => _controller.sendMedia(paneId, text, media),
+      onResend: (prompt) => _controller.resendPrompt(paneId, prompt),
+      onDelete: _controller.deletePrompt,
+      onAnswer: (answer) => _controller.answer(paneId, answer),
+      onStop: () => _controller.stop(paneId),
+      onBack: onBack,
+      onRetry: _controller.retry,
+      commands: agent == null
+          ? const []
+          : _controller.state.commands[agent.harness.name] ?? const [],
+      recentCommands: agent == null
+          ? const []
+          : _controller.settings.recentCommands[agent.harness.name] ?? const [],
+      onCommandUsed: (name) {
+        if (agent != null) unawaited(_controller.usedCommand(agent.harness.name, name));
+      },
+      onSwitch: (next) {
+        // The copy the switcher handed over, before noteOpened marks it seen.
+        final since = isReady(next);
+        _controller.noteOpened(next);
+        _openTerminal(next, since: since, replace: true);
+      },
+      onWorkspaceMenu: (workspace) => _openWorkspaceMenu(workspace, from: paneId),
+      onAgentPeek: (held) async {
+        final workspace = _controller.state.workspaceOf(held.id);
+        return workspace != null && await _openPeek(workspace.id, held, from: paneId);
+      },
+      onOpenGoal: (goal) {
+        final workspace = _controller.state.workspaceOf(paneId);
+        if (workspace != null) _openGoal(workspace.id, goal);
+      },
+      onTellLead: _controller.tellLead,
+      startedIn: startedIn,
+      voice: _controller.settings.dictation ? _voice : null,
+      onVoiceSettings: _openSettingsOver,
+    );
+  }
+}
+
+/// Streams the desk pane's terminal while it is on screen: through a switch to
+/// another pane, and until it closes or the window stops being a desk.
+class _Watching extends StatefulWidget {
+  const _Watching({required this.paneId, required this.onWatch, required this.onUnwatch, required this.child});
+
+  final String paneId;
+  final ValueChanged<String> onWatch;
+  final ValueChanged<String> onUnwatch;
+  final Widget child;
+
+  @override
+  State<_Watching> createState() => _WatchingState();
+}
+
+class _WatchingState extends State<_Watching> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onWatch(widget.paneId);
+  }
+
+  @override
+  void didUpdateWidget(_Watching old) {
+    super.didUpdateWidget(old);
+    if (old.paneId == widget.paneId) return;
+    old.onUnwatch(old.paneId);
+    widget.onWatch(widget.paneId);
+  }
+
+  @override
+  void dispose() {
+    widget.onUnwatch(widget.paneId);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// What a workspace's canvas asks of the host, bound to its channel.

@@ -87,6 +87,10 @@ impl Adapter for Hermes {
         &["--tui"]
     }
 
+    fn skills_dir(&self) -> &'static str {
+        ".hermes/skills"
+    }
+
     /// A home of the preset's own beside the board's (decision 66): Hermes reads
     /// its approvals from the home it starts in. It links the login, skills and
     /// memories of the base home and carries that home's `config.yaml` with

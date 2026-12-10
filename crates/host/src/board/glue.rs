@@ -109,6 +109,9 @@ pub struct Glue {
     /// How long a task whose driver did not start waits before a pass
     /// starts one for it again.
     driver_retry: Duration,
+    /// Where harness skills live on disk, so leads and workers receive skill
+    /// references instead of repeated inline instructions when installed.
+    skills: Option<crate::skills::SkillRoots>,
 }
 
 /// How long a task whose driver start failed waits for another.
@@ -141,6 +144,7 @@ impl Glue {
             drivers: None,
             driver_kinds: DriverKinds::default(),
             driver_retry: DRIVER_RETRY,
+            skills: None,
         }
     }
 
@@ -174,6 +178,18 @@ impl Glue {
     pub fn with_channel_settings(mut self, settings: Arc<crate::channel_settings::Store>) -> Self {
         self.settings = settings;
         self
+    }
+
+    /// Look up installed Redil skills under `skills` so leads and workers
+    /// receive compact skill references when available.
+    pub fn with_skills(mut self, skills: Option<crate::skills::SkillRoots>) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    fn skill_ref(&self, kind: Option<&str>, skill: &str) -> Option<String> {
+        let roots = self.skills.as_ref()?;
+        roots.skill_ref(kind?, skill)
     }
 
     /// `channel`'s own settings; a store that does not read counts as none,
@@ -289,7 +305,7 @@ impl Glue {
     /// serves.
     pub async fn run(self: Arc<Self>, host: Arc<Host>, mut stopping: watch::Receiver<bool>) {
         let principal = self.client.principal().to_owned();
-        let mut bell = Doorbell::new().with_drivers(self.drivers.is_some());
+        let mut bell = Doorbell::new().with_drivers(self.drivers.is_some()).with_skills(self.skills.clone());
         let mut leases = Leases::new();
         let ledger = Arc::new(Mutex::new(Ledger::default()));
         let (after, missed) = self.start_point().await;
@@ -428,8 +444,20 @@ impl Glue {
             }
         }
         let cli = self.drivers.as_ref().map(|drivers| drivers.lead_cli());
-        bell.introduce(&lead.profile, &crate::board::lead_introduction(&lead.profile, self.client.url(), lead.cwd.as_deref(), cli.as_ref()));
-        let terms = terms_words(&goal.id, &goal.labels);
+        let workers = self.worker_for(channel, Some(&goal.id), terminals);
+        let lead_skill = self.skill_ref(lead.kind.as_deref(), crate::skills::LEAD);
+        bell.introduce(
+            &lead.profile,
+            &crate::board::lead_introduction_with_skill(
+                &lead.profile,
+                self.client.url(),
+                lead.cwd.as_deref(),
+                cli.as_ref(),
+                workers.as_ref(),
+                lead_skill.as_deref(),
+            ),
+        );
+        let terms = terms_words(&goal.id, &goal.labels, lead_skill.is_some());
         let note = Note::Opened { goal: goal.id.clone(), channel: channel.to_owned(), terms };
         if let Some(ring) = bell.note(note, terminals) {
             self.deliver(host, bell, ring).await;
@@ -864,6 +892,7 @@ impl Glue {
         let workers = crate::channel_settings::workers(&own, self.agents.as_deref());
         lock(&self.goals).booting.insert(goal.clone());
         let cli = self.drivers.as_ref().map(|drivers| drivers.lead_cli());
+        let skills = self.skills.clone();
         let host = host.clone();
         let runs = self.goals.clone();
         let client = self.client.clone();
@@ -881,12 +910,20 @@ impl Glue {
                         eprintln!("board: keeping goal #{goal} for {} failed: {error:#}", lead.profile);
                     }
                     eprintln!("board: {} leads goal #{goal} in {channel}", lead.profile);
-                    let introduction = crate::board::lead_introduction(&lead.profile, client.url(), Some(&lead.folder), cli.as_ref());
+                    let lead_skill = skills.as_ref().and_then(|roots| roots.skill_ref(&role.harness, crate::skills::LEAD));
+                    let introduction = crate::board::lead_introduction_with_skill(
+                        &lead.profile,
+                        client.url(),
+                        Some(&lead.folder),
+                        cli.as_ref(),
+                        workers.as_ref(),
+                        lead_skill.as_deref(),
+                    );
                     // Read now rather than from the cache: the terms are labelled
                     // just after the goal is posted, which may be after the pass
                     // that started this lead read it.
                     let terms = match client.thread(&goal).await {
-                        Ok(detail) => terms_words(&goal, &detail.message.labels),
+                        Ok(detail) => terms_words(&goal, &detail.message.labels, lead_skill.is_some()),
                         Err(error) => {
                             eprintln!("board: reading goal #{goal}'s terms failed: {error:#}");
                             None
@@ -1796,9 +1833,11 @@ impl Glue {
         let joined = host.take_introductions();
         let introduce = |bell: &mut Doorbell, terminals: &[Terminal]| {
             for profile in &joined {
-                let driver = terminals.iter().any(|terminal| &terminal.profile == profile && terminal.driver);
+                let terminal = terminals.iter().find(|terminal| &terminal.profile == profile);
+                let driver = terminal.is_some_and(|terminal| terminal.driver);
                 if !(self.drivers.is_some() && driver) {
-                    bell.introduce(profile, &crate::board::introduction(profile, self.client.url(), None));
+                    let skill = self.skill_ref(terminal.and_then(|terminal| terminal.kind.as_deref()), crate::skills::WORKER);
+                    bell.introduce(profile, &crate::board::introduction_with_skill(profile, self.client.url(), None, skill.as_deref()));
                 }
             }
         };
@@ -2005,12 +2044,22 @@ async fn goal_terms(client: &Client, goal: &str) -> Result<Option<at_proto::Goal
     Ok(crate::board::terms::from_labels(&detail.message.labels))
 }
 
-fn terms_words(goal: &str, labels: &BTreeMap<String, String>) -> Option<String> {
-    let terms = crate::board::terms::from_labels(labels).map(|terms| crate::board::terms::lead_words(goal, &terms, unix_now()));
+fn terms_words(goal: &str, labels: &BTreeMap<String, String>, compact: bool) -> Option<String> {
+    let terms = crate::board::terms::from_labels(labels).map(|terms| {
+        if compact {
+            crate::board::terms::lead_words_compact(&terms, unix_now())
+        } else {
+            crate::board::terms::lead_words(goal, &terms, unix_now())
+        }
+    });
     if !labels.contains_key(standing::RESTARTED_LABEL) {
         return terms;
     }
-    Some(format!("{} {}", terms.unwrap_or_default(), standing::restart_words(goal)))
+    if compact {
+        Some(format!("{} {}", terms.unwrap_or_default(), standing::restart_words_compact()))
+    } else {
+        Some(format!("{} {}", terms.unwrap_or_default(), standing::restart_words(goal)))
+    }
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -2687,6 +2736,11 @@ pub(crate) mod tests {
         assert_eq!(
             (labels.get("worker.harness").map(String::as_str), labels.get("worker.model").map(String::as_str), labels.get("worker.effort").map(String::as_str)),
             (Some("codex"), Some("gpt-6.2-sol"), Some("xhigh"))
+        );
+        let opened = lock(&glue.goals).opened.clone();
+        assert!(
+            opened.iter().any(|(_, introduction, _)| introduction.contains("Configured workers: codex (gpt-6.2-sol, effort xhigh).")),
+            "{opened:?}"
         );
 
         let claude = Role { harness: "claude".into(), model: None, effort: None };

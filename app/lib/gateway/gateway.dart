@@ -86,7 +86,14 @@ ServerMsg? decodeServerLine(String line) {
   }
 }
 
-/// Reconnect delays, in order, the last repeating.
+/// Redials made at once after a failure, before any [GatewayWaiting] shows.
+const gatewayAggressiveBackoff = [
+  Duration.zero,
+  Duration(milliseconds: 500),
+  Duration(seconds: 1),
+];
+
+/// Reconnect delays once those are spent, in order, the last repeating.
 const gatewayBackoff = [
   Duration(seconds: 5),
   Duration(seconds: 10),
@@ -102,7 +109,10 @@ final class GatewayClient {
     required this.hello,
     this.resume = _nothing,
     this.backoff = gatewayBackoff,
-    this.attemptTimeout = const Duration(seconds: 8),
+    this.aggressiveBackoff = gatewayAggressiveBackoff,
+    // Short, so the aggressive retries against a silent forward stay quick.
+    this.attemptTimeout = const Duration(seconds: 5),
+    this.onAttemptFailed,
   });
 
   /// Each call makes one fresh attempt: a new forward, then a new socket.
@@ -116,6 +126,10 @@ final class GatewayClient {
   final List<ClientMsg> Function() resume;
 
   final List<Duration> backoff;
+  final List<Duration> aggressiveBackoff;
+
+  /// A channel that opened ended without the host ever answering on it.
+  final void Function()? onAttemptFailed;
 
   /// How long the socket may take, and then the host's first line.
   final Duration attemptTimeout;
@@ -130,11 +144,14 @@ final class GatewayClient {
   // Set while a socket is open and the host has not said anything on it.
   Timer? _unanswered;
   int _failures = 0;
+  // True from the start of an attempt until the host answers it or it is dropped.
+  bool _attempting = false;
   // Bumped by every attempt and every drop, so an attempt that was overtaken
   // (Retry now while connecting) closes its own socket instead of orphaning it.
   int _generation = 0;
   bool _everLive = false;
   bool _closed = false;
+  bool _backgrounded = false;
   Duration? _waiting;
 
   Stream<ServerMsg> get messages => _messages.stream;
@@ -150,12 +167,31 @@ final class GatewayClient {
 
   void start() => _attempt();
 
-  /// The user pressed Retry now: try at once, whatever the countdown says.
+  /// The user pressed Retry now: try at once, whatever the countdown says, with
+  /// the aggressive retries to spend again.
   void retryNow() {
     if (_closed) return;
+    _failures = 0;
     _stopWaiting();
     _dropChannel();
     _attempt();
+  }
+
+  /// Behind, the OS throttles the network: a live connection is left alone, but
+  /// nothing redials and no failure counts. Back in front, an attempt in flight
+  /// is left to finish; a backoff or a drop held back there redials at once.
+  void setBackgrounded(bool value) {
+    if (_closed) return;
+    _backgrounded = value;
+    if (value) {
+      // [_waiting] stays, so the status still reads as it was last emitted.
+      _cancelTimers();
+    } else if (_attempting) {
+      // The platform reports one return twice; a second dial would kill the first.
+      _failures = 0;
+    } else if (_channel == null) {
+      retryNow();
+    }
   }
 
   /// False when there is no connection to write to: the message is dropped.
@@ -176,6 +212,7 @@ final class GatewayClient {
 
   void _dropChannel() {
     _generation += 1;
+    _attempting = false;
     _unanswered?.cancel();
     _unanswered = null;
     _lines?.cancel();
@@ -188,6 +225,7 @@ final class GatewayClient {
   Future<void> _attempt() async {
     if (_closed) return;
     _waiting = null;
+    _attempting = true;
     final generation = ++_generation;
     _statuses.add(Attempting(first: !_everLive));
     GatewayChannel channel;
@@ -222,32 +260,49 @@ final class GatewayClient {
   void _onLine(String line) {
     final msg = decodeServerLine(line);
     if (msg == null) return;
-    if (_unanswered != null) _answered();
+    // A refused Hello is not an answer: counting it would redial without pause.
+    if (_unanswered != null && msg is! RefusedMsg) _answered();
     _messages.add(msg);
   }
 
   void _answered() {
     _unanswered?.cancel();
     _unanswered = null;
+    _attempting = false;
     _failures = 0;
     _everLive = true;
     _statuses.add(const GatewayLive());
   }
 
   void _stopWaiting() {
+    _cancelTimers();
+    _waiting = null;
+  }
+
+  void _cancelTimers() {
     _countdown?.cancel();
     _countdown = null;
     _waitTimer?.cancel();
     _waitTimer = null;
-    _waiting = null;
   }
 
   void _fail() {
     if (_closed) return;
+    final unanswered = _unanswered != null;
     _dropChannel();
-    _failures += 1;
-    final delay = backoff[_failures.clamp(1, backoff.length) - 1];
+    if (unanswered) onAttemptFailed?.call();
     _stopWaiting();
+    if (_backgrounded) {
+      _statuses.add(Attempting(first: !_everLive));
+      return;
+    }
+    _failures += 1;
+    if (_failures <= aggressiveBackoff.length) {
+      _statuses.add(Attempting(first: !_everLive));
+      _waitTimer = Timer(aggressiveBackoff[_failures - 1], _attempt);
+      return;
+    }
+    final delay = backoff[(_failures - aggressiveBackoff.length).clamp(1, backoff.length) - 1];
     _waiting = delay;
     _statuses.add(GatewayWaiting(attempt: _failures, remaining: delay));
     // The attempt is timed exactly; the ticker only drives the countdown label.

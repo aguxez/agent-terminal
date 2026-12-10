@@ -139,6 +139,21 @@ pub fn lead_words(goal: &str, terms: &GoalTerms, now: i64) -> String {
     )
 }
 
+/// Compact terms summary for a lead that has the `redil-lead` skill installed.
+pub fn lead_words_compact(terms: &GoalTerms, now: i64) -> String {
+    let back = match terms.back {
+        Some(back) if back > now => format!("~{}m", (back - now).div_euclid(60).max(1)),
+        Some(_) => "now".to_owned(),
+        None => "no_rush".to_owned(),
+    };
+    format!(
+        " Terms: done={}, access={}, ask={}, back={back}.",
+        done_word(terms.done),
+        access_word(terms.access),
+        ask_word(terms.ask),
+    )
+}
+
 /// When each resting terminal was first seen resting in its current state,
 /// by pane: `(episode, first seen ms)`. herdr's `since` counts state changes
 /// rather than time, so the time a rest began is the host's own.
@@ -231,6 +246,22 @@ mod tests {
         assert!(!words.contains(READBACK_LABEL), "{words}");
         let full = lead_words("40", &GoalTerms { access: Access::Full, back: None, ..terms() }, 0);
         assert!(!full.contains("off the goal's branch") && full.contains("no rush"), "{full}");
+    }
+
+    #[test]
+    fn compact_terms_keep_every_dynamic_setting_without_boilerplate() {
+        assert_eq!(
+            lead_words_compact(&terms(), 10_000 - 72 * 60),
+            " Terms: done=pr, access=branch, ask=at_back, back=~72m."
+        );
+        assert_eq!(
+            lead_words_compact(&GoalTerms { done: DoneMeans::Merge, access: Access::Full, ask: AskWhen::RightAway, back: None }, 0),
+            " Terms: done=merge, access=full, ask=right_away, back=no_rush."
+        );
+        assert_eq!(
+            lead_words_compact(&GoalTerms { done: DoneMeans::Report, access: Access::Ask, ask: AskWhen::AtBack, back: Some(50) }, 100),
+            " Terms: done=report, access=ask, ask=at_back, back=now."
+        );
     }
 
     fn terminal(pane: &str, goal: &str, parent: Option<&str>, status: Status, since: u64) -> Terminal {

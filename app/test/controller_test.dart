@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:at_native/at_native.dart' show LinkState;
 import 'package:redil/app_controller.dart';
 import 'package:redil/native/fake_at_native.dart';
 import 'package:redil/notify/key.dart';
@@ -131,6 +132,7 @@ void main() {
 
     test('given while it is away, they wait and go in order when it is back', () async {
       final (controller, gw, native) = await _live();
+      gw.away = true;
       await gw.dropConnections();
       await _until(() => controller.state.connection != Connection.live);
 
@@ -143,6 +145,7 @@ void main() {
       expect(controller.state.mutations.of<GoalActing>(), hasLength(3));
       expect(gw.received.whereType<GoalActMsg>(), isEmpty);
 
+      gw.away = false;
       await _until(() => gw.received.whereType<GoalActMsg>().length == 3, ms: 8000);
       final went = [
         for (final msg in gw.received)
@@ -155,6 +158,63 @@ void main() {
       expect(controller.state.sentBack?.stale, 0);
       await _close(controller, gw, native);
     });
+  });
+
+  test('Retry wakes a link that is not connected, and leaves a connected one', () async {
+    final (controller, gw, native) = await _live();
+    final link = native.link!;
+    controller.retry();
+    expect(link.networkChanges, 0);
+    link.emit(LinkState.reconnecting);
+    controller.retry();
+    expect(link.networkChanges, 1);
+    await _close(controller, gw, native);
+  });
+
+  test('coming back wakes a reconnecting link once, and never a connected one', () async {
+    final (controller, gw, native) = await _live();
+    final link = native.link!;
+    controller
+      ..backgrounded()
+      ..shown()
+      ..resumed();
+    expect(link.networkChanges, 0);
+    link.emit(LinkState.reconnecting);
+    controller
+      ..backgrounded()
+      ..shown()
+      ..resumed();
+    expect(link.networkChanges, 1);
+    await _close(controller, gw, native);
+  });
+
+  test('resumed asks for nothing while the host is away', () async {
+    final (controller, gw, native) = await _live();
+    controller.watch('w1:p1');
+    await _until(() => gw.received.whereType<Watch>().isNotEmpty);
+    gw.away = true;
+    await gw.dropConnections();
+    await _until(() => controller.state.connection != Connection.live);
+    final synced = controller.state.synced;
+    controller.resumed();
+    expect(controller.state.synced, synced);
+    expect(gw.received.whereType<Unwatch>(), isEmpty);
+    await _close(controller, gw, native);
+  });
+
+  test('a sync wait left behind never redials the link', () async {
+    final (controller, gw, native) = await _live();
+    controller
+      ..watch('w1:p1')
+      ..backgrounded();
+    final connections = gw.connections;
+    // Past both patiences: the resync and then the redial.
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    controller.shown();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(gw.connections, connections);
+    expect(gw.received.whereType<Watch>(), hasLength(1));
+    await _close(controller, gw, native);
   });
 
   test('the link coming up leaves exactly one gateway connection open', () async {

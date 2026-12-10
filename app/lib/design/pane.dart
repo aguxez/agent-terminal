@@ -14,6 +14,21 @@ final ValueNotifier<bool> atPaneDocked = ValueNotifier<bool>(false);
 /// it, asked when a sheet opens so it stays over the canvas's own column.
 final Set<ValueGetter<double>> atGoalLanes = {};
 
+/// Marks the three-region desktop shell (decision CQ) so [AtPaneSeat] gives up
+/// no extra column when [atSheet] opens a right-hand overlay pane, and [atSheet]
+/// reads the root window width rather than an inner region's [MediaQuery].
+class AtDeskScope extends InheritedWidget {
+  const AtDeskScope({super.key, this.active = true, required super.child});
+
+  final bool active;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AtDeskScope>()?.active ?? false;
+
+  @override
+  bool updateShouldNotify(AtDeskScope old) => old.active != active;
+}
+
 /// Tells a sheet body it is drawn in a docked pane rather than in a bottom
 /// sheet: no grab bar, no top edge, because the pane has a left one.
 class AtPaneScope extends InheritedWidget {
@@ -41,8 +56,9 @@ class AtPaneSeat extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: atPaneDocked,
       builder: (context, docked, child) {
+        final onDesk = AtDeskScope.of(context);
         final size = MediaQuery.sizeOf(context);
-        final seat = (localDocked || docked) && atDocksBeside(size.width, size.height)
+        final seat = !onDesk && (localDocked || docked) && atDocksBeside(size.width, size.height)
             ? atPaneWidth(size.width)
             : 0.0;
         return AnimatedPadding(
@@ -69,6 +85,11 @@ Future<T?> atSheet<T>({
   AnimationStyle? sheetAnimationStyle,
   bool enableDrag = true,
 }) async {
+  if (AtDeskScope.of(context)) {
+    final navigator = Navigator.of(context);
+    final rootWidth = MediaQuery.sizeOf(navigator.context).width;
+    return navigator.push<T>(_AtPaneRoute<T>(builder: builder, width: atPaneWidth(rootWidth)));
+  }
   final size = MediaQuery.sizeOf(context);
   final width = size.width;
   final beside =

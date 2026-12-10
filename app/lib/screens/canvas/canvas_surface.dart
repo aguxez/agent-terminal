@@ -1107,6 +1107,26 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
     });
   }
 
+  double _trackpadFrom = 1;
+
+  void _trackpadStart(PointerPanZoomStartEvent event) {
+    _controller.stop();
+    _provisional = false;
+    _trackpadFrom = _controller.camera.value.scale;
+  }
+
+  /// A Mac trackpad sends its two-finger pan and pinch here, not as scrolls.
+  void _trackpad(PointerPanZoomUpdateEvent event) {
+    final camera = _controller.camera.value;
+    if (event.scale == 1) {
+      _controller.jump(_controller.kept(camera.translated(event.localPanDelta)));
+      return;
+    }
+    final scale = (_trackpadFrom * event.scale).clamp(minScale, maxScale);
+    final focus = event.localPosition + event.localPan;
+    _controller.jump(Camera.placing(camera.toWorld(focus - event.localPanDelta), focus, scale));
+  }
+
   /// A tap that landed on nothing: from far away it goes to the goal under it,
   /// else it only puts things down. A second one on the same spot types a
   /// thought there; it is counted here, since a double tap recognizer would
@@ -1598,6 +1618,8 @@ class _CanvasSurfaceState extends State<CanvasSurface> with TickerProviderStateM
                           onPointerUp: (event) => _fingers.remove(event.pointer),
                           onPointerCancel: (event) => _fingers.remove(event.pointer),
                           onPointerSignal: _wheel,
+                          onPointerPanZoomStart: _trackpadStart,
+                          onPointerPanZoomUpdate: _trackpad,
                           child: RawGestureDetector(
                             behavior: HitTestBehavior.opaque,
                             excludeFromSemantics: true,

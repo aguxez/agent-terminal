@@ -205,39 +205,44 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
     if (_manualSsh && widget.sshKeys != null && widget.onSaveManualSsh != null) {
       return ColoredBox(
         color: AtColors.bg,
-        child: SafeArea(
-          child: SingleChildScrollView(
-            child: ManualSshPanel(
-              sshKeys: widget.sshKeys!,
-              probe: widget.probeSsh ?? defaultSshProbe,
-              onBackToQr: () {
-                setState(() => _manualSsh = false);
-                _syncCamera();
-              },
-              onSave: ({
-                required String sshHost,
-                required int sshPort,
-                required String sshUser,
-                required String session,
-                required int gatewayPort,
-                required String hostKeyFingerprint,
-                String? hostKeyType,
-                SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
-              }) async {
-                await widget.onSaveManualSsh!(
-                  sshHost: sshHost,
-                  sshPort: sshPort,
-                  sshUser: sshUser,
-                  session: session,
-                  gatewayPort: gatewayPort,
-                  hostKeyFingerprint: hostKeyFingerprint,
-                  hostKeyType: hostKeyType,
-                  kexPolicy: kexPolicy,
-                );
-                if (!mounted) return;
-                final onPaired = widget.onPaired ?? widget.onBack;
-                onPaired?.call();
-              },
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AtSizes.colMax),
+            child: SafeArea(
+              child: SingleChildScrollView(
+                child: ManualSshPanel(
+                  sshKeys: widget.sshKeys!,
+                  probe: widget.probeSsh ?? defaultSshProbe,
+                  onBackToQr: () {
+                    setState(() => _manualSsh = false);
+                    _syncCamera();
+                  },
+                  onSave: ({
+                    required String sshHost,
+                    required int sshPort,
+                    required String sshUser,
+                    required String session,
+                    required int gatewayPort,
+                    required String hostKeyFingerprint,
+                    String? hostKeyType,
+                    SshKexPolicy kexPolicy = SshKexPolicy.postQuantumOnly,
+                  }) async {
+                    await widget.onSaveManualSsh!(
+                      sshHost: sshHost,
+                      sshPort: sshPort,
+                      sshUser: sshUser,
+                      session: session,
+                      gatewayPort: gatewayPort,
+                      hostKeyFingerprint: hostKeyFingerprint,
+                      hostKeyType: hostKeyType,
+                      kexPolicy: kexPolicy,
+                    );
+                    if (!mounted) return;
+                    final onPaired = widget.onPaired ?? widget.onBack;
+                    onPaired?.call();
+                  },
+                ),
+              ),
             ),
           ),
         ),
@@ -245,9 +250,12 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
     }
     return ColoredBox(
       color: AtColors.bg,
-      child: SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AtSizes.colMax),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _head(cameraOff: cameraOff),
@@ -347,8 +355,10 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
                     onPressed: widget.onBack,
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
+        ),
         ),
       ),
     );
@@ -429,11 +439,15 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
 
   Widget _viewfinder(MobileScannerState? camera) {
     final pairing = _view == ConnectState.pairing;
+    // connect.html bounds the viewfinder to `--vf: min(100%, 300px)`, centered.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AtSpace.edgeSheet),
-      child: AspectRatio(
-        aspectRatio: 1,
-        child: Stack(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 300),
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: Stack(
           children: [
             Positioned.fill(
               child: ColoredBox(
@@ -505,6 +519,8 @@ class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserv
                 ),
               ),
           ],
+        ),
+          ),
         ),
       ),
     );

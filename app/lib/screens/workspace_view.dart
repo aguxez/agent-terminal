@@ -106,12 +106,16 @@ class WorkspaceScreen extends StatefulWidget {
     this.onStartLead,
     this.onOpenStarted,
     this.onClearStartNotes,
+    this.showBack = true,
     super.key,
   });
 
   final AppState state;
   final String workspaceId;
   final VoidCallback onBack;
+
+  /// False on the desk, where the rail is Home (decision CQ).
+  final bool showBack;
 
   /// A goal's head: its number, without `#`.
   final ValueChanged<String> onOpenGoal;
@@ -907,6 +911,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       where: '// ${widget.state.host} [ ${widget.state.session} ]',
       name: workspace.label,
       onBack: widget.onBack,
+      showBack: widget.showBack,
       questions: attention.asks.length,
       waiting: attention.waiting,
       moved: attention.moved.length,

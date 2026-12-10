@@ -103,6 +103,15 @@ pub trait Adapter: Sync {
     /// typed through the composer like any prompt: a lead starts each goal
     /// clean (channels plan, phase 5).
     fn fresh_command(&self) -> &'static str;
+    /// Where this harness discovers user-level skills, relative to the user's
+    /// home directory (for Hermes, relative to `$HERMES_HOME` when set, where
+    /// its skills live under `skills`).
+    fn skills_dir(&self) -> &'static str;
+    /// How a prompt names skill `name` for this harness (Codex triggers skills
+    /// with `$<name>`; the rest match the bare name).
+    fn skill_ref(&self, name: &str) -> String {
+        name.to_owned()
+    }
     /// Where this harness lists the models it can run, and how that reads
     /// into models; the host does the reading.
     fn models_read(&self) -> models::ModelsRead;

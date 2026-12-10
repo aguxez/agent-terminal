@@ -253,6 +253,11 @@ pub fn restart_words(goal: &str) -> String {
     )
 }
 
+/// Compact restart note for a lead that has the `redil-lead` skill installed.
+pub fn restart_words_compact() -> &'static str {
+    "Restarted: previous lead exited; carry on from its thread, tasks and folder."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

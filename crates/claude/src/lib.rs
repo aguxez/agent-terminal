@@ -76,6 +76,10 @@ impl Adapter for Claude {
         "/clear"
     }
 
+    fn skills_dir(&self) -> &'static str {
+        ".claude/skills"
+    }
+
     /// Every preset rests on the guard's hook, in one `--settings` file that
     /// layers over the person's own: the mode alone lets a push or a delete
     /// through under `acceptEdits` and the bypass modes. No deny rule names a

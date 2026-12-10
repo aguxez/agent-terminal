@@ -2467,7 +2467,14 @@ impl Host {
         if folder.is_empty() {
             return;
         }
-        let prompt = crate::board::introduction(&binding.profile, &binding.url, Some(&folder));
+        let skill = self.launch_roots.as_ref().and_then(|roots| {
+            let skills = crate::skills::SkillRoots {
+                user_home: roots.user_home.clone(),
+                hermes_home: Some(roots.hermes_base.clone()),
+            };
+            skills.skill_ref(kind, crate::skills::WORKER)
+        });
+        let prompt = crate::board::introduction_with_skill(&binding.profile, &binding.url, Some(&folder), skill.as_deref());
         if let Err(error) = self.ring(pane, &prompt).await {
             eprintln!("telling {kind} in {pane} its board profile failed: {error:#}");
         }
@@ -3569,6 +3576,7 @@ pub async fn run(options: ServeOptions) -> Result<()> {
             .with_driver_kinds(options.driver_kinds.clone())
             .with_agents(agents.clone())
             .with_channel_settings(channel_settings.clone())
+            .with_skills(crate::skills::SkillRoots::discover(options.hermes_home.as_ref().map(|own| own.home.as_path())))
             .with_cursor(crate::board::cursor::Cursor::default_path().ok().map(crate::board::cursor::Cursor::at)),
         )
     });

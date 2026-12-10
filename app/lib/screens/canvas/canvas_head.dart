@@ -16,6 +16,7 @@ class CanvasHead extends StatelessWidget {
     required this.where,
     required this.name,
     required this.onBack,
+    this.showBack = true,
     this.questions = 0,
     this.waiting = 0,
     this.moved = 0,
@@ -30,6 +31,9 @@ class CanvasHead extends StatelessWidget {
   final String where;
   final String name;
   final VoidCallback onBack;
+
+  /// False on the desk, where the rail is Home (decision CQ).
+  final bool showBack;
   final int questions;
 
   /// What waits on you: questions, stalled goals and finished work.
@@ -54,7 +58,7 @@ class CanvasHead extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       constraints: const BoxConstraints(minHeight: 56),
-      padding: const EdgeInsets.fromLTRB(AtSpace.space1, 0, AtSpace.space2, 0),
+      padding: EdgeInsets.fromLTRB(showBack ? AtSpace.space1 : AtSpace.space3, 0, AtSpace.space2, 0),
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AtColors.line))),
       child: LayoutBuilder(builder: (context, box) {
         final back = TextFieldTapRegion(
@@ -108,13 +112,13 @@ class CanvasHead extends StatelessWidget {
         final settings = onSettings == null
             ? const SizedBox.square(dimension: AtSizes.hit)
             : _Key(label: 'Channel settings', onTap: onSettings!, child: Glyph(GlyphShape.settings, size: 18, color: AtColors.mu));
-        var taken = 2 * AtSizes.hit + AtSpace.space1;
+        var taken = AtSizes.hit + (showBack ? AtSizes.hit + AtSpace.space1 : 0);
         if (waiting + moved > 0 && onWaiting != null) {
           taken += lineWidth(context, count, AtText.mono) + 2 * AtSpace.space3;
           if (waiting > 0) taken += StatusDot.size + AtSpace.space2;
         }
         if (onFit != null) taken += math.max(AtSizes.hit, lineWidth(context, 'fit', AtText.mono) + 2 * AtSpace.space3);
-        final start = [back, const SizedBox(width: AtSpace.space1), title];
+        final start = [if (showBack) ...[back, const SizedBox(width: AtSpace.space1)], title];
         // At large text on a narrow phone the keys take a line of their own
         // rather than squeeze the workspace's name away.
         return box.maxWidth - taken >= _nameRoom

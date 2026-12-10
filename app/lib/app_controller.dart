@@ -126,6 +126,8 @@ final class AppController extends ChangeNotifier {
   /// asks again, and then once more before it redials.
   final Duration syncPatience;
   Timer? _syncTimer;
+  bool _backgrounded = false;
+  DateTime? _linkWoken;
 
   /// How long an answer, a stop or a tell-again stays drawn with the host not
   /// showing it: then the screens read as the host has it, to be asked again.
@@ -220,7 +222,15 @@ final class AppController extends ChangeNotifier {
     });
     // The forward's port outlives osewa reconnects; one per link is enough.
     Future<int>? port;
+    // A cached forward may be what the host never answers on. A forward cannot
+    // be closed on its own, so it is replaced once per outage, not per attempt.
+    var replaced = false;
     final gateway = GatewayClient(
+      onAttemptFailed: () {
+        if (replaced || link.state != LinkState.connected) return;
+        replaced = true;
+        port = null;
+      },
       connect: () async {
         final local = port ??= link.forward('localhost', pairing.gatewayPort);
         try {
@@ -284,7 +294,10 @@ final class AppController extends ChangeNotifier {
     }
     mediaPreviews.fetcher = _fetchPreview;
     _messages = gateway.messages.listen(_onServerMsg);
-    _statuses = gateway.statuses.listen(_onStatus);
+    _statuses = gateway.statuses.listen((status) {
+      if (status is GatewayLive) replaced = false;
+      _onStatus(status);
+    });
     gateway.start();
     _apply(const ConnectionEvent(Connection.connecting));
   }
@@ -464,6 +477,8 @@ final class AppController extends ChangeNotifier {
 
   void retry() {
     _apply(const ConnectionEvent(Connection.reconnecting));
+    final link = _link;
+    if (link != null && link.state != LinkState.connected) link.networkChanged();
     _gateway?.retryNow();
   }
 
@@ -649,7 +664,10 @@ final class AppController extends ChangeNotifier {
   /// Ask for every channel the phone has open again; the host forgets what it
   /// last sent on this connection.
   void resumed() {
+    shown();
     unawaited(_registerPushIfDue());
+    // Short of live, the next Welcome asks for everything again.
+    if (_state.connection != Connection.live) return;
     for (final pane in _watched) {
       _resync(pane);
     }
@@ -657,6 +675,39 @@ final class AppController extends ChangeNotifier {
       _gateway?.send(UnwatchChannel(channel));
       _gateway?.send(WatchChannel(channel));
     }
+  }
+
+  /// The app is on screen again.
+  void shown() => _setBackgrounded(false);
+
+  /// The app left the screen, on a system that throttles it there.
+  void backgrounded() {
+    // Voice stays up behind, over this link.
+    if ((_voice?.phase ?? VoicePhase.off) != VoicePhase.off) return;
+    // A patience that ran out behind would redial a healthy link on return.
+    _stopSyncTimer();
+    _syncAsked.clear();
+    _syncRetried.clear();
+    _linkWoken = null;
+    _setBackgrounded(true);
+  }
+
+  void _setBackgrounded(bool value) {
+    _backgrounded = value;
+    final link = _link;
+    if (link is SshLink) {
+      link.setBackgrounded(value);
+    } else if (!value && link != null && link.state == LinkState.reconnecting) {
+      // osewa would otherwise sit out its own backoff. One return reports both
+      // shown and resumed, and a second wake would restart the first's dial.
+      final now = DateTime.now();
+      final last = _linkWoken;
+      if (last == null || now.difference(last) >= const Duration(seconds: 1)) {
+        _linkWoken = now;
+        link.networkChanged();
+      }
+    }
+    _gateway?.setBackgrounded(value);
   }
 
   /// Unwatch then Watch: the host forgets what it last sent and sends it all.
@@ -671,14 +722,14 @@ final class AppController extends ChangeNotifier {
     final now = DateTime.now();
     var next = _state;
     for (final pane in panes) {
-      _syncAsked[pane] = now;
+      if (!_backgrounded) _syncAsked[pane] = now;
       next = syncing(next, pane);
     }
     if (!identical(next, _state)) {
       _state = next;
       _notify();
     }
-    _syncTimer ??= Timer.periodic(syncPatience ~/ 4, (_) => _checkSync());
+    if (!_backgrounded) _syncTimer ??= Timer.periodic(syncPatience ~/ 4, (_) => _checkSync());
   }
 
   /// Turns that never come leave the chat frozen with no sign of it; ask
@@ -1683,6 +1734,28 @@ final class AppController extends ChangeNotifier {
   Future<void> setCanvasTaught() async {
     if (_settings.canvasTaught) return;
     _settings = _settings.copyWith(canvasTaught: true);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  Future<void> setDeskRail(DeskRailMode mode) async {
+    if (_settings.deskRail == mode) return;
+    _settings = _settings.copyWith(deskRail: mode);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  /// The desk's pane width; null goes back to the default.
+  Future<void> setDeskPaneWidth(double? width) async {
+    if (_settings.deskPaneWidth == width) return;
+    _settings = _settings.copyWith(deskPaneWidth: () => width);
+    _notify();
+    await settingsStore.write(_settings);
+  }
+
+  Future<void> setDeskWorkspace(String? workspaceId) async {
+    if (_settings.deskWorkspace == workspaceId) return;
+    _settings = _settings.copyWith(deskWorkspace: () => workspaceId);
     _notify();
     await settingsStore.write(_settings);
   }

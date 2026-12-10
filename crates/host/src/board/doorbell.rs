@@ -201,14 +201,24 @@ impl Note {
     /// The one line the agent gets: short, and naming the command that acts on
     /// it, because the agent has no other way to know what happened.
     pub fn line(&self) -> String {
+        self.line_with_skills(None, None)
+    }
+
+    /// Like [`Note::line`], using compact wording when the target harness has
+    /// `redil-lead` (`lead_skill`) or `redil-worker` (`worker_skill`) installed.
+    pub fn line_with_skills(&self, lead_skill: Option<&str>, worker_skill: Option<&str>) -> String {
         match self {
             Note::Ready { id, channel, .. } => {
-                format!(
-                    "board: task #{id} is ready in channel {channel}; read it with vb read {id}, \
-                     claim it with vb tasks claim {id}, then do it and complete it with vb tasks complete {id}. \
-                     {}",
-                    ask(id)
-                )
+                if let Some(skill) = worker_skill {
+                    format!("board: task #{id} is ready in channel {channel} (follow {skill}).")
+                } else {
+                    format!(
+                        "board: task #{id} is ready in channel {channel}; read it with vb read {id}, \
+                         claim it with vb tasks claim {id}, then do it and complete it with vb tasks complete {id}. \
+                         {}",
+                        ask(id)
+                    )
+                }
             }
             Note::Mention { id, channel, .. } => {
                 format!("board: you were mentioned in #{id} in channel {channel}; read it with vb read {id}")
@@ -221,14 +231,24 @@ impl Note {
                 let on = task.as_ref().map(|task| format!(" on task #{task}")).unwrap_or_default();
                 format!("board: a message for you, {who}, in #{id}{on} in channel {channel}; read it with vb read {id}")
             }
-            Note::Opened { goal, channel, terms } => format!(
-                "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
-                 Read it with vb read {goal} and claim it with vb tasks claim {goal}. Plan it into tasks: every task \
-                 you create belongs to this goal, and the host starts workers for them. Replies in its thread are \
-                 for you. Complete it with vb tasks complete {goal} once its work is done. {}{}",
-                ask(goal),
-                terms.as_deref().map(|terms| format!(".{terms}")).unwrap_or_default()
-            ),
+            Note::Opened { goal, channel, terms } => {
+                if lead_skill.is_some() {
+                    format!(
+                        "board: you lead goal #{goal} in channel {channel}.{}",
+                        terms.as_deref().unwrap_or_default()
+                    )
+                } else {
+                    format!(
+                        "board: you lead goal #{goal} in channel {channel}, a task the person owns that is assigned to you. \
+                         Read it with vb read {goal} and claim it with vb tasks claim {goal}. Orchestrate by breaking it into \
+                         tasks and delegating implementation to workers rather than doing it yourself: every task \
+                         you create belongs to this goal, and the host starts workers for them. Replies in its thread are \
+                         for you. Complete it with vb tasks complete {goal} once its work is done. {}{}",
+                        ask(goal),
+                        terms.as_deref().map(|terms| format!(".{terms}")).unwrap_or_default()
+                    )
+                }
+            }
             Note::Nudge { id, .. } => format!(
                 "board: you hold task #{id} and have been idle for {} min; finish and complete it, or ask with vb tasks block {id} \"<question>\"",
                 crate::board::stuck::STUCK / 60
@@ -311,6 +331,9 @@ pub struct Doorbell {
     /// Whether driver workers are on: the host hands a driver its tasks over
     /// its socket, so its terminal is never typed into.
     drivers: bool,
+    /// Where harness skills live on disk, so rings can reference installed
+    /// Redil skills instead of repeating inline instructions.
+    skills: Option<crate::skills::SkillRoots>,
 }
 
 impl Doorbell {
@@ -321,6 +344,17 @@ impl Doorbell {
     pub fn with_drivers(mut self, on: bool) -> Self {
         self.drivers = on;
         self
+    }
+
+    pub fn with_skills(mut self, skills: Option<crate::skills::SkillRoots>) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    fn skill_for(&self, terminal: &Terminal, skill: &str) -> Option<String> {
+        let roots = self.skills.as_ref()?;
+        let kind = terminal.kind.as_deref()?;
+        roots.skill_ref(kind, skill)
     }
 
     fn rings(&self, terminal: &Terminal) -> bool {
@@ -523,9 +557,12 @@ impl Doorbell {
             return None;
         }
         let introduction = self.introductions.remove(&terminal.profile);
+        let lead_skill = self.skill_for(terminal, crate::skills::LEAD);
+        let worker_skill = self.skill_for(terminal, crate::skills::WORKER);
+        let body = note.line_with_skills(lead_skill.as_deref(), worker_skill.as_deref());
         let line = match &introduction {
-            Some(sentence) => format!("{sentence} {}", note.line()),
-            None => note.line(),
+            Some(sentence) => format!("{sentence} {body}"),
+            None => body,
         };
         Some(Ring {
             pane: terminal.pane.clone(),
@@ -712,6 +749,7 @@ mod tests {
         let opened = |terms: Option<&str>| Note::Opened { goal: "40".into(), channel: "redil".into(), terms: terms.map(str::to_owned) };
         let ask = "If you need an answer, put the task on hold with vb tasks block 40 \"<question>\", not on your screen";
         let ring = Doorbell::new().note(opened(None), std::slice::from_ref(&lead)).expect("a ring");
+        assert!(ring.line.contains("Orchestrate by breaking it into tasks and delegating implementation to workers rather than doing it yourself"), "{}", ring.line);
         assert!(ring.line.ends_with(ask), "{}", ring.line);
         let ring = Doorbell::new().note(opened(Some(" Its terms: report.")), &[lead]).expect("a ring");
         assert!(ring.line.ends_with(&format!("{ask}. Its terms: report.")), "{}", ring.line);
@@ -1113,5 +1151,41 @@ mod tests {
         let rings = bell.observe(&idle);
         assert_eq!(rings.len(), 1, "the mention in the same thread still rings");
         assert!(matches!(rings[0].note, Note::Mention { ref id, .. } if id == "15"));
+    }
+
+    #[test]
+    fn doorbell_uses_installed_skills_for_ready_and_opened_and_falls_back_when_absent() {
+        let dir = std::env::temp_dir().join(format!("redil-bell-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = crate::skills::SkillRoots { user_home: dir.clone(), hermes_home: None };
+        crate::skills::install(&roots, &crate::skills::select(&["codex"])).expect("install for codex only");
+
+        let mut codex = Terminal::test("t1", "codex-2");
+        codex.kind = Some("codex".into());
+        let mut claude = Terminal::test("t2", "claude-2");
+        claude.kind = Some("claude".into());
+
+        let mut bell = Doorbell::new().with_skills(Some(roots));
+        let codex_ring = bell.note(ready("12", Some("local:user:ada+codex-2")), &[codex.clone(), claude.clone()]).expect("codex ring");
+        assert_eq!(codex_ring.line, "board: task #12 is ready in channel redil (follow $redil-worker).");
+
+        let claude_ring = bell.note(ready("13", Some("local:user:ada+claude-2")), &[codex.clone(), claude.clone()]).expect("claude ring");
+        assert!(claude_ring.line.contains("claim it with vb tasks claim 13"), "claude falls back: {}", claude_ring.line);
+
+        let mut codex_lead = Terminal::test("t3", "codex-lead");
+        codex_lead.kind = Some("codex".into());
+        codex_lead.goal = Some("40".into());
+        let opened = Note::Opened {
+            goal: "40".into(),
+            channel: "redil".into(),
+            terms: Some(" Terms: done=merge, access=full, ask=right_away, back=no_rush.".into()),
+        };
+        let lead_ring = bell.note(opened, &[codex_lead]).expect("lead ring");
+        assert_eq!(
+            lead_ring.line,
+            "board: you lead goal #40 in channel redil. Terms: done=merge, access=full, ask=right_away, back=no_rush."
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

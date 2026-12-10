@@ -33,6 +33,9 @@ final class FakeAtNative implements AtNative {
   final List<String> _rawText;
   final Map<String, ServerSocket> _proxies = {};
 
+  /// The link opened last, for a test to drop and to ask what woke it.
+  FakeOsewaLink? link;
+
   @override
   String buildInfo() => info;
 
@@ -47,7 +50,7 @@ final class FakeAtNative implements AtNative {
 
   @override
   OsewaLink openLink(LinkOptions options) =>
-      FakeOsewaLink._(this, connectDelay, _rawText);
+      link = FakeOsewaLink._(this, connectDelay, _rawText);
 
   @override
   WritableRawTerminal createTerminal({required int cols, required int rows}) =>
@@ -155,8 +158,15 @@ final class FakeOsewaLink implements OsewaLink {
     return session;
   }
 
+  int networkChanges = 0;
+
+  void emit(LinkState next) {
+    _state = next;
+    _states.add(next);
+  }
+
   @override
-  void networkChanged() {}
+  void networkChanged() => networkChanges += 1;
 
   @override
   void close() {

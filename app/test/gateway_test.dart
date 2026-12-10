@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:redil/gateway/gateway.dart';
@@ -160,6 +161,7 @@ void main() {
       connect: () => SocketChannel.connect('127.0.0.1', silent.port),
       hello: _hello,
       attemptTimeout: const Duration(milliseconds: 60),
+      aggressiveBackoff: const [],
       backoff: const [Duration(milliseconds: 40), Duration(milliseconds: 70)],
     );
     final statuses = <GatewayStatus>[];
@@ -193,6 +195,7 @@ void main() {
           throw const SocketException('refused');
         },
         hello: _hello,
+        aggressiveBackoff: const [],
       );
       final waits = <Duration>[];
       final sub = client.statuses.listen((s) {
@@ -250,6 +253,7 @@ void main() {
         return SocketChannel.connect('127.0.0.1', gw.port);
       },
       hello: _hello,
+      aggressiveBackoff: const [],
       backoff: const [Duration(milliseconds: 40), Duration(seconds: 5)],
     );
     final waits = <Duration>[];
@@ -268,4 +272,245 @@ void main() {
     await client.dispose();
     await gw.stop();
   });
+
+  /// A client every attempt of which is refused until [reachable] is set.
+  ({GatewayClient client, List<GatewayStatus> seen, int Function() attempts}) refused() {
+    var attempts = 0;
+    final client = GatewayClient(
+      connect: () async {
+        attempts += 1;
+        throw const SocketException('refused');
+      },
+      hello: _hello,
+    );
+    final seen = <GatewayStatus>[];
+    client.statuses.listen(seen.add);
+    return (client: client, seen: seen, attempts: () => attempts);
+  }
+
+  void spendAggressive(FakeAsync async) {
+    async.elapse(const Duration(milliseconds: 1500));
+    async.flushMicrotasks();
+  }
+
+  test('three redials at 0, 0.5 and 1 s stay Attempting, then the backoff starts', () {
+    fakeAsync((async) {
+      final g = refused();
+      g.client.start();
+      async.elapse(Duration.zero);
+      expect(g.attempts(), 2);
+      async.elapse(const Duration(milliseconds: 499));
+      expect(g.attempts(), 2);
+      async.elapse(const Duration(milliseconds: 1));
+      expect(g.attempts(), 3);
+      async.elapse(const Duration(milliseconds: 999));
+      expect(g.attempts(), 3);
+      expect(g.seen, everyElement(isA<Attempting>()));
+      expect(g.client.status, isA<Attempting>());
+      async.elapse(const Duration(milliseconds: 1));
+      expect(g.attempts(), 4);
+      expect((g.client.status as GatewayWaiting).remaining, const Duration(seconds: 5));
+      g.client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('Retry now gives three fresh redials', () {
+    fakeAsync((async) {
+      final g = refused();
+      g.client.start();
+      spendAggressive(async);
+      expect(g.client.status, isA<GatewayWaiting>());
+
+      g.client.retryNow();
+      spendAggressive(async);
+      expect(g.attempts(), 8);
+      expect((g.client.status as GatewayWaiting).remaining, const Duration(seconds: 5));
+      g.client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('in the background nothing redials or counts, and coming back redials at once', () {
+    fakeAsync((async) {
+      final g = refused();
+      g.client.setBackgrounded(true);
+      g.client.start();
+      async.elapse(const Duration(minutes: 5));
+      expect(g.attempts(), 1);
+      expect(g.client.status, isA<Attempting>());
+
+      g.client.setBackgrounded(false);
+      spendAggressive(async);
+      expect(g.attempts(), 5, reason: 'all three redials were still there to spend');
+      g.client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('a backoff wait is held in the background and skipped on the way back', () {
+    fakeAsync((async) {
+      final g = refused();
+      g.client.start();
+      spendAggressive(async);
+      expect(g.attempts(), 4);
+
+      g.client.setBackgrounded(true);
+      async.elapse(const Duration(minutes: 5));
+      expect(g.attempts(), 4);
+
+      g.client.setBackgrounded(false);
+      async.flushMicrotasks();
+      expect(g.attempts(), 5);
+      g.client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  /// onShow then onResume, milliseconds apart.
+  void shownTwice(GatewayClient client) => client
+    ..setBackgrounded(false)
+    ..setBackgrounded(false);
+
+  test('coming back leaves a connect or an unanswered channel in flight', () {
+    fakeAsync((async) {
+      var calls = 0;
+      final dial = Completer<GatewayChannel>();
+      final client = GatewayClient(
+        connect: () {
+          calls += 1;
+          return dial.future;
+        },
+        hello: _hello,
+      );
+      client.start();
+      shownTwice(client);
+      async.flushMicrotasks();
+      expect(calls, 1);
+
+      dial.complete(_SilentChannel());
+      async.flushMicrotasks();
+      shownTwice(client);
+      async.flushMicrotasks();
+      expect(calls, 1);
+      client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('coming back during a backoff dials once, however often it is reported', () {
+    fakeAsync((async) {
+      var calls = 0;
+      final dial = Completer<GatewayChannel>();
+      final client = GatewayClient(
+        connect: () async {
+          calls += 1;
+          if (calls <= 4) throw const SocketException('refused');
+          return dial.future;
+        },
+        hello: _hello,
+      );
+      client.start();
+      spendAggressive(async);
+      expect(client.status, isA<GatewayWaiting>());
+
+      client.setBackgrounded(true);
+      shownTwice(client);
+      async.flushMicrotasks();
+      expect(calls, 5);
+      client.dispose();
+      dial.complete(_SilentChannel());
+      async.flushMicrotasks();
+    });
+  });
+
+  test('a live link stays up through the background; one dropped there redials on return', () async {
+    final gw = await FakeGateway.start();
+    final client = GatewayClient(
+      connect: () => SocketChannel.connect('127.0.0.1', gw.port),
+      hello: _hello,
+    );
+    client.start();
+    await _settle();
+
+    client
+      ..setBackgrounded(true)
+      ..setBackgrounded(false);
+    await _settle();
+    expect(gw.connections, 1);
+    expect(client.send(const Watch('w1:p1')), isTrue);
+
+    client.setBackgrounded(true);
+    final statuses = <GatewayStatus>[];
+    final sub = client.statuses.listen(statuses.add);
+    await gw.dropConnections();
+    await _settle(300);
+    expect(gw.connections, 1);
+    expect(statuses.single, isA<Attempting>());
+
+    client.setBackgrounded(false);
+    await _settle();
+    expect(gw.connections, 2);
+    expect(statuses.last, isA<GatewayLive>());
+
+    await sub.cancel();
+    await client.dispose();
+    await gw.stop();
+  });
+
+  test('a channel the host never answers on is reported; a refused connect is not', () {
+    fakeAsync((async) {
+      var calls = 0;
+      var unanswered = 0;
+      final client = GatewayClient(
+        connect: () async {
+          calls += 1;
+          if (calls == 1) throw const SocketException('refused');
+          return _SilentChannel();
+        },
+        hello: _hello,
+        onAttemptFailed: () => unanswered += 1,
+      );
+      client.start();
+      async.elapse(Duration.zero);
+      expect(unanswered, 0);
+      async.elapse(const Duration(seconds: 5));
+      expect(unanswered, 1);
+      client.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('a refused Hello is not an answer, so it still backs off', () async {
+    final gw = await FakeGateway.start(welcomeLine: '{"type":"refused","reason":"old"}', fleetLine: '');
+    final client = GatewayClient(
+      connect: () => SocketChannel.connect('127.0.0.1', gw.port),
+      hello: _hello,
+      aggressiveBackoff: const [],
+    );
+    final seen = <GatewayStatus>[];
+    final sub = client.statuses.listen(seen.add);
+    client.start();
+    await _settle();
+    await gw.dropConnections();
+    await _settle();
+    expect(seen.whereType<GatewayLive>(), isEmpty);
+    expect(seen.last, isA<GatewayWaiting>());
+    await sub.cancel();
+    await client.dispose();
+    await gw.stop();
+  });
+}
+
+final class _SilentChannel implements GatewayChannel {
+  final _lines = StreamController<String>();
+
+  @override
+  Stream<String> get lines => _lines.stream;
+
+  @override
+  void send(String line) {}
+
+  @override
+  Future<void> close() => _lines.close();
 }

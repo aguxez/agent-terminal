@@ -50,7 +50,9 @@ abstract interface class SurfaceGesture {
 /// [surfaceLock] px when they go that way and ticks once at the arming share.
 /// A touch that goes any other way is left to scrolls and taps.
 class SurfaceSwipe extends OneSequenceGestureRecognizer {
-  SurfaceSwipe({required this.dir, super.debugOwner});
+  // A mouse drag selects text on a desktop; only a finger or pen swipes.
+  SurfaceSwipe({required this.dir, super.debugOwner})
+    : super(supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus});
 
   final int dir;
 

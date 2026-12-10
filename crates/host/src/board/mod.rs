@@ -125,7 +125,22 @@ pub const TASK_LABEL: &str = "task";
 
 /// Tell agents how to use the board when their tools cannot read the terminal's
 /// environment. Hermes also needs the terminal's working folder.
+#[cfg(test)]
 pub fn introduction(profile: &str, url: &str, folder: Option<&str>) -> String {
+    introduction_with_skill(profile, url, folder, None)
+}
+
+/// Like [`introduction`], replacing repeated board instructions with a reference
+/// to `skill` when that skill is installed for the agent's harness.
+pub fn introduction_with_skill(profile: &str, url: &str, folder: Option<&str>, skill: Option<&str>) -> String {
+    if let Some(skill) = skill {
+        let mut prompt = format!("Follow the {skill} skill. Profile: {profile}.");
+        if let Some(folder) = folder {
+            prompt.push_str(&format!(" Folder: {folder}."));
+        }
+        prompt.push_str(&format!(" Board: {url}."));
+        return prompt;
+    }
     let mut prompt = format!("You are board profile {profile}.");
     if let Some(folder) = folder {
         prompt.push_str(&format!(" Work in {folder}."));
@@ -159,7 +174,8 @@ impl LeadCli {
     pub fn hand_work(&self) -> String {
         let a2a = self.a2a();
         format!(
-            "Hand work to a worker with `{a2a} send new \"<what to do>\" --wait 540`; it returns the worker's reply, or a task id for `{a2a} wait <id>`. \
+            "Delegate implementation tasks to your workers with `{a2a} send new \"<what to do>\" --wait 540` \
+             instead of doing them yourself or using your own subagents; it returns the worker's reply, or a task id for `{a2a} wait <id>`. \
              Find related goals in this channel with `{a2a} goals` and link with `{a2a} link <goal-id>` so linked leads coordinate."
         )
     }
@@ -175,13 +191,57 @@ fn shell_word(word: &str) -> String {
     }
 }
 
+/// Compact summary of the worker role configured for a goal, e.g.
+/// `claude (sonnet, effort medium)` or `codex`.
+fn worker_summary(role: &crate::agents::Role) -> String {
+    let mut details = Vec::new();
+    if let Some(model) = &role.model {
+        details.push(model.to_string());
+    }
+    if let Some(effort) = &role.effort {
+        details.push(format!("effort {effort}"));
+    }
+    if details.is_empty() {
+        role.harness.clone()
+    } else {
+        format!("{} ({})", role.harness, details.join(", "))
+    }
+}
+
 /// A lead's introduction: [`introduction`], and with driver workers how to
 /// hand them work.
+#[cfg(test)]
 pub fn lead_introduction(profile: &str, url: &str, folder: Option<&str>, drivers: Option<&LeadCli>) -> String {
-    let mut prompt = introduction(profile, url, folder);
+    lead_introduction_with_skill(profile, url, folder, drivers, None, None)
+}
+
+/// Like [`lead_introduction`], replacing repeated lead and `a2a` instructions
+/// with `skill` when installed for the lead's harness while still passing the
+/// dynamic profile, folder, board URL, configured workers, and `a2a` command.
+pub fn lead_introduction_with_skill(
+    profile: &str,
+    url: &str,
+    folder: Option<&str>,
+    drivers: Option<&LeadCli>,
+    workers: Option<&crate::agents::Role>,
+    skill: Option<&str>,
+) -> String {
+    let mut prompt = introduction_with_skill(profile, url, folder, skill);
+    if let Some(role) = workers {
+        let summary = worker_summary(role);
+        if skill.is_some() {
+            prompt.push_str(&format!(" Workers: {summary}."));
+        } else {
+            prompt.push_str(&format!(" Configured workers: {summary}."));
+        }
+    }
     if let Some(cli) = drivers {
-        prompt.push(' ');
-        prompt.push_str(&cli.hand_work());
+        if skill.is_some() {
+            prompt.push_str(&format!(" A2A: `{}`.", cli.a2a()));
+        } else {
+            prompt.push(' ');
+            prompt.push_str(&cli.hand_work());
+        }
     }
     prompt
 }
@@ -221,12 +281,63 @@ mod tests {
         assert_eq!(
             lead_introduction("hermes-2", url, Some("/src/a"), Some(&cli)),
             "You are board profile hermes-2. Work in /src/a. Pass --url http://127.0.0.1:4100/api/board --as hermes-2 to every vb command. \
-             Hand work to a worker with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock send new \"<what to do>\" --wait 540`; \
-             it returns the worker's reply, or a task id for `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock wait <id>`. \
+             Delegate implementation tasks to your workers with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock send new \"<what to do>\" --wait 540` \
+             instead of doing them yourself or using your own subagents; it returns the worker's reply, or a task id for `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock wait <id>`. \
              Find related goals in this channel with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock goals` and link with `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock link <goal-id>` so linked leads coordinate."
         );
         let spaced = LeadCli { exe: "/home/o'neil/my bin/redil".into(), socket: None };
         assert_eq!(spaced.a2a(), "'/home/o'\\''neil/my bin/redil' a2a");
+    }
+
+    #[test]
+    fn installed_skills_replace_inline_board_and_a2a_instructions() {
+        let url = "http://127.0.0.1:4100/api/board";
+        let cli = LeadCli { exe: "/opt/redil/bin/redil".into(), socket: Some("/run/user/1000/redil/a2a.sock".into()) };
+        let claude = crate::agents::Role {
+            harness: "claude".into(),
+            model: Some(at_harness::models::Model { provider: None, id: "sonnet".into() }),
+            effort: Some("medium".into()),
+        };
+        assert_eq!(
+            introduction_with_skill("codex-2", url, Some("/src/a"), Some("$redil-worker")),
+            "Follow the $redil-worker skill. Profile: codex-2. Folder: /src/a. Board: http://127.0.0.1:4100/api/board."
+        );
+        assert_eq!(
+            lead_introduction_with_skill("hermes-2", url, Some("/src/a"), Some(&cli), None, Some("redil-lead")),
+            "Follow the redil-lead skill. Profile: hermes-2. Folder: /src/a. Board: http://127.0.0.1:4100/api/board. \
+             A2A: `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock`."
+        );
+        assert_eq!(
+            lead_introduction_with_skill("agy-2", url, Some("/src/a"), Some(&cli), Some(&claude), Some("redil-lead")),
+            "Follow the redil-lead skill. Profile: agy-2. Folder: /src/a. Board: http://127.0.0.1:4100/api/board. \
+             Workers: claude (sonnet, effort medium). \
+             A2A: `/opt/redil/bin/redil a2a --socket /run/user/1000/redil/a2a.sock`."
+        );
+        assert_eq!(
+            lead_introduction_with_skill("agy-2", url, Some("/src/a"), None, Some(&claude), None),
+            "You are board profile agy-2. Work in /src/a. Pass --url http://127.0.0.1:4100/api/board --as agy-2 to every vb command. \
+             Configured workers: claude (sonnet, effort medium)."
+        );
+    }
+
+    #[test]
+    fn worker_summary_formats_harness_model_provider_and_effort() {
+        assert_eq!(
+            worker_summary(&crate::agents::Role { harness: "codex".into(), model: None, effort: None }),
+            "codex"
+        );
+        assert_eq!(
+            worker_summary(&crate::agents::Role { harness: "codex".into(), model: None, effort: Some("high".into()) }),
+            "codex (effort high)"
+        );
+        assert_eq!(
+            worker_summary(&crate::agents::Role {
+                harness: "hermes".into(),
+                model: Some(at_harness::models::Model { provider: Some("anthropic".into()), id: "claude-sonnet-5-5".into() }),
+                effort: Some("medium".into()),
+            }),
+            "hermes (anthropic · claude-sonnet-5-5, effort medium)"
+        );
     }
 
     #[test]

@@ -136,7 +136,7 @@ void main() {
   });
 
   testWidgets('on an expanded window the goal docks beside the canvas, and Back closes it first', (tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1000, 700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     stubPlugins(tester);
@@ -175,14 +175,14 @@ void main() {
     final canvas = find.byType(WorkspaceScreen);
     final goal = find.byType(GoalScreen);
     expect(find.byType(QuestionBlock), findsOneWidget);
-    expect(tester.getRect(goal), const Rect.fromLTRB(800, 0, 1280, 800));
-    expect(tester.getRect(canvas), const Rect.fromLTRB(0, 0, 800, 800));
+    expect(tester.getRect(goal), const Rect.fromLTRB(600, 0, 1000, 700));
+    expect(tester.getRect(canvas), const Rect.fromLTRB(0, 0, 600, 700));
     final surface = tester.state(find.byType(CanvasSurface));
-    expect(tester.getRect(find.byType(CanvasSurface)).width, 800);
+    expect(tester.getRect(find.byType(CanvasSurface)).width, 600);
 
     await tester.tap(find.descendant(of: canvas, matching: find.bySemanticsLabel('Channel settings')));
     await settle();
-    expect(tester.getRect(find.byType(WorkspaceMenu)).right, lessThanOrEqualTo(800));
+    expect(tester.getRect(find.byType(WorkspaceMenu)).right, lessThanOrEqualTo(600));
     await tester.binding.handlePopRoute();
     await settle();
     expect(find.byType(WorkspaceMenu), findsNothing);
@@ -202,19 +202,19 @@ void main() {
     await settle();
     expect(tester.getRect(goal), const Rect.fromLTRB(0, 0, 412, 915));
     expect(tester.state(goal), same(held));
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1000, 700);
     await settle();
-    expect(tester.getRect(goal).left, 800);
+    expect(tester.getRect(goal).left, 600);
 
     await tester.binding.handlePopRoute();
     await settle();
     expect(goal, findsNothing);
-    expect(tester.getRect(canvas).width, 1280);
+    expect(tester.getRect(canvas).width, 1000);
     expect(tester.state(find.byType(CanvasSurface)), same(surface), reason: 'the canvas stays live beside the goal');
 
     await tester.tap(find.bySemanticsLabel(RegExp('^goal 23,')));
     await settle();
-    await tester.flingFrom(const Offset(900, 300), const Offset(300, 0), 1500);
+    await tester.flingFrom(const Offset(700, 300), const Offset(300, 0), 1500);
     await settle();
     expect(goal, findsNothing, reason: 'a swipe right carries the pane out');
     expect(canvas, findsOneWidget);

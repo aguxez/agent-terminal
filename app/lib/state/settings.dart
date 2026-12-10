@@ -20,6 +20,9 @@ enum TerminalView { zen, raw }
 /// Appearance (decision BZ): follow the phone, or always light or dark.
 enum ThemeChoice { system, light, dark }
 
+/// The desk's rail (decision CQ): [auto] follows the window, full from 1280.
+enum DeskRailMode { auto, open, min }
+
 /// How many recently used slash commands the list keeps per harness.
 const recentCommandsKept = 3;
 
@@ -41,6 +44,9 @@ final class Settings {
     this.answerWhileLocked = true,
     this.goalTerms = const {},
     this.canvasTaught = false,
+    this.deskRail = DeskRailMode.auto,
+    this.deskPaneWidth,
+    this.deskWorkspace,
   }) : _kinds = notifyKinds;
 
   final Set<NotifyKind>? _kinds;
@@ -96,6 +102,14 @@ final class Settings {
   /// The canvas has said its gestures on this phone.
   final bool canvasTaught;
 
+  final DeskRailMode deskRail;
+
+  /// The desk's pane as its seam was last dragged; null is the default width.
+  final double? deskPaneWidth;
+
+  /// The workspace last selected on the desk.
+  final String? deskWorkspace;
+
   Settings withLastSession(String host, String? session) => copyWith(lastSession: {
         for (final MapEntry(:key, :value) in lastSession.entries)
           if (key != host) key: value,
@@ -127,6 +141,10 @@ final class Settings {
     bool? answerWhileLocked,
     Map<String, TermsChoice>? goalTerms,
     bool? canvasTaught,
+    DeskRailMode? deskRail,
+    // A function, so that null can be set and not only kept.
+    double? Function()? deskPaneWidth,
+    String? Function()? deskWorkspace,
   }) =>
       Settings(
         labelsOn: labelsOn ?? this.labelsOn,
@@ -145,6 +163,9 @@ final class Settings {
         answerWhileLocked: answerWhileLocked ?? this.answerWhileLocked,
         goalTerms: goalTerms ?? this.goalTerms,
         canvasTaught: canvasTaught ?? this.canvasTaught,
+        deskRail: deskRail ?? this.deskRail,
+        deskPaneWidth: deskPaneWidth == null ? this.deskPaneWidth : deskPaneWidth(),
+        deskWorkspace: deskWorkspace == null ? this.deskWorkspace : deskWorkspace(),
       );
 
   /// [name] moves to the front of [harness]'s recent commands.
@@ -173,6 +194,9 @@ final class Settings {
         'answer_while_locked': answerWhileLocked,
         'goal_terms': {for (final MapEntry(:key, :value) in goalTerms.entries) key: value.toJson()},
         'canvas_taught': canvasTaught,
+        'desk_rail': deskRail.name,
+        'desk_pane_width': ?deskPaneWidth,
+        'desk_workspace': ?deskWorkspace,
       };
 
   static Settings fromJson(Map<String, Object?> m) => Settings(
@@ -203,6 +227,9 @@ final class Settings {
         notifyKinds: _kindsOf(m['notify']),
         answerWhileLocked: m['answer_while_locked'] != false,
         canvasTaught: m['canvas_taught'] == true,
+        deskRail: DeskRailMode.values.firstWhere((r) => r.name == m['desk_rail'], orElse: () => DeskRailMode.auto),
+        deskPaneWidth: switch (m['desk_pane_width']) { final num width => width.toDouble(), _ => null },
+        deskWorkspace: switch (m['desk_workspace']) { final String id => id, _ => null },
         goalTerms: switch (m['goal_terms']) {
           final Map<String, Object?> raw => {
               for (final MapEntry(:key, :value) in raw.entries)

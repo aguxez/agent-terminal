@@ -44,9 +44,11 @@ final class SecureNotificationKeyStore implements NotificationKeyStore {
             const FlutterSecureStorage(
               // The lock screen decrypts, so the key opens after the first
               // unlock: no biometric gate on Android, `first_unlock` on iOS
-              // (the default there needs the phone unlocked).
+              // (the default there needs the phone unlocked), and the login
+              // keychain on macOS so unsigned local builds need no team entitlement.
               aOptions: AndroidOptions(),
               iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+              mOptions: MacOsOptions(usesDataProtectionKeychain: false),
             );
 
   static const _key = 'at.notify.key';

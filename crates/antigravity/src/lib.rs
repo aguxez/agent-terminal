@@ -85,6 +85,7 @@ impl Adapter for Antigravity {
 
     fn agent(&self) -> &'static str { "agy" }
     fn launch_args(&self) -> &'static [&'static str] { &[] }
+    fn skills_dir(&self) -> &'static str { ".agents/skills" }
 
     /// Ask launches `strict`, so the person answers each tool; stay on the
     /// branch runs `--mode auto` in the sandbox; go full skips permissions.

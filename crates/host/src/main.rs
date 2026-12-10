@@ -1,4 +1,4 @@
-//! CLI entry point: `serve`, `pair`, `mirror`, `agent`, `a2a`.
+//! CLI entry point: `serve`, `pair`, `mirror`, `guard`, `agent`, `a2a`, `skills`.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use at_a2a::{LeadReply, LeadRequest, TaskId};
 use at_host::agent::run::{self as agent, AgentOptions, Harness};
-use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, guard, hc, mirror, pair, serve};
+use at_host::{a2a as lead, a2a_dashboard, a2a_events, a2a_log, guard, hc, mirror, pair, serve, skills};
 use at_proto::{GATEWAY_PORT, PAIR_PORT};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -36,6 +36,8 @@ enum Command {
     Agent(AgentArgs),
     /// Hand work to a driver worker through the running host, as a lead.
     A2a(A2aArgs),
+    /// Install, remove, or inspect Redil's bundled agent skills across harnesses.
+    Skills(SkillsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -199,6 +201,39 @@ enum HarnessArg {
     Agy,
     Codex,
     Claude,
+}
+
+impl HarnessArg {
+    fn agent(self) -> &'static str {
+        match self {
+            Self::Hermes => "hermes",
+            Self::Agy => "agy",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct SkillsArgs {
+    /// Limit to specific harness(es); defaults to every supported harness.
+    #[arg(long = "harness", value_enum, global = true)]
+    harnesses: Vec<HarnessArg>,
+    /// Override Hermes's home directory (defaults to $HERMES_HOME or ~/.hermes).
+    #[arg(long = "hermes-home", value_name = "DIR", global = true)]
+    hermes_home: Option<PathBuf>,
+    #[command(subcommand)]
+    op: SkillsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillsCommand {
+    /// Install Redil's bundled skills into each selected harness.
+    Install,
+    /// Remove Redil's bundled skills from each selected harness.
+    Remove,
+    /// Show whether Redil's bundled skills are installed for each selected harness.
+    Status,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -561,6 +596,41 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Command::Skills(args) => {
+            let roots = skills::SkillRoots::discover(args.hermes_home.as_deref())
+                .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+            let only: Vec<&str> = args.harnesses.iter().copied().map(HarnessArg::agent).collect();
+            let harnesses = skills::select(&only);
+            match args.op {
+                SkillsCommand::Install => {
+                    for outcome in skills::install(&roots, &harnesses)? {
+                        println!("installed {} for {} ({})", outcome.installed.join(", "), outcome.agent, outcome.dir.display());
+                    }
+                    Ok(())
+                }
+                SkillsCommand::Remove => {
+                    for outcome in skills::remove(&roots, &harnesses)? {
+                        if outcome.removed.is_empty() {
+                            println!("nothing to remove for {} ({})", outcome.agent, outcome.dir.display());
+                        } else {
+                            println!("removed {} for {} ({})", outcome.removed.join(", "), outcome.agent, outcome.dir.display());
+                        }
+                    }
+                    Ok(())
+                }
+                SkillsCommand::Status => {
+                    for outcome in skills::status(&roots, &harnesses) {
+                        let summary: Vec<String> = outcome
+                            .skills
+                            .iter()
+                            .map(|(name, state)| format!("{name}={}", state.label()))
+                            .collect();
+                        println!("{:<6} {} ({})", outcome.agent, summary.join(", "), outcome.dir.display());
+                    }
+                    Ok(())
+                }
+            }
+        }
     }
 }
 
@@ -616,6 +686,34 @@ mod tests {
         let own = home_of(&["--hermes-home", "/srv/h", "--hermes-gateway-lock-dir", "/srv/l"]).expect("a core home is taken");
         assert_eq!(own, Some(hc::HermesHome { home: "/srv/h".into(), lock_dir: "/srv/l".into() }));
         assert_eq!(home_of(&[]).expect("no flags are fine"), None);
+    }
+
+    #[test]
+    fn skills_subcommands_parse_with_optional_harness_and_hermes_home() {
+        let parsed = Cli::try_parse_from([
+            "redil",
+            "skills",
+            "install",
+            "--harness",
+            "claude",
+            "--harness",
+            "agy",
+            "--hermes-home",
+            "/srv/hermes-board",
+        ])
+        .expect("skills install parses");
+        match parsed.command {
+            Command::Skills(args) => {
+                assert!(matches!(args.op, SkillsCommand::Install));
+                assert_eq!(args.harnesses.iter().map(|h| h.agent()).collect::<Vec<_>>(), vec!["claude", "agy"]);
+                assert_eq!(args.hermes_home, Some(PathBuf::from("/srv/hermes-board")));
+            }
+            _ => panic!("expected skills command"),
+        }
+        let remove = Cli::try_parse_from(["redil", "skills", "remove"]).expect("skills remove parses");
+        assert!(matches!(remove.command, Command::Skills(SkillsArgs { op: SkillsCommand::Remove, .. })));
+        let status = Cli::try_parse_from(["redil", "skills", "status"]).expect("skills status parses");
+        assert!(matches!(status.command, Command::Skills(SkillsArgs { op: SkillsCommand::Status, .. })));
     }
 
     #[test]

@@ -84,11 +84,23 @@ final class PluginPoster implements NotificationPoster {
   AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
+  static const _darwinInit = DarwinInitializationSettings(
+    requestAlertPermission: false,
+    requestBadgePermission: false,
+    requestSoundPermission: false,
+  );
+
+  static const _darwinDetails = DarwinNotificationDetails();
+
   @override
   Future<void> init() async {
     if (_ready) return;
     await _plugin.initialize(
-      settings: const InitializationSettings(android: AndroidInitializationSettings(smallIcon)),
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings(smallIcon),
+        iOS: _darwinInit,
+        macOS: _darwinInit,
+      ),
       onDidReceiveNotificationResponse: _onForegroundResponse,
       onDidReceiveBackgroundNotificationResponse: answerHandler,
     );
@@ -184,6 +196,8 @@ final class PluginPoster implements NotificationPoster {
           actions: const [],
           tag: _tagOf(payload ?? plan?.payload),
         ),
+        iOS: _darwinDetails,
+        macOS: _darwinDetails,
       ),
       payload: payload ?? plan?.payload,
     );
@@ -224,6 +238,7 @@ final class PluginPoster implements NotificationPoster {
   }
 
   Future<void> _refreshSummary() async {
+    if (_android == null) return;
     final summary = summaryFor(_active.values.toList(growable: false));
     if (summary == null) {
       final previous = _summaryId;
@@ -316,6 +331,8 @@ final class PluginPoster implements NotificationPoster {
         tag: tag,
         silent: silent,
       ),
+      iOS: _darwinDetails,
+      macOS: _darwinDetails,
     );
   }
 }

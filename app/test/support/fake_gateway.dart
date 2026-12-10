@@ -75,6 +75,9 @@ final class FakeGateway {
   final _sockets = <Socket>[];
   int connections = 0;
 
+  /// While true, every new connection is hung up on, as with the host gone.
+  bool away = false;
+
   int get port => _server.port;
 
   /// Client connections still open.
@@ -92,7 +95,7 @@ final class FakeGateway {
           .listen((line) {
         // devbox has a port prober that sends `GET /` to new listeners; only
         // connections that speak JSON are the client under test.
-        if (!line.startsWith('{')) {
+        if (away || !line.startsWith('{')) {
           socket.destroy();
           return;
         }

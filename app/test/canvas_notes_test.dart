@@ -497,6 +497,24 @@ void main() {
     expect(screen.asks.added, isEmpty);
   });
 
+  testWidgets('a trackpad pans the canvas with two fingers and zooms on a pinch', (tester) async {
+    await _mount(tester, _state(_canvas(notes: [_note('1', 'One idea')])), size: const Size(1280, 820));
+    final at = tester.getCenter(find.byType(CanvasSurface));
+    final pad = TestPointer(9, PointerDeviceKind.trackpad);
+    final before = _camera(tester);
+    await tester.sendEventToBinding(pad.panZoomStart(at));
+    await tester.sendEventToBinding(pad.panZoomUpdate(at, pan: const Offset(0, -40)));
+    await tester.pump();
+    final panned = _camera(tester);
+    expect(panned.scale, before.scale);
+    expect(panned.offset, isNot(before.offset));
+    await tester.sendEventToBinding(pad.panZoomUpdate(at, pan: const Offset(0, -40), scale: 0.5));
+    await tester.pump();
+    expect(_camera(tester).scale, lessThan(before.scale));
+    await tester.sendEventToBinding(pad.panZoomEnd());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('of 400 notes only those near the screen build, and a pan builds none of them again', (tester) async {
     final notes = [for (var i = 100; i < 500; i++) _note('$i', 'Idea number $i about the booking page')];
     await _mount(tester, _state(_canvas(notes: notes)));

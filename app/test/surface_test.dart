@@ -2,6 +2,7 @@ import 'package:redil/design/tokens.dart';
 import 'package:redil/screens/level_route.dart';
 import 'package:redil/screens/page_turn.dart';
 import 'package:redil/screens/surface.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -161,6 +162,14 @@ void main() {
       await tester.fling(find.text('level'), const Offset(60, 0), 1500, warnIfMissed: false);
       await tester.pumpAndSettle();
       expect(rig.inLevel, isFalse);
+    });
+
+    testWidgets('a mouse drag right selects, it does not return', (tester) async {
+      final rig = await inLevel(tester);
+      await tester.dragFrom(const Offset(100, 500), const Offset(250, 0), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(rig.inLevel, isTrue);
+      expect(_levelX(tester), 0);
     });
 
     testWidgets('a swipe left in a level does nothing', (tester) async {

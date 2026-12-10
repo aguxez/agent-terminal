@@ -348,7 +348,8 @@ void main() {
     await _sweep(tester, const Size(412, 915));
   });
 
-  testWidgets('every screen and sheet opens without a build-phase error, at desktop size', (tester) async {
-    await _sweep(tester, const Size(1440, 900));
+  testWidgets('every screen and sheet opens without a build-phase error, at expanded size', (tester) async {
+    // From 1024 x 600 it is the desk, which desk_shell_test walks.
+    await _sweep(tester, const Size(1000, 900));
   });
 }

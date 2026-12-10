@@ -105,6 +105,109 @@ void main() {
     });
   });
 
+  group('SshLink reconnect', () {
+    late SshKeyPair key;
+    setUpAll(() async => key = await generateSshKeyPair(comment: 'redil-retry'));
+
+    /// Only connections that open with an SSH banner are the client under test:
+    /// devbox probes new loopback listeners with `GET /`.
+    void countSsh(Socket socket, void Function() onSsh, {required bool drop}) {
+      var seen = false;
+      addTearDown(socket.destroy);
+      socket.listen(
+        (bytes) {
+          if (seen) return;
+          seen = true;
+          final isSsh = bytes.length >= 4 &&
+              bytes[0] == 0x53 &&
+              bytes[1] == 0x53 &&
+              bytes[2] == 0x48 &&
+              bytes[3] == 0x2d;
+          if (!isSsh) {
+            socket.destroy();
+            return;
+          }
+          onSsh();
+          if (drop) socket.destroy();
+        },
+        onError: (_) {},
+      );
+    }
+
+    /// A server that hangs up on every client, counting them.
+    Future<({SshLink link, int Function() dials})> start({bool backgrounded = false}) async {
+      var dials = 0;
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) => countSsh(socket, () => dials += 1, drop: true));
+      final link = SshLink(
+        options: SshLinkOptions(
+          sshHost: '127.0.0.1',
+          sshPort: server.port,
+          sshUser: 'nobody',
+          privateKeyPem: key.privateKeyPem,
+          hostKeyFingerprint: 'SHA256:none',
+          aggressiveBackoff: const [Duration.zero, Duration(milliseconds: 20), Duration(milliseconds: 40)],
+          backoff: const [Duration(seconds: 30)],
+        ),
+        native: FakeAtNative(),
+      );
+      addTearDown(link.close);
+      if (backgrounded) link.setBackgrounded(true);
+      return (link: link, dials: () => dials);
+    }
+
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 600));
+
+    test('redials three times at once, then backs off; waking redials again', () async {
+      final s = await start();
+      await settle();
+      expect(s.dials(), 4);
+      expect(s.link.state, LinkState.reconnecting);
+
+      s.link.setBackgrounded(false);
+      await settle();
+      expect(s.dials(), 8);
+    });
+
+    test('coming back leaves a connect in flight alone', () async {
+      var dials = 0;
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      // Accepts and says nothing, so the handshake stays open.
+      server.listen((socket) => countSsh(socket, () => dials += 1, drop: false));
+      final link = SshLink(
+        options: SshLinkOptions(
+          sshHost: '127.0.0.1',
+          sshPort: server.port,
+          sshUser: 'nobody',
+          privateKeyPem: key.privateKeyPem,
+          hostKeyFingerprint: 'SHA256:none',
+        ),
+        native: FakeAtNative(),
+      );
+      addTearDown(link.close);
+      await settle();
+      link
+        ..setBackgrounded(true)
+        ..setBackgrounded(false)
+        ..setBackgrounded(false);
+      await settle();
+      expect(dials, 1);
+      expect(link.state, LinkState.connecting);
+    });
+
+    test('in the background a failed connect is not redialled until it wakes', () async {
+      final s = await start(backgrounded: true);
+      await settle();
+      expect(s.dials(), 1);
+
+      s.link.setBackgrounded(false);
+      await settle();
+      expect(s.dials(), 5);
+    });
+  });
+
   group('SavedPairing transport', () {
     test('legacy osewa JSON without transport decodes as osewa', () {
       final legacy = SavedPairing.fromJson({
@@ -281,6 +384,15 @@ void main() {
         if (link.state != LinkState.connected) {
           await link.states.firstWhere((s) => s == LinkState.connected);
         }
+
+        final changes = <LinkState>[];
+        final changesSub = link.states.listen(changes.add);
+        link
+          ..setBackgrounded(true)
+          ..setBackgrounded(false);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(changes, isEmpty, reason: 'a healthy client is never torn down');
+        await changesSub.cancel();
 
         final localPort = await link.forward('127.0.0.1', echoServer.port);
         final client = await Socket.connect('127.0.0.1', localPort);

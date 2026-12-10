@@ -30,6 +30,23 @@ bool atDocksBeside(double width, double height) => width >= atExpandedMin && hei
 double atPaneWidth(double windowWidth) =>
     (windowWidth * AtSizes.paneFrac).clamp(AtSizes.paneWMin, AtSizes.paneW);
 
+/// At and above this, wide and tall enough, the app is a desk of three regions
+/// (decision CQ), a fourth class above the expanded one.
+const double atDesktopMinWidth = 1024;
+
+/// A shorter window shows the phone app, whatever its width.
+const double atDesktopMinHeight = 600;
+
+/// From here the desk's rail starts full instead of collapsed to marks.
+const double atDesktopRoomyMin = 1280;
+
+bool atIsDesktop(double width, double height) => width >= atDesktopMinWidth && height >= atDesktopMinHeight;
+
+bool atIsDesktopRoomy(double width) => width >= atDesktopRoomyMin;
+
+/// The desk's right pane before anyone drags its seam.
+double atDeskDefaultPaneWidth(double windowWidth) => (windowWidth * 0.34).clamp(400.0, 560.0);
+
 /// The width a single column may take on a medium window, centred.
 double atColumnMax(double windowWidth) => windowWidth < AtSizes.colMax ? windowWidth : AtSizes.colMax;
 

@@ -13,7 +13,14 @@ import 'package:dartssh2/dartssh2.dart';
 import 'ssh_key.dart';
 import 'ssh_policy.dart';
 
-/// Reconnect delays for [SshLink], matching the gateway's backoff cadence.
+/// Redials made at once after a drop or a failed connect.
+const sshAggressiveBackoff = [
+  Duration.zero,
+  Duration(milliseconds: 500),
+  Duration(seconds: 1),
+];
+
+/// Reconnect delays once those are spent, the last repeating.
 const sshReconnectBackoff = [
   Duration(seconds: 2),
   Duration(seconds: 5),
@@ -32,8 +39,11 @@ final class SshLinkOptions {
     this.hostKeyType,
     this.kexPolicy = SshKexPolicy.postQuantumOnly,
     this.connectTimeout = const Duration(seconds: 10),
+    // dartssh2 never drops a link over a late or missing keepalive reply, so a
+    // longer interval would not spare a backgrounded one; 15 s keeps NAT open.
     this.keepAliveInterval = const Duration(seconds: 15),
     this.backoff = sshReconnectBackoff,
+    this.aggressiveBackoff = sshAggressiveBackoff,
   });
 
   final String sshHost;
@@ -52,6 +62,7 @@ final class SshLinkOptions {
   final Duration connectTimeout;
   final Duration keepAliveInterval;
   final List<Duration> backoff;
+  final List<Duration> aggressiveBackoff;
 }
 
 /// One persistent post-quantum SSH connection to a Redil host.
@@ -77,7 +88,9 @@ final class SshLink implements OsewaLink {
   Timer? _retryTimer;
   int _failures = 0;
   int _generation = 0;
+  bool _connecting = false;
   bool _closed = false;
+  bool _backgrounded = false;
 
   final List<_LocalForward> _forwards = [];
   final Set<_SshRawSession> _sessions = {};
@@ -105,6 +118,7 @@ final class SshLink implements OsewaLink {
   Future<void> _connectLoop() async {
     if (_closed) return;
     final generation = ++_generation;
+    _connecting = true;
     _setState(_failures == 0 ? LinkState.connecting : LinkState.reconnecting);
     SSHClient? client;
     try {
@@ -137,6 +151,7 @@ final class SshLink implements OsewaLink {
     } on Object {
       client?.close();
       if (_closed || generation != _generation) return;
+      _connecting = false;
       _scheduleReconnect();
       return;
     }
@@ -146,6 +161,7 @@ final class SshLink implements OsewaLink {
       return;
     }
 
+    _connecting = false;
     _client = client;
     _failures = 0;
     _setState(LinkState.connected);
@@ -174,13 +190,36 @@ final class SshLink implements OsewaLink {
 
   void _scheduleReconnect() {
     if (_closed) return;
-    _failures += 1;
     _setState(LinkState.reconnecting);
-    final delay = options.backoff[_failures.clamp(1, options.backoff.length) - 1];
     _retryTimer?.cancel();
+    _retryTimer = null;
+    if (_backgrounded) return;
+    _failures += 1;
+    final aggressive = options.aggressiveBackoff;
+    final delay = _failures <= aggressive.length
+        ? aggressive[_failures - 1]
+        : options.backoff[(_failures - aggressive.length).clamp(1, options.backoff.length) - 1];
     _retryTimer = Timer(delay, () {
       if (!_closed) unawaited(_connectLoop());
     });
+  }
+
+  /// Behind, a connected client is left alone and a lost one is not redialled.
+  /// Back in front, a link waiting to redial does so at once; a connect in
+  /// flight is left to finish. Unlike [networkChanged] this never tears a
+  /// healthy client down.
+  void setBackgrounded(bool value) {
+    if (_closed) return;
+    _backgrounded = value;
+    final client = _client;
+    final connected = client != null && !client.isClosed;
+    if (!value && connected) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    if (!value) {
+      _failures = 0;
+      if (!_connecting) unawaited(_connectLoop());
+    }
   }
 
   @override
@@ -228,7 +267,7 @@ final class SshLink implements OsewaLink {
     _retryTimer = null;
     final old = _client;
     _client = null;
-    _ready = Completer<SSHClient>();
+    if (_ready?.isCompleted ?? true) _ready = Completer<SSHClient>();
     old?.close();
     _failures = 0;
     unawaited(_connectLoop());
@@ -243,6 +282,8 @@ final class SshLink implements OsewaLink {
     _retryTimer = null;
     final ready = _ready;
     if (ready != null && !ready.isCompleted) {
+      // Nobody may be waiting for the client: the error is only for those who are.
+      ready.future.ignore();
       ready.completeError(StateError('SshLink closed'));
     }
     for (final forward in List<_LocalForward>.of(_forwards)) {
