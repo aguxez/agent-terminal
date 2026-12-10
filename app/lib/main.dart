@@ -36,7 +36,7 @@ Future<void> main() async {
       ? FakeAtNative(
           forwardTarget: _fakeHost.isEmpty ? null : (_fakeHost, _fakePort),
         )
-      : AtNative.load();
+      : _loadNative();
   final diag = Platform.isMacOS || Platform.isLinux ? await _deskDiag() : null;
   if (diag != null) _logErrors(diag);
   runApp(RedilApp(
@@ -49,6 +49,16 @@ Future<void> main() async {
     pushNotes: fcm?.notes ?? const Stream.empty(),
     diag: diag,
   ));
+}
+
+/// A load that fails here leaves a blank screen, so the log has to say why.
+AtNative _loadNative() {
+  try {
+    return AtNative.load();
+  } on Object catch (error) {
+    debugPrint('app: the native layer did not load: $error');
+    rethrow;
+  }
 }
 
 /// A release build shows no error from build or layout, and one can leave part

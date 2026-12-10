@@ -17,6 +17,12 @@
 		A1E0D11C2F00000000000002 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1E0D11C2F00000000000001 /* AppIcon.icon */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
+		A7E0F1B20000000200000001 /* Osewa.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000001 /* Osewa.xcframework */; };
+		A7E0F1B20000000300000001 /* Osewa.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000001 /* Osewa.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A7E0F1B20000000200000002 /* GhosttyVt.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000002 /* GhosttyVt.xcframework */; };
+		A7E0F1B20000000300000002 /* GhosttyVt.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000002 /* GhosttyVt.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A7E0F1B20000000200000003 /* AtBridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000003 /* AtBridge.xcframework */; };
+		A7E0F1B20000000300000003 /* AtBridge.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A7E0F1B20000000100000003 /* AtBridge.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -36,6 +42,9 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				A7E0F1B20000000300000001 /* Osewa.xcframework in Embed Frameworks */,
+				A7E0F1B20000000300000002 /* GhosttyVt.xcframework in Embed Frameworks */,
+				A7E0F1B20000000300000003 /* AtBridge.xcframework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -61,6 +70,9 @@
 		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A7E0F1B20000000100000001 /* Osewa.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Osewa.xcframework; path = ../../target/ios/Osewa.xcframework; sourceTree = SOURCE_ROOT; };
+		A7E0F1B20000000100000002 /* GhosttyVt.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GhosttyVt.xcframework; path = ../../target/ios/GhosttyVt.xcframework; sourceTree = SOURCE_ROOT; };
+		A7E0F1B20000000100000003 /* AtBridge.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = AtBridge.xcframework; path = ../../target/ios/AtBridge.xcframework; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,6 +81,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
+				A7E0F1B20000000200000001 /* Osewa.xcframework in Frameworks */,
+				A7E0F1B20000000200000002 /* GhosttyVt.xcframework in Frameworks */,
+				A7E0F1B20000000200000003 /* AtBridge.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -99,6 +114,7 @@
 			isa = PBXGroup;
 			children = (
 				9740EEB11CF90186004384FC /* Flutter */,
+				A7E0F1B20000000400000001 /* Frameworks */,
 				97C146F01CF9000F007C117D /* Runner */,
 				97C146EF1CF9000F007C117D /* Products */,
 				331C8082294A63A400263BE5 /* RunnerTests */,
@@ -129,6 +145,16 @@
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
+			sourceTree = "<group>";
+		};
+		A7E0F1B20000000400000001 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A7E0F1B20000000100000001 /* Osewa.xcframework */,
+				A7E0F1B20000000100000002 /* GhosttyVt.xcframework */,
+				A7E0F1B20000000100000003 /* AtBridge.xcframework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -356,6 +382,7 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -477,6 +504,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -535,6 +563,7 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;

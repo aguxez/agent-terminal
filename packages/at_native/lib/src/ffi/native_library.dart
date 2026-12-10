@@ -10,9 +10,21 @@ import 'dart:io';
 const _nativeDir = String.fromEnvironment('AT_NATIVE_DIR');
 
 /// The file a platform names `lib<base>`: Android's linker finds the `.so`
-/// the APK ships in `lib/<abi>/` by soname.
-String nativeLibraryFile(String base) {
-  if (!Platform.isMacOS) return 'lib$base.so';
+/// the APK ships in `lib/<abi>/` by soname, and iOS opens the framework the
+/// app embeds in `Frameworks/` (`scripts/build-ios.sh` names them).
+/// [operatingSystem] is a [Platform.operatingSystem] value.
+String nativeLibraryFile(String base, {String? operatingSystem}) {
+  final os = operatingSystem ?? Platform.operatingSystem;
+  if (os == 'ios') {
+    final framework = switch (base) {
+      'osewa' => 'Osewa',
+      'ghostty-vt' => 'GhosttyVt',
+      'at_bridge' => 'AtBridge',
+      _ => throw ArgumentError.value(base, 'base', 'no iOS framework'),
+    };
+    return '$framework.framework/$framework';
+  }
+  if (os != 'macos') return 'lib$base.so';
   final file = 'lib$base.dylib';
   if (_nativeDir.isNotEmpty) {
     final defined = '$_nativeDir/$file';

@@ -81,7 +81,7 @@ A watched channel gets `ServerMsg::Canvas` after its `Channel`, and again when i
   - Zen, the goal's conversation and their boxes are built from the same pieces (`screens/conversation.dart`, `composer.dart`, `box_attach.dart`, `pending_post.dart`; Open Design BI), and long logs follow `docs/workloop/PERFORMANCE.md`.
 - `packages/at_native/`: a Dart package with the `dart:ffi` bindings. `libosewa.so` (osewa's C API, `osewa.h`) and `libghostty-vt.so` (Ghostty's stable C API) are loaded with `DynamicLibrary.open`. osewa callbacks arrive on osewa's threads and cross into Dart with `NativeCallable.listener`. The raw view is a `CustomPainter` over libghostty-vt's render state.
 - `app/lib/voice/`: dictation for the zen message box (decision 32). The mic is read with `record` (16 kHz PCM) and transcribed on the phone by sherpa-onnx's Parakeet TDT 0.6B v3 (int8), which Settings downloads into the app's support folder. Nothing about voice reaches the host.
-- Android first. iOS later from the same code: osewa ships an iOS framework, libghostty-vt builds for iOS.
+- Android first. iOS from the same code: `scripts/build-ios.sh` builds the three native libraries as frameworks that the Runner embeds (`docs/workloop/IOS.md`).
 
 ## Android APK
 
