@@ -95,17 +95,51 @@ fi
 # A locally built dylib must carry a signature before a hardened app loads it.
 for lib in "$out"/*.dylib; do codesign --force --sign - "$lib"; done
 
-cd "$root/app"
+# AT_MACOS_SIGN_ID names a Developer ID identity; without one the bundle is
+# signed ad hoc, which runs only on the Mac that built it.
+sign_id=${AT_MACOS_SIGN_ID:--}
+sign() {
+	if [[ $sign_id == - ]]; then
+		codesign --force --sign - "$@"
+	else
+		codesign --force --timestamp --options runtime --sign "$sign_id" "$@"
+	fi
+}
+
+bundle="$root/app/build/macos/Build/Products/Release/redil.app"
+release() {
+	(cd "$root/app" && flutter build macos --release --dart-define=AT_NATIVE_DIR="$out" "$@")
+	mkdir -p "$bundle/Contents/Frameworks"
+	cp -f "$out"/*.dylib "$bundle/Contents/Frameworks/"
+	# Inside out: each dylib, then the bundle, which keeps its entitlements
+	# because the hardened runtime of a Developer ID build reads them.
+	for lib in "$bundle/Contents/Frameworks"/*.dylib; do sign "$lib"; done
+	sign --deep --entitlements "$root/app/macos/Runner/Release.entitlements" "$bundle"
+}
+
 case $mode in
-	run) flutter run -d macos --dart-define=AT_NATIVE_DIR="$out" "${@:2}" ;;
+	run) cd "$root/app" && flutter run -d macos --dart-define=AT_NATIVE_DIR="$out" "${@:2}" ;;
 	build)
-		flutter build macos --release --dart-define=AT_NATIVE_DIR="$out" "${@:2}"
-		bundle="$root/app/build/macos/Build/Products/Release/redil.app"
-		mkdir -p "$bundle/Contents/Frameworks"
-		cp -f "$out"/*.dylib "$bundle/Contents/Frameworks/"
-		for lib in "$bundle/Contents/Frameworks"/*.dylib; do codesign --force --sign - "$lib"; done
-		codesign --force --deep --sign - "$bundle"
+		release "${@:2}"
 		echo "$bundle"
 		;;
-	*) echo "usage: $0 [build|run]" >&2; exit 1 ;;
+	dmg)
+		release "${@:2}"
+		dmg="$root/target/redil.dmg"
+		stage=$(mktemp -d)
+		trap 'rm -rf "$stage"' EXIT
+		cp -R "$bundle" "$stage/"
+		ln -s /Applications "$stage/Applications"
+		hdiutil create -quiet -volname Redil -srcfolder "$stage" -ov -format UDZO "$dmg"
+		if [[ $sign_id != - ]]; then
+			codesign --force --timestamp --sign "$sign_id" "$dmg"
+			# AT_NOTARY_PROFILE is a `xcrun notarytool store-credentials` profile.
+			if [[ -n ${AT_NOTARY_PROFILE:-} ]]; then
+				xcrun notarytool submit "$dmg" --keychain-profile "$AT_NOTARY_PROFILE" --wait
+				xcrun stapler staple "$dmg"
+			fi
+		fi
+		echo "$dmg"
+		;;
+	*) echo "usage: $0 [build|run|dmg]" >&2; exit 1 ;;
 esac
