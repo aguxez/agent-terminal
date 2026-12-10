@@ -201,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
             model: FrameStepModel = (
                 ckpt_model if ckpt_model is not None else OracleStepModel(sample)
             )
-            session = VoiceRouterSession(model=model)
+            session = VoiceRouterSession(model=model, tokenizer=tok)
+            delay_frames = 20 if sample.metadata.scenario == "barge_in_abort" else 6
             trace = session.run_stream(
                 sample.user_audio_codes,
                 default_command=sample.metadata.user_transcript or "Run check",
@@ -210,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
                     if sample.metadata.result_spans
                     else "All checks passed cleanly."
                 ),
-                result_delay_frames=6,
+                result_delay_frames=delay_frames,
             )
             decoded = tok.decode(trace.emitted_text_tokens)
             wav_p, trace_p = export_session_demo(

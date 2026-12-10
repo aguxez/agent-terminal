@@ -133,12 +133,24 @@ def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
     return precision, recall, f1
 
 
+def _debounce_frames(frames: list[int], min_gap: int) -> list[int]:
+    """Collapse bursty adjacent trigger frames within min_gap into the earliest fire."""
+    if min_gap <= 0 or not frames:
+        return list(frames)
+    out: list[int] = []
+    for f in sorted(frames):
+        if not out or f - out[-1] >= min_gap:
+            out.append(f)
+    return out
+
+
 def evaluate_predictions(
     samples: list[TrackSample],
     predictions: list[EpisodePrediction],
     tokens: ControlTokens = DEFAULT_TOKENS,
     match_tolerance_frames: int = 4,
     max_failure_cases: int = 20,
+    handoff_debounce_frames: int = 12,
 ) -> EvalReport:
     """Compute all 5 evaluation metric groups plus per-scenario breakdown and failures."""
     pred_by_id = {p.episode_id: p for p in predictions}
@@ -177,7 +189,10 @@ def evaluate_predictions(
         pred_text = pred.pred_text_tokens
         pred_audio = pred.pred_audio_codes
 
-        pred_handoffs = np.where(pred_text == tokens.handoff_id)[0].tolist()
+        pred_handoffs = _debounce_frames(
+            np.where(pred_text == tokens.handoff_id)[0].tolist(),
+            min_gap=handoff_debounce_frames,
+        )
         pred_cancels = np.where(pred_text == tokens.cancel_id)[0].tolist()
 
         # 1 & 2. Handoff precision/recall/F1 + latency from user end-of-intent.
@@ -211,10 +226,14 @@ def evaluate_predictions(
                 delta_frames = max(0, pred_frame - meta.user_intent_end_frames[idx])
                 handoff_latencies_ms.append(delta_frames * FRAME_MS)
 
-        # 3a. Barge-in abort speed (from barge-in start to <CANCEL> + audio silence).
-        # Real Mimi encodes silence as non-zero RVQ codes, so treat a frame as silent
-        # when all codebooks are 0 (stub codec) or when semantic codebook 0 matches
-        # the episode's silent leading frame with no spoken text token.
+        # 3a. Barge-in abort speed (from barge-in start to <CANCEL> + audio/text halt).
+        # Stub shards encode silence as all-zero RVQ frames; real Mimi encodes silence
+        # as non-zero time-varying RVQ codes, so when no all-zero frames exist after
+        # cancel_frame we measure halt by the first non-speaking text frame (pad/epad/cancel)
+        # or matching Mimi silence semantic code.
+        has_stub_zeros = bool(
+            pred_audio.size > 0 and np.any(np.all(pred_audio == 0, axis=0))
+        )
         silence_code0 = (
             int(sample.agent_audio_codes[0, 0])
             if sample.agent_audio_codes.size > 0
@@ -249,16 +268,24 @@ def evaluate_predictions(
             if idx < len(meta.barge_in_start_frames):
                 barge_start = meta.barge_in_start_frames[idx]
                 silent_frame = cancel_frame
+                first_text_halt: int | None = None
                 while silent_frame < pred_audio.shape[1]:
                     all_zero = not np.any(pred_audio[:, silent_frame] != 0)
-                    mimi_silent = (
-                        int(pred_audio[0, silent_frame]) == silence_code0
-                        and int(pred_text[silent_frame])
-                        in (tokens.pad_id, tokens.epad_id, tokens.cancel_id)
+                    text_halted = int(pred_text[silent_frame]) in (
+                        tokens.pad_id,
+                        tokens.epad_id,
+                        tokens.cancel_id,
                     )
-                    if all_zero or mimi_silent:
+                    if first_text_halt is None and silent_frame > cancel_frame and text_halted:
+                        first_text_halt = silent_frame
+                    if has_stub_zeros:
+                        if all_zero:
+                            break
+                    elif int(pred_audio[0, silent_frame]) == silence_code0 and text_halted:
                         break
                     silent_frame += 1
+                if not has_stub_zeros and silent_frame >= pred_audio.shape[1] and first_text_halt is not None:
+                    silent_frame = first_text_halt
                 abort_latencies_ms.append(max(0, silent_frame - barge_start) * FRAME_MS)
 
         # 3b. False barge-in rate on hard-negative spans (noise, coughs, backchannels).

@@ -113,7 +113,8 @@ class MoshiCheckpointModel:
         lm = loaders.get_moshi_lm(moshi_weight, device=self.device)
         lm.to(dtype=torch.bfloat16)
         load_control_token_weights(lm, checkpoint_dir, tokens=tokens)
-        lm.transformer = PeftModel.from_pretrained(lm.transformer, str(checkpoint_dir))
+        # Fold LoRA adapters into native nn.Linear so Moshi's LMGen streaming accepts them with zero overhead.
+        lm.transformer = PeftModel.from_pretrained(lm.transformer, str(checkpoint_dir)).merge_and_unload()
         lm.eval()
         self.lm = lm
         self._lm_gen: Any | None = None
@@ -271,18 +272,24 @@ class VoiceRouterSession:
         model: FrameStepModel,
         orchestrator: MockAsyncOrchestrator | None = None,
         injector: SystemEventInjector | None = None,
+        tokenizer: TextTokenizer | None = None,
         tokens: ControlTokens = DEFAULT_TOKENS,
         clause_pause_frames: int = 3,
+        handoff_debounce_frames: int = 12,
     ) -> None:
         self.tokens = tokens
         self.model = model
         self.injector = injector or create_injector(InjectionMode.INLINE_FORCE_DECODE, tokens)
         self.orchestrator = orchestrator or MockAsyncOrchestrator(
-            injector=self.injector, tokens=tokens
+            injector=self.injector,
+            tokens=tokens,
+            tokenizer=tokenizer,
         )
         self.clause_pause_frames = clause_pause_frames
+        self.handoff_debounce_frames = handoff_debounce_frames
         self._frames_since_spoken_word = clause_pause_frames
         self._in_injected_span = False
+        self._last_handoff_frame = -10_000
 
     def _is_in_active_clause(self) -> bool:
         return self._frames_since_spoken_word < self.clause_pause_frames
@@ -298,6 +305,7 @@ class VoiceRouterSession:
         self.model.reset()
         self._frames_since_spoken_word = self.clause_pause_frames
         self._in_injected_span = False
+        self._last_handoff_frame = -10_000
 
         trace = SessionTrace()
         num_frames = int(user_audio_codes.shape[1]) if user_audio_codes.ndim == 2 else 0
@@ -322,13 +330,15 @@ class VoiceRouterSession:
 
             if forced_tok is None:
                 if out.text_token == self.tokens.handoff_id:
-                    trace.handoff_frames.append(frame_idx)
-                    self.orchestrator.on_handoff(
-                        frame_idx=frame_idx,
-                        command=default_command,
-                        raw_result=default_result,
-                        delay_frames=result_delay_frames,
-                    )
+                    if frame_idx - self._last_handoff_frame >= self.handoff_debounce_frames:
+                        self._last_handoff_frame = frame_idx
+                        trace.handoff_frames.append(frame_idx)
+                        self.orchestrator.on_handoff(
+                            frame_idx=frame_idx,
+                            command=default_command,
+                            raw_result=default_result,
+                            delay_frames=result_delay_frames,
+                        )
                 elif out.text_token == self.tokens.cancel_id:
                     trace.cancel_frames.append(frame_idx)
                     self.orchestrator.on_cancel()

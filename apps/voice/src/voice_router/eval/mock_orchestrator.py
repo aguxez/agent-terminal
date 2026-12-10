@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from voice_router.data.synthesize import tokenize_words
+from voice_router.data.tokenizer import TextTokenizer
 from voice_router.schema import DEFAULT_TOKENS, ControlTokens
 from voice_router.train.injection import FrameStepContext, SystemEventInjector
 
@@ -55,6 +56,7 @@ class MockAsyncOrchestrator:
 
     injector: SystemEventInjector
     tokens: ControlTokens = DEFAULT_TOKENS
+    tokenizer: TextTokenizer | None = None
     _next_id: int = 1
     _jobs: list[PendingJob] = field(default_factory=list)
     completed_summaries: list[tuple[int, str]] = field(default_factory=list)
@@ -105,7 +107,12 @@ class MockAsyncOrchestrator:
             summaries = [normalize_for_speech(j.raw_result) for j in due]
             combined = " ".join(summaries)
             self.completed_summaries.append((frame_idx, combined))
-            self.injector.enqueue_result(tokenize_words(combined, self.tokens))
+            encoded = (
+                self.tokenizer.encode(combined)
+                if self.tokenizer is not None
+                else tokenize_words(combined, self.tokens)
+            )
+            self.injector.enqueue_result(encoded)
 
         return self.injector.next_forced_text_token(
             FrameStepContext(frame_idx=frame_idx, in_active_clause=in_active_clause)
