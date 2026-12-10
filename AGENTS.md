@@ -73,10 +73,20 @@ Every tap that asks the host for something shows its effect at the tap, never af
 - Never pair anything against the real host (`127.0.0.1:7461`/`7462`, mint socket `/run/user/1000/redil/pair.sock`).
 - No secrets in the repo, logs or commits.
 
+## Verifying work
+
+1. **Every commit is one line, `<type>(<scope>): <message>`, with no body**, e.g. `feat(voice): add model data`.
+   - `type` is `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert` or `style`.
+   - `scope` is required, lowercase `[a-z0-9._/-]+`, e.g. `app`, `host`, `hermes`, `harness`, `proto`, `a2a`, `voice`, `docs`, `ci`, `scripts`.
+   - The whole line is lowercase. `message` is imperative and has no trailing period. It is at most 72 characters.
+   - Merge commits are exempt. A PR title has the same shape, since it becomes the squash commit; the ` (#N)` Forgejo appends does not count. Squash-merge with an empty commit message.
+
+   `scripts/check-commits.sh` enforces it on every pull request's commits and title (run it before pushing; it reads `origin/main..HEAD`). Turn on the hook once per clone: `git config core.hooksPath scripts/githooks`.
+
 ## Git
 
 - **A worktree before the first edit.** Reading, searching, planning, reviewing and answering need no worktree; the first change to a file under `crates/`, `app/`, `packages/`, `scripts/`, `fixtures/` or `docs/` does. That change goes in your own worktree and branch (`git worktree add ../redil-<wp> -b <wp>`) and never in the main checkout, which stays on `main`. Commit in small verified units. Do not push to `main` and do not merge; the orchestrator reviews and merges.
-- Commit messages: imperative subject, body says why.
+- Commit messages follow rule 1 of "Verifying work"; the why goes in the PR description, not the commit.
 - **Leave nothing behind.** The change that merges a PR also removes what the work made: `git worktree remove ../redil-<wp>`, `git branch -D <wp>` (a squash merge never marks the branch merged, so `-d` refuses), its scratch files (`$TMPDIR/<wp>-*`, `PROGRESS-<wp>.md`, capture scripts, logs), and the herdr sessions, `devbox-expose` slots, emulators, `systemd-run` units and `at-dev-*` device lines it started. Keep one only while a later step still needs it (an APK worktree, a branch waiting on Miguel to review) and say which and why in the reply. `git worktree list` goes back to the checkouts that were already there before you started.
 
 ## Design

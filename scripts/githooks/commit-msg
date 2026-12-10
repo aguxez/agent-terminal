@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# git runs this at the top of the work tree; `git config core.hooksPath scripts/githooks` turns it on.
+exec scripts/check-commits.sh --message "$1"

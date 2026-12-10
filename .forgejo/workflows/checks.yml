@@ -35,6 +35,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/check-source.sh
 
+      # The range needs the history back to where the branch left its base.
+      - name: Fetch the pull request's history
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git -c http.extraHeader="Authorization: token $TOKEN" fetch -q --unshallow origin "$HEAD" "$BASE"
+
+      - name: Check the commits
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/check-commits.sh "$BASE..$HEAD" --title "$PR_TITLE"
+
   rust:
     name: Clippy and cargo test
     runs-on: ubuntu-latest
