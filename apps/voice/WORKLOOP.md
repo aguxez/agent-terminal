@@ -34,10 +34,11 @@ Every checkpoint is judged on **both** teacher-forced metrics (`run_eval --mode 
 1. **Per-scenario table:** check `H-FP` and `FalseBarge` specifically on `hard_negative`, `thinking_out_loud`, and `replay_chat` (target: `0.0%` false barge-in, `< 2%` false handoff on non-commands).
 2. **Debounce parity:** runtime (`VoiceRouterSession`) and offline eval (`evaluate_predictions`) share the same `<HANDOFF>` refractory debounce (`12` frames ≈ 960 ms).
 3. **Autoregressive narration check:** inspect `*.trace.json` and listen to `*.stereo.wav` (Left = user mic, Right = agent voice) for at least `command`, `mid_clause_result`, `barge_in_abort`, and `hard_negative`. Verify `<RESULT_START>..<RESULT_END>` decodes as clean English and triggers coherent narration.
-4. **Inference packaging:** `MoshiCheckpointModel` calls `.merge_and_unload()` so `LMGen` sees native `nn.Linear` layers with zero adapter overhead.
+4. **Inference packaging & force-decode:** `MoshiCheckpointModel` calls `.merge_and_unload()` so `LMGen` sees native `nn.Linear` layers with zero adapter overhead, and injects `<RESULT>` tokens via `LMGen(..., on_text_hook=...)` so both the Depth Transformer and the ring-buffer cache receive the forced token cleanly.
 
 ## 5. Cloud VM Hygiene (Colab CLI / RunPod)
 
-1. Upload archives larger than ~30 MB to Colab in `20 MB` chunks (`split -b 20M`) to avoid the 30 s `colab upload` write timeout.
-2. Save every run's `adapter_model.safetensors`, `adapter_config.json`, `control_tokens.pt`, `metrics.jsonl`, `train_config.json`, `eval*.json`, and demo WAVs/traces under `~/.local/share/redil-voice/runs/<run-id>/` (outside git).
-3. Always terminate the VM (`colab stop -s <name>` or `runpodctl pod remove`) immediately after downloading artifacts.
+1. Use **Colab L4 (24 GB)** for eval and `LMGen` demo runs (allocates in seconds and uses fewer compute units); reserve **A100 (80 GB)** for training runs.
+2. Upload archives larger than ~30 MB to Colab in `20 MB` chunks (`split -b 20M`) to avoid the 30 s `colab upload` write timeout.
+3. Save every run's `adapter_model.safetensors`, `adapter_config.json`, `control_tokens.pt`, `metrics.jsonl`, `train_config.json`, `eval*.json`, and demo WAVs/traces under `~/.local/share/redil-voice/runs/<run-id>/` (outside git).
+4. Always terminate the VM (`colab stop -s <name>` or `runpodctl pod remove`) immediately after downloading artifacts.

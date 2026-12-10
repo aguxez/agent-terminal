@@ -119,6 +119,7 @@ class MoshiCheckpointModel:
         self.lm = lm
         self._lm_gen: Any | None = None
         self._streaming_ctx: Any | None = None
+        self._pending_forced_text_token: int | None = None
 
     def reset(self) -> None:
         """Initialize or reset Moshi's autoregressive LMGen streaming state."""
@@ -127,12 +128,19 @@ class MoshiCheckpointModel:
         if self._streaming_ctx is not None:
             self._streaming_ctx.__exit__(None, None, None)
             self._streaming_ctx = None
+        self._pending_forced_text_token = None
+
+        def _on_text_hook(text_token: Any) -> None:
+            if self._pending_forced_text_token is not None:
+                text_token.fill_(int(self._pending_forced_text_token))
+
         self._lm_gen = LMGen(
             self.lm,
             temp=0.7,
             temp_text=0.5,
             top_k=50,
             top_k_text=25,
+            on_text_hook=_on_text_hook,
         )
         self._streaming_ctx = self._lm_gen.streaming(batch_size=1)
         self._streaming_ctx.__enter__()
@@ -168,12 +176,11 @@ class MoshiCheckpointModel:
             with torch.amp.autocast(
                 "cuda", dtype=torch.bfloat16, enabled=(self.device == "cuda")
             ):
-                if forced_text_token is not None and hasattr(self._lm_gen, "_streaming_state"):
-                    state = self._lm_gen._streaming_state
-                    if state is not None and hasattr(state, "cache"):
-                        # Pre-seed the next text slot before stepping when supported.
-                        state.cache[:, 0, 0] = int(forced_text_token)
-                tokens_out = self._lm_gen.step(user_t)
+                self._pending_forced_text_token = forced_text_token
+                try:
+                    tokens_out = self._lm_gen.step(user_t)
+                finally:
+                    self._pending_forced_text_token = None
 
         if tokens_out is None:
             return FrameOutput(
