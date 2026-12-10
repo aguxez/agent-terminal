@@ -1963,7 +1963,13 @@ final class AppController extends ChangeNotifier {
     _link = null;
   }
 
-  void _notify() {
+  /// How the listeners are told. The app holds a change raised mid-frame until
+  /// the frame is drawn: a listener's setState there would be lost.
+  void Function(VoidCallback tell) deliver = (tell) => tell();
+
+  void _notify() => deliver(_tell);
+
+  void _tell() {
     if (!_disposed) notifyListeners();
   }
 

@@ -41,6 +41,7 @@ import 'screens/conversation.dart' show SlowSends;
 import 'screens/connect.dart';
 import 'screens/desktop/desk_model.dart';
 import 'screens/desktop/desk_shell.dart';
+import 'screens/frame_safe.dart';
 import 'screens/goal_menu.dart';
 import 'screens/goal_view.dart';
 import 'screens/home.dart';
@@ -112,7 +113,7 @@ class RedilApp extends StatefulWidget {
   State<RedilApp> createState() => _RedilAppState();
 }
 
-class _RedilAppState extends State<RedilApp> {
+class _RedilAppState extends State<RedilApp> with FrameSafeState<RedilApp> {
   late final AppController _controller = AppController(
     native: widget.native,
     pairStore: widget.pairStore,
@@ -212,7 +213,9 @@ class _RedilAppState extends State<RedilApp> {
           turns: _controller.state.turns[pane]?.length ?? 0,
           pending: _controller.state.pending[pane]?.length ?? 0,
         );
-    _controller.addListener(_onChange);
+    _controller
+      ..deliver = _deliver
+      ..addListener(_onChange);
     _pages.front.addListener(_syncAwake);
     _controller.boot();
     final source = widget.shares ?? (Platform.isAndroid ? PlatformShareSource() : null);
@@ -373,7 +376,21 @@ class _RedilAppState extends State<RedilApp> {
     if (_deskOf != null && _deskOf != of) _desk.reset();
     _deskOf = of;
     _logMutations();
-    if (mounted) setState(() {});
+    redraw();
+  }
+
+  var _tellOwed = false;
+
+  /// [AppController.deliver]: a change raised mid-frame is told after it.
+  void _deliver(VoidCallback tell) {
+    if (!midFrame) return tell();
+    widget.diag?.notifiedMidFrame(StackTrace.current);
+    if (_tellOwed) return;
+    _tellOwed = true;
+    afterThisFrame(() {
+      _tellOwed = false;
+      tell();
+    });
   }
 
   Mutations _logged = Mutations.empty;
@@ -1335,7 +1352,16 @@ class _WatchingState extends State<_Watching> {
   @override
   void initState() {
     super.initState();
-    widget.onWatch(widget.paneId);
+    _watchAfterFrame();
+  }
+
+  /// Watching marks the pane as syncing, which the app hears; initState runs
+  /// mid-frame.
+  void _watchAfterFrame() {
+    final paneId = widget.paneId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.paneId == paneId) widget.onWatch(paneId);
+    });
   }
 
   @override
@@ -1343,7 +1369,7 @@ class _WatchingState extends State<_Watching> {
     super.didUpdateWidget(old);
     if (old.paneId == widget.paneId) return;
     old.onUnwatch(old.paneId);
-    widget.onWatch(widget.paneId);
+    _watchAfterFrame();
   }
 
   @override

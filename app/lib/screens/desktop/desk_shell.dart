@@ -16,6 +16,7 @@ import '../../proto/messages.dart';
 import '../../state/app_state.dart';
 import '../../state/settings.dart';
 import '../../state/workspace_goals.dart';
+import '../frame_safe.dart';
 import 'desk_keys.dart';
 import 'desk_menu.dart';
 import 'desk_model.dart';
@@ -145,7 +146,7 @@ class DeskShell extends StatefulWidget {
   State<DeskShell> createState() => _DeskShellState();
 }
 
-class _DeskShellState extends State<DeskShell> {
+class _DeskShellState extends State<DeskShell> with FrameSafeState<DeskShell> {
   final _scope = FocusScopeNode(debugLabel: 'desk');
 
   /// The rail's width under a drag, and the pane's under its seam.
@@ -177,7 +178,7 @@ class _DeskShellState extends State<DeskShell> {
     super.dispose();
   }
 
-  void _onDesk() => setState(() {});
+  void _onDesk() => redraw();
 
   /// The selected workspace, or the last one, or the first.
   Workspace? get _workspace =>

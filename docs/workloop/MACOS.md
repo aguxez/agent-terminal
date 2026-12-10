@@ -39,6 +39,10 @@ When it happens again, leave the window alone for five seconds, note the time,
 then do what brings the content in. Send both files and the time. They hold
 message kinds, ids, counts and window sizes, never message text.
 
+A `notified mid-frame` line is a change the app raised while a frame was being
+drawn, with the stack of who raised it. It is drawn after that frame; the stack
+is the call to move out of build or layout.
+
 An `ERROR` line is an error the release build swallowed, with its stack: one
 from build or layout can leave part of the window undrawn while hover and the
 cursor still draw, so look for one just before the time first.

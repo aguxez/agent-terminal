@@ -53,6 +53,7 @@ import 'connection_line.dart';
 import 'conversation.dart';
 import '../design/focus_ring.dart';
 import 'fold_slot.dart';
+import 'frame_safe.dart';
 import 'insets.dart';
 import 'menu_parts.dart' show BlurIn, MenuNote;
 import 'strip_tile.dart';
@@ -258,7 +259,7 @@ final class _Read {
   }
 }
 
-class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin {
+class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderStateMixin, FrameSafeState<WorkspaceScreen> {
   /// Where the keys go once a note lets go of them.
   final _here = FocusNode(debugLabel: 'workspace');
   late final CanvasController _canvas;
@@ -460,9 +461,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     _desk.say(line);
   }
 
-  void _deskChanged() {
-    if (mounted) setState(() {});
-  }
+  void _deskChanged() => redraw();
 
   CanvasAsks? _asks() {
     final channel = _channel;

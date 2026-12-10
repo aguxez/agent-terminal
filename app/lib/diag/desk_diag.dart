@@ -51,6 +51,10 @@ class DeskDiag extends NavigatorObserver with WidgetsBindingObserver {
     if (!_closed) sink.add('${now().toIso8601String()} $line');
   }
 
+  /// Something changed the app's state while a frame was being drawn.
+  void notifiedMidFrame(StackTrace stack) =>
+      note('notified mid-frame: ${stack.toString().split('\n').take(14).join(' | ')}');
+
   /// The app built again, as it does for every change of its state.
   void appBuilt() => _builds++;
 

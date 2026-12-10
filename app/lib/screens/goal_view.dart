@@ -35,6 +35,7 @@ import 'connection_line.dart';
 import 'conversation.dart';
 import '../design/focus_ring.dart';
 import 'fold_slot.dart';
+import 'frame_safe.dart';
 import 'goal_calm.dart';
 import 'insets.dart';
 import 'markdown_view.dart';
@@ -264,7 +265,7 @@ final class _Laid {
 }
 
 class _GoalScreenState extends State<GoalScreen>
-    with TickerProviderStateMixin, BoxAttach<GoalScreen>, ConversationScroll<GoalScreen> {
+    with TickerProviderStateMixin, BoxAttach<GoalScreen>, ConversationScroll<GoalScreen>, FrameSafeState<GoalScreen> {
   final _composer = TextEditingController();
   final _focus = FocusNode();
   final _center = GlobalKey();
@@ -479,7 +480,7 @@ class _GoalScreenState extends State<GoalScreen>
   void _repaint() {
     if (!mounted) return;
     _mentions.typed();
-    setState(() {});
+    redraw();
   }
 
   MentionMatches? get _mention => _mentions.matches(widget.state, _workspace);

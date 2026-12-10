@@ -35,6 +35,7 @@ import 'box_attach.dart';
 import 'composer.dart';
 import 'conversation.dart';
 import '../design/focus_ring.dart';
+import 'frame_safe.dart';
 import 'send_options.dart';
 import 'insets.dart';
 import 'menu_parts.dart' show BlurIn;
@@ -178,7 +179,7 @@ class TerminalScreen extends StatefulWidget {
 
 /// Where each pane's conversation was left, for this run of the app: null is
 /// "at the latest turn", a number is the scroll offset from the top.
-class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, BoxAttach<TerminalScreen>, ConversationScroll<TerminalScreen>, PaneSwitcherHost<TerminalScreen> {
+class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStateMixin, BoxAttach<TerminalScreen>, ConversationScroll<TerminalScreen>, PaneSwitcherHost<TerminalScreen>, FrameSafeState<TerminalScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _rawInput = TextEditingController();
@@ -285,9 +286,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   bool get canAttach => _pane != null && widget.onSendMedia != null;
 
   /// The row's phase shows in Enter's slot, so a change repaints the foot.
-  void _dictationChanged() {
-    if (mounted) setState(() {});
-  }
+  void _dictationChanged() => redraw();
 
   /// Your messages the agent just took, by [youKey], with the label their
   /// outline had: each sweeps to ink once. One whose row was off screen goes
@@ -467,7 +466,9 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
 
   void _onComposer() {
     final typed = _composer.text.trim().isNotEmpty;
-    if (typed != _typed) setState(() => _typed = typed);
+    if (typed == _typed) return;
+    _typed = typed;
+    redraw();
   }
 
   void _restore() {
@@ -714,11 +715,10 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   void _onInputText() {
     final text = _input.text;
     if (text == _slashText) return;
-    setState(() {
-      _slashText = text;
-      _slashSel = 0;
-      if (text != _slashDismissed) _slashDismissed = null;
-    });
+    _slashText = text;
+    _slashSel = 0;
+    if (text != _slashDismissed) _slashDismissed = null;
+    redraw();
   }
 
   void _pickSlash(SlashCommand command) {
