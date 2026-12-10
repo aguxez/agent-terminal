@@ -708,7 +708,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
   }
 
   /// Hardware keys while the list is open: ↑ ↓ move, Enter and Tab pick, Escape closes.
-  /// The box's own Enter only adds a line, so the list takes the key first.
+  /// The list takes the key before the box does ([ComposerRow.enter]).
   KeyEventResult _onSlashKey(FocusNode node, KeyEvent event) {
     final rows = _slashRows;
     if (rows == null || event is KeyUpEvent) return KeyEventResult.ignored;
@@ -1361,7 +1361,7 @@ class _TerminalScreenState extends State<TerminalScreen> with TickerProviderStat
     // Enter's look; while words are on their way it is grey and takes nothing.
     final waiting = _dictation.waiting;
     final empty = !_typed && attached.isEmpty;
-    final Widget enter = EnterSlot(
+    final enter = EnterSlot(
       stop: working && empty && !waiting,
       name: name,
       onStop: widget.onStop,

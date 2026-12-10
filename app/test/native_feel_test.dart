@@ -212,7 +212,7 @@ void main() {
     phone(tester);
     await tester.pumpWidget(_app(Column(children: [
       ReplyField(live: true, onSend: (_) {}),
-      ComposerRow(controller: TextEditingController(), focus: FocusNode(), enter: const SizedBox(), hint: 'Reply to the goal'),
+      ComposerRow(controller: TextEditingController(), focus: FocusNode(), enter: const EnterSlot(onSend: null, sendName: 'Send'), hint: 'Reply to the goal'),
     ])));
     final fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
     expect(fields, hasLength(2));

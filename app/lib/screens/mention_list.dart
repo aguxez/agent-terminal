@@ -95,7 +95,7 @@ class MentionBox {
   }
 
   /// ↑ ↓ walk the list, Enter and Tab take the marked agent, Escape closes it.
-  /// The box's own Enter only adds a line, so the list takes the key first.
+  /// The list takes the key before the box does ([ComposerRow.enter]).
   KeyEventResult onKey(AppState state, MentionMatches? list, KeyEvent event) {
     if (list == null || event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;

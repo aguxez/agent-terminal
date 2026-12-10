@@ -6,7 +6,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show ClipRectLayer, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -394,8 +394,11 @@ class ComposerRow extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focus;
 
-  /// Enter's slot. The box's own Enter adds a line; only this sends.
-  final Widget enter;
+  /// Enter's slot. On a phone the keyboard's Enter adds a line and only this
+  /// sends. On a desktop Enter sends as this slot would (nothing while it
+  /// can't) and Shift+Enter adds the line; a screen's own handler on [focus]
+  /// (a list picking a row) takes the key first.
+  final EnterSlot enter;
   final Dictation? dictation;
 
   /// The tray's entrance, when the box has one.
@@ -437,6 +440,44 @@ class ComposerRow extends StatelessWidget {
     return wrapper == null ? row : wrapper!(row);
   }
 
+  KeyEventResult _onEnter(KeyEvent event) {
+    final desktop = switch (defaultTargetPlatform) {
+      TargetPlatform.linux || TargetPlatform.macOS || TargetPlatform.windows => true,
+      TargetPlatform.android || TargetPlatform.iOS || TargetPlatform.fuchsia => false,
+    };
+    final key = event.logicalKey;
+    final keys = HardwareKeyboard.instance;
+    if (!desktop ||
+        event is KeyUpEvent ||
+        (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.numpadEnter) ||
+        keys.isControlPressed ||
+        keys.isMetaPressed ||
+        keys.isAltPressed ||
+        !controller.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (keys.isShiftPressed) {
+      _newline();
+    } else if (event is KeyDownEvent) {
+      enter.onSend?.call();
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _newline() {
+    final field = focus.context?.findAncestorStateOfType<EditableTextState>();
+    if (field == null || field.widget.readOnly) return;
+    final value = field.textEditingValue;
+    final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
+    field.userUpdateTextEditingValue(
+      TextEditingValue(
+        text: value.text.replaceRange(at.start, at.end, '\n'),
+        selection: TextSelection.collapsed(offset: at.start + 1),
+      ),
+      SelectionChangedCause.keyboard,
+    );
+  }
+
   Widget _row(BuildContext context, Dictation? dictation, bool idle) {
     final tray = this.tray;
     final voicing = dictation?.voicing ?? false;
@@ -449,29 +490,35 @@ class ComposerRow extends StatelessWidget {
         border: Border.all(color: AtColors.line),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-      child: TextField(
-        controller: controller,
-        focusNode: focus,
-        minLines: 1,
-        maxLines: 4,
-        readOnly: readOnly || !idle,
-        keyboardType: TextInputType.multiline,
-        textInputAction: TextInputAction.newline,
-        textCapitalization: TextCapitalization.sentences,
-        contentInsertionConfiguration: switch (onInsert) {
-          final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
-          null => null,
-        },
-        style: base.copyWith(color: Color.lerp(AtColors.mu, AtColors.ink, landed)),
-        cursorColor: AtColors.ink,
-        cursorWidth: 1.5,
-        cursorRadius: Radius.zero,
-        decoration: InputDecoration.collapsed(
-          hintText: switch (dictation?.hint) {
-            final listening? when listening.isNotEmpty => listening,
-            _ => hint,
+      // Above the field's own node, so a screen's handler there runs first.
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) => _onEnter(event),
+        child: TextField(
+          controller: controller,
+          focusNode: focus,
+          minLines: 1,
+          maxLines: 4,
+          readOnly: readOnly || !idle,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          textCapitalization: TextCapitalization.sentences,
+          contentInsertionConfiguration: switch (onInsert) {
+            final insert? => ContentInsertionConfiguration(onContentInserted: insert, allowedMimeTypes: pasteMimeTypes),
+            null => null,
           },
-          hintStyle: base.copyWith(color: AtColors.mu),
+          style: base.copyWith(color: Color.lerp(AtColors.mu, AtColors.ink, landed)),
+          cursorColor: AtColors.ink,
+          cursorWidth: 1.5,
+          cursorRadius: Radius.zero,
+          decoration: InputDecoration.collapsed(
+            hintText: switch (dictation?.hint) {
+              final listening? when listening.isNotEmpty => listening,
+              _ => hint,
+            },
+            hintStyle: base.copyWith(color: AtColors.mu),
+          ),
         ),
       ),
     );

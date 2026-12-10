@@ -5,9 +5,11 @@ import 'package:redil/design/tokens.dart';
 import 'package:redil/proto/json.dart';
 import 'package:redil/proto/messages.dart';
 import 'package:redil/screens/goal_view.dart';
+import 'package:redil/screens/mention_list.dart';
 import 'package:redil/screens/question_block.dart';
 import 'package:redil/state/app_state.dart';
 import 'package:redil/state/goal_conversation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -452,6 +454,47 @@ void main() {
       await tester.tap(find.bySemanticsLabel('Send the reply'));
       expect(calls.posts, [(text: 'Keep it small', thread: '23', resume: false, agrees: null, hardline: null)]);
     });
+  });
+
+  group('a hardware Enter', () {
+    testWidgets('on a desktop sends, Shift+Enter adds a line, and an open mention list takes it first', (tester) async {
+      final calls = await _mount(tester, _state(questions: []));
+      final box = find.byType(EditableText);
+      await tester.tap(box);
+      final controller = tester.widget<EditableText>(box).controller;
+
+      await tester.enterText(box, '@');
+      await tester.pump();
+      expect(find.byType(MentionList), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(controller.text, matches(r'^@.+ $'));
+      expect(calls.posts, isEmpty);
+
+      await tester.enterText(box, 'one');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(controller.text, 'one\n');
+      expect(calls.posts, isEmpty);
+
+      await tester.enterText(box, 'Keep it small');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(calls.posts.map((post) => post.text), ['Keep it small']);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('on a phone is left to the box, which adds a line', (tester) async {
+      final calls = await _mount(tester, _state(questions: []));
+      final box = find.byType(EditableText);
+      await tester.tap(box);
+      await tester.enterText(box, 'Keep it small');
+      await tester.pump();
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isFalse);
+      expect(calls.posts, isEmpty);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 
   group('a goal that rests, stalls or ends (decision BY)', () {

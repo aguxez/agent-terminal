@@ -206,6 +206,62 @@ void main() {
     expect(used, ['compress']);
   });
 
+  testWidgets('on a desktop Enter sends, Shift+Enter adds a line, and an open list takes Enter first', (tester) async {
+    phone(tester);
+    final sent = <String>[], used = <String>[];
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: used)));
+    await tester.tap(find.byType(TextField));
+    final controller = tester.widget<TextField>(find.byType(TextField)).controller!;
+
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isTrue, reason: 'an empty box swallows it');
+    expect(controller.text, isEmpty);
+    expect(sent, isEmpty);
+
+    await tester.enterText(find.byType(TextField), '/compress');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(controller.text, '/compress ');
+    expect(sent, isEmpty);
+
+    controller.value = const TextEditingValue(text: 'one two', selection: TextSelection(baseOffset: 3, extentOffset: 4));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(controller.text, 'one\ntwo');
+    expect(controller.selection, const TextSelection.collapsed(offset: 4));
+    expect(sent, isEmpty);
+
+    controller.value = const TextEditingValue(
+      text: 'ni',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    await tester.pump();
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isFalse, reason: 'the input method gets it');
+    expect(sent, isEmpty);
+
+    await tester.enterText(find.byType(TextField), 'ship it');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+    await tester.pump();
+    expect(sent, ['ship it']);
+    expect(controller.text, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets("on a phone a hardware Enter is left to the box, which adds a line", (tester) async {
+    phone(tester);
+    final sent = <String>[];
+    await tester.pumpWidget(frame(_terminal(sent: sent, used: [])));
+    await tester.tap(find.byType(TextField));
+    await tester.enterText(find.byType(TextField), 'ship it');
+    await tester.pump();
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isFalse);
+    expect(sent, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('arrow keys move the highlight, Tab picks, Escape closes', (tester) async {
     phone(tester);
     final sent = <String>[], used = <String>[];
